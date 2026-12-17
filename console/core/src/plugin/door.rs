@@ -1328,7 +1328,11 @@ pub fn ask_report_at(
     // script ask has no compile to wait on.
     let two_phase =
         compile_bound.is_some() && a.takes_reports && matches!(a.code, Code::Component(_));
-    let mut deadline = Instant::now() + compile_bound.unwrap_or(limit);
+    let mut deadline = Instant::now()
+        + match (two_phase, compile_bound) {
+            (true, Some(bound)) => bound,
+            _ => limit,
+        };
     // The ask and its channel go out whole, and within the ask's own
     // bound: a door that accepts and never reads its backlog holds the
     // write, and that is the door's silence, not the asker's endless wait.
@@ -2072,6 +2076,46 @@ mod tests {
             stored.as_ref().map(|e| &e.sha256),
             Some(&"d".repeat(64)),
             "the word's entry was lost"
+        );
+    }
+
+    /// The compile's bound is no ask's to wait who can never receive
+    /// its word: a script ask has no compile, and a quiet door ends it
+    /// at the run's own limit, not at the compile's patience. A door
+    /// that answers nothing must hold a script ask no longer than the
+    /// run's time and its patience, however long a bound the asker
+    /// carried for a component it never asked with.
+    #[test]
+    fn a_script_ask_of_a_quiet_door_gives_up_at_the_runs_own_time() {
+        let (mut asker, door_end) = UnixStream::pair().expect("a connection");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let mut a = law_ask(42);
+        a.code = Code::Script {
+            entry: "dist/hook/main.js".to_string(),
+            files: vec![(
+                "dist/hook/main.js".to_string(),
+                "export function run(ctx) { return ctx; }".to_string(),
+            )],
+        };
+        let at = Instant::now();
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_millis(300),
+            COMPONENT_MAX,
+            Some(Duration::from_secs(30)),
+        );
+        drop(door_end);
+        assert!(
+            matches!(receipt, Err(Stopped::Late)),
+            "the quiet door ends the script ask Late, got {receipt:?}"
+        );
+        assert!(stored.is_none(), "a quiet door reported an entry");
+        assert!(
+            at.elapsed() < Duration::from_secs(5),
+            "the script ask waited the compile's bound, not the run's limit: {:?}",
+            at.elapsed()
         );
     }
 

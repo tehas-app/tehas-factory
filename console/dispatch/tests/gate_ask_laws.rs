@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -79,6 +79,19 @@ fn manifest_timed(gated: bool, timeout_secs: u64) -> String {
         m["wasm"] = json!({"gate": {"path": ENTRY}});
     }
     m.to_string()
+}
+
+/// The manifest of a gated plugin whose hook at the point is JavaScript:
+/// the gate ask of such a hook carries a script, and the door has no
+/// compile to word for it. The run's time is the law's, in seconds.
+fn manifest_script_hooked(timeout_secs: u64) -> String {
+    json!({
+        "plugin": 2, "spec": "2.0.0-r8", "name": PLUGIN, "label": "Guard",
+        "asks": ["product", "hook:before:cycle.started"],
+        "driver": DRIVER, "timeout": timeout_secs,
+        "hooks": [{"at": "hook:before:cycle.started", "entry": "dist/hook/main.js"}],
+    })
+    .to_string()
 }
 
 /// The instance's record that the plugin stands served: the gate reads
@@ -273,6 +286,18 @@ fn a_fake(manifest: &str) -> Fake {
         ok(&component.len().to_string()),
     );
     x.on(&format!("cat-file blob {COMMIT}:{ENTRY}"), ok(component));
+    // A gated hook whose entry is JavaScript: the gate ask of such a
+    // hook is a script ask. Laws that ask with it stand no module set,
+    // so only the script's own file is read.
+    let hook = "export function run(ctx) { return ctx; }";
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/hook/main.js"),
+        ok(&hook.len().to_string()),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/hook/main.js"),
+        ok(hook),
+    );
     x
 }
 
@@ -473,28 +498,33 @@ fn no_answer_in_any_way_starts_no_cycle_of_a_gated_plugin() {
         // The doors that do answer answer on a thread of the test's own
         // process: the manifest's thirty seconds hold the ask open until
         // that thread speaks, on any runner. The door that answers none
-        // needs no such grace — the read must give up on its own — so the
-        // law stands the poll's clock one second inside its bound: the
-        // ask is not forestalled (the bound leaves it a second to live)
-        // and its read ends at that second as the Late no answer, whether
-        // or not the runner ever schedules the silent door again.
-        let manifest = manifest_timed(true, 30);
+        // needs no such grace — the read must give up on its own — and
+        // it gives up on a script ask, whose run's time is a second and
+        // its patience: the ask of a quiet door is a script ask, so the
+        // compile's bound stands outside it and the wall can say the
+        // read ended at the run's own time, not at the quarter of an
+        // hour a component ask may wait for the door's word.
+        let manifest = if silent {
+            manifest_script_hooked(1)
+        } else {
+            manifest_timed(true, 30)
+        };
         let mut x = a_fake(&manifest);
         let keep = TestDir::new(&format!("gate-no-{no:?}-home"));
-        let step = if silent {
-            the_gate_clocked(vec![start(40)], keep.path(), &door, &[], &mut x, &|| {
-                Duration::from_secs(1_499)
-            })
-        } else {
-            the_gate_clocked(
-                vec![start(40)],
-                keep.path(),
-                &door,
-                &[],
-                &mut x,
-                &no_elapsed,
-            )
-        };
+        let at = Instant::now();
+        let step = the_gate_clocked(
+            vec![start(40)],
+            keep.path(),
+            &door,
+            &[],
+            &mut x,
+            &no_elapsed,
+        );
+        assert!(
+            !silent || at.elapsed() < Duration::from_secs(60),
+            "a quiet door held the script ask past its own run time: {:?}",
+            at.elapsed()
+        );
         assert!(
             step.proceed.is_empty(),
             "{no:?}: the start proceeds although the door answered none"
