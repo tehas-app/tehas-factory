@@ -717,9 +717,8 @@ mod wiring {
     /// process, since dropping one ends the child and takes its directory
     /// with it (DS4 3.2). A command is short-lived and asks at most two
     /// projects, so the run's holds stay two.
-    static CHILD_HOLD: std::sync::OnceLock<
-        std::sync::Mutex<Vec<tehas_adapter_api::child::Child>>,
-    > = std::sync::OnceLock::new();
+    static CHILD_HOLD: std::sync::OnceLock<std::sync::Mutex<Vec<tehas_adapter_api::child::Child>>> =
+        std::sync::OnceLock::new();
 
     /// The starter of the run: the two calls the child host gives beside
     /// the site — start the program on the named socket for the one
@@ -740,9 +739,7 @@ mod wiring {
             .ok_or_else(|| format!("no child socket named {socket}"))?;
         let child = tehas_adapter_api::child::Child::start(program, socket, project, as_user)
             .map_err(|down| down.why)?;
-        let site = child
-            .site(Ok(None), None, None)
-            .map_err(|down| down.why)?;
+        let site = child.site(Ok(None), None, None).map_err(|down| down.why)?;
         CHILD_HOLD
             .get_or_init(Default::default)
             .lock()
