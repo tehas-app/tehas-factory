@@ -1249,8 +1249,8 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: the agents of a cycle.
 - **The relay answers in tehas's words.** #3072. A write the relay makes
   answers the cycle's `gh` with its link, as before. A write GitHub refuses
-  or cannot take answers with status 1 and one line of tehas's words,
-  `gh-shim: the relay could not <verb> #<n>: <reason>`, never GitHub's own
+  or cannot take answers with status 1 and one line of tehas's words
+  beginning `tehas: the relay`, naming the reason, never GitHub's own
   error text. A create without both a title and a body, a comment without a
   body or with a title, and an edit with neither are refused before any call.
   An edit of an issue whose body holds a tehas marker is not made: 1.x
