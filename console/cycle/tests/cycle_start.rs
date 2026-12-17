@@ -16,10 +16,22 @@ fn work_calls(w: &World) -> String {
     w.calls("fake-work").trim_end().to_string()
 }
 
+/// No gh stands on the PATH: the recorder of a denial takes its place, so a
+/// call to GitHub is a call that failed and a line in the recorder. These
+/// cycles are refused before any call, so the recorder must stay empty.
+fn deny_gh(w: &World) {
+    write_exe(
+        w.t().join("bin/gh"),
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n",
+    )
+    .unwrap();
+}
+
 /// Nothing was asked of GitHub and tehas work never ran.
 #[track_caller]
 fn nothing_ran(w: &World) {
-    assert_eq!(format!("{}{}", w.gh(), w.calls("fake-work")), "");
+    let denied = fs::read_to_string(w.t().join("denied")).unwrap_or_default();
+    assert_eq!(format!("{denied}{}", work_calls(w)), "");
 }
 
 fn cycle(w: &World, n: &str) -> Value {
@@ -32,6 +44,7 @@ fn cycle(w: &World, n: &str) -> Value {
 fn the_runner_flag_is_refused_as_an_unknown_argument_and_nothing_runs() {
     for runner in ["job", "work"] {
         let w = World::new("no-runner-flag");
+        deny_gh(&w);
         let r = w.cycle(&["7", "--runner", runner]);
         assert_eq!(r.rc, 64, "{runner}: {}", r.out);
         has(&r.out, "tehas-cycle: unknown invocation: cycle 7 --runner");
@@ -80,6 +93,7 @@ fn held(path: &Path) -> File {
 #[test]
 fn a_second_cycle_for_the_same_issue_runs_nothing_exit_3() {
     let w = World::new("start-second");
+    deny_gh(&w);
     let _lock = held(&w.state().join("7.lock"));
     let r = w.run7();
     assert_eq!(r.rc, 3);
@@ -91,6 +105,7 @@ fn a_second_cycle_for_the_same_issue_runs_nothing_exit_3() {
 #[test]
 fn systemds_invocation_id_is_a_start_from_the_unit_too() {
     let mut w = World::new("start-invocation");
+    deny_gh(&w);
     w.env("INVOCATION_ID", "0123456789abcdef");
     let r = w.run7();
     assert_eq!(r.rc, 77);
@@ -120,6 +135,7 @@ fn comment_row(w: &World) {
 #[test]
 fn a_start_from_the_unit_refuses_a_comment_row_with_comment_approval_off() {
     let mut w = World::new("start-comment-off");
+    deny_gh(&w);
     w.env("TEHAS_CYCLE_FROM", "unit");
     comment_row(&w);
     let r = w.run7();
@@ -138,6 +154,7 @@ fn a_start_from_the_unit_refuses_a_comment_row_with_comment_approval_off() {
 #[test]
 fn a_start_from_the_unit_refuses_a_derived_row_with_no_root() {
     let mut w = World::new("start-no-root");
+    deny_gh(&w);
     w.env("TEHAS_CYCLE_FROM", "unit");
     w.approve(
         "alice",
@@ -163,6 +180,7 @@ fn a_start_from_the_unit_refuses_a_derived_row_with_no_root() {
 #[test]
 fn a_busy_store_is_asked_three_times_then_the_cycle_exits_75_and_changes_nothing() {
     let mut w = World::new("start-busy");
+    deny_gh(&w);
     w.env("TEHAS_CYCLE_FROM", "unit");
     w.approve("alice", "approved", 1_760_000_000, &[]);
     w.store_answers(
@@ -208,6 +226,7 @@ fn starts(w: &World) -> usize {
 #[test]
 fn a_start_the_store_took_before_it_timed_out_is_not_asked_again_it_is_ended_as_refused_exit_75() {
     let mut w = World::new("start-took");
+    deny_gh(&w);
     w.env("TEHAS_CYCLE_FROM", "unit");
     w.approve("alice", "approved", 1_760_000_000, &[]);
     start_times_out(&w, true);
@@ -229,6 +248,7 @@ fn a_start_the_store_took_before_it_timed_out_is_not_asked_again_it_is_ended_as_
 #[test]
 fn a_store_that_cannot_be_used_or_is_not_installed_stops_the_cycle_at_78_before_github_is_asked() {
     let w = World::new("start-corrupt");
+    deny_gh(&w);
     w.store_answers(
         "cycle-start",
         78,
@@ -239,6 +259,7 @@ fn a_store_that_cannot_be_used_or_is_not_installed_stops_the_cycle_at_78_before_
     nothing_ran(&w);
 
     let w = World::new("start-no-store");
+    deny_gh(&w);
     fs::remove_file(w.home.join("libexec/store")).unwrap();
     let r = w.run7();
     assert_eq!(r.rc, 78);
@@ -252,6 +273,7 @@ fn a_store_that_cannot_be_used_or_is_not_installed_stops_the_cycle_at_78_before_
     // A database that is a link or a directory is no store either.
     for link in [true, false] {
         let w = World::new("start-db");
+        deny_gh(&w);
         let db = Home::new(&w.home).state(State::StoreDb);
         let kept = w.t().join("tehas.db.kept");
         fs::rename(&db, &kept).unwrap();
