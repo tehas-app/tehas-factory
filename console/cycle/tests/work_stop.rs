@@ -12,12 +12,10 @@ use tehas_core::home::{Home, State};
 use tehas_core::testing::DOCKER_BIN;
 use work::{has, lacks, World, GONE, HOLD, PUSH_SAYS};
 
-/// A world whose gh answers for the issue: a start that finds the host cannot
-/// push comments it.
+/// A world for a stopped cycle: the laws whose start says something to the
+/// issue stand it on the site, which takes their notes.
 fn world(name: &str) -> World {
-    let w = World::new(name);
-    w.stub_github();
-    w
+    World::new(name)
 }
 
 fn file(p: &Path) -> String {
@@ -562,10 +560,10 @@ fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fau
         kinds.iter().all(|k| *k == "note"),
         "the site took only the start's note: {kinds:?}"
     );
-    let gh = w.gh();
-    lacks(&gh, "Retry with the issue");
-    lacks(&gh, "tehas:question");
-    lacks(&gh, "needs-human-attention");
+    let notes = w.notes();
+    lacks(&notes, "Retry with the issue");
+    lacks(&notes, "tehas:question");
+    lacks(&notes, "needs-human-attention");
 }
 
 #[test]
@@ -615,7 +613,9 @@ fn a_push_check_docker_could_not_start_records_no_fault_and_stops_the_start_with
     );
     assert_eq!(w.push_fault_file(), "");
     lacks(&w.store_lines(), "push-fault");
-    lacks(&w.gh(), "the sandbox cannot push");
+    // Nothing was asked of a code host: the fault of the sandbox stopped the
+    // start before it spoke.
+    w.denied_nothing();
 }
 
 /// TERM to tehas work once the stub of docker holds a step, then a wait for

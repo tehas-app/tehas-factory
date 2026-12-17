@@ -562,9 +562,10 @@ fn exactly_the_documented_paths_are_mounted() {
 #[test]
 fn with_files_given_exactly_the_documented_paths_and_the_issues_directory_are_mounted() {
     let w = World::new("mounts-files");
-    w.stub_github();
     w.images_on(&[]);
     w.issue_is("Words only.", "", "");
+    // The issue's links are read on the site, as on a served host.
+    w.writes_to_site();
     ok2(&w.work7());
     let mut want = lines(&w.mounts_off());
     want.push(format!(
@@ -1439,7 +1440,6 @@ fn lean_record(w: &World) {
 
 fn driver(name: &str) -> World {
     let w = World::new(name);
-    w.stub_github();
     lean_fresh(&w);
     w
 }

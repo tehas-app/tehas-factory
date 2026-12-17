@@ -13,7 +13,6 @@ use work::{absent, git_out, has, World};
 /// Twenty commits on main and a branch of the product beside it.
 fn twenty(name: &str) -> World {
     let w = World::new(name);
-    w.stub_github();
     for n in 1..=20 {
         w.commit_upstream(&format!("main {n}"), None);
     }
