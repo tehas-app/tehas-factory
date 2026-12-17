@@ -3,7 +3,7 @@
 //! (docs/specs/2026-11-21-plugins-web.md, "Who gets in"). What is asked of
 //! the code host is behind [`GitHub`], which the tests stub and two
 //! callers answer: a call's `--login` through the adapter's access
-//! questions (`tehas_github::Access`), with the installation token, and the
+//! questions of the adapter host, with the installation token, and the
 //! plugins' gate through the ports' `Site` (`tehas_plugin::gate::ports`),
 //! as the factory's account. Both ask the person's permission on the
 //! repository, read as the identity port's [`Standing`], so a custom role

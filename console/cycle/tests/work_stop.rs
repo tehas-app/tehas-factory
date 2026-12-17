@@ -517,6 +517,10 @@ fn refused(name: &str, store_rc: i32, line: &str, push_rc: &str) -> World {
 fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fault_and_posts_no_retry_boxes(
 ) {
     let w = refused("stop-push-fault", 0, "", "1");
+    // The said of the start goes through the site: the issue stands on it
+    // and the runs write their notes there, as on a served host.
+    w.issue_is("Body.", "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     assert!(w.cycle_args().is_empty());
@@ -540,13 +544,25 @@ fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fau
     let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["at", "line", "login"]);
-    // No park: no retry box, no question and no label change.
-    let gh = w.gh();
+    // No park: no retry box, no question and no label change. The said of
+    // the start is a note the site took.
     has(
-        &gh,
-        "issue comment 7 --repo acme/widget --body Tehas started no cycle: the sandbox cannot push to the repository, which is a fault of this host. To retry, apply `tehas:ready`.",
+        &w.notes(),
+        "Tehas started no cycle: the sandbox cannot push to the repository, which is a fault of this host. To retry, apply `tehas:ready`.",
     );
-    assert_eq!(gh.lines().filter(|l| l.contains("issue edit")).count(), 0);
+    let kinds: Vec<&str> = w
+        .writes()
+        .iter()
+        .map(|wr| match wr.what {
+            tehas_ports::Write::TicketNote { .. } => "note",
+            _ => "other",
+        })
+        .collect();
+    assert!(
+        kinds.iter().all(|k| *k == "note"),
+        "the site took only the start's note: {kinds:?}"
+    );
+    let gh = w.gh();
     lacks(&gh, "Retry with the issue");
     lacks(&gh, "tehas:question");
     lacks(&gh, "needs-human-attention");
@@ -560,12 +576,15 @@ fn a_push_fault_is_recorded_even_when_the_store_will_not_take_the_end_of_the_sta
         "store: busy #7: the database is locked",
         "1",
     );
+    // The said of the start is a note on the site, as on a served host.
+    w.issue_is("Body.", "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));
     has(&r.out, "the push fault of #7 is not on its record");
     has(
-        &w.gh(),
+        &w.notes(),
         "Tehas started no cycle: the sandbox cannot push to the repository",
     );
 }

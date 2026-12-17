@@ -137,6 +137,9 @@ fn fetch_an_hour_ago(w: &World) {
 fn platform_an_up_to_date_checkout_is_said_and_passes() {
     let w = World::new("platform-up");
     platform_setup(&w);
+    // The drained status asks the operator's site: arm one, keeping the
+    // stub gh of the PATH for the reads the ports do not answer.
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = status_then_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(health(&w)["status"], "pass");
@@ -154,6 +157,9 @@ fn platform_an_up_to_date_checkout_is_said_and_passes() {
 fn platform_the_first_poll_with_no_record_of_a_fetch_prints_nothing() {
     let w = World::new("platform-first");
     platform_setup(&w);
+    // The drained status asks the operator's site: arm one, keeping the
+    // stub gh of the PATH for the reads the ports do not answer.
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(r.out, "");
@@ -163,6 +169,9 @@ fn platform_the_first_poll_with_no_record_of_a_fetch_prints_nothing() {
 fn platform_behind_for_more_than_a_day_is_a_warning_that_says_how_far() {
     let w = World::new("platform-behind");
     platform_setup(&w);
+    // The drained status asks the operator's site: arm one, keeping the
+    // stub gh of the PATH for the reads the ports do not answer.
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     origin_ahead(&w, 2, &date("-2 days", "%FT%TZ"));
     let r = status_then_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -185,6 +194,9 @@ fn platform_behind_for_more_than_a_day_is_a_warning_that_says_how_far() {
 fn platform_behind_for_less_than_a_day_is_said_and_passes() {
     let w = World::new("platform-hours");
     platform_setup(&w);
+    // The drained status asks the operator's site: arm one, keeping the
+    // stub gh of the PATH for the reads the ports do not answer.
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     origin_ahead(&w, 1, &date("-2 hours", "%FT%TZ"));
     let r = status_then_summary(&w);
     assert_eq!(health(&w)["status"], "pass");
@@ -208,6 +220,9 @@ fn platform_the_checkout_is_fetched_at_most_once_an_hour() {
 fn platform_a_fetch_that_fails_is_no_error_and_is_not_tried_again_for_an_hour() {
     let w = World::new("platform-fetch-fails");
     platform_setup(&w);
+    // The drained status asks the operator's site: arm one, keeping the
+    // stub gh of the PATH for the reads the ports do not answer.
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     fs::rename(w.t().join("origin.git"), w.t().join("origin.gone")).unwrap();
     w.home_file(w.at().state(State::PlatformFetch), "1 1\n");
     let r = w.status();

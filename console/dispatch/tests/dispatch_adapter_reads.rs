@@ -31,6 +31,10 @@ fn poll_after(
     repo: &str,
     seed: impl FnOnce(&World),
 ) -> (World, Run) {
+    // Served with the table's words and the store's id shape, as the landed
+    // served laws do: the poll spells the mark words and the pin ids
+    // through the kept site.
+    let site = Arc::new(common::CleanIds::new(site)) as Arc<dyn tehas_ports::Site>;
     poll_on(&Served::temp(site).expect("the sockets bind"), repo, seed)
 }
 
@@ -80,9 +84,10 @@ fn denied(w: &World) -> String {
 }
 
 /// Record one 1.x label row: the words of its write, as the journal of the
-/// old kind kept them, for an issue the site marks as running.
+/// old kind kept them, for an issue the site marks as running. The word is
+/// the table's, as the rows of a host carried it.
 fn label_row(w: &World, at: &str, issue: u64, action: &str) {
-    let args = format!(r#"{{"gh":["issue","edit","{issue}","--add-label","state:running"]}}"#);
+    let args = format!(r#"{{"gh":["issue","edit","{issue}","--add-label","tehas:running"]}}"#);
     let words = [
         "--kind",
         "label-add",
@@ -257,6 +262,12 @@ fn a_label_row_and_a_comment_row_settle_through_the_ports() {
                 .mark(Mark::State(tehas_ports::State::Running))
                 .note(81, "tehas-bot", note_at, body)
         });
+    // The board carries the label's store-clean id, as the landed served
+    // laws seed it, so the re-check finds the wanted label by id.
+    world.board_id(
+        &Mark::State(tehas_ports::State::Running),
+        "LA_state_running",
+    );
     let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
         let at = w.row(&["poll-begin"])["at"].to_string();
         let at = at.trim_matches('"');
@@ -312,7 +323,10 @@ fn served(world: tehas_ports::fake::World, name: &str) -> (Served, Made) {
     let served = Served::start_with(&dir, move |_| {
         let site = Arc::new(Faulty::new(FakeSite::new(&world)));
         keep.lock().unwrap().push(site.clone());
-        site as Arc<dyn Site>
+        // The table's words and the store's id shape, as the landed served
+        // laws serve them: the poll spells the mark words and the pin ids
+        // through the kept site.
+        Arc::new(common::CleanIds::new(site as Arc<dyn Site>)) as Arc<dyn Site>
     })
     .unwrap();
     (served, made)
@@ -356,20 +370,37 @@ fn the_record_counts_the_port_calls_of_the_poll() {
     assert_eq!(recorded(&w), Some(n));
 }
 
+/// The approval event of `login` on the ready mark: the event carries the
+/// id the board answers the mark by, as the landed served laws seed it, so
+/// the pins judge the label and find it the pinned one; the site still
+/// answers no id for the account, so the application counts for nothing.
+fn ready_applied(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::TicketEvent {
+    let ready = common::ready_mark(world);
+    let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(ready));
+    e.by = Some(world.account(login, tehas_ports::Realm::CodeHost));
+    e.at = Some(tehas_ports::At::new(tehas_core::time::now() - 60));
+    e.mark_id = Some(tehas_ports::MarkId::new(common::READY_PIN));
+    e.event_id = Some(tehas_ports::EventId::new(format!("E-{login}")));
+    e
+}
+
 /// A link that reconnects between two port calls of one poll loses none of
 /// them: the mark an account not allowed applied is taken off after the
 /// slow slice read, on a new connection. The next poll's record counts its
 /// own calls alone.
 #[test]
 fn the_record_counts_the_calls_on_both_sides_of_a_reconnect() {
-    let world = tehas_ports::fake::World::new().ticket(7, |t| {
-        t.title("Count").marked(Mark::Act(Act::Approve), "alice")
-    });
+    let world = tehas_ports::fake::World::new();
+    let e = ready_applied(&world, "alice");
+    let ready = Mark::Act(Act::Approve);
+    world
+        .clone()
+        .ticket(7, |t| t.title("Count").mark(ready).seeded(e));
     let (served, made) = served(world, "reconnect");
     let (w, r) = poll_on(&served, PROJECT, |w| {
         w.touch("slice-slow");
         w.env("TEHAS_SLICE_WAIT", "40");
-        let pins = [(READY_MARK.to_string(), "LA_act:approve".to_string())];
+        let pins = [(READY_MARK.to_string(), "LA_act_approve".to_string())];
         tehas_core::label_pins::save(&w.home, &pins.into()).unwrap();
     });
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -394,10 +425,14 @@ fn the_record_counts_the_new_reads_across_a_reconnect() {
     let body = "what the dead poll meant to post";
     let sum = tehas_core::sum::sha256_hex(body.as_bytes());
     let note_at = tehas_ports::At::new(tehas_core::time::now());
-    let world = tehas_ports::fake::World::new()
-        .same_item_notes()
+    let world = tehas_ports::fake::World::new().same_item_notes();
+    let applied = ready_applied(&world, "alice");
+    world
+        .clone()
         .ticket(7, |t| {
-            t.title("Count").marked(Mark::Act(Act::Approve), "alice")
+            t.title("Count")
+                .mark(Mark::Act(Act::Approve))
+                .seeded(applied)
         })
         .ticket(8, |t| {
             t.title("Labels")
@@ -412,7 +447,7 @@ fn the_record_counts_the_new_reads_across_a_reconnect() {
     let (w, r) = poll_on(&served, PROJECT, |w| {
         w.touch("slice-slow");
         w.env("TEHAS_SLICE_WAIT", "40");
-        let pins = [(READY_MARK.to_string(), "LA_act:approve".to_string())];
+        let pins = [(READY_MARK.to_string(), "LA_act_approve".to_string())];
         tehas_core::label_pins::save(&w.home, &pins.into()).unwrap();
         w.stub("fake-finish", "echo https://example.test/pull/90");
         w.env("TEHAS_FINISH_CMD", "fake-finish");
@@ -636,13 +671,13 @@ fn the_label_events_of_a_refreshing_pull_request_are_read_from_the_ports() {
         &r.out,
         "clear pull request #50: tehas:refreshing off, it was applied by 'alice', not by tehas",
     );
-    // The writer takes the mark off as the site's word map names it: on a
-    // fake that spells the state mark otherwise, that is the project's mark
-    // of the same word.
+    // The writer takes the mark off as the site's word map names it: the
+    // served answer spells the state mark with the project's table word, so
+    // it is the state mark itself that comes off.
     assert!(
         w.writes_of(50).contains(&Write::UnmarkChange {
             no: ChangeNo::new(50).unwrap(),
-            mark: Mark::Project(MarkName::new("tehas:refreshing").unwrap()),
+            mark: Mark::State(tehas_ports::State::Refreshing),
         }),
         "{:?}",
         w.writes_of(50)
@@ -719,8 +754,8 @@ fn seed_behind(w: &World, head: &str) {
     w.past(7, "alice", "approved", "2026-10-01T00:00:00Z", &[]);
     w.past(50, "alice", "approved", "2026-10-05T00:00:00Z", &[]);
     let pins = [
-        (READY_MARK.to_string(), "LA_act:approve".to_string()),
-        ("tehas:lean".to_string(), "LA_choice:lean".to_string()),
+        (READY_MARK.to_string(), "LA_act_approve".to_string()),
+        ("tehas:lean".to_string(), "LA_choice_lean".to_string()),
     ];
     tehas_core::label_pins::save(&w.home, &pins.into()).unwrap();
     ask_refresh(w, head);
@@ -780,17 +815,20 @@ fn the_record_counts_the_refresh_reads_among_the_port_calls() {
 /// so the clear of the mark owes the writer two writes: the mark off and
 /// the say's note.
 fn stranger_world() -> tehas_ports::fake::World {
-    tehas_ports::fake::World::new().ticket(7, |t| {
+    let world = tehas_ports::fake::World::new();
+    let applied = ready_applied(&world, "alice");
+    world.clone().ticket(7, |t| {
         t.title("Go")
             .text("Body.")
-            .marked(Mark::Act(Act::Approve), "alice")
+            .mark(Mark::Act(Act::Approve))
+            .seeded(applied)
     })
 }
 
 /// The seed of the writer laws: the pins spell the ready mark as the
 /// approval's, so the board's answer reads issue 7 as ready.
 fn seed_stranger(w: &World) {
-    let pins = [(READY_MARK.to_string(), "LA_act:approve".to_string())];
+    let pins = [(READY_MARK.to_string(), "LA_act_approve".to_string())];
     tehas_core::label_pins::save(&w.home, &pins.into()).unwrap();
 }
 

@@ -108,6 +108,7 @@ fn limit_a_limit_is_reported_in_the_lines_and_in_json_its_reason_only_in_the_lin
         &w,
         r#"{"v":1,"cycles":2,"plan":false,"until":"2036-01-01T00:00:00Z","reason":"held for alpha"}"#,
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
@@ -138,6 +139,7 @@ fn limit_expired_or_unreadable_is_a_warning_that_says_nothing_starts() {
         &w,
         r#"{"v":1,"cycles":2,"plan":true,"until":"2020-01-01T00:00:00Z","reason":""}"#,
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = then_summary(&w, "&&", "--json");
     assert_eq!(r.rc, 0, "{}", r.out);
     let v = json_of(&r);
@@ -170,6 +172,7 @@ fn push_a_sandbox_that_cannot_push_is_a_fail_in_the_lines_the_file_and_json() {
         &w,
         r#"{"at":"2026-10-17T13:00:00Z","login":"tehas-bot","line":"remote: Permission to acme/widget denied to tehas-bot"}"#,
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     has(
         &r.out,
@@ -209,6 +212,7 @@ fn push_a_sandbox_that_cannot_push_is_a_fail_in_the_lines_the_file_and_json() {
 fn push_a_fault_that_says_nothing_still_fails_with_a_line_of_the_hosts_own() {
     let w = World::new("push-nothing");
     set_push_fault(&w, "not json");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     assert_eq!(health_status(&w), "fail");
     has(
@@ -235,6 +239,7 @@ fn push_a_sandbox_that_cannot_push_is_said_before_a_slice_hold_or_a_limit() {
         &w,
         r#"{"v":1,"cycles":2,"plan":true,"until":"2020-01-01T00:00:00Z","reason":""}"#,
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     has(
         &health_output(&w),
@@ -277,6 +282,7 @@ fn limit_the_room_under_it_from_the_last_poll() {
         json!(2),
     );
     edit_live(&w, "dispatch.json", |v| v["limitRoom"] = json!(0));
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = then_summary(&w, "&&", "--json");
     let v = json_of(&r);
     assert_eq!(
@@ -305,6 +311,7 @@ fn disk_figures(w: &World) -> Value {
 fn health_low_disk_is_a_warning_with_the_figures() {
     let w = World::new("low-disk");
     disk(&w, true, 60);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "warn");
     has(
@@ -325,6 +332,7 @@ fn health_free_space_that_could_not_be_read_is_a_warning_that_says_so() {
     edit_live(&w, "previews.json", |v| {
         v["disk"]["freeBytes"] = Value::Null
     });
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "warn");
     assert_eq!(
@@ -341,6 +349,7 @@ fn health_free_space_that_could_not_be_read_is_a_warning_that_says_so() {
 fn health_a_figure_with_low_disk_keeps_the_sentence_about_low_disk() {
     let w = World::new("figure-low");
     disk(&w, true, 60);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(
         health_output(&w),
@@ -355,6 +364,7 @@ fn health_no_figure_and_not_low_is_not_a_warning() {
     edit_live(&w, "previews.json", |v| {
         v["disk"]["freeBytes"] = Value::Null
     });
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
 }
@@ -363,6 +373,7 @@ fn health_no_figure_and_not_low_is_not_a_warning() {
 fn health_enough_disk_passes() {
     let w = World::new("enough-disk");
     disk(&w, false, 60);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
 }
@@ -371,6 +382,7 @@ fn health_enough_disk_passes() {
 fn health_a_figure_older_than_half_an_hour_is_not_believed() {
     let w = World::new("old-figure");
     disk(&w, true, 3600);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
     assert!(health_file(&w)["checks"]["disk"].is_null());
@@ -379,6 +391,7 @@ fn health_a_figure_older_than_half_an_hour_is_not_believed() {
 #[test]
 fn health_a_previews_json_of_bad_gives_no_disk_check_and_no_warning() {
     let w = World::new("bad-previews");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     for bad in [
         "not json",
         r#"{"generatedAt":"yesterday","disk":{"low":true}}"#,
@@ -409,6 +422,7 @@ fn health_a_failed_cycle_still_wins_over_low_disk() {
 fn health_carries_checks_slice_from_live_dispatch_json() {
     let w = World::new("slice");
     poll(&w, "", "", 40);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
     let mut slice = health_file(&w)["checks"]["slice"].clone();
@@ -423,6 +437,7 @@ fn health_carries_checks_slice_from_live_dispatch_json() {
 #[test]
 fn health_a_hold_for_why_is_a_warning_with_the_hold_as_output() {
     let w = World::new("hold-why");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let hold = "holding: no slice file on this host (sudo ./bootstrap.sh slice)";
     for why in ["slice", "unreadable"] {
         w.reset();
@@ -441,6 +456,7 @@ fn health_a_hold_for_why_is_a_warning_with_the_hold_as_output() {
 #[test]
 fn health_a_hold_on_the_disk_is_a_warning_with_the_hold_as_output() {
     let w = World::new("hold-disk");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     // A full disk, and a disk whose figure cannot be read, both hold every
     // start, so /health warns and tehas status carries the line the poll
     // logged.
@@ -464,6 +480,7 @@ fn health_a_hold_on_the_disk_is_a_warning_with_the_hold_as_output() {
 #[test]
 fn health_a_hold_for_why_is_not_a_warning_and_tehas_status_still_says_it() {
     let w = World::new("hold-pass");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     for why in ["count", "awaiting", "pressure", "room"] {
         w.reset();
         poll(&w, why, "holding: the reason", 40);
@@ -484,6 +501,7 @@ fn health_no_resources_is_a_warning_said_by_the_factory_line_and_the_slice_keeps
         "holding: no resources: the model endpoint does not answer",
         40,
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = then_summary(&w, ";", "");
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(health_status(&w), "warn");
@@ -510,6 +528,7 @@ fn status_no_resources_is_not_said_from_a_poll_older_than_ten_minutes_or_from_an
         "holding: no resources: the model endpoint does not answer",
         700,
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(w.live_json("status.json")["noResources"], false);
     assert_eq!(health_status(&w), "pass");
@@ -539,6 +558,7 @@ fn health_a_paused_factory_is_said_before_no_resources() {
         w.at().state(State::Pause),
         "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"weekend\"}\n",
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_output(&w), "The factory is paused.");
 }
@@ -556,6 +576,7 @@ fn health_a_paused_factory_and_a_failed_cycle_are_said_before_a_slice_hold() {
         w.at().state(State::Pause),
         "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"weekend\"}\n",
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_output(&w), "The factory is paused.");
     fs::remove_file(w.at().state(State::Pause)).unwrap();
@@ -573,6 +594,7 @@ fn health_a_dispatch_json_older_than_ten_minutes_gives_no_slice_check_and_no_war
         "holding: no slice file on this host (sudo ./bootstrap.sh slice)",
         660,
     );
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(health_file(&w)["checks"]["slice"].is_null());
@@ -583,6 +605,7 @@ fn health_a_dispatch_json_older_than_ten_minutes_gives_no_slice_check_and_no_war
 #[test]
 fn health_a_dispatch_json_of_bad_does_not_break_the_health_write() {
     let w = World::new("dispatch-bad");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     for bad in [
         r#"{"time":"#,
         "not json",
@@ -609,6 +632,7 @@ fn summary_the_slice_line_says_the_room_what_is_promised_the_reserve_and_its_age
     // line is the last of the five, after the adapter's.
     let _ = fs::remove_dir_all(w.home.join("platform"));
     poll(&w, "", "", 40);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(r.out.lines().count(), 5, "{}", r.out);
@@ -645,6 +669,7 @@ fn summary_with_a_refresh_lane_the_slice_line_says_how_much_of_it_is_free() {
 #[test]
 fn summary_a_health_file_written_before_the_slice_was_known_says_unknown() {
     let w = World::new("slice-unknown");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     edit_live(&w, "health.json", |v| {
         v["checks"].as_object_mut().unwrap().remove("slice");
@@ -704,6 +729,7 @@ fn status_writes_the_pi_rukas_the_image_runs_and_health_warns_while_it_is_behind
     let (a, b) = ("a".repeat(40), "b".repeat(40));
     docker(&w, &format!("sha256:1 {a}"), "0.14.53");
     w.set_env(&[&format!("PI_RUKAS_FOLLOW=commit:{b}")]);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = w.status();
     w.set_env(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -743,6 +769,7 @@ fn status_compares_the_images_instance_layer_with_sandbox_dockerfile_and_health_
     fs::write(inst.join("tools/pin"), "1\n").unwrap();
     docker(&w, &format!("sha256:1 {b} sha256:old"), "0.14.54");
     w.set_env(&[&format!("PI_RUKAS_FOLLOW=commit:{b}")]);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     let sum = w.live_json("rukas.json")["instanceLayer"]
@@ -840,6 +867,7 @@ fn a_lost_cycle_ends_two_minutes_after_its_last_heartbeat() {
     let w = World::new("lost");
     w.one(9, true, "running", "develop", Some(900), Some(300));
     w.one(12, false, "merged", "review", Some(600), Some(200));
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = then_summary(&w, ";", "");
     assert_eq!(r.rc, 3, "{}", r.out);
     has(&r.out, "The last cycle failed: #9 ended as lost.");
@@ -858,6 +886,7 @@ fn a_lost_cycle_ends_two_minutes_after_its_last_heartbeat() {
 #[test]
 fn health_warns_when_the_state_store_has_no_backup_or_only_one_more_than_two_days_old() {
     let w = World::new("backup");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
     let age = health_file(&w)["checks"]["backup"]["ageSeconds"].as_f64();
@@ -934,6 +963,7 @@ fn poll_cost(w: &World) -> Value {
 fn an_idle_poll_within_the_budget_is_no_warning_and_the_check_is_on_record() {
     let w = World::new("poll-within");
     poll_record(&w, 3, 20, None, 0);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
     assert_eq!(
@@ -946,6 +976,7 @@ fn an_idle_poll_within_the_budget_is_no_warning_and_the_check_is_on_record() {
 fn an_idle_poll_over_its_cpu_budget_warns_and_names_only_that_figure() {
     let w = World::new("poll-cpu");
     poll_record(&w, 6, 20, None, 0);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "warn");
     assert_eq!(poll_cost(&w)["over"], json!(["cpu"]));
@@ -959,6 +990,7 @@ fn an_idle_poll_over_its_cpu_budget_warns_and_names_only_that_figure() {
 fn an_idle_poll_over_all_three_budgets_names_them_in_the_order_of_the_spec() {
     let w = World::new("poll-three");
     poll_record(&w, 6, 40, Some(2), 0);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "warn");
     assert_eq!(poll_cost(&w)["over"], json!(["cpu", "wall", "writes"]));
@@ -968,6 +1000,7 @@ fn an_idle_poll_over_all_three_budgets_names_them_in_the_order_of_the_spec() {
 fn a_poll_of_a_write_log_that_holds_none_passes_the_writes_of_the_default_budget() {
     let w = World::new("poll-none");
     poll_record(&w, 3, 20, Some(0), 0);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
     assert_eq!(poll_cost(&w)["over"], json!([]));
@@ -977,6 +1010,7 @@ fn a_poll_of_a_write_log_that_holds_none_passes_the_writes_of_the_default_budget
 fn one_write_is_over_the_writes_the_default_budget_allows_which_are_none() {
     let w = World::new("poll-one-write");
     poll_record(&w, 3, 20, Some(1), 0);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "warn");
     assert_eq!(poll_cost(&w)["over"], json!(["writes"]));
@@ -1002,6 +1036,7 @@ fn the_budget_of_the_instance_is_what_the_store_is_asked_for_and_the_health_file
         &format!("{}\n", lines.join("\n")),
     );
     poll_record(&w, 3, 20, None, 0);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "warn");
     assert_eq!(
@@ -1015,6 +1050,7 @@ fn the_budget_of_the_instance_is_what_the_store_is_asked_for_and_the_health_file
 fn a_poll_that_started_a_cycle_is_not_an_idle_poll_and_costs_no_warning() {
     let w = World::new("poll-started");
     poll_record(&w, 60, 60, Some(3), 1);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
     assert_eq!(poll_cost(&w)["over"], json!([]));
@@ -1026,6 +1062,7 @@ fn the_stores_refusal_is_no_warning_and_the_health_file_says_there_was_no_check(
     let w = World::new("poll-refusal");
     poll_record(&w, 6, 60, None, 0);
     w.store_answers("poll-idle", 1, "store: busy: the store is held", 0);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "pass");
     assert!(poll_cost(&w).is_null());
@@ -1037,6 +1074,7 @@ fn the_stores_refusal_is_no_warning_and_the_health_file_says_there_was_no_check(
 fn test_features_the_variable_set_is_a_warning_a_line_and_a_field_and_unset_is_none() {
     let w = World::new("test-features");
     w.set_env(&["TEHAS_TEST_FEATURES=work-orders nothing"]);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
@@ -1081,8 +1119,17 @@ fn adapter_install_health_and_status_say_the_one_reason_byte_for_byte() {
             .any(|l| l == format!("refused adapter {reason}")),
         "{featured}"
     );
+    // A checkout with the operator's sockets standing but no adapter
+    // program: the served site cannot stand, so `tehas status` refuses the
+    // run and says the one reason byte for byte where it can say it.
+    w.sites_from_fixtures();
+    fs::remove_file(w.home.join("libexec/tehas-adapter")).unwrap();
     let r = and_summary(&w);
-    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(
+        &r.out,
+        "tehas status: no site serves the ticket writes port",
+    );
     assert!(
         r.out.lines().any(|l| l == format!("adapter   {reason}")),
         "{}",
@@ -1092,7 +1139,7 @@ fn adapter_install_health_and_status_say_the_one_reason_byte_for_byte() {
         health_file(&w)["checks"]["adapter"],
         json!({"on": true, "installed": false, "reason": reason})
     );
-    // Installed, both say it is on.
+    // Installed, the site stands and both say it is on.
     w.home_file("libexec/tehas-adapter", "");
     let r = and_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);

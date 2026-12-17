@@ -55,7 +55,6 @@ const WORKSPACE: &str = r#"{"workspace_root": "/w", "packages": [
   {"name": "console", "manifest_path": "/w/Cargo.toml", "dependencies": [
     {"name": "serde_json", "kind": null},
     {"name": "tehas-core", "kind": null, "path": "/w/core"},
-    {"name": "tehas-github", "kind": null, "path": "/w/github"},
     {"name": "tehas-ops", "kind": null, "path": "/w/ops"}]},
   {"name": "tehas-ops", "manifest_path": "/w/ops/Cargo.toml", "dependencies": [
     {"name": "store", "kind": null, "path": "/w/store"},
@@ -66,8 +65,6 @@ const WORKSPACE: &str = r#"{"workspace_root": "/w", "packages": [
   {"name": "tehas-cycle", "manifest_path": "/w/cycle/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "tehas-dispatch", "manifest_path": "/w/dispatch/Cargo.toml", "dependencies": [
-    {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
-  {"name": "tehas-github", "manifest_path": "/w/github/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
