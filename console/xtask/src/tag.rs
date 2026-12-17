@@ -1106,6 +1106,19 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
         say!("tag-release: {m}; nothing was tagged");
         return 1;
     }
+    // The plan's release measures gate the tag itself, read from the head's
+    // tree alone: a beta asks the fixture proof and the complete live
+    // ledger, the kinds the proofs bind ask the rest, and an alpha asks
+    // nothing. A dry run refuses the same head.
+    let date = tehas_core::time::iso(tehas_core::time::now())[..10].to_string();
+    let whys = riphub::measure_whys(|path| head_file(root, &head, path), &date, a.pre);
+    if !whys.is_empty() {
+        say!("tag-release: the head does not hold the release measures of the plan; nothing was tagged:");
+        for w in whys {
+            say!("    {w}");
+        }
+        return 1;
+    }
     // A release's notes are its own section: Unreleased is named for it in
     // the changelog pull request. A prerelease's are what is new since the
     // tag before it, which needs that tag's Unreleased.
@@ -1118,7 +1131,6 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
             return 1;
         }
     }
-    let date = tehas_core::time::iso(tehas_core::time::now())[..10].to_string();
 
     let range = match &latest {
         Some(l) => format!("{l}..{head}"),
@@ -1914,6 +1926,7 @@ fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
 }
 
 pub mod lane;
+mod riphub;
 
 #[cfg(test)]
 mod tests;

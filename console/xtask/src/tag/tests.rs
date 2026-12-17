@@ -505,6 +505,13 @@ impl Remote {
             "up/api/plugins-blessed",
             "# one immutable repository id per line\n",
         );
+        // And the RipHub gate files the tag gate reads, complete: a case
+        // that wants a refusal takes one away or spoils one.
+        r.write("up/.tehas/riphub-neutral.proof", PROOF_OK);
+        r.write("up/.tehas/riphub-live-ledger.tsv", LEDGER_OK);
+        r.write("up/.tehas/riphub-count.max", "0\n");
+        r.write("up/.tehas/riphub-red.list", "# nothing red\n");
+        r.write("up/console/Cargo.toml", WORKSPACE_OK);
         r.commit("the plugin lists");
         r.changelog("## Unreleased\n\n### Adopter action\n\nNone.\n");
         r.git(&["-C", "up", "tag", "v0.1.0"]);
@@ -2201,4 +2208,210 @@ fn a_view_that_names_no_project_still_refuses_with_78() {
         "tag-release: the remote origin names no project of the code host; nothing was tagged\n"
     );
     assert_eq!(asks.views.borrow().len(), 1);
+}
+
+// --- The tag gate of the RipHub plan (measures 1 to 6) ----------------------
+
+use super::riphub::{built_in_held, ledger_gap, proof_fault, red_list_refusal, workspace_members};
+
+/// A proof the gate holds: the digest is 64 lowercase hex characters and
+/// the day sits far in the past.
+const PROOF_OK: &str = "fixture=plain-component\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nhost=gate-host\nday=2026-01-01\n";
+const LEDGER_OK: &str = "method\tfirst_served_day\nsite.open\t2026-01-02\n";
+const WORKSPACE_OK: &str = "[workspace]\nmembers = [\"core\", \"xtask\"]\n";
+/// The same workspace while measure 1 is unmet.
+const WORKSPACE_HELD: &str = "[workspace]\nmembers = [\"core\", \"github\", \"xtask\"]\n";
+const GATE_FILES: [&str; 5] = [
+    ".tehas/riphub-neutral.proof",
+    ".tehas/riphub-live-ledger.tsv",
+    ".tehas/riphub-count.max",
+    ".tehas/riphub-red.list",
+    "console/Cargo.toml",
+];
+
+#[test]
+fn an_alpha_tags_with_no_riphub_gate_file_at_the_head() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    for f in GATE_FILES {
+        r.drop_file(f);
+    }
+    let (status, heard) = r.tag(&["--major", "--pre", "alpha"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v1.0.0-alpha.1"), "{heard}");
+}
+
+#[test]
+fn a_beta_is_refused_without_the_fixture_proof_and_names_it() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file(".tehas/riphub-neutral.proof");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, ".tehas/riphub-neutral.proof");
+    says(&heard, "nothing was tagged");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_beta_is_refused_while_the_ledger_has_rows_naming_the_lacking_ones() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-live-ledger.tsv",
+        "method\tfirst_served_day\nsite.open\t2026-01-02\ntickets.list\t\ntickets.note\t\n",
+    );
+    r.commit("the ledger waits for two days");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "2 rows without a first served day");
+    says(&heard, "tickets.list, tickets.note");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_beta_is_tagged_with_the_proof_and_the_ledger_held() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v1.0.0-beta.1"), "{heard}");
+}
+
+#[test]
+fn a_release_candidate_is_refused_while_the_crate_stands_in_the_workspace() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("up/console/Cargo.toml", WORKSPACE_HELD);
+    r.commit("the crate is still a member");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "measure 1 is unmet");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_release_candidate_is_refused_while_the_red_list_holds_a_row() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-red.list",
+        "# a comment is not a row\nconsole/dispatch dispatch_checkout\n",
+    );
+    r.commit("one red row");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "console/dispatch dispatch_checkout");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn the_fixture_proof_is_refused_with_the_reason_of_its_shape() {
+    let digest = "a".repeat(64);
+    let good = |day: &str| format!("fixture=plain\ndigest={digest}\nhost=gate\nday={day}\n");
+    assert!(proof_fault(Some(good("2026-01-01")), "2026-12-16").is_none());
+    says(
+        &proof_fault(None, "2026-12-16").unwrap(),
+        "riphub-neutral.proof",
+    );
+    says(
+        &proof_fault(Some(good("2026-01-01") + "extra=1\n"), "2026-12-16").unwrap(),
+        "unknown key extra",
+    );
+    says(
+        &proof_fault(
+            Some(good("2026-01-01").replacen("host=gate", "host=", 1)),
+            "2026-12-16",
+        )
+        .unwrap(),
+        "gives no value for host",
+    );
+    says(
+        &proof_fault(
+            Some(good("2026-01-01").replacen("host=gate\n", "", 1)),
+            "2026-12-16",
+        )
+        .unwrap(),
+        "no line for host",
+    );
+    says(
+        &proof_fault(
+            Some("fixture=plain\ndigest=DEADBEEF\nhost=gate\nday=2026-01-01\n".to_string()),
+            "2026-12-16",
+        )
+        .unwrap(),
+        "not 64 lowercase hex characters",
+    );
+    says(
+        &proof_fault(Some(good("2026-12-16")), "2026-12-16").unwrap(),
+        "not a UTC day in the past",
+    );
+    says(
+        &proof_fault(Some(good("2999-01-01")), "2026-12-16").unwrap(),
+        "not a UTC day in the past",
+    );
+    says(
+        &proof_fault(Some(good("2026-01-01") + "fixture=plain\n"), "2026-12-16").unwrap(),
+        "names fixture on two lines",
+    );
+    says(
+        &proof_fault(Some("fixture=plain\nnonsense\n".to_string()), "2026-12-16").unwrap(),
+        "not key=value",
+    );
+}
+
+#[test]
+fn the_live_ledger_is_refused_while_a_row_lacks_its_day() {
+    assert!(ledger_gap(Some(LEDGER_OK.to_string())).is_none());
+    says(
+        &ledger_gap(None).unwrap(),
+        "no .tehas/riphub-live-ledger.tsv",
+    );
+    says(
+        &ledger_gap(Some("method\tfirst_served\n".to_string())).unwrap(),
+        "does not start with its header line",
+    );
+    says(
+        &ledger_gap(Some("method\tfirst_served_day\na.one\t\n".to_string())).unwrap(),
+        "1 row without a first served day, starting with a.one",
+    );
+}
+
+#[test]
+fn the_red_list_holds_when_it_holds_nothing_and_names_its_rows() {
+    assert!(red_list_refusal(None).is_none());
+    assert!(red_list_refusal(Some("# one comment\n\n".to_string())).is_none());
+    says(
+        &red_list_refusal(Some("console cycle_front\n".to_string())).unwrap(),
+        "1 row, starting with console cycle_front",
+    );
+    says(
+        &red_list_refusal(Some(
+            "# c\nconsole/dispatch d\nconsole cycle_front\n".to_string(),
+        ))
+        .unwrap(),
+        "2 rows",
+    );
+}
+
+#[test]
+fn the_workspace_read_names_members_and_sees_the_crate_leave() {
+    assert_eq!(
+        workspace_members(WORKSPACE_HELD),
+        ["core", "github", "xtask"]
+    );
+    let gone = "[workspace]\nmembers = [\n  \"core\",\n  \"xtask\"\n]\ndefault-members = [\".\"]\n[dependencies]\ntehas-github = { path = \"github\" }\n";
+    assert!(
+        !workspace_members(gone).iter().any(|m| m == "github"),
+        "{gone}"
+    );
+    says(
+        &built_in_held(Some(WORKSPACE_HELD.to_string())).unwrap(),
+        "measure 1 is unmet",
+    );
+    assert!(built_in_held(Some(gone.to_string())).is_none());
+    says(
+        &built_in_held(None).unwrap(),
+        "the head has no console/Cargo.toml",
+    );
 }
