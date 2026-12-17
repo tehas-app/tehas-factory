@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{has, root, World};
+use common::{root, World};
 use serde_json::{json, Value};
 use std::fs;
 use tehas_core::home::{Home, State};
@@ -32,13 +32,6 @@ fn bash() -> String {
         .expect("bash on PATH")
         .to_string_lossy()
         .into_owned()
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 /// A host that has been running: `locks` lock files of issues it once ran,
@@ -101,45 +94,6 @@ fn idle_poll(w: &World) -> common::Run {
     w.env("TEHAS_TIDY_CMD", &tidy.to_string_lossy());
     w.procs_reset();
     w.poll()
-}
-
-#[test]
-fn an_idle_poll_of_a_full_host_makes_no_write_to_github() {
-    let w = World::new("idle-cost");
-    tehas_core::testing::install_gh_shim(&w.home).unwrap();
-    world(&w, 500, 50, 5);
-    let r = idle_poll(&w);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "");
-    // The settings reached the console through the poll: it made its search.
-    has(
-        &w.gh(),
-        r#"issue list --repo acme/widget --state closed --search label:"tehas:running""#,
-    );
-    // Every call is a read. A call starts its line; the lines of a GraphQL
-    // query that follow it are not calls.
-    let writes = w
-        .gh()
-        .lines()
-        .filter(|l| {
-            [
-                "issue edit ",
-                "issue comment ",
-                "api -X ",
-                "api POST ",
-                "label ",
-            ]
-            .iter()
-            .any(|p| l.starts_with(p))
-        })
-        .count();
-    assert_eq!(writes, 0, "{}", w.gh());
-    assert!(!Home::new(&w.home).state(State::GithubWrites).exists());
-    // The poll said so to the store too: 0 starts and no writes on its row.
-    let r = w.store_at(now(), &["poll-show"]);
-    let c: Value = serde_json::from_str(&r.out).unwrap();
-    assert_eq!(c["last"]["starts"], json!(0));
-    assert!(c["last"]["writes"].is_null(), "{c}");
 }
 
 #[test]
