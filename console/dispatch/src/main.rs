@@ -224,8 +224,7 @@ fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
 /// silent or unreadable, and the command stops on it before the poll runs,
 /// with no request of its own sent and no write handle asked anywhere. On
 /// the direct path, nothing is asked and nothing is kept. Its writes are
-/// pinned by the id on record under `home`, as the direct site's are
-/// (#3437).
+/// pinned by the id on record under `home` (#3437).
 fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(), String> {
     if !adapter_on(lookup, home) {
         return Ok(());
@@ -233,7 +232,7 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
     let site = tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::Dispatch,
-        tehas_github::project_pin(home),
+        tehas_core::call::project_pin(home),
         // The bot id on record, as the in tree site reads it: the host
         // reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
@@ -301,16 +300,23 @@ fn marks_of() -> tehas_dispatch::apply::MarkOf {
 }
 
 /// A mark as the label word it is spelled by, for the queue's mapping of
-/// marks back to the words the snapshot names them by. The table's words,
-/// on both paths, until the served law reads the plugin's words (T2).
+/// marks back to the words the snapshot names them by. The kept site's
+/// word, as `marks_of` asks its inverse; with none kept the empty word,
+/// as a mark no label is answers already.
 fn mark_name(mark: &tehas_ports::Mark) -> String {
-    tehas_github::table::mark_name(mark)
+    poll_site()
+        .ok()
+        .map(|site| site.mark_name(mark))
+        .unwrap_or_default()
 }
 
 /// A marker as the site writes it, for the comment mapping: no text for a
-/// marker the site does not write.
+/// marker the site does not write, and none with no site kept.
 fn marker_text(marker: &tehas_ports::Marker) -> String {
-    tehas_github::table::marker_text(marker).unwrap_or_default()
+    poll_site()
+        .ok()
+        .map(|site| site.marker_text(marker))
+        .unwrap_or_default()
 }
 
 /// `TEHAS_ASSIGNEE`'s account through the site's identity, once a poll:

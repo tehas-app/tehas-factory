@@ -31,7 +31,6 @@ use tehas_core::plan::{
     checked, clip, keep_spec, made, refusal_document, text_of, APPLY_READY, CLIP, SPEC_INFO,
 };
 use tehas_core::question;
-use tehas_core::settings::rules::is_repo;
 
 mod file;
 mod start;
@@ -95,18 +94,16 @@ fn usage() -> u8 {
     2
 }
 
+/// Whether the address is one a filed plan can be named by. The link comes
+/// from the site that took the filing, and only that site knows its own
+/// address space: the console asks nothing of the host's name or shape, only
+/// that the record carries an https address whole, with no whitespace or
+/// control character in it.
 fn filed_ok(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://github.com/") else {
+    let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
-    match rest.split('/').collect::<Vec<_>>()[..] {
-        [owner, repo, "issues", n] => {
-            is_repo(&format!("{owner}/{repo}"))
-                && !n.is_empty()
-                && n.bytes().all(|b| b.is_ascii_digit())
-        }
-        _ => false,
-    }
+    !rest.is_empty() && !rest.bytes().any(|b| b.is_ascii_whitespace() || b < 0x20)
 }
 
 /// The --out document, its keys in the order a turn always wrote them.
@@ -684,22 +681,26 @@ mod tests {
     #[test]
     fn a_filed_issue_is_named_and_a_bad_address_is_not_filed() {
         let k = keep();
+        // The link is the site's: the console asks nothing of its host's
+        // name, so a site anywhere names its filing.
         let out = outcome(
             0,
             "abc",
             &k,
-            r#"{"title":"Fast","url":"https://github.com/a/b/issues/4"}"#,
+            r#"{"title":"Fast","url":"https://fake.test/acme/widget/b/8"}"#,
             false,
         )
         .unwrap();
         assert_eq!(
             out,
-            r#"{"session":"abc","text":"Filed https://github.com/a/b/issues/4: Fast.","question":null,"filed":["https://github.com/a/b/issues/4"]}"#
+            r#"{"session":"abc","text":"Filed https://fake.test/acme/widget/b/8: Fast.","question":null,"filed":["https://fake.test/acme/widget/b/8"]}"#
         );
         for bad in [
-            "https://github.com/a\nb/issues/4",
-            "https://github.com/a/b/issues/4\n",
-            "https://example.com/a/b/issues/4",
+            "https://a\nb/x",
+            "https://a/b/x\n",
+            "http://a.example/x",
+            "https://",
+            "not a url",
         ] {
             let doc = json!({"url": bad}).to_string();
             assert!(!outcome(0, "abc", &k, &doc, false)

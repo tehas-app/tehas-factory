@@ -16,9 +16,12 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe};
+use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 
 /// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
 pub use tehas_core::testing::SYSTEMCTL_BIN;
@@ -958,6 +961,82 @@ exec '{}' "$@""#,
     pub fn update_script(&self) -> String {
         s(&root().join("libexec/update"))
     }
+
+    /// Serve the operator's site to every later run: the sockets of the
+    /// fake answer the ports, the evidence of the installed adapter
+    /// stands, and the variable claiming the stub gh is cleared, so the
+    /// programs settle on the site. A second call stands over the first:
+    /// the later variable of the runs wins. The law keeps what comes back
+    /// alive for as long as its runs go on.
+    pub fn serve_site(&mut self, world: &FakeWorld) -> Serve {
+        self.serve_site_faulted(world, |f| f)
+    }
+
+    /// `serve_site`, with the site wrapped by `faults` first: the faults
+    /// of the fake armed on the way to the sockets.
+    pub fn serve_site_faulted(
+        &mut self,
+        world: &FakeWorld,
+        faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+    ) -> Serve {
+        let faulty = Arc::new(faults(Faulty::new(FakeSite::new(world))));
+        let served = Arc::new(
+            Served::temp(faulty.clone() as Arc<dyn tehas_ports::Site>).expect("the sockets bind"),
+        );
+        let (name, dir) = served.env();
+        self.env(name, &dir.display().to_string());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        Serve {
+            world: world.clone(),
+            faulty,
+            _served: served,
+        }
+    }
+}
+
+/// The served site of a case: the wrapped fake, for the calls and the
+/// writes it took, and the sockets that answer for it.
+pub struct Serve {
+    world: FakeWorld,
+    faulty: Arc<Faulty<FakeSite>>,
+    _served: Arc<Served>,
+}
+
+impl Serve {
+    /// The times the site answered `op` across every run it served.
+    pub fn calls(&self, op: tehas_ports::fake::Op) -> u32 {
+        self.faulty.calls(op)
+    }
+
+    /// Every write the world took, oldest first.
+    pub fn wrote(&self) -> Vec<tehas_ports::Write> {
+        self.world.wrote().into_iter().map(|w| w.what).collect()
+    }
+}
+
+/// The world of a served case: the instance's repository, on the clock of
+/// now, the account of the factory among its accounts.
+pub fn site_world() -> FakeWorld {
+    FakeWorld::new()
+        .named("acme/widget")
+        .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
+            tehas_core::time::now(),
+        )))
+}
+
+/// The gh stub's body for a host whose labels go through the site: the
+/// node-id question of `tehas labels` says nothing while the labels of the
+/// table have not been read once (the seven are not there yet), and its id
+/// for every label afterwards, as the drained command asks it.
+pub fn gh_for_labels() -> String {
+    r#"case "$*" in
+  "api repos/"*/labels/*) c=$(cat "$T/label-reads" 2>/dev/null || echo 0)
+    printf '%s' "$((c+1))" >"$T/label-reads"
+    [ "$c" -ge 7 ] || exit 1 ;;
+esac"#
+        .to_string()
 }
 
 impl Drop for Host {

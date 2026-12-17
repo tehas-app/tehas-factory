@@ -9,11 +9,11 @@ The forge is the site an instance's issues live on. tehas asks it a few
 things in its own terms: the labels an issue carries, the newest event of one
 label, who applied the label that approves work, and putting a label on or
 taking it off. A command asks through the tickets port, the `Tickets` and
-`TicketWrites` traits of `tehas-ports` (`console/ports/`). The GitHub
-adapter, the `GitHub` type in its own crate, `tehas-github` in
-`console/github/`, answers the port over the terms below, with the table of
-labels in `console/github/src/table.rs`. This page describes them for a
-person who reads or changes that code.
+`TicketWrites` traits of `tehas-ports` (`console/ports/`). The operator's
+adapter host answers the port over the terms below, from the table of
+labels in `host/labels.tsv`: the built-in adapter crate left the
+workspace, and a command's wiring opens the operator's site alone. This
+page describes the terms for a person who reads or changes that code.
 
 The port is internal. tehas 2.0 promises no forge interface: GitHub is the
 only forge, nothing on a host chooses another, and the port may change in any

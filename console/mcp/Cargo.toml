@@ -41,7 +41,6 @@ sha2 = "0.10"
 # server's own caller socket.
 tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core", features = ["mask"] }
-tehas-github = { path = "../github" }
 tehas-ports = { path = "../ports" }
 
 [dev-dependencies]
