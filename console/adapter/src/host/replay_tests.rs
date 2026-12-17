@@ -16,8 +16,8 @@ use std::str::FromStr;
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_ports::{
     AccountId, At, Author, BlueprintNo, Board, BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeNo,
-    ChangeStates, CodeHost, Depth, Filter, HappenedKind, KeyText, Mark, Site, TicketKey, Tickets,
-    Window,
+    ChangeStates, CodeHost, Depth, Filter, HappenedKind, KeyText, Mark, MarkName, Site, TargetId,
+    TicketKey, Tickets, Window,
 };
 
 use super::loaded_tests::{data, Seen};
@@ -48,11 +48,11 @@ const COPIED: [(&str, &str); 3] = [
 
 /// The port methods of the replayed reads, each with the operations the
 /// plugin serves it by (its `ServedRead` list), and after them the methods
-/// of the hold laws, each with an operation its plain call fills: the
-/// law's own choice, not the plugin's, and a read of the repository alone
-/// where the method's own route takes a word no call gives. Each asks no
-/// credential: the laws' host holds no token, and what the gate fills is
-/// the subject.
+/// of the search reads and the hold laws, each with an operation its
+/// plain call fills: the law's own choice, not the plugin's, and a read
+/// of the repository alone where the method's own route takes a word no
+/// call gives. Each asks no credential: the laws' host holds no token, and
+/// what the gate fills is the subject.
 const METHODS: [(&str, &[&str]); 13] = [
     ("code-host.tags", &["Tags"]),
     ("code-host.branch", &["Branch"]),
@@ -197,6 +197,9 @@ fn load_table(routes: &str, repository: &str) -> Table {
     .expect("the plugin's table loads")
 }
 
+/// One port call on the handle of its port, as `Port` holds it.
+type Call = fn(&mut dyn Tickets);
+
 /// One port call, made on the handle of its port.
 #[derive(Clone, Copy)]
 enum Port {
@@ -283,6 +286,101 @@ fn open(t: &mut dyn Tickets, open: Option<bool>) {
         ..Filter::default()
     };
     let _ = t.list(&f, bound(50));
+}
+
+/// The tickets carrying `marks`.
+fn marked(t: &mut dyn Tickets, marks: Vec<Mark>) {
+    let f = Filter {
+        carrying: marks,
+        ..Filter::default()
+    };
+    let _ = t.list(&f, bound(50));
+}
+
+/// A project's own mark, by a name the call carries.
+fn project(name: &str) -> Mark {
+    Mark::Project(MarkName::new(name).expect("a mark name"))
+}
+
+/// The list of the open tickets carrying a project mark and aimed at
+/// milestone 7: the filter whose three words the question carries.
+fn listed_whole(t: &mut dyn Tickets) {
+    let _ = t.list(
+        &Filter {
+            open: Some(true),
+            carrying: vec![project("build")],
+            target: Some(TargetId::new("7")),
+            ..Filter::default()
+        },
+        bound(50),
+    );
+}
+
+/// The list of the tickets carrying any of the project marks: a
+/// narrowing the adapter takes on the search, not on the list.
+fn listed_any(t: &mut dyn Tickets) {
+    let _ = t.list(
+        &Filter {
+            carrying_any: vec![project("build")],
+            ..Filter::default()
+        },
+        bound(50),
+    );
+}
+
+/// The list of the tickets of target `spring`, no milestone number.
+fn listed_target(t: &mut dyn Tickets) {
+    let _ = t.list(
+        &Filter {
+            target: Some(TargetId::new("spring")),
+            ..Filter::default()
+        },
+        bound(50),
+    );
+}
+
+/// The list of the tickets of the task kind.
+fn listed_kind(t: &mut dyn Tickets) {
+    let _ = t.list(
+        &Filter {
+            kind: Some(tehas_ports::Kind::Task),
+            ..Filter::default()
+        },
+        bound(50),
+    );
+}
+
+/// The list of the tickets ticket 7 blocks.
+fn listed_blocker(t: &mut dyn Tickets) {
+    let _ = t.list(
+        &Filter {
+            blocker: Some(number(7)),
+            ..Filter::default()
+        },
+        bound(50),
+    );
+}
+
+/// The list of the tickets that are parts of ticket 7.
+fn listed_part(t: &mut dyn Tickets) {
+    let _ = t.list(
+        &Filter {
+            part: Some(number(7)),
+            ..Filter::default()
+        },
+        bound(50),
+    );
+}
+
+/// The list of the tickets that mention ticket 7.
+fn listed_mention(t: &mut dyn Tickets) {
+    let _ = t.list(
+        &Filter {
+            mention: Some(number(7)),
+            ..Filter::default()
+        },
+        bound(50),
+    );
 }
 
 /// The board's ask of the open changes of filter `f`, each with its five
@@ -530,13 +628,14 @@ fn every_graphql_exchange_of_the_plugin_is_the_body_the_gate_sends() {
 /// outside its ty (a ticket's key that is no number), a number past its
 /// range (eleven digits), a text past its max (a branch whose ref is 256
 /// bytes), more items than a list admits (eleven numbers of ten aliases),
-/// and a narrowing no word carries (a mark of a change filter, an open of
-/// a ticket filter, a board's ask of changes narrowed past its states and
-/// head, a history of no kind or of a kind no item type gives), each
-/// beside the call one step inside it.
+/// and a narrowing no word carries (a mark of a change filter, a closed
+/// mark of a ticket filter, which no name of the call spells, a board's
+/// ask of changes narrowed past its states and head, a history of no kind
+/// or of a kind no item type gives), each beside the call one step inside
+/// it.
 #[test]
 fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
-    let cases: [(&str, &'static str, Port, bool); 20] = [
+    let cases: [(&str, &'static str, Port, bool); 21] = [
         (
             "number",
             "IssueEvents",
@@ -595,6 +694,12 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
             "open",
             "IssueList",
             Port::Tickets(|t| open(t, Some(true))),
+            true,
+        ),
+        (
+            "a closed mark",
+            "IssueList",
+            Port::Tickets(|t| marked(t, vec![Mark::Epic])),
             false,
         ),
         (
@@ -722,6 +827,19 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
         "[\"CLOSED_EVENT\"]",
         "a history of closings asks their item type alone"
     );
+    let got = sent(
+        "acme/widget",
+        "IssueList",
+        Port::Tickets(|t| open(t, Some(true))),
+    );
+    assert_eq!(got.len(), 1, "the open list is sent");
+    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
+    let body = json(&text, tehas_core::call::store_failed);
+    assert_eq!(
+        body["variables"]["states"].to_string(),
+        "[\"OPEN\"]",
+        "the open list asks its state word"
+    );
 }
 
 /// The reason the gate names for each hold: a value its route's type does
@@ -836,32 +954,102 @@ fn holds(op: &'static str, narrowed: Port, plain: Port) {
     assert_eq!(got.len(), 1, "{op}: the plain call is sent: {got:?}");
 }
 
-/// The recent tickets hold a ticket filter that narrows, as the list does.
+/// The list read fills the filter's `states`, `labels` and `milestone`
+/// as the GitHub adapter's own fill makes them: one IssueState for the
+/// open or closed ask, the names the call itself carries for the marks,
+/// and the milestone number for a target of one.
 #[test]
-fn tickets_recent_holds_a_narrowing_filter() {
-    holds(
+fn the_list_fills_the_filter_words_the_question_names() {
+    let got = sent("acme/widget", "IssueList", Port::Tickets(listed_whole));
+    assert_eq!(got.len(), 1, "the three words are sent: {got:?}");
+    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
+    let body = json(&text, tehas_core::call::store_failed);
+    assert_eq!(
+        body["variables"]["states"].to_string(),
+        "[\"OPEN\"]",
+        "the state the call asks"
+    );
+    assert_eq!(
+        body["variables"]["labels"].to_string(),
+        "[\"build\"]",
+        "the mark the call names"
+    );
+    assert_eq!(
+        body["variables"]["milestone"].to_string(),
+        "\"7\"",
+        "the milestone number of the target"
+    );
+}
+
+/// Every narrowing the question carries on no word holds the list and
+/// sends nothing: the `carrying_any` the adapter takes on the search, a
+/// target that is no milestone number, and a kind, a blocker, a part or a
+/// mention, which name no word of it.
+#[test]
+fn the_list_holds_every_narrowing_no_word_carries() {
+    let cases: [(&str, Call); 6] = [
+        ("carrying any", listed_any),
+        ("a target that is no number", listed_target),
+        ("a kind", listed_kind),
+        ("a blocker", listed_blocker),
+        ("a part", listed_part),
+        ("a mention", listed_mention),
+    ];
+    for (what, call) in cases {
+        let got = sent("acme/widget", "IssueList", Port::Tickets(call));
+        assert!(
+            got.is_empty(),
+            "{what}: the narrowing call is held: {got:?}"
+        );
+    }
+}
+
+/// The recent tickets reach the plugin through the search with no filter
+/// word of the shim: the plugin composes the narrowing into the search's
+/// `q` from the call's typed filter, and a plugin that cannot serve it
+/// refuses; the shim holds nothing of a search read.
+#[test]
+fn tickets_recent_reaches_the_plugin_with_no_filter_word() {
+    let got = sent(
+        "acme/widget",
         "IssueList",
         Port::Tickets(|t| {
             let _ = t.recent(&narrowing(), five());
         }),
-        Port::Tickets(|t| {
-            let _ = t.recent(&Filter::default(), five());
-        }),
     );
+    assert_eq!(got.len(), 1, "the narrowing recent is sent: {got:?}");
+    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
+    let body = json(&text, tehas_core::call::store_failed);
+    for word in ["states", "labels", "milestone"] {
+        assert!(
+            body["variables"][word].is_null(),
+            "no filter word of the shim rides the search: {word} in {}",
+            body["variables"]
+        );
+    }
 }
 
-/// The count of tickets holds a ticket filter that narrows.
+/// The count of tickets reaches the plugin through the search as the
+/// recent read does: one request, no filter word of the shim.
 #[test]
-fn tickets_count_holds_a_narrowing_filter() {
-    holds(
+fn tickets_count_reaches_the_plugin_with_no_filter_word() {
+    let got = sent(
+        "acme/widget",
         "Repository",
         Port::Tickets(|t| {
             let _ = t.count(&narrowing());
         }),
-        Port::Tickets(|t| {
-            let _ = t.count(&Filter::default());
-        }),
     );
+    assert_eq!(got.len(), 1, "the narrowing count is sent: {got:?}");
+    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
+    let body = json(&text, tehas_core::call::store_failed);
+    for word in ["states", "labels", "milestone"] {
+        assert!(
+            body["variables"][word].is_null(),
+            "no filter word of the shim rides the search: {word} in {}",
+            body["variables"]
+        );
+    }
 }
 
 /// The tickets closed since a time hold a ticket filter that narrows.

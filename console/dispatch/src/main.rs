@@ -246,12 +246,12 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
 }
 
 /// The dispatcher's lender (10.4): on the upstream path the stamping
-/// lender, which stamps the Dispatch socket's bound and the addresses
-/// the factory resolved for the upstream's host, and lends no token; on
-/// the direct path it lends nothing: the dispatcher cannot reach the
-/// app's mint, which is ops'. The law in the tests below reads the
-/// bound this one function gives, so a wrong socket at the connect site
-/// goes red.
+/// lender, which stamps the Dispatch socket's scope word and the
+/// addresses the factory resolved for the upstream's host, and lends no
+/// token; on the direct path it lends nothing: the dispatcher cannot
+/// reach the app's mint, which is ops'. The law in the tests below
+/// reads the scope this one function gives, so a wrong socket at the
+/// connect site goes red.
 fn dispatch_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
@@ -427,21 +427,19 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// G1: the connect site's lender gives the Dispatch socket the
-    /// writer's bound on a real setting, and lends no token: a wrong
-    /// socket at the site reads a different bound here.
+    /// writer's scope on a real setting, and lends no token: a wrong
+    /// socket at the site reads a different scope here.
     #[test]
-    fn the_connect_site_lender_stamps_the_dispatch_bound() {
+    fn the_connect_site_lender_stamps_the_dispatch_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = dispatch_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the dispatcher stamps its bound");
-        assert!(
-            bound
-                .iter()
-                .any(|(name, level)| name == "issues" && level == "write"),
-            "the writer's bound, not the reader's: {bound:?}"
+        assert_eq!(
+            keys.scope(),
+            Some(Scope::Full),
+            "the writer's scope, not the reader's"
         );
     }
 

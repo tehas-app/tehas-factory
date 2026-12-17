@@ -1096,7 +1096,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             // Through an upstream a request leaves only with an address
             // core resolved, the call's request id and, in the factory's
-            // class, the calling socket's bound. The id is the instance's
+            // class, the calling socket's scope. The id is the instance's
             // own: the gate sends under an id only while it holds the one
             // it formed for this instance, and none it formed for another,
             // never formed, past its lifetime or past the bound.
@@ -1105,7 +1105,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             } else if f.stamp.resolved.is_empty() {
                 Some(Cause::NoAddress)
             } else if f.stamp.request.is_none()
-                || (kind == Credential::Factory && f.stamp.bound.is_none())
+                || (kind == Credential::Factory && f.stamp.scope.is_none())
                 || !f
                     .stamp
                     .request
@@ -1126,6 +1126,19 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 }
                 return Err(e);
             }
+            // The scope word is the frame's; the list the header carries
+            // is the one table beside the stamp, read here, so the wire
+            // never makes a header from frame text.
+            let bound: Option<Vec<(String, String)>> = f
+                .stamp
+                .scope
+                .filter(|_| kind == Credential::Factory)
+                .map(|scope| {
+                    crate::stamp::permissions(scope, false)
+                        .iter()
+                        .map(|(name, level)| (name.to_string(), level.to_string()))
+                        .collect()
+                });
             let out = Outgoing {
                 origin: &origin_id,
                 method: &method,
@@ -1139,11 +1152,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 call: &f.call.method,
                 until: SystemTime::now() + end.saturating_duration_since(Instant::now()),
                 request: f.stamp.request.as_ref(),
-                bound: f
-                    .stamp
-                    .bound
-                    .as_deref()
-                    .filter(|_| kind == Credential::Factory),
+                bound: bound.as_deref(),
                 resolved: &f.stamp.resolved,
             };
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);

@@ -402,7 +402,7 @@ fn gate_on(limits: Limits, upstream: bool) -> Gate<FakeWire, FakeKeys> {
         let at: IpAddr = "192.0.2.7".parse().unwrap();
         keys.stamp = Stamp {
             request: Some([7; 16]),
-            bound: Some(vec![(s("issues"), s("write"))]),
+            scope: Some(tehas_ports::Scope::Full),
             resolved: vec![(s("api.example.com"), vec![at])],
         };
     }
@@ -2639,7 +2639,7 @@ fn comment_gate_on(upstream: bool, wide: bool) -> Gate<FakeWire, FakeKeys> {
         let at: IpAddr = "192.0.2.7".parse().expect("an address");
         keys.stamp = Stamp {
             request: Some([7; 16]),
-            bound: Some(vec![(s("issues"), s("write"))]),
+            scope: Some(tehas_ports::Scope::Full),
             resolved: vec![(s("api.example.com"), vec![at])],
         };
     }
@@ -2691,7 +2691,7 @@ fn comment_gate_second(upstream: bool) -> Gate<FakeWire, FakeKeys> {
         let at: IpAddr = "192.0.2.7".parse().expect("an address");
         keys.stamp = Stamp {
             request: Some([7; 16]),
-            bound: Some(vec![(s(ISSUES), s("write"))]),
+            scope: Some(tehas_ports::Scope::Full),
             resolved: vec![(s("api.example.com"), vec![at])],
         };
     }
