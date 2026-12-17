@@ -35,9 +35,8 @@ sha2 = "0.10"
 tehas-core = { path = "../core", features = ["mask"] }
 tehas-ops = { path = "../ops" }
 # tag-release's code host: its pull requests and a polyfill's upstream work
-# (src/tag.rs), and GitHub as that code host in the wiring (src/main.rs alone).
+# (src/tag.rs).
 tehas-ports = { path = "../ports" }
-tehas-github = { path = "../github" }
 # adapter-component holds a built component to the adapter's world
 # (src/adapter_component.rs) with the host's own import check, the one the
 # loader runs before it instantiates a component, and the same wasmtime,

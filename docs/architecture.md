@@ -119,13 +119,11 @@ anywhere else in `console/`, comments too. Code names `Name::CycleEnded`;
 a test that needs a name in JSON takes it from `Name::as_str`. A new name
 joins the pattern in the pull request that adds it.
 
-`adapter-wiring` (R8, T4.2) holds the GitHub adapter, `tehas-github`, to
+`adapter-wiring` (R8, T4.2) held the GitHub adapter, `tehas-github`, to
 the wiring of the programs: a line that names `tehas_github` counts
-anywhere in `console/` but the adapter and a program's `src/main.rs`. Its
-count was the callers of `GitHub::new` that had not moved behind the
-ports yet. T4.3 moved the last of them, so it is 0: the console's wiring
-is a module of `console/src/main.rs`, and its commands take their handles
-from there.
+anywhere in `console/` but the adapter and a program's `src/main.rs`. The
+built-in code host crate has left the workspace, no line names it, and
+the count reads 0; the row leaves with the check's own lane.
 
 `adapter-link-rule` (R1, T4.8) counts the adapter's `attach` line in
 `console/github/Cargo.toml`: the link rule of GitHub's store is written
@@ -180,29 +178,27 @@ of a manifest changes the table in the same commit.
 | analytics | tehas-core | tehas-core, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
-| tehas-github | attach, tehas-core, tehas-ports | tehas-core |
 | tehas-host-feed | tehas-core | tehas-core |
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-plugin-api |
-| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-dispatch | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-mcp | tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-dispatch | attach, tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
-| tehas-xtask | tehas-adapter-api, tehas-core, tehas-github, tehas-ops, tehas-ports | |
-| console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
+| tehas-xtask | tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | |
+| console | attach, store, tehas-core, tehas-cycle, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
 | tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | |
-| tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-github, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api |
+| tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
 earlier layer. A pure crate, today tehas-ports alone, takes outside
 crates only from serde, serde_json, regex and sha2; the `ports-deps`
 check holds tehas-ports to serde alone. Only a program, a crate with a bin target, depends on
-tehas-github, for its wiring. A dev edge is held to the table, not to
-the layers: core's tests read links by attach's rule, which the issue
-feed takes as a parameter.
+A dev edge is held to the table, not to the layers: core's tests read
+links by attach's rule, which the issue feed takes as a parameter.
 
 core is not pure yet: it mixes the rules with effects (`sandbox.rs`,
 `access.rs`, `call.rs`, `retry.rs`) and uses libc. T6 splits it, and

@@ -563,6 +563,49 @@ pub fn store_try(
     }
 }
 
+/// The project's id on record of setup's record (#3437, `store
+/// project-pin --show`), read from the state store of `home` for the
+/// pinned handles of the program's wiring: `Ok(Some(id))` where an id
+/// stands on record, `Ok(None)` where none pins (an instance set up
+/// before the record, or one whose store is not there at all), and `Err`
+/// with a line where a store that is there could not be read or answered
+/// no id. The read of the programs' mains that take no edge to tehas-ops,
+/// which holds its own read with the telling of the reason for the
+/// console's wiring (`tehas_ops::operator::project_pin`).
+pub fn project_pin(home: &std::path::Path) -> Result<Option<tehas_ports::ProjectId>, String> {
+    use crate::verb::Verb;
+    let program = home.join("libexec").join("store");
+    let program = program.to_string_lossy().to_string();
+    if !store_executable(&program) {
+        return Ok(None);
+    }
+    let given = home
+        .to_str()
+        .ok_or_else(|| "the home names no directory the store can be asked in".to_string())?;
+    let words = Verb::ProjectPinShow.args();
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    match store_try(3, Duration::from_secs(1), || {
+        store(
+            &program,
+            &args,
+            Duration::from_secs(20),
+            Duration::from_secs(2),
+            &[("TEHAS_HOME", given)],
+        )
+    }) {
+        Ok(answer) => match &answer["id"] {
+            Value::Null => Ok(None),
+            Value::String(id) => Ok(Some(tehas_ports::ProjectId::new(id))),
+            _ => Err("the store's answer held no id to read".to_string()),
+        },
+        Err(no) => Err(no
+            .get("line")
+            .and_then(Value::as_str)
+            .unwrap_or("the store did not answer")
+            .to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,8 +639,8 @@ mod tests {
         );
         assert_eq!(gh_why("request timed out"), ": timed out");
         // A limit before any other word, wherever it is, in gh's case
-        // (with a status first: tests/identity.rs of tehas-github), but
-        // never before a sign the call may have been sent.
+        // (with a status first), but never before a sign the call may
+        // have been sent.
         assert_eq!(
             gh_why("first line\nAPI Rate Limit exceeded\nconnection refused"),
             ": Rate Limit"
