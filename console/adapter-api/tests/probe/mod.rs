@@ -1070,17 +1070,6 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             Ok(got(answer, |b| b))
         },
     )?;
-    // The world still declares the link a person opens to sign in; the
-    // credential port answers it now, so this component says it is not
-    // the site's to give (tehas-app/tehas-factory#5179).
-    i.func_wrap(
-        "[method]identity.sign-in-link",
-        |_: Ctx<'_>, _: (Resource<Held>, String)| {
-            Ok((Err::<String, w::Outcome>(cross::to::outcome(
-                &Outcome::Refused(Refusal::Unsupported),
-            )),))
-        },
-    )?;
     tickets::link(&mut i)?;
     ticket_writes::link(&mut i)?;
     blueprints::link(&mut i)?;
