@@ -1854,6 +1854,11 @@ fn disk_run(w: &World, name: &str) -> String {
 /// instance drops the test clock, so the repository is named too.
 fn start_run(w: &World, name: &str) -> String {
     w.store_home();
+    // The drained approval reads the issue for its sums through the
+    // operator's site: the fake holds #12 as the sample names it.
+    w.serve_keeping_gh(
+        tehas_ports::fake::World::new().ticket(12, |t| t.title("A title").text("Words.")),
+    );
     let env = format!("TEHAS_REPO=acme/widget TEHAS_STORE_TEST_NOW={LIMIT_WRITTEN} ");
     if name == "cleared" {
         let r = w.sh(&format!(

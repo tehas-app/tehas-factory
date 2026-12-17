@@ -218,13 +218,17 @@ enum Kind {
     Adapter(Option<AdapterPin>),
 }
 
-/// The adapter a release runs with TEHAS_ADAPTER unset or empty: the github
-/// plugin, whose release api/adapter/component.pin pins.
-const DEFAULT_ADAPTER: &str = "github";
-
 /// The release's own pin of the adapter, read at build time: install.sh
 /// installs no api/, so a host has no copy of it to read.
 const RELEASE_PIN: &str = include_str!("../../../api/adapter/component.pin");
+
+/// The adapter a release runs with TEHAS_ADAPTER unset or empty, as the
+/// entries beside the pin name it. The code carries no name of its own;
+/// entries that single no adapter out name nothing, and the reason says
+/// why.
+pub(crate) fn default_adapter() -> Result<String, String> {
+    tehas_core::features::release_adapter_plugin(RELEASE_DEFAULTS.as_bytes(), RELEASE_PIN)
+}
 
 /// Why the adapter does not stand as a plugin.
 const RUN_BY_THE_HOST: &str = "the adapter this release pins, which the adapter host runs";
@@ -391,14 +395,19 @@ fn adapter_row(
         .as_ref()
         .map(|p| p.commit.clone())
         .unwrap_or_default();
-    let state = match adapter_refusal(home, get, &pinned) {
-        None => State::new(Word::Ready, &commit),
-        Some(why) => State::refused(&commit, why),
+    // The row's name is the entry's: a release whose entries name no
+    // adapter at its pin has no adapter to show, and the refusal says so.
+    let (name, state) = match default_adapter() {
+        Ok(name) => match adapter_refusal(home, get, &pinned, &name) {
+            None => (name, State::new(Word::Ready, &commit)),
+            Some(why) => (name, State::refused(&commit, why)),
+        },
+        Err(why) => (String::new(), State::refused(&commit, why)),
     };
-    let vetted_serial = shown_serial(accepted, RELEASE_DEFAULTS, DEFAULT_ADAPTER, &commit);
+    let vetted_serial = shown_serial(accepted, RELEASE_DEFAULTS, &name, &commit);
     Row {
         pin: Pin {
-            name: DEFAULT_ADAPTER.to_string(),
+            name,
             url: String::new(),
             commit,
         },
@@ -415,17 +424,18 @@ fn adapter_row(
     }
 }
 
-/// Why the adapter is not ready, None when it is.
+/// Why the adapter named `name` is not ready, None when it is.
 fn adapter_refusal(
     home: &Path,
     get: &dyn Fn(&str) -> String,
     pinned: &Result<AdapterPin, String>,
+    name: &str,
 ) -> Option<String> {
     let pin = match pinned {
         Ok(pin) => pin,
         Err(why) => return Some(format!("this release's adapter pin cannot be read: {why}")),
     };
-    if let Some(why) = named_refusal(&get("TEHAS_ADAPTER"), pin) {
+    if let Some(why) = named_refusal(&get("TEHAS_ADAPTER"), name, pin) {
         return Some(why);
     }
     let libexec = home.join("libexec");
@@ -442,20 +452,20 @@ fn adapter_refusal(
 }
 
 /// Why the `TEHAS_ADAPTER` line does not name the adapter this row serves,
-/// None when it names it: the row serves GitHub, so only the plugin of
-/// [`DEFAULT_ADAPTER`] at the commit the pin holds is named here, and the
-/// words of a refusal name the setting and what it accepts. The selector's
-/// rule still refuses every value at the load: this is the row's half of
-/// the expand wiring, the path the load opens beside the rule when the
-/// contract step names the value.
-fn named_refusal(named: &str, pin: &AdapterPin) -> Option<String> {
+/// None when it names it: the row serves the plugin the release's default
+/// entries name, so only that plugin at the commit the pin holds is named
+/// here, and the words of a refusal name the setting and what it accepts.
+/// The selector's rule still refuses every value at the load: this is the
+/// row's half of the expand wiring, the path the load opens beside the
+/// rule when the contract step names the value.
+fn named_refusal(named: &str, name: &str, pin: &AdapterPin) -> Option<String> {
     if named.is_empty() {
         return None;
     }
     match features::adapter_named(named) {
-        Some((name, commit)) if name == DEFAULT_ADAPTER && commit == pin.commit => None,
+        Some((named, commit)) if named == name && commit == pin.commit => None,
         Some((_, _)) => Some(format!(
-            "TEHAS_ADAPTER names an adapter this release does not pin: expected the adapter this row serves, plugin:{DEFAULT_ADAPTER}@{}",
+            "TEHAS_ADAPTER names an adapter this release does not pin: expected the adapter this row serves, plugin:{name}@{}",
             pin.commit
         )),
         None => Some("TEHAS_ADAPTER names an adapter this release does not pin".to_string()),
@@ -778,9 +788,12 @@ pub fn json(rows: &[Row]) -> J {
             obj(fields)
         })
         .collect();
+    // The name of the adapter this release runs, as its default entries
+    // name it; a release whose entries name none says so with null.
+    let adapter = default_adapter().map_or(J::Null, |name| J::str(&name));
     obj(vec![
         ("api", J::int(1)),
-        ("adapter", J::str(DEFAULT_ADAPTER)),
+        ("adapter", adapter),
         ("plugins", J::Arr(plugins)),
     ])
 }
@@ -1304,10 +1317,12 @@ mod tests {
             None,
         )))
         .unwrap();
-        assert_eq!(all["adapter"], "github");
+        // The name the row and the listing carry is the entries' own.
+        let name = default_adapter().expect("the release names its default adapter");
+        assert_eq!(all["adapter"], name);
         let row = &all["plugins"][0];
         assert_eq!(row["kind"], "adapter");
-        assert_eq!(row["name"], "github");
+        assert_eq!(row["name"], name);
         assert_eq!(row["state"], "ready", "{row}");
         assert_eq!(row["refusal"], serde_json::Value::Null);
         assert_eq!(row["tag"], "v1.0.0-rc.5");
@@ -1321,7 +1336,7 @@ mod tests {
             text(&[adapter_row(home.path(), &vars(&[]), &pin, None)]),
             [
                 "no plugins: TEHAS_PLUGINS names none".to_string(),
-                format!("github\tadapter v1.0.0-rc.5@{PIN}\tready")
+                format!("{name}\tadapter v1.0.0-rc.5@{PIN}\tready")
             ]
         );
     }
@@ -1373,15 +1388,16 @@ mod tests {
         // A selector that names an adapter, which the load refuses, is
         // refused here too.
         let (home, pin) = adapter_home("adapter-named", Some(bytes), &sum);
+        let named = format!("plugin:{}", default_adapter().unwrap());
         let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
             home.path(),
-            &vars(&[("TEHAS_ADAPTER", "plugin:github")]),
+            &vars(&[("TEHAS_ADAPTER", &named)]),
             &pin,
             None,
         )))
         .unwrap();
         assert_eq!(all["plugins"][0]["state"], "refused");
-        assert_eq!(all["adapter"], "github");
+        assert_eq!(all["adapter"], default_adapter().unwrap());
     }
 
     /// The adapter's row: its state and refusal, as `--json` prints them.
@@ -1534,6 +1550,29 @@ mod tests {
         let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
         assert_eq!(d.entries[0].plugin, "github");
         assert_eq!(d.entries[0].entry.commit, pin.commit);
+    }
+
+    /// The name of the release's one default entry is the name of the row
+    /// and of the listing: the row's name, the listing's `adapter` field
+    /// and the line of the plain listing all take the plugin the entry
+    /// names, not a word held in the code.
+    #[test]
+    fn the_adapter_row_names_the_release_default_entry() {
+        let name = default_adapter().expect("the release names its default adapter");
+        let home = TestDir::new("adapter-name-from-entries");
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, None);
+        assert_eq!(row.pin.name, name, "the row carries the entry's name");
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(all["adapter"], name);
+        assert_eq!(all["plugins"][0]["name"], name);
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        assert_eq!(
+            text(&[adapter_row(home.path(), &vars(&[]), RELEASE_PIN, None)])[1],
+            format!(
+                "{name}\tadapter {}@{}\trefused: not installed: libexec has no tehas-adapter",
+                pin.tag, pin.commit
+            )
+        );
     }
 
     /// A signed vetted list the host would have accepted: one row of
@@ -1841,7 +1880,7 @@ mod tests {
                 None,
             )))
             .unwrap();
-            assert_eq!(all["adapter"], "github");
+            assert_eq!(all["adapter"], default_adapter().unwrap());
             let row = &all["plugins"][0];
             assert_eq!(row["commit"], pin.commit.as_str());
             assert_eq!(row["asset_sha256"], pin.asset.as_str());
@@ -1861,7 +1900,8 @@ mod tests {
         let bytes = b"\0asm the component";
         let sum = tehas_core::sum::sha256_hex(bytes);
         let (home, pin) = adapter_home("adapter-names-installed", Some(bytes), &sum);
-        let named = format!("plugin:{DEFAULT_ADAPTER}@{PIN}");
+        let name = default_adapter().expect("the release names its default adapter");
+        let named = format!("plugin:{name}@{PIN}");
         let get = vars(&[("TEHAS_ADAPTER", &named)]);
         let row = adapter_row(home.path(), &get, &pin, None);
         assert_eq!(
@@ -1883,10 +1923,10 @@ mod tests {
         // The release's own pin names itself: the value its pin builds
         // reaches the plugin on the host that holds the release.
         let rel = AdapterPin::parse(RELEASE_PIN).unwrap();
-        let rel_named = format!("plugin:{DEFAULT_ADAPTER}@{}", rel.commit);
+        let rel_named = format!("plugin:{name}@{}", rel.commit);
         let rel_lookup = |name: &str| (name == "TEHAS_ADAPTER").then(|| rel_named.clone());
         let rel_host = features::InstalledAdapter {
-            name: DEFAULT_ADAPTER,
+            name: &name,
             commit: &rel.commit,
         };
         assert_eq!(
@@ -1920,9 +1960,10 @@ mod tests {
             assert_eq!(row["state"], "refused", "{row}");
             row["refusal"].as_str().unwrap().to_string()
         };
-        let accepted = format!("plugin:{DEFAULT_ADAPTER}@{PIN}");
+        let name = default_adapter().expect("the release names its default adapter");
+        let accepted = format!("plugin:{name}@{PIN}");
         for value in [
-            format!("plugin:{DEFAULT_ADAPTER}@{other}"),
+            format!("plugin:{name}@{other}"),
             format!("plugin:stats@{PIN}"),
         ] {
             let why = refusal(&value);
@@ -1932,7 +1973,7 @@ mod tests {
         // The choice over the row's answer refuses the same value, naming
         // the setting and what the host accepts.
         let host = features::InstalledAdapter {
-            name: DEFAULT_ADAPTER,
+            name: &name,
             commit: PIN,
         };
         let at =
@@ -1944,10 +1985,7 @@ mod tests {
         assert!(why.contains("TEHAS_ADAPTER"), "{why}");
         assert!(why.contains(&accepted), "names what is accepted: {why}");
         // A host that holds no adapter plugin has nothing to name.
-        let why = match features::adapter_run_in(
-            &at(format!("plugin:{DEFAULT_ADAPTER}@{other}")),
-            None,
-        ) {
+        let why = match features::adapter_run_in(&at(format!("plugin:{name}@{other}")), None) {
             features::AdapterRun::Refused(why) => why,
             other => panic!("named a plugin on a host that holds none: {other:?}"),
         };

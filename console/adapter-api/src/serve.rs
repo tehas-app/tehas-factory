@@ -610,7 +610,10 @@ fn blueprint_writes(
     stream: Option<&mut StreamOut<'_, '_>>,
 ) -> Answer {
     match method {
-        "open" => {
+        // `open-blueprint`, as the WIT contract writes it: a bare `open`
+        // on the wire is the handle-open the host answers before any
+        // port's methods.
+        "open-blueprint" => {
             let (new,): (p::NewBlueprint,) = arg(a)?;
             out(&h.open(&new))
         }
