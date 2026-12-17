@@ -675,19 +675,20 @@ fn is_commit(s: &str) -> bool {
 /// `version` holds it, so every number fits 32 bits.
 const VERSION_DIGITS_MAX: usize = 9;
 
-/// The pre-release kind of a version: the two words a version may carry.
-/// The ordering key of [`Version`] puts beta below rc, and both below a
-/// version that carries neither.
+/// The pre-release kind of a version: the three words a version may carry.
+/// The ordering key of [`Version`] puts alpha below beta, beta below rc, and
+/// all three below a version that carries neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pre {
+    Alpha(u32),
     Beta(u32),
     Rc(u32),
 }
 
 /// A release's version as [`version_parts`] reads it: three whole numbers
 /// and at most one pre-release. Ordered: a pre-release sorts below its
-/// release, beta below rc, and within a kind the number compares as a
-/// number, so rc.2 is below rc.10.
+/// release, alpha below beta, beta below rc, and within a kind the number
+/// compares as a number, so rc.2 is below rc.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Version {
     major: u32,
@@ -698,12 +699,14 @@ struct Version {
 
 impl Version {
     /// The ordering key: the three numbers, then the pre-release kind
-    /// below the release, beta below rc, and its number last.
+    /// below the release, alpha below beta, beta below rc, and its number
+    /// last.
     fn order(&self) -> (u32, u32, u32, u8, u32) {
         let (kind, n) = match self.pre {
-            Some(Pre::Beta(n)) => (0, n),
-            Some(Pre::Rc(n)) => (1, n),
-            None => (2, 0),
+            Some(Pre::Alpha(n)) => (0, n),
+            Some(Pre::Beta(n)) => (1, n),
+            Some(Pre::Rc(n)) => (2, n),
+            None => (3, 0),
         };
         (self.major, self.minor, self.patch, kind, n)
     }
@@ -722,12 +725,12 @@ impl PartialOrd for Version {
 }
 
 /// A release's version, `<major>.<minor>.<patch>`, with at most one
-/// pre-release suffix, `-rc.N` or `-beta.N`. Lower case only, and N is a
-/// whole number written by the same rule as the other parts. Nothing else
-/// is accepted: no other pre-release word, no second suffix, no `+build`
-/// and no `v`, so a version is written one way only. The one reader of a
-/// version here: the entry's check, the release memory and the tag against
-/// the manifest all ask it.
+/// pre-release suffix, `-alpha.N`, `-beta.N` or `-rc.N`. Lower case only,
+/// and N is a whole number written by the same rule as the other parts.
+/// Nothing else is accepted: no other pre-release word, no second suffix,
+/// no `+build` and no `v`, so a version is written one way only. The one
+/// reader of a version here: the entry's check, the release memory and the
+/// tag against the manifest all ask it.
 fn version_parts(s: &str) -> Option<Version> {
     let (numbers, pre) = match s.split_once('-') {
         Some((v, p)) => (v, Some(p)),
@@ -753,6 +756,7 @@ fn version_parts(s: &str) -> Option<Version> {
             let (word, n) = p.split_once('.')?;
             let n = whole(n)?;
             match word {
+                "alpha" => Some(Pre::Alpha(n)),
                 "beta" => Some(Pre::Beta(n)),
                 "rc" => Some(Pre::Rc(n)),
                 _ => return None,
