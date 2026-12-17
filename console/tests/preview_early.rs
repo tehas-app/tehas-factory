@@ -16,11 +16,10 @@ use std::fs;
 
 const SHA: &str = "0000000000000000000000000000000000000012";
 
-/// A preview host whose gh is the deny list's.
+/// A preview host with no gh on the path: the denied recorder answers any
+/// call to it and fails the case.
 fn no_github(name: &str) -> World {
-    let w = host(name);
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
-    w
+    host(name)
 }
 
 /// left <number> <commit> of the shell: what a run that served it leaves, a
