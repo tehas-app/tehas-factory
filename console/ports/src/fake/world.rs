@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::spec::{BlueprintSpec, ChangeSpec, TicketSpec};
-use super::state::{lock, nz, split_key, AccountRec, ChangeRec, Layout, ReleaseRec, State};
+use super::state::{
+    lock, nz, split_key, AccountRec, ChangeRec, CommitRec, Layout, ReleaseRec, State,
+};
 
 /// The rows the credential port reads, and the port over them. Beside
 /// this file, named for the port it answers.
@@ -563,8 +565,11 @@ impl World {
                     c
                 }
             };
-            let author =
-                Some(s.account(spec.author.as_deref().unwrap_or(FACTORY), Realm::CodeHost));
+            let author = if spec.authorless {
+                None
+            } else {
+                Some(s.account(spec.author.as_deref().unwrap_or(FACTORY), Realm::CodeHost))
+            };
             let base_commit = s.branch_at(&base).unwrap_or_else(|| head_commit.clone());
             let seq = s.bump();
             let no = ChangeNo::from(nz(n));
@@ -730,6 +735,109 @@ impl World {
             at: now,
             committed: None,
         });
+    }
+
+    /// Open change `no` again, as a person does on the site between two
+    /// reads: the list and the question answer it open now, and its
+    /// activity says so. The test side twin of `close_change`: it writes
+    /// nothing to the record of writes. No such change, or one already
+    /// open: nothing changes.
+    pub fn reopen_change(&self, no: u64) {
+        let no = ChangeNo::from(nz(no));
+        let mut s = self.lock();
+        let Some(at) = s.change_at(no) else {
+            return;
+        };
+        if s.changes[at].state == ChangeState::Open {
+            return;
+        }
+        let now = self.now();
+        let seq = s.bump();
+        let by = Some(s.account(OPERATOR, Realm::CodeHost));
+        s.changes[at].state = ChangeState::Open;
+        s.changes[at].seq = seq;
+        s.changes[at].events.push(ChangeEvent {
+            what: ChangeHappened::Reopened,
+            by,
+            at: now,
+            committed: None,
+        });
+    }
+
+    /// The site forgets change `no`: lists and questions about it answer
+    /// as they do for a number it knows nothing of. The test side move a
+    /// person's deletion leaves behind, which no method of the port has.
+    pub fn remove_change(&self, no: u64) {
+        let no = ChangeNo::from(nz(no));
+        let mut s = self.lock();
+        s.changes.retain(|c| c.no != no);
+    }
+
+    /// Put a commit with exactly the id `sha` on `branch` and move the
+    /// branch to it: the law's way to answer a read with the very commit
+    /// id its own git made, so the head the host answers and the head of
+    /// the checkout are one and the same commit. An open change from the
+    /// branch follows the head, as `push` moves it.
+    pub fn head_at(&self, branch: &str, sha: &str) -> CommitId {
+        let name = Branch::new(branch).expect("a branch");
+        let id = CommitId::new(sha).expect("forty hex digits");
+        let mut s = self.lock();
+        if !s.commits.iter().any(|c| c.id == id) {
+            let parent = s.branch_at(&name).into_iter().collect();
+            s.commits.push(CommitRec {
+                id: id.clone(),
+                parents: parent,
+                message: "as the host made it".to_string(),
+                by: FACTORY.to_string(),
+                files: Vec::new(),
+            });
+        }
+        s.set_branch(&name, id.clone());
+        id
+    }
+
+    /// Edit change `no` as a person does on the site between two reads:
+    /// its title, its description, and the time the site gives for the
+    /// edit, taken from the clock. A title alone is what the fixtures of
+    /// a rename held: the time stays where it was. It writes nothing to
+    /// the record of writes: this is the site's own edit, not the caller's.
+    /// No such change: nothing changes.
+    pub fn edit_change(&self, no: u64, title: Option<&str>, body: Option<&str>) {
+        let no = ChangeNo::from(nz(no));
+        let mut s = self.lock();
+        let Some(at) = s.change_at(no) else {
+            return;
+        };
+        if let Some(t) = title {
+            s.changes[at].title = t.to_string();
+        }
+        if let Some(b) = body {
+            s.changes[at].body = b.to_string();
+            let now = self.now();
+            s.changes[at].edited = Some(now);
+            let seq = s.bump();
+            s.changes[at].seq = seq;
+        }
+    }
+
+    /// The site loses the author of a change: its answer carries none, as
+    /// a host does for an account it no longer names.
+    pub fn unauthor_change(&self, no: u64) {
+        let no = ChangeNo::from(nz(no));
+        let mut s = self.lock();
+        if let Some(at) = s.change_at(no) {
+            s.changes[at].author = None;
+        }
+    }
+
+    /// The site loses `branch`: reads of it answer the `None` they give
+    /// for a branch there is no more, whatever the default branch is
+    /// called. The test side move behind the answer already in the port's
+    /// shape.
+    pub fn forget_branch(&self, branch: &str) {
+        let name = Branch::new(branch).expect("a branch");
+        let mut s = self.lock();
+        s.branches.retain(|(b, _)| *b != name);
     }
 
     /// Write a file at a new commit on `branch`.
