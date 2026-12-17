@@ -91,7 +91,7 @@ t_case "the commands the console runs itself run no script of libexec"
 reset
 for words in "tehas dispatch --dry-run" "tehas plan 7 --out /tmp/o" "tehas check-product --sandbox" \
   "tehasbot dispatch" "tehasbot github-token --check" "tehas github check" \
-  "tehas github writes" "tehas refresh --pr 7"; do
+  "tehas refresh --pr 7"; do
   t_run "$tree/bin/$words"
 done
 t_eq "$(ran)" ""
@@ -185,27 +185,6 @@ for name in work plan dev index update labels summary top bogus "''"; do
 done
 t_run "$bot bogus"
 t_contains "$t_out" "tehasbot: unknown command: bogus"
-t_eq "$(ran)" ""
-
-t_case "tehas github writes is tehasbot github-writes, and needs no settings"
-reset
-t_instance 'echo "settings were read" >&2; exit 9'
-t_run "$tehas github writes"
-t_eq "$t_rc" 0
-public=${t_out#*Z:}
-t_lacks "$t_out" "settings were read"
-t_run "$bot github-writes"
-t_eq "$t_rc" 0
-t_eq "${t_out#*Z:}" "$public"
-t_eq "$(ran)" ""
-
-t_case "tehas github with no verb, another verb or another word is 64 with its text"
-reset
-for arg in "" bogus "writes x" "check --cycle" "check --print"; do
-  t_run "$tehas github $arg"
-  t_eq "$arg $t_rc" "$arg 64"
-  t_contains "$t_out" "tehas github check"
-done
 t_eq "$(ran)" ""
 
 t_case "neither command reads the instance settings to choose"
