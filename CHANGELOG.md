@@ -19,6 +19,32 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.8 (2026-12-17)
+
+The eighth alpha of the 2.2 line. The factory learns the carried route-variable word, the retry budget holds its retried read rules in the core, the adapter child host serves one peer under its own fence, files stream from the wire to the caller under the call's own bound, the release ships a package named for the factory beside the older one, the adapter's pin and replay fixture follow the github plugin's sixth alpha, and the pins of outside tools become a release task of the checkout. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The factory learns the route-variable source word carried, the one figure a write takes from the answer of a read this very call made (tehas-app/tehas-factory#5395)
+- The retry budget keeps its retried read rules in the core (tehas-app/tehas-factory#5424)
+- The adapter child host serves one peer under its own fence (tehas-app/tehas-factory#5407)
+- An attachment, a release file and an archive now cross from the network to the caller as a stream: the bytes pass on chunk by chunk under the call's own bound, and the secret check reads them as they come, instead of the whole file standing in memory at every step (tehas-app/tehas-factory#5438)
+- The release package ships as tehas-factory with a top folder of that name, beside the older top folder for hosts of 2.0 and 2.1 (tehas-app/tehas-factory#5399)
+- The pin of the adapter component ships the github plugin v2.0.0-alpha.6 (tehas-app/tehas-factory#5433)
+- The adapter's replay fixture follows the github plugin's sixth alpha (tehas-app/tehas-factory#5435)
+- The pins of outside tools become a release task of the checkout (tehas-app/tehas-factory#5440)
+
+### Known issues
+
+- Three laws of the cycle program stand red on the alpha red list while their start comments wait to be read as write records on the fake.
+- The release read of the console update command stands red on the alpha red list until its change brings it onto the plugin's answers.
+- tehas-app/tehas-factory#5218 lands after this tag, so the console update read stays red here.
+- The suites that read the built-in github code stand red on the tip while the move carries that code into the plugin, and leave with it (tehas-app/tehas-factory#5433, tehas-app/tehas-factory#5435). Nothing else is known.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.8), since latest never points at a pre-release.
+
 ## v2.2.0-alpha.7 (2026-12-17)
 
 The seventh alpha of the 2.2 line. The served worlds grow: the park and the cycle approval answer from a served world, the console test harness serves the fake beside the stub, the console answer verb and the direct write roads retire into the host's own gh shim, the manifest schema admits the two identity value types, and the code host remote is held to the instance's project. For test hosts only: interfaces may still change between alphas.
