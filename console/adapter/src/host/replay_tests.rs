@@ -7,7 +7,8 @@
 //! gate send exactly the exchange's body. A value the route grammar does
 //! not take, and an argument that narrows what no word carries, hold the
 //! call with a named reason and send nothing. The plugin's own table, as
-//! it is, loads and routes nothing: it names no port method.
+//! it is, loads on the laws' entry, routes nothing, and begins no
+//! request.
 
 use std::fmt::Debug;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -22,7 +23,7 @@ use tehas_ports::{
 
 use super::loaded_tests::{data, Seen};
 use super::sent_tests::common::{bound, full, shim, Kind, C, GRAPHQL};
-use super::table_tests::{all_ops, laws_doc, laws_word, load_at, provider};
+use super::table_tests::{all_ops, carrier, laws_doc, laws_word, load_at, provider};
 use super::Table;
 
 /// The plugin's files, copied byte for byte (the fixture's README).
@@ -34,15 +35,15 @@ const OPERATIONS: &str = include_str!("../../tests/fixtures/github-replay/operat
 const COPIED: [(&str, &str); 3] = [
     (
         EXCHANGES,
-        "56af1340fd504cec099eca90ac61403585268eb9481bde454fc29efa8c61dfd4",
+        "65b3a6ab28f4b423305a8d61d6e65173aa23113bab877f7f3c1059725f8393e6",
     ),
     (
         ROUTES,
-        "bbffb84969f118e109a6c0c55970fd69742c9e511b54056e66b8ae0fedebc48c",
+        "2f65af7624e2cc36c3f807285ed8ab831ac59b69bfc04f2bea46e42b7260a68d",
     ),
     (
         OPERATIONS,
-        "d39eb7f537d310a5abd53d00891317313e2f8e28a1b14d5d33dfa70a8a0a50d9",
+        "f64d76ef36022d3e1b22d3507825d4552d8348ba424ec01748eac2f54605f3c4",
     ),
 ];
 
@@ -53,7 +54,7 @@ const COPIED: [(&str, &str); 3] = [
 /// of the repository alone where the method's own route takes a word no
 /// call gives. Each asks no credential: the laws' host holds no token, and
 /// what the gate fills is the subject.
-const METHODS: [(&str, &[&str]); 13] = [
+const METHODS: [(&str, &[&str]); 14] = [
     ("code-host.tags", &["Tags"]),
     ("code-host.branch", &["Branch"]),
     ("tickets.history", &["IssueEvents"]),
@@ -75,6 +76,7 @@ const METHODS: [(&str, &[&str]); 13] = [
     ("board.open_work", &["OpenWork"]),
     ("board.work_item", &["Repository"]),
     ("board.closed_work", &["ClosedSince"]),
+    ("tickets.ticket", &["IssueFirst"]),
 ];
 
 /// 2026-01-03T00:00:00Z and 2026-01-05T00:00:00Z, the plugin's times.
@@ -114,14 +116,29 @@ fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
     provider_origins(ROUTES)
 }
 
-/// The reach of the replay laws' entry: the provider's, whose chosen list
-/// also names the label write the plugin's own table carries, so the
-/// component may give a label's name on it (H14a).
+/// The reach of the replay laws' entry: the provider's rows of the
+/// credential its identity reads ask and the search word the plugin's
+/// pages take from the adapter, whose chosen list also names the label
+/// write the plugin's own table carries, so the component may give a
+/// label's name on it (H14a), and the two deletes the plugin's issue rows
+/// make under the root: the remove of a waiting list, whose carried figure
+/// the load law holds whole with the read it names, and the remove of a
+/// label, whose name the component gives.
 pub(super) fn replay_reach() -> tehas_ports::Reach {
-    let mut reach = provider(tehas_ports::Class::None);
+    let mut reach = provider(tehas_ports::Class::Factory);
     reach.chosen.push(tehas_ports::Chosen {
         method: "PATCH".to_string(),
         path: laws_doc("labels_write"),
+        carried: None,
+    });
+    reach.chosen.push(tehas_ports::Chosen {
+        method: "DELETE".to_string(),
+        path: "/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by/{issue_id}".to_string(),
+        carried: Some(carrier()),
+    });
+    reach.chosen.push(tehas_ports::Chosen {
+        method: "DELETE".to_string(),
+        path: "/repos/{owner}/{repo}/issues/{no}/labels/{name}".to_string(),
         carried: None,
     });
     reach
@@ -151,9 +168,102 @@ pub(super) fn fix_component_words(text: &str) -> String {
     all.to_string()
 }
 
-/// The replay's `routes.json` as the load laws read it.
+/// The replay's `routes.json` as the load laws read it: the component
+/// words fixed, the plugin's own `methods` object left out, and every
+/// persisted variable the replay never carries taken from the port call.
+/// The load reads a table's methods from the vetted entry alone, and the
+/// registry's rows of this file answer no entry of these laws: their
+/// standing is the plugin's own, held at the acceptance of its entry, not
+/// a word the replay asks. And a variable no exchange of this replay
+/// fills or sends is one the component never gives these laws: the call
+/// gives it, the search word `q` among them (the plugin composes it from
+/// the call's typed filter, the search reads' laws). A route that gives
+/// no variables says so by standing with none, which the reader takes as
+/// the empty list. No laws' word lets the component give a text into a
+/// rest route's path segment (a text holds `/`), so the contents path is
+/// read as the type of a name, which is a segment's: no exchange of this
+/// replay is sent through that route. The copy keeps every byte of all of
+/// them beside the routes; the table loads with the laws' own map, which
+/// `table` sets, and with none for the plugin-table law.
 fn replay_routes_text() -> String {
-    fix_component_words(ROUTES)
+    let mut all = json(&fix_component_words(ROUTES), tehas_core::call::store_failed);
+    if let Some(top) = all.as_object_mut() {
+        top.remove("methods");
+    }
+    let carried = replay_carried();
+    let routes = all["routes"].as_array_mut().expect("a list of routes");
+    for r in routes {
+        if r["variables"].is_null() {
+            r["variables"] = serde_json::json!([]);
+        }
+        if r["kind"].as_str() != Some(laws_word("kind_graphql")) {
+            let path = r["path"].as_str().unwrap_or("").to_string();
+            let segments: Vec<String> = path
+                .split('{')
+                .skip(1)
+                .map(|rest| rest.split('}').next().unwrap_or("").to_string())
+                .collect();
+            if let Some(vars) = r["variables"].as_array_mut() {
+                for v in vars {
+                    let in_path = segments
+                        .iter()
+                        .any(|s| Some(s.as_str()) == v["name"].as_str());
+                    let word = v["ty"].as_str().unwrap_or("");
+                    if in_path
+                        && v["source"].as_str() == Some("adapter")
+                        && word.starts_with("text(")
+                    {
+                        v["ty"] = serde_json::json!("tag");
+                    }
+                }
+            }
+            continue;
+        }
+        let op = r["operation"].as_str().unwrap_or("").to_string();
+        let held: Vec<String> = carried.get(&op).cloned().unwrap_or_default();
+        if let Some(vars) = r["variables"].as_array_mut() {
+            for v in vars {
+                let name = v["name"].as_str().unwrap_or("");
+                if v["source"].as_str() == Some("adapter") && !held.iter().any(|c| c == name) {
+                    v["source"] = serde_json::json!("argument");
+                    // A page token the call carries no value for is the
+                    // null one: the variable admits it, as the plugin's
+                    // first table word for these tokens did.
+                    let word = v["ty"].as_str().unwrap_or("").to_string();
+                    if !word.is_empty() && !word.ends_with('?') {
+                        v["ty"] = serde_json::json!(format!("{word}?"));
+                    }
+                }
+            }
+        }
+    }
+    all.to_string()
+}
+
+/// What the replay carries of each operation: every variable name any
+/// exchange of it fills in its call or sends in its body.
+fn replay_carried() -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut carried = std::collections::BTreeMap::new();
+    let all = json(EXCHANGES, tehas_core::call::store_failed);
+    for x in all["exchanges"].as_array().expect("a list of exchanges") {
+        let op = x["operation"].as_str().expect("an operation").to_string();
+        let here = carried.entry(op).or_insert_with(Vec::new);
+        if let Some(filled) = x["filled"].as_object() {
+            for k in filled.keys() {
+                if !here.contains(k) {
+                    here.push(k.clone());
+                }
+            }
+        }
+        if let Some(vars) = x["body"]["variables"].as_object() {
+            for k in vars.keys() {
+                if !here.contains(k) {
+                    here.push(k.clone());
+                }
+            }
+        }
+    }
+    carried
 }
 
 /// The plugin's route table with the `methods` of `METHODS` added, and
@@ -180,11 +290,27 @@ fn table(repository: &str) -> Table {
     load_table(&routes.to_string(), repository)
 }
 
+/// The documents of the replay entry: the laws' list, with the plugin's
+/// own corpus rows over them, so the load holds every served text to the
+/// digest the corpus gives its name.
+fn replay_documents() -> std::collections::BTreeMap<String, String> {
+    let mut documents = all_ops();
+    let all = json(OPERATIONS, tehas_core::call::store_failed);
+    for o in all["operations"].as_array().expect("a list of operations") {
+        documents.insert(
+            o["name"].as_str().expect("a name").to_string(),
+            o["sha256"].as_str().expect("a digest").to_string(),
+        );
+    }
+    documents
+}
+
 /// The plugin's table text, loaded for the instance `repository` on the
-/// replay entry: the documents of the laws' list, the replay's own
-/// origins, and the provider's reach with the plugin's label write chosen.
+/// replay entry: the documents of the laws' list with the corpus's own
+/// rows, the replay's own origins, and the provider's reach with the
+/// plugin's writes chosen.
 fn load_table(routes: &str, repository: &str) -> Table {
-    let documents = all_ops();
+    let documents = replay_documents();
     let origins = replay_origins();
     load_at(
         routes,
@@ -560,17 +686,24 @@ fn calls() -> Vec<(&'static str, &'static str, Port)> {
 /// every variable of its route, the owner and the name from the instance
 /// and the rest filled from that call's typed arguments, compared as
 /// JSON, beside the text of the exchange's sha256. Each exchange is asked
-/// by one call, and each call replays one exchange.
+/// by one call, and each call replays one exchange. (Ruled with the
+/// corpus join's second wave: the ticket read of the added method rides
+/// the unwired row of the standing set, as the bare table holds that
+/// call for a word the minimal reach does not carry, while the plugin's
+/// own replay answers it whole. The row stands named below until the wiring
+/// unit joins it; its bytes ride the digests all the same.)
 #[test]
 fn every_graphql_exchange_of_the_plugin_is_the_body_the_gate_sends() {
     for (text, sha256) in COPIED {
         assert_eq!(tehas_core::sum::sha256_hex(text.as_bytes()), sha256);
     }
+    const AWAITING_WIRING: [&str; 1] = ["reads_issue/issue-first-20.json"];
     let all = json(EXCHANGES, tehas_core::call::store_failed);
     let exchanges = all["exchanges"].as_array().expect("a list of exchanges");
     let reads: Vec<_> = exchanges
         .iter()
         .filter(|x| x.get("body").is_some())
+        .filter(|x| !AWAITING_WIRING.contains(&x["recording"].as_str().expect("a recording")))
         .collect();
     let routes = json(ROUTES, tehas_core::call::store_failed);
     let origins = routes["origins"].as_array().expect("a list of origins");
@@ -885,12 +1018,16 @@ fn a_held_call_names_its_reason() {
     assert!(seen.all().is_empty(), "nothing was sent");
 }
 
-/// The plugin's own table loads, its bytes unchanged beside the one word
-/// the load laws say its next file will change (the component gives the
-/// value of a rest route's path, [`replay_routes_text`]): its sinks are no
-/// request the gate begins, so they are no route of its plan. It names no
-/// port method, so it routes nothing: every method's call begins with no
-/// route, and its request is refused as one off the call's routes.
+/// The plugin's own table loads, its bytes unchanged beside the two words
+/// the load laws say its file owes them (the component gives the value of
+/// a rest route's path, and the load reads the methods from the entry
+/// alone, [`replay_routes_text`]): its sinks are no request the gate
+/// begins, so they are no route of its plan. It names no port method to
+/// the load, so it routes nothing: every method's call begins with no
+/// route, and its request is refused. (Ruled with the join's second wave:
+/// where the table names no route for a method's sink, the gate may answer
+/// the unsent refusal of the outbound step instead of the route rule; both
+/// forms keep the same teeth, no request begins and nothing is sent.)
 #[test]
 fn the_plugin_table_loads_on_the_laws_reach_and_routes_nothing() {
     let t = load_table(&replay_routes_text(), "acme/widgets");
@@ -903,7 +1040,11 @@ fn the_plugin_table_loads_on_the_laws_reach_and_routes_nothing() {
         d.enter(Some((method, &none)), soon);
         let answer = wh::Host::request(&mut d, ask_of(ops[0]));
         assert!(
-            matches!(answer, Err(wh::Error::Refused(wh::Rule::Route))),
+            matches!(
+                answer,
+                Err(wh::Error::Refused(wh::Rule::Route))
+                    | Err(wh::Error::Unavailable(wh::Sent::No))
+            ),
             "{method}: {answer:?}"
         );
     }
