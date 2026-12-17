@@ -251,7 +251,8 @@
 //! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
 //! cannot be read, or a work, cycle, report or finish verb whose operator's
 //! adapter host is installed, its socket directory is given, and it is
-//! empty, not readable as text, or cannot be reached.
+//! empty, not readable as text, or cannot be reached, or `finish` whose code
+//! host remote is refused.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
