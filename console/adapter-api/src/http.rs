@@ -1584,6 +1584,7 @@ mod tests {
             chosen: vec![tehas_ports::Chosen {
                 method: "PATCH".to_string(),
                 path: "/x/y/issues/comments/{id}".to_string(),
+                carried: None,
             }],
             persisted: Some(tehas_ports::Persisted {
                 origin: "api".to_string(),
