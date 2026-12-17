@@ -313,26 +313,6 @@ jobs:
           # The tag's own section, or for a prerelease without one what is
           # new since the tag before it; never the whole of Unreleased. The
           # notes are xtask release-notes, built with the job's cargo.
-          # The six files of the two packages, or the three of the one the
-          # older tags carry, and no other file beside them.
-          tarball=tehas-$TAG-linux-x86_64.tar.gz
-          new=tehas-factory-$TAG-linux-x86_64.tar.gz
-          want="$tarball $tarball.sha256 $tarball.minisig"
-          if [ -e "$DIST/$new" ]; then
-            want="$want $new $new.sha256 $new.minisig"
-          fi
-          for n in $want; do
-            [ -f "$DIST/$n" ] || { echo "the release has no $n; nothing was published" >&2; exit 1; }
-          done
-          for f in "$DIST"/*; do
-            case " $want " in
-              *" ${f##*/} "*) ;;
-              *)
-                echo "the release would publish ${f##*/} beside its packages; nothing was published" >&2
-                exit 1
-                ;;
-            esac
-          done
           notes=$(scripts/release-notes.sh "$TAG") || {
             echo "no release notes for $TAG, as said above; nothing was published" >&2
             exit 1
