@@ -1,20 +1,24 @@
 # The GitHub adapter's replayed exchanges
 
 Three files of tehas-app/tehas-plugin-github, copied byte for byte from
-its rc.5 candidate (the line after v1.0.0-rc.4) and kept with it, for
-the host's replay law (`console/adapter/src/host/replay_tests.rs`).
-The copy of the operations list follows the corpus the adapter ships:
-it was re-taken byte for byte from that corpus, which stands byte for
-byte too at the plugin's line
-b23bd13bdf2684d6c77f50ee7ee1e418a32261b0, and the one exchange key
-that named the ticket list document moved with that corpus's revision;
-nothing else in the two copies changed:
+its v2.0.0-alpha.6 (the plugin's commit
+ae3bae1374b0f4b8a57b7403fe0ff657e3c22086) and kept with it, for the
+host's replay law (`console/adapter/src/host/replay_tests.rs`).
+The copy of the operations list is the corpus the adapter ships: the
+corpus's own laws stand at the plugin now, and the copy keeps every
+byte as the row below says. The documents that joined the corpus at
+the corpus join, DeltaIssues, BoardClosed and BoardClosedClosers,
+BoardTarget and BoardTargetClosers, IssueCommentEdits and TagsByTime,
+stand in it with the plugin's bytes. The copy of the exchanges leaves
+out the three rows of the marked ticket reads, which wait for their
+wiring unit and ask no call of the host; apart from that the copies
+are the plugin's files:
 
 | file | from the plugin | sha256 |
 | --- | --- | --- |
-| `exchanges.json` | `tests/replay/exchanges.json`, with the one moved key | `56af1340fd504cec099eca90ac61403585268eb9481bde454fc29efa8c61dfd4` |
-| `routes.json` | `src/routes.json` | `bbffb84969f118e109a6c0c55970fd69742c9e511b54056e66b8ae0fedebc48c` |
-| `operations.json` | `src/operations.json`, as the shipped corpus | `d39eb7f537d310a5abd53d00891317313e2f8e28a1b14d5d33dfa70a8a0a50d9` |
+| `exchanges.json` | `tests/replay/exchanges.json`, without the three rows that wait for their wiring unit | `65b3a6ab28f4b423305a8d61d6e65173aa23113bab877f7f3c1059725f8393e6` |
+| `routes.json` | `src/routes.json` | `2f65af7624e2cc36c3f807285ed8ab831ac59b69bfc04f2bea46e42b7260a68d` |
+| `operations.json` | `src/operations.json`, as the shipped corpus | `f64d76ef36022d3e1b22d3507825d4552d8348ba424ec01748eac2f54605f3c4` |
 
 Each graphql exchange names the body the host sends for a port call: the
 operation's name and every variable of its route, the owner and the name
@@ -26,14 +30,20 @@ holds the body the gate sends to the exchange's. The law refuses a file
 here that is not of the sha256 above, so a new copy changes this table
 too.
 
-The plugin's `routes.json` names no port method, so the host loads it as
-it is and routes nothing; a law holds that. The replay law adds one
-`methods` object to it and changes nothing else, its sink routes
-included: each replayed read's port method with the operations the
-plugin serves it with, the port methods of the two search reads
-(`tickets.recent` and `tickets.count`, which now reach the plugin with
-no filter word of the shim), and the port methods of the hold laws
-(`tickets.closed_since`, `board.open_work`, `board.work_item` and
-`board.closed_work`), each with an operation its plain call fills,
-which is the law's own choice and not the plugin's. Every method it
-adds asks no credential and no write.
+The plugin's `routes.json` carries the registry's methods as they were
+written, each with the operations the plugin serves it by; a law holds
+that the unvetted table begins no request and sends nothing. For the
+replayed reads the law reads the routes on its own entry: the table
+takes its `methods` from the vetted entry alone, a persisted variable
+no exchange fills or sends comes from the port call rather than the
+component (the search word `q` among them), and its sink routes stand
+as written. Each replayed read's
+port method with the operations the plugin serves it with, the port
+methods of the two search reads (`tickets.recent` and `tickets.count`,
+which now reach the plugin with no filter word of the shim), the port
+methods of the hold laws (`tickets.closed_since`, `board.open_work`,
+`board.work_item` and `board.closed_work`), each with an operation its
+plain call fills, which is the law's own choice and not the plugin's,
+and the ticket read `tickets.ticket` with the plugin's own first-issue
+read, whose exchange rides the digests until its wiring unit joins it.
+Every method it adds asks no credential and no write.
