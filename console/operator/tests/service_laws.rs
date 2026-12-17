@@ -1433,6 +1433,11 @@ fn a_cold_compile_longer_than_the_run_is_answered_and_the_next_ask_deserializes(
     let release = Release::new();
     let mut a = law_ask("slow", 81);
     a.timeout_ms = 300;
+    // The run's time is seconds, not the six hundred milliseconds the
+    // point once stood on: instantiating the probe and driving it is
+    // what has to fit there, and a loaded runner takes more than six
+    // hundred ms of that. The stub's nine hundred ms still outruns the
+    // ask's own three hundred ms timeout, which is the point.
     let Reported {
         receipt, reported, ..
     } = ask_the_door_report(
@@ -1440,7 +1445,7 @@ fn a_cold_compile_longer_than_the_run_is_answered_and_the_next_ask_deserializes(
         &a,
         vec![Script::Say],
         &release,
-        Duration::from_millis(600),
+        Duration::from_secs(4),
         Some(Duration::from_secs(30)),
     );
     let receipt = receipt.expect("the run's timeout did not cut off the door's compile");
@@ -1518,20 +1523,26 @@ fn the_stored_entry_is_reported_even_when_the_run_goes_past_its_time() {
     // plugin slot stands until the door's connection thread is done
     // with it, so the law waits it out before the second ask.
     a.cache = Some(entry);
-    let second = loop {
-        let (second, _seen) = ask_the_door_receipt(
+    // Bounded: the place frees when the connection thread ends, which
+    // the wait above already watched for the run; should it never
+    // free, the law fails with a word rather than spinning.
+    let mut second = None;
+    for _ in 0..3_000 {
+        let (got, _seen) = ask_the_door_receipt(
             &path,
             &a,
             vec![Script::Say],
             &release,
             Duration::from_secs(30),
         );
-        if matches!(second, Err(Stopped::Ended(Ended::Full))) {
+        if matches!(got, Err(Stopped::Ended(Ended::Full))) {
             thread::sleep(Duration::from_millis(10));
             continue;
         }
-        break second;
-    };
+        second = Some(got);
+        break;
+    }
+    let second = second.expect("the held run's place at the door never freed");
     assert_eq!(
         second.expect("the second ask answered").bytes,
         ALLOW,

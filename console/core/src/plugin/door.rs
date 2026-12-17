@@ -2232,6 +2232,39 @@ mod tests {
         );
     }
 
+    /// The compile bound expiring is an ending, not a wait without one:
+    /// a two-phase ask of a quiet door is `Late` with nothing beside it
+    /// when the word never comes in the compile's own time, and the
+    /// bound of that time is kept by the ask, not by the door's
+    /// liveliness. The margin is seconds-wide: a loaded runner is no
+    /// reason to blame the bound for its own slowness.
+    #[test]
+    fn a_word_past_the_compile_bound_ends_the_ask_late_with_nothing() {
+        let (mut asker, door_end) = UnixStream::pair().expect("a connection");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let at = Instant::now();
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(30),
+            COMPONENT_MAX,
+            Some(Duration::from_millis(300)),
+        );
+        drop(door_end);
+        assert!(
+            matches!(receipt, Err(Stopped::Late)),
+            "the bound ends the ask Late, got {receipt:?}"
+        );
+        assert!(stored.is_none(), "a quiet door reported an entry");
+        assert!(
+            at.elapsed() < Duration::from_secs(5),
+            "the compile's bound, not the run's thirty seconds, ended the ask: {:?}",
+            at.elapsed()
+        );
+    }
+
     /// The two shapes the record vouches for, tested at their owner: an
     /// entry's name and a sha's hex, and nothing beside them.
     #[test]
