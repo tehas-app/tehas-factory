@@ -270,7 +270,7 @@ fn an_issue_that_links_an_image_waits_while_the_model_does_not_answer_an_image()
     drop(served);
     // No issue edit of the site, and no run of the built-in reader.
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn an_issue_that_links_no_image_starts_while_the_model_cannot_read_one_and_the_m
         for said in said_of(&world, 7) {
             lacks(&said, "images are off");
         }
-        no_gh_ran(&w);
+        no_pinned_tool_ran(&w);
     }
 }
 
@@ -380,7 +380,7 @@ fn an_issue_that_links_an_image_waits_while_the_model_does_not_declare_image_inp
         assert_eq!(why(&w), json!(""));
         drop(served);
         assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
-        no_gh_ran(&w);
+        no_pinned_tool_ran(&w);
     }
 }
 
@@ -447,7 +447,7 @@ fn a_retry_of_an_issue_that_links_an_image_waits_for_a_model_that_reads_one_and_
     // No edit of the issue's text, no label, and no run of the built-in
     // reader: the hold asks for no pull request and changes nothing.
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -495,7 +495,7 @@ fn the_hold_needs_neither_images_for_a_cycle_nor_a_model_that_reads_one() {
     );
     drop(served);
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -546,7 +546,7 @@ fn a_start_by_the_clean_start_box_carries_the_comment_an_allowed_account_wrote_a
     let first = mark(&w, ".retry_context[0].text");
     has(first.as_str().unwrap_or_default(), "The button goes here");
     drop(served);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -568,7 +568,7 @@ fn a_start_by_the_issue_alone_box_names_no_comment_link_and_no_retry_context() {
     drop(served);
     // The alone start asked for nothing of the pull request: no built-in
     // reader ran, and the record names no comment of one.
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -616,7 +616,7 @@ fn an_issue_alone_tick_whose_pull_request_cannot_be_listed_still_starts_nothing_
     lacks(&r.out, "ERROR");
     drop(faulty);
     drop(served);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -656,7 +656,7 @@ fn a_park_of_the_old_two_boxes_still_gives_the_clean_start_its_pull_requests_com
     // The pull request's comment and the reply that ticked the box.
     assert_eq!(mark(&w, ".retry_context | length"), json!(2));
     drop(served);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -675,7 +675,7 @@ fn under_the_issue_alone_box_a_start_reads_neither_the_issues_comments_nor_the_p
         json!([false, false])
     );
     drop(served);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 // The hold comes before either start, so it asks for no pull request and
@@ -703,7 +703,7 @@ fn an_issue_that_links_an_attachment_waits_for_a_model_that_reads_one_under_eith
         has(&r.out, "hold #7: its text links an attachment");
         drop(served);
         assert!(patched_of(&world, 7).is_empty(), "{ticked}");
-        no_gh_ran(&w);
+        no_pinned_tool_ran(&w);
     }
 }
 
@@ -726,7 +726,7 @@ fn a_retry_of_an_issue_whose_text_promises_a_file_waits_and_the_tick_stays() {
     has(&r.out, "hold #7: its text says SCREENSHOT GOES HERE");
     drop(served);
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -750,7 +750,7 @@ fn an_issue_that_links_an_image_waits_while_the_sandbox_image_says_its_pi_rukas_
     assert_eq!(why(&w), json!(""));
     drop(served);
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -841,5 +841,5 @@ fn a_slice_probe_that_hangs_holds_within_its_bound() {
     assert_eq!(w.marks(None), 0);
     drop(served);
     assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }

@@ -7,7 +7,7 @@ mod common;
 
 use common::Part::{Off, On};
 use common::{
-    has, jq, label_of_mark, lacks, no_gh_ran, patched_of, pins_saved, plan_body, re_serve, said_of,
+    has, jq, label_of_mark, lacks, no_pinned_tool_ran, patched_of, pins_saved, plan_body, re_serve, said_of,
     World, PLAN_PIN,
 };
 use serde_json::{json, Value};
@@ -607,7 +607,7 @@ fn a_session_does_not_start_when_the_issue_cannot_be_marked_as_planning() {
     );
     assert_eq!(w.rec(), Value::Null);
     assert_eq!(briefs(&w.home.join("tmp")), 0);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -664,7 +664,7 @@ fn a_session_does_not_start_when_its_record_cannot_be_written_and_the_issue_is_n
         assert_eq!(w.notes_any(), 0);
     }
     drop(served);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -694,7 +694,7 @@ fn a_later_turn_that_cannot_be_marked_leaves_the_record_as_it_was_still_answerab
     let _ = w.poll();
     drop(served);
     has(&w.plan_calls(), &turn_line(&w, &world));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -722,7 +722,7 @@ fn while_a_later_turn_runs_the_record_names_no_question() {
     assert!(t["started_at"].is_number(), "{t}");
     // The question answered is answered on record by whoever answered it.
     assert_eq!(known(&w), json!([false, true]));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -743,7 +743,7 @@ fn who_started_a_session_and_who_answered_each_turn_stay_on_record_after_the_tur
             r#"[3,"alice",[{"turn":2,"by":"bob","millwright":false},{"turn":3,"by":"alice","millwright":false}]]"#
         )
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -758,7 +758,7 @@ fn a_turn_that_fails_keeps_them_too() {
         rec_jq(&w, "[.failed, .by, .answers]"),
         v(r#"[true,"alice",[{"turn":2,"by":"alice","millwright":false}]]"#)
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -810,7 +810,7 @@ fn a_turn_cut_off_before_the_issue_was_marked_is_reported_like_any_cut_off_turn(
         "{comment}"
     );
     assert_eq!(w.plan_calls(), "");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -845,7 +845,7 @@ fn a_first_turn_cut_off_before_the_issue_was_marked_ends_visibly_and_takes_the_p
     );
     assert_eq!(w.rec_open(), "none");
     assert_eq!(w.plan_calls(), "");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -876,7 +876,7 @@ fn a_first_turn_that_fails_parks_the_issue_and_leaves_no_session_open() {
     );
     assert_eq!(w.rec_open(), "none");
     assert!(!keep7(&w, &world).exists());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 // The session ends, but stays readable until the next tehas:plan of the
@@ -904,7 +904,7 @@ fn a_first_turn_that_fails_leaves_its_ended_session_readable_for_an_export() {
         )),
         v(r#"[[1,"failed",2]]"#)
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -916,7 +916,7 @@ fn a_turn_of_a_session_that_went_on_keeps_the_session_open_on_record() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.rec()["session"], json!("abc-123"));
     assert_eq!(w.rec_open(), "open");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 /// A first turn that fails once its session exists.
@@ -968,7 +968,7 @@ fn a_first_turn_that_fails_after_its_session_came_into_being_keeps_the_session()
         comment.as_u64().is_some(),
         "the record names no posted question: {rec}"
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -1010,5 +1010,5 @@ fn and_a_reply_runs_the_turn_again_in_that_session() {
         answer.trim_end_matches('\n'),
         "The operator replied on the issue:\n\ngo on"
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }

@@ -7,7 +7,7 @@
 mod common;
 
 use common::{
-    bot_by_login, credited_mark, has, lacks, no_gh_ran, park_body, patched_of, pin_ready,
+    bot_by_login, credited_mark, has, lacks, no_pinned_tool_ran, park_body, patched_of, pin_ready,
     pins_saved, plan_body, plan_mark, ready_mark, said_of, served_world, World, GIB, PLAN_PIN,
     READY_PIN,
 };
@@ -184,7 +184,7 @@ fn no_room_nothing_starts_no_label_is_edited_the_tick_stays_exit_0_the_dry_run_n
     let r = w.dispatch(&["--dry-run"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, hold);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
 }
 
@@ -260,7 +260,7 @@ fn an_unreadable_probe_holds_and_names_the_file() {
         Vec::<String>::new(),
         "a comment went out"
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
     drop(served2);
     drop(served3);
@@ -295,7 +295,7 @@ fn no_slice_a_waiting_planning_answer_is_left_as_it_is_no_label_is_edited_no_com
     w.slice_show(&(20 * GIB).to_string(), "");
     w.poll();
     has(&w.plan_calls(), "--session abc-123");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
 }
 
@@ -319,7 +319,7 @@ fn no_slice_the_way_out_of_a_planning_session_still_ends_it() {
         said_of(&site, 7)
     );
     assert_eq!(w.rec_open(), "none");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -339,6 +339,6 @@ fn no_slice_a_plan_label_starts_no_session_and_keeps_its_label() {
     let r = w.dispatch(&["--dry-run"]);
     has(&r.out, "holding: no slice file on this host");
     lacks(&r.out, "would start a planning session");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
 }

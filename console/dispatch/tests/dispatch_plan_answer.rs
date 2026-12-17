@@ -298,7 +298,7 @@ fn the_record_lists_the_options_that_were_posted_so_a_box_and_its_option_keep_th
         .count();
     assert_eq!(numbered, 20);
     has(&said_of(&site, 7).join("\n"), "Options left out: 10.");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn questions_posted_as_one_have_no_option_boxes_so_a_tick_answers_none_of_them()
         0
     );
     has(&said, "1. End this planning session");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_turn_that_filed_issues_says_so_under_its_words_and_keeps_them_on_record() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(said(&site, &format!("Filed in this turn: {I42}, {I43}")), 1);
     assert_eq!(w.rec()["filed"], json!([I42, I43]));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -369,7 +369,7 @@ fn the_next_turn_of_a_session_that_filed_is_told_not_to_file_them_again() {
             .map(|a| a.trim_end_matches('\n')),
         Some("The operator chose: Change some")
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -389,7 +389,7 @@ fn what_a_later_turn_files_is_added_to_what_the_session_filed_before() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(rec_jq(&w, ".filed | sort"), json!([I41, I42, I43]));
     assert_eq!(said(&site, &format!("Filed in this turn: {I42}, {I43}")), 1);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn a_turn_that_filed_nothing_names_none_and_the_next_answer_says_nothing_of_fili
     assert_eq!(answer(&w), "The operator chose: Change some");
     lacks(&said_of(&site, 7).join("\n"), "Filed in this turn");
     assert!(w.rec().get("filed").is_none(), "the record has a filed key");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -442,7 +442,7 @@ fn of_what_a_turn_says_it_filed_only_github_issue_addresses_are_kept_each_once()
         Some(format!("Already filed in this session: {I42}").as_str())
     );
     lacks(&answer(&w), "evil.example");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -472,7 +472,7 @@ fn a_reply_s_turn_is_given_the_reply_s_comment_id_so_its_attachments_go_with_it(
         &w.plan_calls(),
         &format!("{} --comment 4003", turn_line(&w)),
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -493,7 +493,7 @@ fn the_turn_limit_ends_the_session_in_place_of_another_turn() {
     );
     assert_eq!(w.rec_open(), "none");
     assert_eq!(found(&w.home.join("tmp"), "plan-answer."), 0);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -521,7 +521,7 @@ fn a_later_turn_that_fails_asks_again_and_keeps_the_session() {
         rec_jq(&w, "[.session, .turns, .failed]"),
         json!(["abc-123", 2, true])
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -572,7 +572,7 @@ fn a_later_turn_whose_session_pi_rukas_no_longer_has_ends_the_session_and_says_t
         ),
         json!([2, "lost"])
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -660,7 +660,7 @@ fn a_refine_the_poll_started_on_its_own_hands_the_issue_back_when_it_ends_withou
         "{:?}",
         w.writes_of(7)
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -694,7 +694,7 @@ fn a_lost_session_whose_labels_cannot_be_taken_off_is_ended_by_the_next_poll() {
         1
     );
     assert_eq!(w.rec_open(), "none");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 // The decisions of the next three are fixture cases too; these hold what the
@@ -722,7 +722,7 @@ fn a_ticked_option_goes_to_the_session_as_the_next_message() {
         json!([1, 2])
     );
     assert_eq!(found(&w.home.join("tmp"), "plan-answer."), 0);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -748,7 +748,7 @@ fn the_way_out_ends_the_session_labels_off_record_gone_one_comment() {
     // The question it ended in is withdrawn with the session.
     let q = w.row(&["question-known", "7", "--id", "4001"]);
     assert_eq!(json!([q["known"], q["recorded"]]), json!([false, false]));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -807,7 +807,7 @@ fn an_outcome_that_could_not_be_posted_is_posted_by_the_next_poll_before_anythin
         w.writes_of(7)
     );
     assert_eq!(w.rec()["pending"], json!(false));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     let _ = site;
 }
 
@@ -819,7 +819,7 @@ fn a_ticked_option_passes_no_comment() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&w.plan_calls(), &turn_line(&w));
     lacks(&w.plan_calls(), "--comment");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -852,5 +852,5 @@ fn the_record_of_a_session_whose_issue_no_longer_asks_is_removed() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.rec_open(), "none", "{}", r.out);
     assert_eq!(w.notes_any(), 0);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }

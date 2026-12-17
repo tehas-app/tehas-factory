@@ -159,7 +159,7 @@ fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
         .collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].1, "done");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn a_pull_request_that_fails_429_three_times_stops_after_3_tries_and_is_left_for
     drop(served);
     assert_eq!(finishes(&w), 3);
     assert_eq!(stopped_once(&w), 1);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     lacks(&r.out, "gh ");
 }
 
@@ -231,7 +231,7 @@ fn a_push_only_the_cycle_s_own_result_names_is_not_finished_and_nothing_is_said(
         json!([rec["tries"], rec["stopped"], rec["said"]]),
         json!([[], "", false])
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_refusal_tells_the_issue_the_rule_s_words_and_the_log_what_the_command_said(
         &r.out,
         "the finish of #7 was refused, the command said: error: could not apply 1a2b... @alice look here",
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn a_422_is_not_retried() {
     assert!(said_of(&world, 7).is_empty(), "{:?}", said_of(&world, 7));
     let rec = read_record(&w);
     assert_eq!(json!([rec["tries"], rec["stopped"]]), json!([[], ""]));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn a_finish_already_asked_for_is_not_run_twice() {
     );
     lacks(&r.out, "auto-finish #7");
     assert!(!record(&w).exists());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -337,5 +337,5 @@ fn an_issue_a_person_took_on_again_has_its_record_removed_and_nothing_run() {
     assert_eq!(w.calls("fake-finish"), "");
     has(&r.out, "auto-finish #7: dropped: the issue is closed");
     assert!(!record(&w).exists());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }

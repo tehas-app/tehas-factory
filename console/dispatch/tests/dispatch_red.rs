@@ -181,7 +181,7 @@ fn red_a_failed_check_on_the_head_starts_nothing_and_says_so() {
         w.writes_of(7)
     );
     assert_eq!(w.marks(None), 0, "a mark changed",);
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 /// Two workflows' jobs of one name on the head: the failed one is not hidden
@@ -203,7 +203,7 @@ fn red_two_workflows_jobs_of_one_name_are_both_read_and_the_failed_one_holds() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.calls("fake-start"), "");
     assert_eq!(w.dispatch_state()["why"], "red");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn red_said_on_every_poll_while_a_runs_conclusion_says_nothing_at_the_cost_of_on
     let cost = w.store_at(now(), &["poll-show"]);
     let v: serde_json::Value = serde_json::from_str(&cost.out).unwrap();
     assert_eq!(v["last"]["starts"], json!(0), "{}", cost.out);
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn red_a_call_that_fails_hangs_or_answers_nonsense_starts_cycles_and_says_why() 
         );
         // A read that failed but was not refused keeps its own line alone.
         common::lacks(&r.out, "the code host refused");
-        common::no_gh_ran(&w);
+        common::no_pinned_tool_ran(&w);
     }
 }
 
@@ -323,7 +323,7 @@ fn red_a_refused_read_is_unreadable_and_says_the_permission_once() {
             again.out
         );
         drop(served);
-        common::no_gh_ran(&w);
+        common::no_pinned_tool_ran(&w);
     }
 }
 
@@ -341,7 +341,7 @@ fn red_no_check_named_github_is_not_asked() {
     // With no check named the poll never asks the site for its checks: the
     // site's own count of the read is the count the gh log once gave.
     assert_eq!(site.calls(Op::CodeHost(CodeHostOp::Checks)), 0);
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -416,5 +416,5 @@ fn red_a_planning_session_still_starts_and_an_answer_still_runs_a_turn() {
         &w.plan_calls(),
         &format!("--session abc-123 --answer {}/answer.md", keep.display()),
     );
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }

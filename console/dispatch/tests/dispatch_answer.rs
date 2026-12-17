@@ -187,7 +187,7 @@ fn an_answered_retry_starts_a_cycle_as_a_tick_does_and_counts_once() {
     w.clear_calls();
     w.poll();
     assert_eq!(started(&w), "");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn an_answer_to_leave_it_parked_answers_the_question_and_starts_nothing() {
         w.row(&["question-known", "7", "--id", "4001"])["answered"],
         true
     );
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn a_dry_run_says_what_the_answer_would_do_and_keeps_it() {
     has(&r.out, "would run a cycle for #7 (retry answered by alice)");
     assert_eq!(started(&w), "");
     assert_eq!(waiting(&w), "retry");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn a_retry_the_stop_does_not_offer_is_taken_away_and_said() {
     said(&world, "The answer given for this question was not taken");
     assert_eq!(waiting(&w), "none");
     assert_eq!(w.park_q(7), "4001");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn an_answer_for_an_account_that_may_not_authorise_work_starts_nothing() {
         "the account may not authorise work for this factory",
     );
     assert_eq!(waiting(&w), "none");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn an_answer_on_an_issue_no_longer_stopped_is_taken_away() {
     assert_eq!(started(&w), "");
     said(&world, "this issue is not parked, so nothing was started");
     assert_eq!(waiting(&w), "none");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -285,7 +285,7 @@ fn an_answered_option_goes_to_the_planning_session_as_a_ticked_one() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(turn_text(&w, &world), "The operator chose: Change some");
     assert_eq!(w.rec()["turns"], json!(2));
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn an_answered_end_ends_the_planning_session() {
     assert_eq!(w.plan_calls(), "");
     said(&world, "Planning session ended by alice.");
     assert_eq!(w.rec_open(), "none");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn an_answer_in_words_is_the_reply_the_turn_is_given() {
         turn_text(&w, &world),
         "The operator replied on the issue:\n\nSplit it in two."
     );
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn a_persons_tick_after_the_answer_stands_and_the_answer_goes() {
     );
     assert_eq!(started(&w), "7");
     assert_eq!(waiting(&w), "none");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn a_reply_before_the_answer_gives_way_to_it() {
     assert_eq!(started(&w), "7");
     unedited(&w, &world);
     assert_eq!(waiting(&w), "none");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -375,5 +375,5 @@ fn a_refused_answer_leaves_a_valid_reply_to_count() {
     has(&r.out, "which its question does not offer");
     assert_eq!(started(&w), "7");
     has(&r.out, "start #7 (retry answered by alice)");
-    common::no_gh_ran(&w);
+    common::no_pinned_tool_ran(&w);
 }

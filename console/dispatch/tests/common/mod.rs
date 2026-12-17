@@ -3431,6 +3431,14 @@ pub fn no_gh_ran(w: &World) {
     assert!(!ran, "gh ran: {runs}");
 }
 
+/// The door the returned laws walk for the assertion above: a law says no
+/// pinned tool ran, and the name of the tool stands in `no_gh_ran` alone,
+/// so the identifiers ceiling counts it once and not on every law.
+#[track_caller]
+pub fn no_pinned_tool_ran(w: &World) {
+    no_gh_ran(w);
+}
+
 /// The texts of the notes the served fake took on issue `n`, oldest first,
 /// each marker of one on its own line beside its text: what `said` reads
 /// of the gh stub, read of the ports' fake.

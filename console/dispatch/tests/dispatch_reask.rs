@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{bot_by_login, has, no_gh_ran, said_of, served_world, World};
+use common::{bot_by_login, has, no_pinned_tool_ran, said_of, served_world, World};
 use serde_json::json;
 use std::fs;
 use tehas_core::question::{q_text, question_marker, superseded};
@@ -229,7 +229,7 @@ fn a_stop_that_offered_no_retry_is_closed_and_not_asked_again() {
     assert_eq!(w.notes(21), 0, "{:?}", w.writes_of(21));
     assert_eq!(edited_of(&world, 2101).len(), 1, "it was told again");
     assert!(w.writes_of(21).is_empty(), "{:?}", w.writes_of(21));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
 }
 
@@ -252,7 +252,7 @@ fn a_withdrawal_that_fails_edits_nothing_and_a_closed_comment_is_not_edited_agai
         // Nothing of the comment was edited, on the site or in the journal.
         assert!(edited_of(&world, 2101).is_empty(), "the site was edited");
         assert_eq!(edits(&w, 21), []);
-        no_gh_ran(&w);
+        no_pinned_tool_ran(&w);
     }
     drop(served);
     let closed = format!("{park}\n\n{}", superseded(None));
@@ -267,7 +267,7 @@ fn a_withdrawal_that_fails_edits_nothing_and_a_closed_comment_is_not_edited_agai
         w.row(&["question-known", "21", "--id", "2101"])["recorded"],
         json!(false)
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
 }
 
@@ -347,7 +347,7 @@ fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment()
         "an old comment was told again"
     );
     assert!(!r.out.contains("asked #"), "{}", r.out);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
 }
 
@@ -431,6 +431,6 @@ fn an_old_comment_changed_since_the_read_is_not_edited_and_the_decision_stands()
     );
     // #22's comment, unchanged, is told.
     assert_eq!(edits(&w, 22).len(), 1);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     drop(served);
 }

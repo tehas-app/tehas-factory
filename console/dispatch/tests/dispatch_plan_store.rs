@@ -648,7 +648,7 @@ fn b8_the_brief_the_session_and_what_it_filed_survive_a_failed_turn() {
         ),
         json!([2, "failed", 2, "abc-123"])
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -670,7 +670,7 @@ fn b8_a_turn_that_exits_0_with_no_session_in_its_outcome_is_a_failed_turn_of_the
         json!(["abc-123", 2, true, false, []])
     );
     assert_eq!(w.rec_open(), "open");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -714,7 +714,7 @@ fn b8_a_session_pi_rukas_lost_ends_with_outcome_lost_and_stays_open_until_its_la
         row_jq(&w, &history, "[.rows[] | select(.turn == 2)] | length"),
         json!(1)
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -744,7 +744,7 @@ fn b8_a_lost_session_whose_close_the_store_would_not_take_is_said_once_by_the_po
     drop(served);
     assert_eq!(n, 1);
     assert_eq!(w.rec_open(), "none");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -781,7 +781,7 @@ fn f5_once_a_turn_begins_the_question_it_answered_is_answered_on_record_and_a_ti
         "skip #7: the question answered is not the one this session is waiting on",
     );
     assert_eq!(w.rec()["turns"], json!(1));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -845,7 +845,7 @@ fn a13_a_turn_running_on_record_is_not_begun_again_by_a_new_tehas_plan_and_the_p
         found(&w.home.join("tmp"), &|f| f.starts_with("plan-7.brief.")),
         0
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -884,7 +884,7 @@ fn a13_open_sessions_that_cannot_be_read_hold_every_start_busy_is_exit_1_a_store
         assert!(world.wrote().is_empty(), "{:?}", world.wrote());
         assert!(patched_of(&world, 7).is_empty(), "the site was edited");
         assert_eq!(w.marks(None), 0);
-        no_gh_ran(&w);
+        no_pinned_tool_ran(&w);
     }
 }
 
@@ -918,7 +918,7 @@ fn a13_when_the_open_sessions_cannot_be_read_again_after_a_planning_write_no_iss
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(w.row(&["plan-show", "9"])["planning"]["ended_at"].is_number());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -951,7 +951,7 @@ fn the_keep_directory_a_turn_is_given_is_beside_the_workspace_not_in_the_state_d
         found(&Home::new(&w.home).state_dir(), &|f| f.ends_with(".keep")),
         0
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -973,7 +973,7 @@ fn a_later_turn_writes_no_answer_into_a_work_directory_tehas_did_not_make_and_it
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&w.plan_calls(), &answer_line(&w));
     assert!(work.join(".tehas-workspaces").is_file());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -1034,7 +1034,7 @@ fn b4_a_new_tehas_plan_replaces_a_session_with_its_answers_what_it_filed_and_its
         w.row(&["question-known", "7", "--id", "4001"])["recorded"],
         json!(false)
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -1069,7 +1069,7 @@ fn b4_a_session_ended_and_then_asked_for_again_starts_with_nothing_of_the_old_on
         rec_jq(&w, "[.turns, .filed, .answers]"),
         json!([1, null, []])
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -1123,7 +1123,7 @@ fn d2_an_end_of_a_turn_the_store_will_not_take_keeps_the_exit_status_and_the_nex
     let _r = w.poll();
     drop(served);
     assert_eq!(posted_turn(&world, 2, before), 0);
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -1152,7 +1152,7 @@ fn d2_an_answer_whose_turn_the_store_will_not_begin_marks_nothing_and_leaves_the
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&w.plan_calls(), &answer_line(&w));
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 // The decision is a fixture case too; this holds what a store that cannot be
@@ -1190,5 +1190,5 @@ fn f5_a_question_whose_record_could_not_be_read_is_neither_answered_nor_unticked
     assert_eq!(r.rc, 78, "{}", r.out);
     assert!(patched_of(&world, 7).is_empty(), "the site was edited");
     assert!(world.wrote().is_empty(), "{:?}", world.wrote());
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }

@@ -60,7 +60,7 @@ fn refresh_dropped(c: &Case, r: &Run, why: &str) {
     assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
     has(&r.out, &format!("drop the refresh of #7: {why}"));
     assert_eq!(requests(&c.w), 0);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 /// What the demand file says, as tehas status reads it.
@@ -100,7 +100,7 @@ fn a_refresh_starts_the_pull_request_is_marked_first_then_the_issue_and_the_requ
         .position(|x| x.what == mark_issue(7, Mark::State(State::Running)))
         .expect("the issue was marked");
     assert!(pr_mark < issue_mark, "{wrote:?}");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
     assert_eq!(requests(&c.w), 0);
 }
 
@@ -115,7 +115,7 @@ fn the_start_comment_says_it_is_a_refresh_names_the_pull_request_and_whose_appro
         &said,
         "It rests on @alice's approval of 2026-10-01T00:00:00Z.",
     );
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn the_approval_record_of_a_refresh_by_the_person_rests_on_refreshes_refresh_of_
         c.w.approval(".retry_context[0].text", 7),
         "This pull request conflicts with `main`. Merge `main` into its branch, resolve the conflicts so the change still does what the issue asks, run the gate in `.pi/verify-cmd`, and push to the same branch. Do no other work."
     );
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn the_record_was_on_disk_before_the_issue_was_marked_and_after_the_mark() {
         .position(|x| matches!(&x.what, Write::Mark { .. }))
         .expect("the issue was marked");
     assert!(pr_mark < issue_mark, "{wrote:?}");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn a_mark_that_fails_starts_nothing_marks_no_issue_and_leaves_no_refresh_in_the_
     has(&r.out, "could not mark pull request #50 as refreshing");
     assert_eq!(requests(&c.w), 1);
     assert_eq!(record_refreshes(&c.w), "none");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn the_approval_record_of_the_last_start_is_put_back_so_failed_starts_spend_no_r
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(c.w.started(), "7 ", "{}", r.out);
     assert_eq!(record_refreshes(&c.w), "2");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn the_first_two_marks_fail_and_the_third_starts_the_refresh_the_failures_counte
     // one that worked.
     assert_eq!(site.calls(Op::CodeHost(CodeHostOp::MarkChange)), 3);
     assert_eq!(requests(&c.w), 0);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn the_reaper_clears_a_mark_its_cycle_could_not_take_off() {
     );
     c.w.poll();
     assert!(unmarked_change(&c.w, 50), "{:?}", c.w.writes_of(50));
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn a_start_whose_pull_request_label_fails_starts_nothing_and_marks_no_issue() {
     assert_eq!(c.w.marks(Some(7)), 0);
     has(&r.out, "could not mark pull request #50 as refreshing");
     assert_eq!(requests(&c.w), 1);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -318,7 +318,7 @@ fn a_request_tehasbot_refresh_pr_n_wrote_starts_a_refresh() {
         c.world.wrote()
     );
     assert_eq!(requests(&c.w), 0);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 /// The old control number keeps a refresh like any other issue: the pull
@@ -356,7 +356,7 @@ fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
         !refresh_dir(&c.w).join("1.json").exists(),
         "the request is spent"
     );
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn a_request_without_asked_as_the_timed_scan_of_before_wrote_it_starts_too() {
         c.w.read_home(Home::new(&c.w.home).state(home::State::RefreshHeld)),
         ""
     );
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn a_pr_request_counts_in_the_demand_and_nothing_is_held() {
     );
     lacks(&r.out, "hold refreshes");
     assert_eq!(requests(&c.w), 1);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn an_image_without_continue_pr_holds_a_pr_request_which_is_not_counted() {
     );
     assert_eq!(d["waiting"], 0);
     assert_eq!(requests(&c.w), 1);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 // The slice of reset holds four containers: a quarter of it is a container's
@@ -444,7 +444,7 @@ fn a_pr_request_keeps_the_lane_it_starts_there_and_the_hold_says_so() {
         "holding: 3 of 4 free slots start: tehas.slice has room for 4 more and the refresh lane keeps 1",
     );
     has(&r.out, "start #7 (refresh by alice)");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -461,7 +461,7 @@ fn a_running_refresh_fills_the_lane_a_pr_request_waits() {
     assert_eq!(c.w.started(), "");
     has(&r.out, "wait #7: the refresh lane is full (1 of 1)");
     assert_eq!(requests(&c.w), 1);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -476,7 +476,7 @@ fn with_tehas_refresh_slots_0_a_pr_request_takes_a_cycle_slot() {
     assert_eq!(c.w.started(), "7 ");
     lacks(&r.out, "refresh lane");
     assert!(c.w.dispatch_state()["refreshRoom"].is_null());
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -494,7 +494,7 @@ fn with_no_request_and_no_refresh_the_lane_keeps_nothing_and_tehas_refreshing_is
     // The marked pull requests are listed only to clear a mark: with no
     // refresh and no request, the board list is never asked.
     assert_eq!(site.calls(Op::Board(BoardOp::OpenChanges)), 0);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -515,7 +515,7 @@ fn a_stale_tehas_refreshing_is_cleared_while_a_pr_request_waits() {
         &r.out,
         "clear pull request #60: tehas:refreshing off, no refresh on this host names it",
     );
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -541,7 +541,7 @@ fn an_image_without_continue_pr_holds_refreshes_said_once_and_in_tehas_status_s_
         "does not take --continue-pr",
     );
     assert_eq!(requests(&c.w), 1);
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -551,7 +551,7 @@ fn the_flag_alone_is_not_enough_an_answer_without_features_continue_pr_holds_ref
     let r = c.w.poll();
     assert_eq!(c.w.started(), "");
     has(&r.out, "hold refreshes: the pi-rukas in the sandbox image");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -561,7 +561,7 @@ fn an_image_that_cannot_be_asked_holds_refreshes_too() {
     let r = c.w.poll();
     assert_eq!(c.w.started(), "");
     has(&r.out, "hold refreshes");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 /// Issue 7 ended as a handoff, its pull request open, carrying
@@ -610,7 +610,7 @@ fn a_handed_off_issue_s_pull_request_is_refreshed_the_issue_is_marked_running_wi
         c.w.writes_of(7)
     );
     assert_eq!(c.w.approval(".how", 7), "refresh");
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -626,7 +626,7 @@ fn a_handed_off_issue_that_carries_tehas_question_is_refreshed_and_the_start_tak
         "{:?}",
         c.w.writes_of(7)
     );
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }
 
 #[test]
@@ -643,5 +643,5 @@ fn an_issue_that_carries_tehas_awaiting_merge_and_tehas_question_has_both_taken_
         "{:?}",
         c.w.writes_of(7)
     );
-    no_gh_ran(&c.w);
+    no_pinned_tool_ran(&c.w);
 }

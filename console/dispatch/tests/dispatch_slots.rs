@@ -8,7 +8,7 @@
 mod common;
 
 use common::{
-    credited_mark, has, no_gh_ran, patched_of, pin_ready, ready_mark, served_world, slot_lines,
+    credited_mark, has, no_pinned_tool_ran, patched_of, pin_ready, ready_mark, served_world, slot_lines,
     World, MINIMAL, READY_PIN,
 };
 use tehas_ports::{Mark, State};
@@ -186,7 +186,7 @@ fn with_every_slot_taken_nothing_is_started_and_no_ready_issue_is_looked_at() {
     // Nothing runs per issue: no gh runs at all on the served branch, and
     // with every slot taken the poll never asks the site for the issues
     // awaiting merge: its room reads as unknown, not as a figure read.
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     assert_eq!(
         w.dispatch_state()["awaitRoom"],
         serde_json::Value::Null,
@@ -281,7 +281,7 @@ flock -w 5 "$T_CYCLES/$1.lock" "$T/store-bin" cycle-start "$1" >/dev/null"#,
     // the failed start of #7 wrote nothing back on #8. The served branch
     // has no `issue edit --remove-label` to lack, so the law reads the
     // writes: #8 carries its running mark and asks no person.
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
     assert!(
         w.on(8, word_mark("State::Running")) && !w.off(8, word_mark("State::Running")),
         "{:?}",

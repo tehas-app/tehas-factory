@@ -10,7 +10,7 @@
 mod common;
 
 use common::{
-    has, lacks, no_gh_ran, park_body, patched_of, said_of, served_world, World, PLAN_PIN,
+    has, lacks, no_pinned_tool_ran, park_body, patched_of, said_of, served_world, World, PLAN_PIN,
 };
 use std::fs;
 use std::process::{Command, Stdio};
@@ -207,7 +207,7 @@ fn a_retry_tick_on_an_issue_whose_cycle_was_an_epic_starts_nothing_and_the_tick_
         patched_of(&world, 7).is_empty(),
         "the issue text was edited"
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn and_a_dry_run_of_that_tick_says_the_same_and_changes_nothing() {
         patched_of(&world, 7).is_empty(),
         "the issue text was edited"
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn a_retry_answered_is_used_up_once_the_issue_is_marked() {
         "the issue text was edited"
     );
     assert_eq!(w.park_q(7), "none");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn when_the_issue_cannot_be_marked_the_tick_stays_and_the_next_poll_starts_the_r
     drop(served2);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(started(&w), "7");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn a_start_whose_question_cannot_be_taken_off_the_record_starts_nothing_and_its_
         patched_of(&world, 7).is_empty(),
         "the issue text was edited"
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -414,7 +414,7 @@ fn a_retry_ticked_on_an_issue_that_is_not_parked_starts_nothing() {
             "skip #7: a retry was answered but the issue is not parked",
         );
         assert_eq!(w.park_q(7), "4001", "{have}");
-        no_gh_ran(&w);
+        no_pinned_tool_ran(&w);
     }
 }
 
@@ -433,7 +433,7 @@ fn a_retry_tick_on_an_issue_closed_since_its_cycle_stopped_starts_nothing() {
         patched_of(&world, 7).is_empty(),
         "the issue text was edited"
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 // A question is the factory's only if this host has its id on record. The
@@ -476,7 +476,7 @@ fn a_bot_comment_with_a_park_marker_that_the_host_has_no_record_of_starts_nothin
         said_of(&world, 9)
     );
     assert_eq!(w.park_q(9), "none");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -510,7 +510,7 @@ fn a_question_on_record_of_another_issue_is_no_record_for_this_one() {
         said_of(&world, 9)
     );
     assert_eq!(w.park_q(7), "4001");
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -536,7 +536,7 @@ fn a_tick_in_a_question_taken_off_the_record_starts_nothing() {
         "{:?}",
         said_of(&world, 7)
     );
-    no_gh_ran(&w);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn a_question_on_record_that_could_not_be_read_skips_the_issue_no_tick_counts_an
         );
         assert!(patched_of(&world, 7).is_empty(), "{refused}: edited");
         assert_eq!(w.notes_any(), 0, "{refused}");
-        no_gh_ran(&w);
+        no_pinned_tool_ran(&w);
     }
 }
 
