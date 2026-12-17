@@ -159,7 +159,7 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<End, Outcome> {
-        self.stream(port, method, args, (until, deadline), renew, None)
+        self.stream(port, method, args, (until, deadline), renew, None, None)
             .map(|(end, _)| end)
     }
 
@@ -175,13 +175,20 @@ impl Connection {
         deadline: Option<At>,
         renew: Renewer<'_>,
     ) -> Result<(End, Vec<u8>), Outcome> {
-        self.stream(port, method, args, (until, deadline), renew, None)
+        self.stream(port, method, args, (until, deadline), renew, None, None)
     }
 
-    /// The call with the stream's own limit added: gathered bytes past
-    /// `max_bytes`, when the call named one, answer `Unread(TooLarge)`
-    /// and leave the connection broken, never gathered on without end
-    /// (10.5: the caller holds the limit too, not only the host).
+    /// The call with the stream's own limit added, and its destination:
+    /// where an `into` writer is given, each `chunk` frame's bytes are
+    /// written through it as the frame is read, and nothing is gathered
+    /// here; where none is, they are gathered. Bytes past `max_bytes`,
+    /// when the call named one, end the read there: gathered, the call
+    /// answers `Unread(TooLarge)`; written, it answers the file cut
+    /// short, `Unavailable { Broken, Maybe }`, what was written staying
+    /// written. Either way the connection is left broken, never read on
+    /// out of step (10.5: the caller holds the limit too, not only the
+    /// host).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn stream(
         &mut self,
         port: Port,
@@ -190,6 +197,7 @@ impl Connection {
         at: (Option<At>, Option<At>),
         renew: Renewer<'_>,
         max_bytes: Option<u64>,
+        into: Option<&mut dyn io::Write>,
     ) -> Result<(End, Vec<u8>), Outcome> {
         let (until, deadline) = at;
         if self.broken {
@@ -232,7 +240,7 @@ impl Connection {
         }
         let answer = self
             .put(&frame, &encoded)
-            .and_then(|()| self.answer(call, renew, max_bytes));
+            .and_then(|()| self.answer(call, renew, max_bytes, into));
         if answer.is_err() {
             self.broken = true;
         }
@@ -282,15 +290,19 @@ impl Connection {
 
     /// The frames of call `call` after its `call` frame went out, up to its
     /// `end`: any error leaves the connection out of step. The stream's
-    /// bytes are gathered only to `max_bytes`: past it the call answers
-    /// the ports' too large, and what went unsaid stays unread.
+    /// bytes go to `into` as they come where one is given, and are
+    /// gathered where none is; either way only `max_bytes` of them are
+    /// taken: past it the call answers the ports' too large, or, of a
+    /// writer, the file cut short, and what went unsaid stays unread.
     fn answer(
         &mut self,
         call: u64,
         renew: Renewer<'_>,
         max_bytes: Option<u64>,
+        mut into: Option<&mut dyn io::Write>,
     ) -> Result<(End, Vec<u8>), Outcome> {
         let mut bytes = Vec::new();
+        let mut seen: u64 = 0;
         loop {
             let frame = self.recv()?;
             if frame.kind == Kind::End && self.dropped.remove(&frame.call) {
@@ -324,20 +336,33 @@ impl Connection {
                 }
                 Kind::Chunk => {
                     // The credit is owed for every chunk (10.2); the bytes
-                    // are the stream's, handed back beside the end, and
-                    // held to the limit the call itself named: a host
-                    // that sends past it is answered too large here,
-                    // unread on, never gathered without end.
+                    // are the stream's, written through the call's writer
+                    // as they come or gathered beside the end, and held to
+                    // the limit the call itself named: a host that sends
+                    // past it is cut at the limit here, the rest unread,
+                    // never gathered or written without end.
                     if let Some(chunk) = frame.body.item_of().bytes() {
                         let past = max_bytes.is_some_and(|max| {
-                            u64::try_from(bytes.len()).unwrap_or(u64::MAX)
-                                + u64::try_from(chunk.len()).unwrap_or(u64::MAX)
-                                > max
+                            seen.saturating_add(
+                                u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+                            ) > max
                         });
                         if past {
-                            return Err(Outcome::Unread(Unread::TooLarge));
+                            return Err(match into {
+                                Some(_) => Outcome::Unavailable {
+                                    why: Passing::Broken,
+                                    sent: Sent::Maybe,
+                                },
+                                None => Outcome::Unread(Unread::TooLarge),
+                            });
                         }
-                        bytes.extend_from_slice(chunk);
+                        match &mut into {
+                            Some(w) => w.write_all(chunk).map_err(|_| {
+                                broken("the writer of the stream refused its bytes")
+                            })?,
+                            None => bytes.extend_from_slice(chunk),
+                        }
+                        seen = seen.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
                     }
                     self.send(Kind::Ack, call, Body::empty())?;
                 }

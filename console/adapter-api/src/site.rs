@@ -135,7 +135,7 @@ impl SiteView {
         // connection, from behind the connection's lock.
         let resolved = self.stamp_resolved();
         let mut link = self.link();
-        self.over(&mut link, port, method, args, None, resolved)
+        self.over(&mut link, port, method, args, None, None, resolved)
     }
 
     /// The lender's addresses for one call, asked before the call takes
@@ -246,7 +246,8 @@ impl SiteView {
     /// step. A host that does not answer the new connection is
     /// unreachable, and the call was never sent. `max_bytes` is the
     /// stream limit of a streaming method, held by the caller as well as
-    /// asked of the host.
+    /// asked of the host; `into`, where given, is the stream's own
+    /// writer: its bytes pass on as they come, not gathered here.
     /// `resolved` is the lender's answer for this call, asked by the
     /// caller before it took the lock: `over` never asks the lender, so
     /// no slow answer holds the connection.
@@ -257,6 +258,7 @@ impl SiteView {
         method: &str,
         args: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
+        into: Option<&mut dyn std::io::Write>,
         resolved: Vec<(String, Vec<IpAddr>)>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         self.ready(link)?;
@@ -316,6 +318,7 @@ impl SiteView {
             (self.until, self.until),
             &mut renew,
             max_bytes,
+            into,
         );
         // Stamped when the answer ends, not before the call: a long call
         // must not leave the link looking idle to the call after it.
@@ -377,7 +380,7 @@ impl SiteView {
         ];
         args.extend(links.map(|l| ("links".to_string(), l)));
         args.extend(self.bot_item().map(|b| ("bot".to_string(), b)));
-        match self.over(link, port, "open", args, None, resolved)? {
+        match self.over(link, port, "open", args, None, None, resolved)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
                 number: n as u64,
@@ -891,12 +894,14 @@ impl Remote {
     /// `max_bytes` is the stream limit of the streaming methods alone. A
     /// write, or a push remote, is `held` to the pin first, on the
     /// connection it is then sent on (`confirm`).
+    #[allow(clippy::too_many_arguments)]
     fn raw(
         &self,
         held: bool,
         method: &str,
         mut entries: Vec<(String, Wire)>,
         max_bytes: Option<u64>,
+        into: Option<&mut dyn std::io::Write>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         let links = self.view.links_for(self.port)?;
         let resolved = self.view.stamp_resolved();
@@ -932,7 +937,7 @@ impl Remote {
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
         entries.extend(links.map(|l| ("links".to_string(), l)));
         self.view
-            .over(&mut link, self.port, method, entries, max_bytes, resolved)
+            .over(&mut link, self.port, method, entries, max_bytes, into, resolved)
     }
 
     /// The pin before a write or a push remote, as the shim and the native
@@ -984,6 +989,7 @@ impl Remote {
             "facts",
             entries,
             None,
+            None,
             resolved.to_vec(),
         )?;
         let facts: p::Got<p::Facts> =
@@ -1004,7 +1010,7 @@ impl Remote {
         args: &A,
     ) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, _) = self.raw(held, method, vec![("args".to_string(), args)], None)?;
+        let (item, _) = self.raw(held, method, vec![("args".to_string(), args)], None, None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
     }
 
@@ -1041,12 +1047,15 @@ impl Remote {
         }
     }
 
-    /// A method that writes a stream into `into`: the stream's bytes come
-    /// as `chunk` frames (10.2), and the end carries the method's own
-    /// answer. `limit` is the method's own bound on the stream: the
-    /// caller holds the gathered bytes to it as well, so a host that
-    /// streams past the call's limit is answered too large, never
-    /// gathered on without end.
+    /// A method that writes a stream into `into`: the bytes of each
+    /// `chunk` frame go through `into` as the frame is read (10.2,
+    /// tehas-app/tehas-factory#5174), and the end carries the method's
+    /// own answer. Nothing of the file stands here between the two: a
+    /// read cut short, by the limit or by a fault, leaves its bytes
+    /// written and answers so. `limit` is the method's own bound on the
+    /// stream: the caller holds the written bytes to it as well, so a
+    /// host that streams past the call's limit is cut there, never
+    /// written on without end.
     fn sink<A: Serialize>(
         &self,
         method: &str,
@@ -1055,14 +1064,9 @@ impl Remote {
         into: &mut dyn std::io::Write,
     ) -> p::Did {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, bytes) =
-            self.raw(false, method, vec![("args".to_string(), args)], Some(limit))?;
+        let (item, _) =
+            self.raw(false, method, vec![("args".to_string(), args)], Some(limit), Some(into))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
-        into.write_all(&bytes)
-            .map_err(|_| p::Outcome::Unavailable {
-                why: p::Passing::Broken,
-                sent: p::Sent::Maybe,
-            })?;
         did
     }
 
@@ -1103,7 +1107,7 @@ impl Remote {
             ("args".to_string(), args),
             ("blobs".to_string(), Wire::List(held)),
         ];
-        let (item, _) = self.raw(true, method, entries, None)?;
+        let (item, _) = self.raw(true, method, entries, None, None)?;
         decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
     }
 }
