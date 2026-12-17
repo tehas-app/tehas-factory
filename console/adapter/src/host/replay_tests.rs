@@ -38,7 +38,7 @@ const COPIED: [(&str, &str); 3] = [
     ),
     (
         ROUTES,
-        "bbffb84969f118e109a6c0c55970fd69742c9e511b54056e66b8ae0fedebc48c",
+        "ab8a76143cbfdcc20a9938bfc7c7977737f30cb0db9b442cc54a790ae08391a4",
     ),
     (
         OPERATIONS,
@@ -858,7 +858,7 @@ fn a_held_call_names_its_reason() {
         body: Some(format!("{{\"operation\":\"{name}\",\"variables\":{{}}}}").into_bytes()),
     };
     let soon = At::new(super::now_secs() + 30);
-    let types = ["CLOSED_EVENT"];
+    let types = ["closed"];
     let words = |n: &'static str| {
         move |name: &str| match name {
             "number" => Some(vec![n.to_string()]),

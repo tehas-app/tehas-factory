@@ -13,7 +13,7 @@ nothing else in the two copies changed:
 | file | from the plugin | sha256 |
 | --- | --- | --- |
 | `exchanges.json` | `tests/replay/exchanges.json`, with the one moved key | `56af1340fd504cec099eca90ac61403585268eb9481bde454fc29efa8c61dfd4` |
-| `routes.json` | `src/routes.json` | `bbffb84969f118e109a6c0c55970fd69742c9e511b54056e66b8ae0fedebc48c` |
+| `routes.json` | `src/routes.json`, beside the words rows of the history's kinds | `ab8a76143cbfdcc20a9938bfc7c7977737f30cb0db9b442cc54a790ae08391a4` |
 | `operations.json` | `src/operations.json`, as the shipped corpus | `d39eb7f537d310a5abd53d00891317313e2f8e28a1b14d5d33dfa70a8a0a50d9` |
 
 Each graphql exchange names the body the host sends for a port call: the
@@ -25,6 +25,13 @@ through the real shim and the table the host loads from these files, and
 holds the body the gate sends to the exchange's. The law refuses a file
 here that is not of the sha256 above, so a new copy changes this table
 too.
+
+The copy of `routes.json` carries the words rows of the history's kinds
+on each route with a `types` variable: the shim names the kinds in the
+caller's own words, and the host's fill turns them into the site's item
+type names by these rows. The plugin files the rows in its file named
+`src/routes.json` with its own tool, and the copy will stand byte for
+byte with the plugin again then.
 
 The plugin's `routes.json` names no port method, so the host loads it as
 it is and routes nothing; a law holds that. The replay law adds one
