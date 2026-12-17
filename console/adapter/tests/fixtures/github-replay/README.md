@@ -30,8 +30,10 @@ The plugin's `routes.json` names no port method, so the host loads it as
 it is and routes nothing; a law holds that. The replay law adds one
 `methods` object to it and changes nothing else, its sink routes
 included: each replayed read's port method with the operations the
-plugin serves it with, and the port methods of the hold laws
-(`tickets.recent`, `tickets.count`, `tickets.closed_since`,
-`board.open_work`, `board.work_item` and `board.closed_work`), each with
-an operation its plain call fills, which is the law's own choice and not
-the plugin's. Every method it adds asks no credential and no write.
+plugin serves it with, the port methods of the two search reads
+(`tickets.recent` and `tickets.count`, which now reach the plugin with
+no filter word of the shim), and the port methods of the hold laws
+(`tickets.closed_since`, `board.open_work`, `board.work_item` and
+`board.closed_work`), each with an operation its plain call fills,
+which is the law's own choice and not the plugin's. Every method it
+adds asks no credential and no write.
