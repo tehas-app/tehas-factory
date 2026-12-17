@@ -295,14 +295,13 @@ fn operator_links(_: &str) -> Option<Arc<dyn tehas_ports::Site>> {
 /// connection before any handle opens: `Err` names a host that is down,
 /// silent or unreadable, and the server stops on it before it listens, with
 /// no request of its own sent and no write handle asked anywhere. The site
-/// stands pinned as the direct one does, by the id on record under `home`
-/// (#3437).
+/// stands pinned by the id on record under `home` (#3437).
 fn adapter_site(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
 ) -> Result<Arc<dyn tehas_ports::Site>, String> {
     let pin = match home {
-        Some(home) => tehas_github::project_pin(home),
+        Some(home) => tehas_core::call::project_pin(home),
         None => Ok(None),
     };
     // The MCP server mints nothing: see mcp_lender.

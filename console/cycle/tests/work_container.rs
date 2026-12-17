@@ -1116,7 +1116,10 @@ fn no_token_to_be_had_starts_no_container() {
     w.env("TEHAS_GITHUB_APP_KEY", &key);
     let r = w.work7();
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "tehas work: no GitHub token for the app");
+    has(
+        &r.out,
+        "tehas work: no cycle token from the app, not starting a cycle",
+    );
     assert_eq!(docker_runs(&w), 0);
 }
 

@@ -8,7 +8,6 @@
 mod common;
 
 use common::*;
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -948,9 +947,11 @@ fn a_step_that_fails_is_recorded_and_the_next_run_finishes_it() {
 
 #[test]
 fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
-    let h = real("real");
+    let mut h = real("real");
     // A host of one install before, or install.sh makes the labels itself.
     installed_once(&h);
+    h.gh(&gh_for_labels());
+    let site = h.serve_site(&site_world());
     let th = s(&h.home);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -964,29 +965,15 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
     );
     lacks(&r.out, "next:");
     assert_eq!(h.owed_steps(), "");
-    // Every label of the table is made in the instance's repository, by gh.
-    let gh = h.calls("gh");
-    let made: BTreeSet<&str> = gh
-        .lines()
-        .filter_map(|l| l.strip_prefix("label create "))
-        .map(|r| r.split(' ').next().unwrap())
-        .collect();
-    let table = fs::read_to_string(root().join("host/labels.tsv")).unwrap();
-    let names: BTreeSet<&str> = table
-        .lines()
-        .map(|l| l.split('\t').next().unwrap())
-        .collect();
-    assert_eq!(made.len(), names.len());
-    let repos: BTreeSet<&str> = gh
-        .lines()
-        .filter_map(|l| l.strip_prefix("label create "))
-        .filter_map(|r| r.split_once(' '))
-        .filter_map(|(_, rest)| rest.strip_prefix("--repo="))
-        .map(|r| r.split(' ').next().unwrap())
-        .collect();
-    assert_eq!(
-        repos.into_iter().collect::<Vec<_>>().join("\n"),
-        "acme/widget"
+    // The labels are made in the instance's repository through the site:
+    // the one prepare the drained command asks, and no direct make of a
+    // label. Which labels a prepare covers is of the adapter and of the
+    // command's own laws.
+    lacks(&h.calls("gh"), "label create");
+    let wrote = site.wrote();
+    assert!(
+        wrote.contains(&tehas_ports::Write::Prepare),
+        "no prepare reached the site: {wrote:?}"
     );
     // Nothing of the host's real /etc or /usr/local/bin was read.
     lacks(&r.out, "Login:");
@@ -1031,6 +1018,16 @@ fn a_failed_carry_leaves_the_installed_programs_byte_for_byte_untouched() {
         "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
         "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
     ]);
+    // The site answers the labels; the digest read of the control issue
+    // has no answer: the site cannot be reached. Nothing on the host
+    // answers that read.
+    h.gh(&gh_for_labels());
+    let _site = h.serve_site_faulted(&site_world(), |f| {
+        f.on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::Several),
+            tehas_ports::fake::Fault::Unreachable,
+        )
+    });
     installed_once(&h);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -1056,7 +1053,7 @@ fn a_failed_carry_leaves_the_installed_programs_byte_for_byte_untouched() {
 
 #[test]
 fn changed_unit_files_are_not_reported_as_applied_when_systemd_did_not_reload() {
-    let h = real("reload");
+    let mut h = real("reload");
     h.stub(
         SYSTEMCTL_BIN,
         r#"if [ "$2" = daemon-reload ]; then echo "Failed to connect to bus: No such file or directory" >&2; exit 1; fi
@@ -1076,7 +1073,12 @@ if [ "$2" = is-active ]; then echo active; fi"#,
         format!("{}\nlabels", h.next_lines().join("\n"))
     );
     // The next run, with systemd answering, finishes what was recorded.
+    // With the labels owed, the record is only whole when the site
+    // stands to answer their make.
     h.systemctl_active();
+    h.gh(&gh_for_labels());
+    let _site = h.serve_site(&site_world());
+    let _ = fs::remove_file(h.join("label-reads"));
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
@@ -1093,9 +1095,11 @@ if [ "$2" = is-active ]; then echo active; fi"#,
 
 #[test]
 fn tehas_update_prints_install_shs_later_line_for_a_stale_login_copy_and_runs_nothing_for_it() {
-    let h = real("login");
+    let mut h = real("login");
     h.login_setup();
     h.login_age();
+    h.gh(&gh_for_labels());
+    let _site = h.serve_site(&site_world());
     let before = h.login_state();
     installed_once(&h);
     let dev_bin = s(&h.dev_bin);
