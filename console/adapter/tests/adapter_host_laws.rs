@@ -871,10 +871,7 @@ fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
 }
 
 fn runtime(cfg: &Config) -> Arc<host::Runtime> {
-    Arc::new(
-        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
-            .expect("the engine starts"),
-    )
+    common::runtime(cfg)
 }
 
 /// The host closed this end without an answer: nothing was read, and a
