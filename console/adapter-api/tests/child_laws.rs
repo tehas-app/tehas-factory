@@ -147,6 +147,83 @@ fn dropping_the_child_removes_its_directory() {
     );
 }
 
+/// A program that is not there is down at once: the busy window is
+/// spent only on a program the volume holds, and the caller answers
+/// with the `Down` of a child that does not start.
+#[test]
+fn a_program_that_is_no_program_is_down() {
+    let dir = temp();
+    let program = dir.join("no-such-program");
+    let why = Child::start(&program, Socket::Console, &repo("a/b"), None)
+        .expect_err("no program is down");
+    assert!(why.why.contains("does not start"), "{why:?}");
+}
+
+/// A fresh program the volume still holds busy for a moment starts
+/// within the window: the starter asks again and the child says its
+/// one line. Where the volume never holds a fresh write busy, the
+/// first ask stands and the law says the same.
+#[test]
+fn a_child_busy_for_a_moment_starts_within_the_window() {
+    let dir = temp();
+    let work = dir.join("work");
+    let program = stub(
+        &dir,
+        &format!(
+            "mkdir -p '{w}/a/b'\necho \"ready {w}\"\ncat >/dev/null || true\n",
+            w = work.display()
+        ),
+    );
+    // A writer holds the file busy for a moment, as the volume does
+    // when it has not caught up with a fresh script.
+    let held = fs::OpenOptions::new()
+        .write(true)
+        .append(true)
+        .open(&program)
+        .expect("the stub stays open to its writer");
+    let keeper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    let child =
+        Child::start(&program, Socket::Console, &repo("a/b"), None).expect("the child said ready");
+    keeper.join().expect("the writer let go");
+    assert!(child.dir().exists(), "the busy child stands");
+    drop(child);
+}
+
+/// The child that rambles instead of its ready line is ended too: the
+/// caller holds no child it did not accept, and nothing of the child
+/// is left standing behind the refusal.
+#[test]
+fn the_child_that_rambles_is_ended_as_it_is_refused() {
+    let dir = temp();
+    let program = stub(
+        &dir,
+        &format!(
+            "echo $$ > '{d}/pid'\necho hello there\nwhile :; do sleep 0.05; done\n",
+            d = dir.display()
+        ),
+    );
+    let why = Child::start(&program, Socket::Console, &repo("a/b"), None)
+        .expect_err("a child that rambles is down");
+    assert!(why.why.contains("hello"), "{why:?}");
+    let pid_file = dir.join("pid");
+    let pid = loop {
+        let text = fs::read_to_string(&pid_file).unwrap_or_default();
+        if !text.trim().is_empty() {
+            break text.trim().to_string();
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let stood = PathBuf::from(format!("/proc/{pid}"));
+    let started = std::time::Instant::now();
+    while stood.exists() && started.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!stood.exists(), "the refused child was ended, not left standing");
+}
+
 /// The starter hands the program the empty environment of the four
 /// names it gives: a proxy of the caller's, and any setting of the
 /// service's names, never reach the child, as the unit clears them

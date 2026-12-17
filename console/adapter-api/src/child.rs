@@ -137,9 +137,25 @@ impl Child {
             cmd.uid(uid);
             cmd.gid(gid);
         }
-        let mut process = cmd.spawn().map_err(|why| Down {
-            why: format!("the child {program:?} does not start: {why}"),
-        })?;
+        // A freshly written program on a slow volume can hold its own
+        // exec for a moment ("Text file busy"): the starter gives the
+        // busy word a short window of its own and asks again, and a
+        // program still busy past the window answers as any child that
+        // does not start.
+        let busy_end = Instant::now() + Duration::from_millis(2000);
+        let mut process = loop {
+            match cmd.spawn() {
+                Ok(process) => break process,
+                Err(why) if why.raw_os_error() == Some(26) && Instant::now() < busy_end => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(why) => {
+                    return Err(Down {
+                        why: format!("the child {program:?} does not start: {why}"),
+                    });
+                }
+            }
+        };
         let stdin = process.stdin.take().ok_or_else(|| Down {
             why: "the child has no stdin to hold".to_string(),
         })?;
@@ -160,7 +176,16 @@ impl Child {
         let dir = match rx.recv_timeout(start) {
             // A line, whole: only the ready line is a child, and any
             // other saying stops the caller before any write.
-            Ok((Ok(reads), line)) if reads > 0 => ready_dir(&line)?,
+            Ok((Ok(reads), line)) if reads > 0 => match ready_dir(&line) {
+                Ok(dir) => dir,
+                // The rambling child is ended too: the caller holds no
+                // child it did not accept.
+                Err(down) => {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    return Err(down);
+                }
+            },
             // The pipe closed with nothing on it: the child ended
             // before it was ready.
             Ok((Ok(_), _)) => {
