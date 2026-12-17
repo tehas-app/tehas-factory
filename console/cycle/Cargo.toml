@@ -36,8 +36,6 @@ signal-hook = "0.3"
 # in the tests, over the cycle caller's own socket.
 tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core", features = ["mask"] }
-# The relay's write handle, wired in src/main.rs.
-tehas-github = { path = "../github" }
 # The events a cycle raises and their dispatcher (src/events.rs).
 tehas-ports = { path = "../ports" }
 

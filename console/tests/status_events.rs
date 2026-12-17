@@ -5,7 +5,49 @@
 mod common;
 
 use common::*;
+use serde_json::Value;
+use std::cell::RefCell;
+use std::fs;
 use tehas_core::home::Live;
+use tehas_core::time::from_iso;
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+use tehas_ports::{At, ChangeNo, CloseReason, Closer, Mark, MarkName};
+
+/// The words of `host/labels.tsv` as the harness reads them, and any other
+/// word a project's own mark.
+fn mark_of(word: &str) -> Mark {
+    typed_mark(word)
+        .unwrap_or_else(|| Mark::Project(MarkName::new(word).expect("a label is a mark name")))
+}
+
+/// The node list of a page planted under `$T`: the search page's or the
+/// closed page's, empty when the file is no such page.
+fn nodes_of(w: &World, rel: &str) -> Vec<Value> {
+    fs::read_to_string(w.t().join(rel))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| {
+            v.pointer("/data/search/nodes")
+                .or_else(|| v.pointer("/data/repository/issues/nodes"))
+                .or_else(|| v.pointer("/nodes"))
+                .and_then(Value::as_array)
+                .cloned()
+        })
+        .unwrap_or_default()
+}
+
+/// The marks a node's labels name.
+fn marks_of(node: &Value) -> Vec<Mark> {
+    node["labels"]["nodes"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|l| l["name"].as_str())
+                .map(mark_of)
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// The analytics of every run: the sessions and the outcomes answered, every
 /// event taken.
@@ -15,9 +57,15 @@ const ANALYTICS: &str = r####"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 7
 /// The label of an issue in line.
 const READY: &str = "tehas:ready";
 
+/// A law's fault arming: the wrapper from the plain fake to the faulty one.
+type EvFault = dyn Fn(Faulty<FakeSite>) -> Faulty<FakeSite>;
+
 struct Ev {
     w: World,
     now: i64,
+    /// The faults armed on the way to the served site, kept across the
+    /// re-seeds so a law can hold a read failing over its runs.
+    fault: RefCell<Option<Box<EvFault>>>,
 }
 
 impl Ev {
@@ -27,6 +75,7 @@ impl Ev {
         let ev = Ev {
             w,
             now: tehas_core::time::now(),
+            fault: RefCell::new(None),
         };
         ev.reset();
         ev
@@ -58,19 +107,98 @@ impl Ev {
         common::closed(n, &self.ago(ago), "null", label)
     }
 
-    /// The open issues the search of the queue answers.
+    /// The open issues the queue read answers.
     fn open(&self, list: &[String]) {
         self.w.fx("issues-page.json", &search_page(list));
+        self.serve();
     }
 
     /// The closed tickets the port's read answers: the events' candidates
-    /// and the shipped ones. The run's one read takes closed.json; the
-    /// shipped issues' own read, made when that one fails, takes
-    /// shipped.json, so both hold the same page.
+    /// and the shipped ones, the run's one read of both.
     fn done(&self, list: &[String]) {
         let page = closed_page(list);
         self.w.fx("shipped.json", &page);
         self.w.fx("closed.json", &page);
+        self.serve();
+    }
+
+    /// Arm `fault` on the way to the site, or lift the fault with None.
+    fn set_fault(&self, fault: Option<impl Fn(Faulty<FakeSite>) -> Faulty<FakeSite> + 'static>) {
+        *self.fault.borrow_mut() = fault.map(|f| -> Box<dyn Fn(_) -> _> { Box::new(f) });
+        self.serve();
+    }
+
+    /// The drained reads: a fresh fake answers the queue and the closed
+    /// tickets, the closed ones with the times their pages carry, and the
+    /// stub gh of the PATH stays for the reads the ports do not answer
+    /// (the epics graphql).
+    fn serve(&self) {
+        let world = served_world();
+        for node in nodes_of(&self.w, "issues-page.json") {
+            let Some(n) = node["number"].as_u64() else {
+                continue;
+            };
+            let marks = marks_of(&node);
+            world.clone().ticket(n, move |t| {
+                let mut t = t.title("t").text("Words.");
+                for m in marks {
+                    t = t.mark(m);
+                }
+                t
+            });
+        }
+        for node in nodes_of(&self.w, "closed.json") {
+            let Some(n) = node["number"].as_u64() else {
+                continue;
+            };
+            let marks = marks_of(&node);
+            let merged = node["closes"]["nodes"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|e| e["closer"]["merged"].as_bool());
+            let at = node["closedAt"]
+                .as_str()
+                .and_then(from_iso)
+                .unwrap_or(self.now);
+            let w2 = world.clone();
+            let ms = marks.clone();
+            w2.ticket(n, move |t| {
+                let mut t = t.title("t").text("Words.");
+                for m in ms {
+                    t = t.mark(m);
+                }
+                t
+            });
+            world.set_now(At::new(at));
+            let w2 = world.clone();
+            w2.ticket(n, move |t| match merged {
+                Some(true) => t.closed_by(
+                    CloseReason::Done,
+                    Closer::Change {
+                        no: ChangeNo::new(n + 1000).expect("a change number"),
+                        merged: true,
+                    },
+                ),
+                _ => t.closed(CloseReason::Done),
+            });
+        }
+        world.set_now(At::new(self.now));
+        match self.fault.borrow().as_ref() {
+            Some(arm) => {
+                self.w.serve_with(world, arm);
+                // `serve_with` takes the stub gh away; the epics graphql is
+                // still a read the ports do not answer, so the stub stands
+                // again for it.
+                self.w.gh_stub(
+                    r#"case "$*" in
+  *subIssues*) cat "$T/epics-page.json" ;;
+esac"#,
+                );
+            }
+            None => {
+                self.w.serve_keeping_gh(world);
+            }
+        }
     }
 
     /// An issue a merged pull request closed `ago` seconds ago.
@@ -301,20 +429,24 @@ fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
     e.open(&[e.issue(3, "tehas:ready")]);
     e.w.status();
     e.open(&[e.issue(3, "tehas:awaiting-merge")]);
-    // Both reads take the errors page: the run's one from closed.json, and
-    // the shipped issues' own read, since that one did not read, from
-    // shipped.json.
-    let errors = r#"{"errors": [{"message": "rate limited"}]}"#;
-    e.w.fx("shipped.json", errors);
-    e.w.fx("closed.json", errors);
+    // The drained run asks its one closed read of the site: that read does
+    // not read, so the run keeps nothing of it. The events' candidates and
+    // the shipped slice ride the one read, so both parts are kept from the
+    // run before and named stale, and no event is recorded.
+    e.set_fault(Some(
+        |f: tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>| {
+            f.on(
+                Op::Tickets(TicketsOp::ClosedSince),
+                Fault::Server { applied: false },
+            )
+        },
+    ));
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     let v = e.w.live_json("status.json");
-    // The events' read asks the same page: an answer with errors does not
-    // read, so it keeps nothing and the lists are this run's.
     assert_eq!(
         serde_json::json!([e.awaiting(), v["stale"]]),
-        serde_json::json!([1, ["completed"]])
+        serde_json::json!([0, ["queue", "completed"]])
     );
     assert_eq!(e.events(), "");
 }
@@ -325,19 +457,26 @@ fn a_closed_read_that_failed_keeps_the_lists_and_its_closed_event_is_recorded_on
     e.w.status();
     e.open(&[]);
     e.done(&[e.closed(3, READY, 120)]);
-    // The built-in fails the run's closed read (after the queue read set
-    // the events-next marker) while the file stands. The shipped issues'
-    // own read of the same run goes on to shipped.json.
-    e.w.touch("closed-down");
+    // The drained run asks the site for its one closed read: the site
+    // fails that read while the fault stands, and the run says so of the
+    // snapshot's parts that rode it, the events' candidates and the
+    // shipped slice, one read now.
+    e.set_fault(Some(
+        |f: tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>| {
+            f.on(
+                Op::Tickets(TicketsOp::ClosedSince),
+                Fault::Server { applied: false },
+            )
+        },
+    ));
     let r = e.again();
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "its part of the snapshot is stale");
     let v = e.w.live_json("status.json");
-    assert_eq!(v["stale"], serde_json::json!(["queue"]));
+    assert_eq!(v["stale"], serde_json::json!(["queue", "completed"]));
     assert_eq!(e.events(), "");
-    // The marker is what the deleted stub removed on the failed read: the
-    // next run's events read must succeed, so the case takes it away.
-    e.w.rm_fx("closed-down");
+    // The next run's closed read must succeed, so the case lifts the fault.
+    e.set_fault(None::<fn(Faulty<FakeSite>) -> Faulty<FakeSite>>);
     e.again();
     assert_eq!(e.events(), format!("event 3 closed --at {}", e.at(120)));
 }
