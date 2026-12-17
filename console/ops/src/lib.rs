@@ -17,7 +17,6 @@ pub mod host_message;
 pub mod ids;
 pub mod mcp;
 pub mod operator;
-pub mod pins;
 pub mod plugin;
 pub mod poll_timer;
 pub mod rukas;
