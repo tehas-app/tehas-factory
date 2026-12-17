@@ -209,7 +209,7 @@ impl Minter for CycleMint {
             // The direct path's named refusal, the answer its own wire
             // gives with no upstream to send through: nothing left the
             // host, and no other frame of the connection changes. The
-            // end it makes has one owner, `mint::outcome`, which both
+            // end it makes has one owner, `credential::outcome`, which both
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
@@ -1753,6 +1753,9 @@ mod answer_tests;
 
 #[cfg(test)]
 mod plugin_laws_tests;
+
+#[cfg(test)]
+mod credential_laws;
 
 #[cfg(test)]
 mod tests {
