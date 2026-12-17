@@ -1065,6 +1065,25 @@ fn a_carried_send_of_another_figure_is_refused() {
     assert_eq!(seen.all().len(), 1, "only the read was sent");
 }
 
+/// The pair binds the item, not the names alone: a reading of one item
+/// does not carry the remove of another, though it relayed the very
+/// figure. The refusal is the host's, before the first byte, and sends
+/// nothing beside the read.
+#[test]
+fn a_carried_figure_of_another_item_is_refused() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("1"));
+    assert!(read.is_ok(), "{read:?}");
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert!(
+        matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+        "{write:?}"
+    );
+    assert_eq!(seen.all().len(), 1, "only the read was sent");
+}
+
 /// The figure is plain decimal above zero, a number the code rendered:
 /// a leading zero, a zero, a sign, a point, spaces and a huge digit
 /// string each name no figure and are refused, as the record of a

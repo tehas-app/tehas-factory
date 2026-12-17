@@ -893,9 +893,10 @@ impl Data {
     /// call holds its record, and this request is the carrier's write,
     /// the send goes only on what this very call read. The write comes
     /// with no body, its arguments name the pair whole, the figure is
-    /// one of the figures the call's own readings of the carrier's row
-    /// relayed, and no two readings under one set of arguments answer
-    /// apart. Every refusal is the host's, before the first byte:
+    /// the very one a reading of the carrier's row relayed when it
+    /// asked with the write's own item under the pair's read argument,
+    /// and no two readings under one set of arguments answer apart.
+    /// Every refusal is the host's, before the first byte:
     /// nothing leaves the host. A fault of the wire is none of the
     /// carrier's business: it inherits the funnel's standing transport
     /// laws unchanged.
@@ -928,13 +929,21 @@ impl Data {
             return Some(wh::Rule::Route);
         };
         // Two stored readings under identical arguments answering apart
-        // refuse alike: the record no longer names one figure.
+        // refuse alike: the record no longer names one figure. The pair
+        // binds values as well as names: the reading that relayed the
+        // figure must have asked with the write's own item under the
+        // read argument, so a figure read of another item is no figure
+        // of the one this write removes.
         let apart = readings.iter().enumerate().any(|(a, x)| {
             readings[a + 1..]
                 .iter()
                 .any(|y| x.0 == y.0 && x.1 != y.1)
         });
-        if apart || !readings.iter().any(|(_, f)| *f == figure) {
+        let item = given[c.write_arg.as_str()];
+        let bound = readings
+            .iter()
+            .any(|(a, f)| *f == figure && a.get(&c.read_arg).map(String::as_str) == Some(item));
+        if apart || !bound {
             return Some(wh::Rule::Route);
         }
         None
