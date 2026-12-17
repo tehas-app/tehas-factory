@@ -395,7 +395,13 @@ pub struct Exact {
     pub form: Option<Form>,
 }
 
-/// One write a person makes, the body with it.
+/// One write a person makes, the body with it. A chosen row may hold a
+/// carrier: the figure the write takes from the answer of a read this
+/// very call made. The carrier is a field of the chosen row, one place,
+/// the bytes the host already trusts: the row names the write, and the
+/// carrier names the figure's variable, the read the figure comes from,
+/// the field of that read's answer, and the argument pair that names the
+/// same item in read and write.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chosen {
@@ -403,6 +409,33 @@ pub struct Chosen {
     pub method: String,
     /// The path, whole segments.
     pub path: String,
+    /// The carrier of the figure this write takes from the answer of the
+    /// read it names. At most one carrier stands in a reach, as at most
+    /// one path row stands in the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried: Option<Carrier>,
+}
+
+/// The carrier of the chosen row: the write of the row carries, as the
+/// figure of its path, the number the answer of `read` holds under
+/// `field`. `variable` is the carrier's name, the variable of the
+/// write's path the figure fills; `read_arg` names the read's argument
+/// that names its item, and `write_arg` the write's own argument that
+/// binds the item it acts on, so the pair names the same item on each
+/// side. The host trusts these bytes and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carrier {
+    /// The variable of the write's path the figure fills.
+    pub variable: String,
+    /// The operation of the read the figure must come from.
+    pub read: String,
+    /// The field of that read's answer that holds the figure.
+    pub field: String,
+    /// The name of the read's argument that names its item.
+    pub read_arg: String,
+    /// The name of the write's argument that binds the item it acts on.
+    pub write_arg: String,
 }
 
 /// The one document the origin keeps for the instance.
@@ -754,6 +787,7 @@ impl Reach {
             }
         }
         self.check_credential()?;
+        let mut carriers = 0;
         for (n, row) in self.chosen.iter().enumerate() {
             if !WRITES.contains(&row.method.as_str()) {
                 return Err(format!(
@@ -765,6 +799,25 @@ impl Reach {
                 return Err(format!("chosen row {n} has no path it is: {}", row.path));
             }
             check_free_of_roots(self, &row.path, &format!("chosen row {n}"))?;
+            if let Some(c) = &row.carried {
+                carriers += 1;
+                for w in [&c.variable, &c.field, &c.read_arg, &c.write_arg] {
+                    if !is_word(w) {
+                        return Err(format!("chosen row {n} carries with no named word: {w}"));
+                    }
+                }
+                if !is_operation(&c.read) {
+                    return Err(format!(
+                        "chosen row {n} reads no named operation: {}",
+                        c.read
+                    ));
+                }
+            }
+        }
+        if carriers > 1 {
+            return Err(format!(
+                "the reach holds {carriers} carriers, and at most one stands"
+            ));
         }
         if let Some(p) = &self.persisted {
             if !is_origin(&p.origin) {
@@ -1857,6 +1910,12 @@ fn is_word(s: &str) -> bool {
         && s.len() <= WORDS_MAX
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// An operation's name: two or more words joined by dots, as the
+/// plugin's routes name their operations.
+fn is_operation(s: &str) -> bool {
+    !s.is_empty() && s.len() <= WORDS_MAX && s.split('.').count() > 1 && s.split('.').all(is_word)
 }
 
 /// An origin's name: a lowercase word of letters, digits and hyphens.
