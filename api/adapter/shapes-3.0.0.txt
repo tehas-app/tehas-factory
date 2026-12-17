@@ -10,6 +10,7 @@
 package tehas:adapter@3.0.0, grows
   interface outcome
   interface blobs
+  interface credential
   interface http
   interface site
   interface log
@@ -1058,6 +1059,19 @@ interface blobs, grows
   blobs.outcome = outcome.outcome
   blobs.sum = outcome.sum
   blobs.read: func(file: blobs.sum, at: u32, len: u32) -> result<list<u8>, blobs.outcome>
+interface credential, grows
+  credential.login = outcome.login
+  credential.outcome = outcome.outcome
+  credential.app-facts record
+  credential.app: func() -> result<credential.app-facts, credential.outcome>
+  credential.is-group: func() -> result<bool, credential.outcome>
+  credential.mint: func() -> result<_, credential.outcome>
+  credential.signed-in: func() -> result<_, credential.outcome>
+  credential.app-made: func() -> result<_, credential.outcome>
+credential.app-facts record, closed
+  credential.app-facts.grants: list<tuple<string, string>>
+  credential.app-facts.on: list<credential.login>
+  credential.app-facts.here: bool
 interface http, grows
   http.sent = outcome.sent
   http.outbound record
