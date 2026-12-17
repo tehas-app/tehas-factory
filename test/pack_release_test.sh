@@ -796,12 +796,12 @@ t_eq "$t_rc" 64
 t_contains "$t_out" "cannot make"
 
 # The two packages of the new name. FIRST_NEW on the pack side is
-# v2.2.0-alpha.6: a tag at or past it is written under tehas-factory-<tag>/
+# v2.2.0-alpha.7: a tag at or past it is written under tehas-factory-<tag>/
 # as well as under tehas-<tag>/, the two read back and compared before the
 # pack says done. An older tag, which every t_pack above packs, keeps the
 # old file alone.
 
-new_tag=v2.2.0-alpha.6
+new_tag=v2.2.0-alpha.7
 new_gz=tehas-factory-$new_tag-linux-x86_64.tar.gz
 old_gz=tehas-$new_tag-linux-x86_64.tar.gz
 

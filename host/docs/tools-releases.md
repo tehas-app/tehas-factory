@@ -519,7 +519,7 @@ curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/r
 From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
 and their `.minisig` files only: the installer is inside each tarball, at
 its `<top>/host/release/install`, and no longer published beside it. A
-release from v2.2.0-alpha.6 through 2.2 publishes six files: the same tree
+release from v2.2.0-alpha.7 through 2.2 publishes six files: the same tree
 twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
 host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`

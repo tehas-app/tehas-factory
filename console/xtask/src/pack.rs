@@ -163,7 +163,7 @@ pub fn is_tag(tag: &str) -> bool {
 /// tag keeps the older file alone. It names the next tag to be cut when the
 /// rule lands and moves only on the release manager's word, to the next
 /// alpha no one has cut yet.
-pub const FIRST_NEW: &str = "v2.2.0-alpha.6";
+pub const FIRST_NEW: &str = "v2.2.0-alpha.7";
 
 /// Whether one run of digits is below, equal to or over another, as a number:
 /// more significant digits wins, and level digits compare as text.

@@ -597,9 +597,10 @@ fn an_out_dir_that_cannot_be_made_is_a_bad_argument() {
 
 #[test]
 fn tags_compare_as_tags_for_the_first_release_under_the_new_name() {
-    assert_eq!(FIRST_NEW, "v2.2.0-alpha.6");
-    assert!(packs_both("v2.2.0-alpha.6"));
+    assert_eq!(FIRST_NEW, "v2.2.0-alpha.7");
     assert!(packs_both("v2.2.0-alpha.7"));
+    // The alpha cut before it stays on the old file alone.
+    assert!(!packs_both("v2.2.0-alpha.6"));
     // The number is a number: ten follows nine, and is not sorted before
     // six as text would put it.
     assert!(packs_both("v2.2.0-alpha.9"));
@@ -628,11 +629,11 @@ fn a_tag_at_the_first_new_name_packs_both_an_older_tag_the_old_alone() {
     );
     assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 2);
     let t = Tree::new();
-    let p = t.pack_with_tag("v2.2.0-alpha.6", &[]).unwrap();
+    let p = t.pack_with_tag("v2.2.0-alpha.7", &[]).unwrap();
     // The caller is told about the new file, as it was told about the one.
     assert_eq!(
         p.tarball,
-        t.path("out/tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz")
+        t.path("out/tehas-factory-v2.2.0-alpha.7-linux-x86_64.tar.gz")
             .display()
             .to_string()
     );
@@ -643,17 +644,17 @@ fn a_tag_at_the_first_new_name_packs_both_an_older_tag_the_old_alone() {
     assert_eq!(
         names,
         set(&[
-            "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz",
-            "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz.sha256",
-            "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz",
-            "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz.sha256",
+            "tehas-factory-v2.2.0-alpha.7-linux-x86_64.tar.gz",
+            "tehas-factory-v2.2.0-alpha.7-linux-x86_64.tar.gz.sha256",
+            "tehas-v2.2.0-alpha.7-linux-x86_64.tar.gz",
+            "tehas-v2.2.0-alpha.7-linux-x86_64.tar.gz.sha256",
         ]),
         "four files, each package with its own .sha256"
     );
     // Each .sha256 is the hash of the file it names, and each file its own.
     for f in [
-        "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz",
-        "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz",
+        "tehas-factory-v2.2.0-alpha.7-linux-x86_64.tar.gz",
+        "tehas-v2.2.0-alpha.7-linux-x86_64.tar.gz",
     ] {
         let bytes = fs::read(t.path(&format!("out/{f}"))).unwrap();
         let hash: String = Sha256::digest(&bytes)
@@ -667,9 +668,9 @@ fn a_tag_at_the_first_new_name_packs_both_an_older_tag_the_old_alone() {
     }
     assert_eq!(
         p.sha_line,
-        format!("{}  tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz", {
+        format!("{}  tehas-factory-v2.2.0-alpha.7-linux-x86_64.tar.gz", {
             let bytes =
-                fs::read(t.path("out/tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz")).unwrap();
+                fs::read(t.path("out/tehas-factory-v2.2.0-alpha.7-linux-x86_64.tar.gz")).unwrap();
             Sha256::digest(&bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
@@ -682,23 +683,23 @@ fn a_tag_at_the_first_new_name_packs_both_an_older_tag_the_old_alone() {
 fn the_two_packages_hold_the_same_entries_under_their_tops() {
     let t = Tree::new();
     let p = t
-        .pack_with_tag("v2.2.0-alpha.6", &["--commit", COMMIT])
+        .pack_with_tag("v2.2.0-alpha.7", &["--commit", COMMIT])
         .unwrap();
-    let new = "tehas-factory-v2.2.0-alpha.6-linux-x86_64.tar.gz";
-    let old = "tehas-v2.2.0-alpha.6-linux-x86_64.tar.gz";
+    let new = "tehas-factory-v2.2.0-alpha.7-linux-x86_64.tar.gz";
+    let old = "tehas-v2.2.0-alpha.7-linux-x86_64.tar.gz";
     // The listing of one, read back entry by entry, is the listing of the
     // other under its own top.
     let old_list = t.listing(&t.path(&format!("out/{old}")).display().to_string());
     let want: Vec<String> = old_list
         .iter()
-        .map(|f| f.replacen("tehas-v2.2.0-alpha.6/", "tehas-factory-v2.2.0-alpha.6/", 1))
+        .map(|f| f.replacen("tehas-v2.2.0-alpha.7/", "tehas-factory-v2.2.0-alpha.7/", 1))
         .collect();
     assert_eq!(t.listing(&p.tarball), want);
     // And the pack's own read finds no difference between the two.
-    let a = members_of(&t.path(&format!("out/{old}")), "tehas-v2.2.0-alpha.6/").unwrap();
+    let a = members_of(&t.path(&format!("out/{old}")), "tehas-v2.2.0-alpha.7/").unwrap();
     let b = members_of(
         &t.path(&format!("out/{new}")),
-        "tehas-factory-v2.2.0-alpha.6/",
+        "tehas-factory-v2.2.0-alpha.7/",
     )
     .unwrap();
     assert_eq!(same_packages(&a, &b).unwrap(), a.len());
@@ -712,13 +713,13 @@ fn the_two_packages_hold_the_same_entries_under_their_tops() {
 fn what_the_list_keeps_out_travels_in_neither_package() {
     // Once from a tag that writes the old file alone, once from a tag that
     // writes both.
-    for tag in ["v2.1.9", "v2.2.0-alpha.6"] {
+    for tag in ["v2.1.9", "v2.2.0-alpha.7"] {
         let t = Tree::new();
         let p = t.pack_with_tag(tag, &[]).unwrap();
         let top = if tag == "v2.1.9" {
             "tehas-v2.1.9"
         } else {
-            "tehas-factory-v2.2.0-alpha.6"
+            "tehas-factory-v2.2.0-alpha.7"
         };
         assert!(
             p.tarball.ends_with(&format!("{top}-linux-x86_64.tar.gz")),
@@ -769,7 +770,7 @@ fn a_member_too_deep_for_the_new_top_is_refused() {
         .contains(&format!("tehas-v2.1.9/{deep}")));
     let t = Tree::new();
     t.file(&format!("tree/{deep}"), "deep\n");
-    let (c, msg) = code(t.pack_with_tag("v2.2.0-alpha.6", &[]));
+    let (c, msg) = code(t.pack_with_tag("v2.2.0-alpha.7", &[]));
     assert_eq!(c, 1, "{msg}");
     assert!(msg.contains("too deep"), "{msg}");
     assert!(msg.contains(&deep), "{msg}");
