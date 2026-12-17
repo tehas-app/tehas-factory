@@ -238,13 +238,18 @@ fn ask_the_door_receipt(
     (answer, seen)
 }
 
-/// One full ask read the way the gate's asker reads it: the receipt
+/// What one ask of `ask_the_door_report` came back with: the receipt
 /// and, beside it, the entry the door reported when it stored one —
 /// seen even when the run itself failed, passed its time or crashed.
-/// `compile_bound` is the door's compile given its own bound: with it,
-/// the run's `limit` starts at the door's word that the component is
-/// ready, not at the ask.
-#[allow(clippy::type_complexity)]
+struct Reported {
+    receipt: Result<door::Receipt, Stopped>,
+    reported: Option<door::CacheEntry>,
+}
+
+/// One full ask read the way the gate's asker reads it. `compile_bound`
+/// is the door's compile given its own bound: with it, the run's
+/// `limit` starts at the door's word that the component is ready, not
+/// at the ask.
 fn ask_the_door_report(
     path: &Path,
     a: &Ask,
@@ -252,11 +257,7 @@ fn ask_the_door_report(
     release: &Release,
     limit: Duration,
     compile_bound: Option<Duration>,
-) -> (
-    Result<door::Receipt, Stopped>,
-    Option<door::CacheEntry>,
-    Seen,
-) {
+) -> Reported {
     let mut stream = UnixStream::connect(path).expect("the door's socket");
     let (ours, theirs) = UnixStream::pair().expect("the run's channel");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -270,7 +271,10 @@ fn ask_the_door_report(
         compile_bound,
     );
     drop(ours);
-    (answer.0, answer.1, seen)
+    Reported {
+        receipt: answer.0,
+        reported: answer.1,
+    }
 }
 
 /// Wait until `test` holds, or fail: a law never spins forever.
@@ -1429,7 +1433,9 @@ fn a_cold_compile_longer_than_the_run_is_answered_and_the_next_ask_deserializes(
     let release = Release::new();
     let mut a = law_ask("slow", 81);
     a.timeout_ms = 300;
-    let (receipt, reported, _seen) = ask_the_door_report(
+    let Reported {
+        receipt, reported, ..
+    } = ask_the_door_report(
         &path,
         &a,
         vec![Script::Say],
@@ -1489,7 +1495,9 @@ fn the_stored_entry_is_reported_even_when_the_run_goes_past_its_time() {
     // The core side takes the driver's head call and holds it: the run
     // goes past the time the asker gave the run after its word, and no
     // answer of the run ever comes.
-    let (receipt, reported, _seen) = ask_the_door_report(
+    let Reported {
+        receipt, reported, ..
+    } = ask_the_door_report(
         &path,
         &a,
         vec![Script::Hold],
