@@ -473,9 +473,10 @@ fn said_since(site: &tehas_ports::fake::World, from: usize) -> Vec<String> {
                     Body::Summed(_) => String::new(),
                 };
                 for m in markers {
-                    let text = tehas_github::table::marker_text(&m)
-                        .unwrap_or_else(|| tehas_ports::fake::marker_text(&m));
-                    out.push_str(&format!("\n<!-- {text} -->"));
+                    out.push_str(&format!(
+                        "\n<!-- {} -->",
+                        tehas_ports::fake::marker_text(&m)
+                    ));
                 }
                 Some(out)
             }
