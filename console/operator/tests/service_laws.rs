@@ -252,13 +252,23 @@ fn ask_the_door_report(
     release: &Release,
     limit: Duration,
     compile_bound: Option<Duration>,
-) -> (Result<door::Receipt, Stopped>, Option<door::CacheEntry>, Seen) {
+) -> (
+    Result<door::Receipt, Stopped>,
+    Option<door::CacheEntry>,
+    Seen,
+) {
     let mut stream = UnixStream::connect(path).expect("the door's socket");
     let (ours, theirs) = UnixStream::pair().expect("the run's channel");
     let seen = Arc::new(Mutex::new(Vec::new()));
     drop(core_side(scripts, release.clone(), theirs, seen.clone()));
-    let answer =
-        door::ask_report_at(&mut stream, a, &ours, limit, door::COMPONENT_MAX, compile_bound);
+    let answer = door::ask_report_at(
+        &mut stream,
+        a,
+        &ours,
+        limit,
+        door::COMPONENT_MAX,
+        compile_bound,
+    );
     drop(ours);
     (answer.0, answer.1, seen)
 }
@@ -1428,7 +1438,10 @@ fn a_cold_compile_longer_than_the_run_is_answered_and_the_next_ask_deserializes(
         Some(Duration::from_secs(30)),
     );
     let receipt = receipt.expect("the run's timeout did not cut off the door's compile");
-    assert_eq!(receipt.bytes, ALLOW, "the slow ask lost the driver's answer");
+    assert_eq!(
+        receipt.bytes, ALLOW,
+        "the slow ask lost the driver's answer"
+    );
     let record = receipt
         .entry
         .clone()

@@ -120,8 +120,7 @@ pub const ANSWER_MAX_BYTES: usize = 64 << 10;
 /// holds a head to this before it allocates a byte of body: what a
 /// head claims is no room to reserve, and no answer is wider than
 /// this even when it lies.
-pub const ANSWER_BODY_MAX: usize =
-    1 + 4 + ANSWER_MAX_BYTES + 2 + ENTRY_NAME_MAX + 2 + SHA256_HEX;
+pub const ANSWER_BODY_MAX: usize = 1 + 4 + ANSWER_MAX_BYTES + 2 + ENTRY_NAME_MAX + 2 + SHA256_HEX;
 
 /// The longest reason an answer may carry for the asker's log.
 const REASON_MAX: usize = 1 << 10;
@@ -757,9 +756,7 @@ pub enum Answer {
     /// the run itself afterwards fails, passes its time or crashes,
     /// for what the record vouches for is the compile. Sent only to an
     /// ask that took reports, and read by no other decoder.
-    Started {
-        entry: Option<CacheEntry>,
-    },
+    Started { entry: Option<CacheEntry> },
     /// The peer is not the instance's. The reason is one of `REFUSALS`.
     Peer(&'static str),
     /// The door never took the ask. The reason is one of `DOOR_REFUSALS`.
@@ -1902,7 +1899,10 @@ mod tests {
         let frame = a.encode().expect("an ask with a record frames");
         let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask reads back");
         assert_eq!(back.cache, a.cache, "the record rode wrong");
-        assert!(back.takes_reports, "an ask carrying a record read as not taking reports");
+        assert!(
+            back.takes_reports,
+            "an ask carrying a record read as not taking reports"
+        );
         // The new shape with no record: the tail stands as a bare `0`.
         let plain = law_ask(11);
         let frame = plain.encode().expect("an ask without a record frames");
@@ -1913,12 +1913,16 @@ mod tests {
         );
         let back = Ask::decode(&frame[HEAD_LEN..]).expect("the empty tail reads");
         assert_eq!(back.cache, None, "an absent record read as one");
-        assert!(back.takes_reports, "the empty tail did not say the new shape");
+        assert!(
+            back.takes_reports,
+            "the empty tail did not say the new shape"
+        );
         // The old shape: no trailing byte at all. The record stands
         // behind the modules, so what a former asker wrote simply ends
         // at the module count and reads as no record — and as an asker
         // that understands no report.
-        let old = Ask::decode(&frame[HEAD_LEN..frame.len() - 1]).expect("the old shape still reads");
+        let old =
+            Ask::decode(&frame[HEAD_LEN..frame.len() - 1]).expect("the old shape still reads");
         assert_eq!(old.cache, None, "the old shape read a record");
         assert!(
             !old.takes_reports,
@@ -2042,11 +2046,9 @@ mod tests {
             // Past the run's limit, as a cold compile may well be: the
             // word, and the answer the run then gives.
             thread::sleep(Duration::from_millis(400));
-            let word = Answer::Started {
-                entry: Some(entry),
-            }
-            .encode(42, 1)
-            .expect("the word frames");
+            let word = Answer::Started { entry: Some(entry) }
+                .encode(42, 1)
+                .expect("the word frames");
             door_end.write_all(&word).expect("the word goes out");
             let frame = Answer::Returned(b"allow".to_vec())
                 .encode(42, 1)
@@ -2066,7 +2068,11 @@ mod tests {
         slow.join().expect("the slow door ends");
         let receipt = receipt.expect("the compile's own bound, not the run's, held the ask");
         assert_eq!(receipt.bytes, b"allow", "the slow compile lost the answer");
-        assert_eq!(stored.as_ref().map(|e| &e.sha256), Some(&"d".repeat(64)), "the word's entry was lost");
+        assert_eq!(
+            stored.as_ref().map(|e| &e.sha256),
+            Some(&"d".repeat(64)),
+            "the word's entry was lost"
+        );
     }
 
     /// The two shapes the record vouches for, tested at their owner: an

@@ -3492,10 +3492,7 @@ fn the_entry_reported_before_a_failed_run_is_recorded_all_the_same() {
     };
     let door = a_door(
         "gate-failed-record",
-        Script::Reported(
-            entry.clone(),
-            Answer::Failed("the run failed".to_string()),
-        ),
+        Script::Reported(entry.clone(), Answer::Failed("the run failed".to_string())),
     );
     let mut x = a_fake(&manifest_of(true));
     let step = the_gate_in(home.path(), vec![start(40)], &door, true, &mut x);

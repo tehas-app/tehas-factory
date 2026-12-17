@@ -424,7 +424,11 @@ mod tests {
             Note::Refused,
             "the lying report read as a fresh entry"
         );
-        assert_eq!(decide(Some(&good), &good), Note::Kept, "a repeat read as new");
+        assert_eq!(
+            decide(Some(&good), &good),
+            Note::Kept,
+            "a repeat read as new"
+        );
         assert!(!note(&home, "a", &key, &lie), "the lying report landed");
         assert_eq!(
             look(&home, "a", &key),
@@ -442,7 +446,10 @@ mod tests {
             Note::Stored,
             "a fresh entry read as the refused shape"
         );
-        assert!(note(&home, "a", &key, &other), "the fresh entry note failed");
+        assert!(
+            note(&home, "a", &key, &other),
+            "the fresh entry note failed"
+        );
         assert_eq!(look(&home, "a", &key), Some(other));
         let _ = fs::remove_dir_all(&home);
     }

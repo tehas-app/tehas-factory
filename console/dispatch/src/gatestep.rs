@@ -1017,8 +1017,14 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     // starts from that word — a component slower than any run's timeout
     // is answered, not lost to a compile it can never record.
     let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS)).min(left);
-    let (receipt, reported) =
-        door::ask_report_at(&mut stream, &a, &gifted, limit, component_max, Some(door::COMPILE_MAX.min(left)));
+    let (receipt, reported) = door::ask_report_at(
+        &mut stream,
+        &a,
+        &gifted,
+        limit,
+        component_max,
+        Some(door::COMPILE_MAX.min(left)),
+    );
     drop(gifted);
     let gated = door::gate_of(receipt.as_ref().map(|r| r.bytes.as_slice()));
     // An entry the door stored is recorded here, where the operator's

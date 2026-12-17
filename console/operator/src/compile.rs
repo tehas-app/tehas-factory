@@ -476,7 +476,8 @@ mod tests {
         assert!(!words.is_empty(), "the engine said no words to tag");
         let whole = sha256_hex(&words);
         assert_eq!(
-            cache.compat, &whole[..16],
+            cache.compat,
+            &whole[..16],
             "the tag is not the sha256's first sixteen over the engine's words"
         );
         assert_eq!(cache.compat.len(), 16, "the tag is not sixteen deep");
