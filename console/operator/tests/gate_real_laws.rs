@@ -146,12 +146,28 @@ fn start(issue: u64) -> Action {
 /// in for the compiled module at the path the hook names.
 fn a_fake(entry: &[u8]) -> Fake {
     let mut x = Fake::new();
+    let manifest = manifest_text();
     x.on(&format!("cat-file -e {COMMIT}"), exited(0, "", ""));
+    // The poll asks the size of each file before its bytes, as the
+    // updater reads a file: a law that lets a file be read names both
+    // answers.
+    x.on(
+        &format!("cat-file -s {COMMIT}:tehas-plugin.json"),
+        ok(&manifest.len().to_string()),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:tehas-plugin.json"),
-        ok(&manifest_text()),
+        ok(&manifest),
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:{DRIVER}"),
+        ok(&DRIVER_JS.len().to_string()),
     );
     x.on(&format!("cat-file blob {COMMIT}:{DRIVER}"), ok(DRIVER_JS));
+    x.on(
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        ok(&entry.len().to_string()),
+    );
     x.on(
         &format!("cat-file blob {COMMIT}:{ENTRY}"),
         Done {
