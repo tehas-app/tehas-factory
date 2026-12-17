@@ -1406,7 +1406,9 @@ pub(crate) mod tests {
         assert!(asked().matches("--cycle").count() >= 3, "{}", asked());
         let req = dir.join("req.77");
         fs::create_dir(&req).unwrap();
-        fs::write(req.join("args"), "issue\0comment\x003\0--body\0hi\0").unwrap();
+        fs::write(req.join("op"), "comment").unwrap();
+        fs::write(req.join("no"), "3").unwrap();
+        fs::write(req.join("body"), "hi").unwrap();
         fs::write(req.join("ready"), "").unwrap();
         let until = Instant::now() + Duration::from_secs(10);
         while !dir.join("res.77/done").exists() && Instant::now() < until {
@@ -1459,7 +1461,9 @@ pub(crate) mod tests {
         let ask = |pid: &str| {
             let req = dir.join(format!("req.{pid}"));
             fs::create_dir(&req).unwrap();
-            fs::write(req.join("args"), "issue\0comment\x003\0--body\0hi\0").unwrap();
+            fs::write(req.join("op"), "comment").unwrap();
+            fs::write(req.join("no"), "3").unwrap();
+            fs::write(req.join("body"), "hi").unwrap();
             fs::write(req.join("ready"), "").unwrap();
         };
         ask("1");

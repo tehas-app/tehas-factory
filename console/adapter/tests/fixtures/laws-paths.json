@@ -1,0 +1,21 @@
+{
+ "comment": "/repos/{{%OWNER%}}/{{%REPO%}}/issues/comments/{id}",
+ "root": "/repos/{{%OWNER%}}/{{%REPO%}}",
+ "account_of_id": "/user/{id}",
+ "account_of_who": "/users/{who}",
+ "unmark": "/repos/{{%OWNER%}}/{{%REPO%}}/items/{no}/marks/{label}",
+ "persisted_probe": "/repos/acme/widgets/graphql/v1",
+ "items_get": "{\"operation\": \"items.get\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/repos/{owner}/{repo}/items/{item}\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{%VARS%}]}",
+ "account_of_id_a": "{\"operation\": \"AccountOfId\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/user/{id}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{\"name\": \"id\", \"ty\": \"bigid\", \"source\": \"adapter\"}]}",
+ "items_close": "{\"operation\": \"items.close\", \"kind\": \"rest\", \"method\": \"POST\", \"path\": \"/repos/{owner}/{repo}/items/{no}\", \"origin\": \"api\", \"pools\": [\"writes\"], \"credential\": \"none\", \"variables\": [{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"no\", \"ty\": \"number\", \"source\": \"{%SOURCE%}\"}]}",
+ "unmark_doc": "{\"operation\": \"marks.remove\", \"kind\": \"rest\", \"method\": \"DELETE\", \"path\": \"/repos/{owner}/{repo}/items/{no}/marks/{label}\", \"origin\": \"api\", \"pools\": [\"writes\"], \"credential\": \"none\", \"variables\": [{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"no\", \"ty\": \"number\", \"source\": \"intent\"}, {\"name\": \"label\", \"ty\": \"label\", \"source\": \"adapter\"}]}",
+ "items_create": "{\"mapping\": 1, \"origins\": [{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}], \"routes\": [{\"operation\": \"items.create\", \"kind\": \"rest\", \"method\": \"POST\", \"path\": \"/repos/{owner}/{repo}/items\", \"origin\": \"api\", \"pools\": [\"writes\"], \"credential\": \"none\", \"variables\": [{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}]}], \"methods\": {\"{%METHOD%}\": {\"credential\": \"none\", \"writes\": {%WRITES%}, \"operations\": [\"items.create\"]}}}",
+ "issues_list": "{\"operation\": \"issues.list\", \"kind\": \"rest\", \"method\": \"GET\", \"path\": \"/repos/{owner}/{repo}/issues\", \"origin\": \"api\", \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}, {\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}]}",
+ "comments_list": "/repos/{owner}/{repo}/issues/7/comments",
+ "comment_edit": "/repos/{owner}/{repo}/issues/comments/{id}",
+ "lock": "/repos/{owner}/{repo}/issues/7/lock",
+ "account_of_id_b": "{\"operation\": \"AccountOfId\", \"kind\": \"rest\", \"origin\": \"api\", \"method\": \"GET\", \"path\": \"/user/{id}\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{\"name\": \"id\", \"ty\": \"bigid\", \"source\": \"adapter\"}]}",
+ "pulls": "/repos/{owner}/{repo}/pulls",
+ "labels_write": "/repos/{owner}/{repo}/labels/{name}",
+ "kind_graphql": "graphql"
+}
