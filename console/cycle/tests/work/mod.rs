@@ -24,8 +24,13 @@ use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, GIT_BIN};
-use tehas_ports::fake::{FakeSite, World as FakeWorld};
-use tehas_ports::Relation;
+use tehas_ports::fake::{
+    Call as PortCall, FakeSite, Fault, Faulty, Gate, Op as PortOp, TicketsOp, World as FakeWorld,
+    Wrote as PortWrote,
+};
+use tehas_ports::{
+    Actor, Body as PortBody, Caller, Depth, Relation, Scope, Site as SitePort, Write as PortWrite,
+};
 
 #[path = "../docker_args/mod.rs"]
 mod docker_args;
@@ -584,6 +589,9 @@ struct Site {
     served: RefCell<Vec<Served>>,
     /// Whether a law recorded an issue: the switch of the served branch.
     on: Cell<bool>,
+    /// Calls the served site answers with a fault, as the laws of the
+    /// served read fault the fake (console/attach, the `Faulty` wrapper).
+    faults: RefCell<Vec<(tehas_ports::fake::Op, tehas_ports::fake::Fault)>>,
 }
 
 impl Site {
@@ -592,8 +600,31 @@ impl Site {
             world: FakeWorld::new(),
             served: RefCell::new(vec![]),
             on: Cell::new(false),
+            faults: RefCell::new(vec![]),
         }
     }
+}
+
+/// What one `serve` binds: the served sockets, the fake world they answer
+/// from, and the faulty site in front of that world. Held by an `Arc` so
+/// the sockets stay open as long as any view of the stand holds one.
+struct Keep {
+    world: FakeWorld,
+    site: Arc<Faulty<FakeSite>>,
+    served: Served,
+}
+
+/// The served path of a test, as the plan record for the lane names it:
+/// the fake world a run's port calls are answered from, and the faulty
+/// site in front of it, for arming faults and reading the asked log. The
+/// harness's World keeps a view of its own, so the sockets live for the
+/// whole test even when the case drops this one.
+pub struct Stand {
+    /// What the served site answers from.
+    pub world: FakeWorld,
+    /// The faulty site behind the sockets.
+    pub site: Arc<Faulty<FakeSite>>,
+    _keep: Arc<Keep>,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -642,6 +673,9 @@ pub struct World {
     instance_on: Cell<bool>,
     record: RefCell<Value>,
     site: Site,
+    /// The served path, once a law calls serve: the sockets, the fake
+    /// world behind them and the faulty site in front of that.
+    serving: RefCell<Option<Arc<Keep>>>,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -694,6 +728,7 @@ impl World {
             instance_on: Cell::new(false),
             record: RefCell::new(Value::Null),
             site: Site::new(),
+            serving: RefCell::new(None),
         };
         for name in tehas_core::testing::DENIED {
             write_exe(
@@ -1203,7 +1238,17 @@ impl World {
             // for its images as the tickets port of this fake answers it
             // (the served read of console/attach/src/take.rs).
             let world = self.site.world.clone();
-            let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+            let faults = self.site.faults.borrow().clone();
+            let site: Arc<dyn tehas_ports::Site> = if faults.is_empty() {
+                Arc::new(FakeSite::new(&world))
+            } else {
+                let mut faulty = tehas_ports::fake::Faulty::new(FakeSite::new(&world));
+                for (op, fault) in faults {
+                    faulty = faulty.on(op, fault);
+                }
+                Arc::new(faulty)
+            };
+            let served = Served::temp(site).expect("the sockets bind");
             let (name, dir) = served.env();
             let dir = dir.to_path_buf();
             self.site.served.borrow_mut().push(served);
@@ -1255,6 +1300,61 @@ impl World {
     /// The gh calls.
     pub fn gh(&self) -> String {
         self.calls("gh")
+    }
+
+    /// The runs take the operator's ports rather than the gh on the PATH:
+    /// this clears the test's gh stub, so a run whose site is on (issue_is)
+    /// keeps its site through the preflight (tehas-cycle/src/main.rs) and
+    /// its writes reach the fake, where `notes` reads them.
+    pub fn writes_to_site(&self) {
+        self.env("TEHAS_TEST_GH_STUB", "");
+    }
+
+    /// The served site answers calls of `op` with `fault`, as the laws of
+    /// the served read fault the fake (console/attach/src/take_tests.rs):
+    /// a law whose stub once refused a read faults the port that answers
+    /// that read instead.
+    pub fn site_refuses(&self, op: tehas_ports::fake::Op, fault: tehas_ports::fake::Fault) {
+        self.site.faults.borrow_mut().push((op, fault));
+    }
+
+    /// Carry the ready mark on the site's #7 too, with its label event:
+    /// where a law's judged read must resolve the label before it weighs
+    /// the history (console/src/label.rs, `Credit::Not(Why::LabelGone)`),
+    /// a law seeds it here.
+    pub fn ready_marked(&self, login: &str) {
+        let ready = tehas_core::credit::GrantLabel::Ready.name();
+        let mark = tehas_ports::Mark::Project(
+            tehas_ports::MarkName::new(ready).expect("the ready label names a mark"),
+        );
+        self.site.world.clone().ticket(7, |t| t.marked(mark, login));
+        // The pin on record holds the id the fake mints for that name:
+        // the judged read refuses a label whose pin names another id.
+        self.home_file(
+            Home::new(&self.home).state(State::LabelPins),
+            format!("{ready}\tLA_{ready}\n"),
+        );
+    }
+
+    /// The bodies of the notes the site took on issue 7, oldest first: the
+    /// comments a start said, recorded as writes of the tickets port on the
+    /// fake (console/attach, the served read). A law that used to read a
+    /// comment out of the gh calls reads its words here.
+    pub fn notes(&self) -> String {
+        self.site
+            .world
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                tehas_ports::Write::TicketNote {
+                    ticket: tehas_ports::TicketKey::Number(n),
+                    body: tehas_ports::Body::Text(t),
+                    ..
+                } if n.get() == 7 => Some(t),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+            .join("\n")
     }
 
     /// The calls are forgotten, the count of gh calls with them.
@@ -1474,6 +1574,7 @@ impl World {
         // The evidence of the installed adapter host: the program every
         // release install leaves in the home's libexec
         // (tehas_core::features::adapter_installed_in).
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);
@@ -1932,6 +2033,116 @@ impl World {
         let a = self.attempt(7).to_string();
         self.env("TEHAS_CYCLE_ATTEMPT", &a);
     }
+
+    // --- The served path ----------------------------------------------------
+
+    /// The served path: this world's later runs answer their port calls
+    /// from `site`, over served sockets, with no faults armed.
+    pub fn serve(&self, site: FakeWorld) -> Stand {
+        self.serve_with(site, |f| f)
+    }
+
+    /// The served path with the faults `faults` arms on the site in
+    /// front of the fake. To change the faults between runs, call this
+    /// again with the same world: the new stand takes the place of the
+    /// old one. What it does is what
+    /// `console/dispatch/tests/dispatch_adapter_reads.rs` does by hand:
+    /// the served sockets and their environment pair onto every later
+    /// run, the adapter feature, the empty home file the feature check
+    /// reads, and the stub gh gone so the denied recorder is the first
+    /// gh on the PATH.
+    pub fn serve_with(
+        &self,
+        fake: FakeWorld,
+        faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+    ) -> Stand {
+        let site = Arc::new(faults(Faulty::new(FakeSite::new(&fake))));
+        let keep = Arc::new(Keep {
+            world: fake,
+            served: Served::temp(site.clone()).expect("the sockets bind"),
+            site,
+        });
+        let (name, dir) = keep.served.env();
+        self.env(name, &dir.to_string_lossy());
+        // The stub branch must be off or the adapter branch never opens:
+        // the feature check reads a set stub variable as the stub being
+        // the instance's GitHub voice.
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        // The adapter joins the features a case named rather than taking
+        // their place, as the served branch of command does.
+        let have = self
+            .env
+            .borrow()
+            .iter()
+            .chain(self.always.borrow().iter())
+            .rev()
+            .find(|(k, _)| k == tehas_core::features::TEST_VAR)
+            .map(|(_, v)| v.clone());
+        let names = match have {
+            Some(have) if have.split_whitespace().any(|n| n == "adapter") => have,
+            Some(have) => format!("{have} adapter"),
+            None => "adapter".to_string(),
+        };
+        self.env(tehas_core::features::TEST_VAR, &names);
+        // The feature check reads this file; no program stands behind it.
+        self.home_file("libexec/tehas-adapter", "");
+        // The stub gh goes: the denied recorder is then the first gh on
+        // the PATH, and a served run that asks GitHub fails the test.
+        self.unstub("gh");
+        // This stand is the site of every later run: the world the issue
+        // fixture serves, if one was made, answers no more.
+        self.site.on.set(false);
+        *self.serving.borrow_mut() = Some(keep.clone());
+        Stand {
+            world: keep.world.clone(),
+            site: keep.site.clone(),
+            _keep: keep,
+        }
+    }
+
+    /// The stand this world serves, as its last serve left it.
+    fn serving(&self) -> Arc<Keep> {
+        self.serving
+            .borrow()
+            .clone()
+            .expect("this world serves nothing: call serve first")
+    }
+
+    /// What the served fake holds written: every write its handles made,
+    /// oldest first, each with the account it came by.
+    pub fn writes(&self) -> Vec<PortWrote> {
+        self.serving().world.wrote()
+    }
+
+    /// The calls the served site was asked: one entry per handle call,
+    /// in the order they came, over the whole life of the stand.
+    pub fn asked(&self) -> Vec<PortCall> {
+        self.serving().site.asked()
+    }
+
+    /// How many times the served site was asked `op`.
+    pub fn port_calls(&self, op: PortOp) -> u32 {
+        self.serving().site.calls(op)
+    }
+
+    /// The denied recorder holds no line: no stub stood in for a
+    /// program a run asked. The world's end says it; a law may say it
+    /// itself, and a law on the served path must ask for nothing there.
+    pub fn denied_nothing(&self) {
+        let denied = self.read("denied");
+        assert!(denied.is_empty(), "no stub stands in for:\n{denied}");
+    }
+
+    /// A bash snippet in the environment of a run, started and left to
+    /// the law: the child is the caller's to wait for.
+    pub fn sh_spawn(&self, snippet: &str) -> std::process::Child {
+        let mut c = self.command(Path::new(&self.bash));
+        c.args(["-c", snippet])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        c.spawn().unwrap()
+    }
 }
 
 impl Drop for World {
@@ -1947,8 +2158,7 @@ impl Drop for World {
         if std::thread::panicking() {
             return;
         }
-        let denied = self.read("denied");
-        assert!(denied.is_empty(), "no stub stands in for:\n{denied}");
+        self.denied_nothing();
         let mut left = vec![];
         let home = Home::new(&self.home);
         for (under, start, end) in OLD_STATE {
@@ -2189,4 +2399,143 @@ pub fn lacks(got: &str, want: &str) {
 #[allow(dead_code)] // each test file uses a part of this module
 pub fn absent(p: &Path) -> bool {
     fs::symlink_metadata(p).is_err()
+}
+
+// --- The laws of the served path --------------------------------------------
+
+/// The fake world a served law serves: acme/widget with issue #7 read
+/// through the tickets port.
+fn served_issue() -> FakeWorld {
+    FakeWorld::new().named("acme/widget").ticket(7, |t| {
+        t.title("An issue")
+            .text("The text of it.")
+            .raw("The text of it.")
+            .author("author")
+    })
+}
+
+/// `attach issue 7` in the environment of a run: the read asks the served
+/// site, and asks it nothing else, so the calls the laws read back are the
+/// read's own.
+fn attach_read(dir: &str) -> String {
+    format!(
+        "\"$T/attach-bin\" issue 7 \"$T/{dir}\" --repo acme/widget \
+         --images 0 --files 0 --zips 0 --attach \"$T/attach-bin\""
+    )
+}
+
+#[test]
+fn the_served_path_answers_from_the_fake() {
+    let w = World::new("serve-answers");
+    let _stand = w.serve(served_issue());
+    let r = w.sh(&attach_read("out-read"));
+    assert_eq!(r.rc, 0, "the served read ended otherwise: {}", r.out);
+    assert!(r.out.contains("\"ok\":true"), "the answer: {}", r.out);
+    assert_eq!(w.port_calls(PortOp::Tickets(TicketsOp::Ticket)), 1);
+    w.denied_nothing();
+}
+
+#[test]
+fn the_denied_recorder_stays_silent_on_a_served_call() {
+    let w = World::new("serve-denied");
+    let _stand = w.serve(served_issue());
+    let r = w.sh(&attach_read("out-deny"));
+    assert_eq!(r.rc, 0, "the served read ended otherwise: {}", r.out);
+    w.denied_nothing();
+    // The stub gh is off the PATH: the denied recorder is the first gh,
+    // and a run that asked GitHub would leave its line.
+    assert!(absent(&w.t().join("bin/gh")));
+    let r = w.sh("command -v gh");
+    assert_eq!(r.rc, 0, "no command of that name is on the PATH: {}", r.out);
+    assert!(
+        r.out.trim().ends_with("deny/gh"),
+        "the recorder is the first gh: {}",
+        r.out.trim()
+    );
+}
+
+#[test]
+fn the_asked_log_holds_one_call_in_order() {
+    let w = World::new("serve-asked");
+    let stand = w.serve(served_issue());
+    let mut tickets = stand
+        .site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new("law"))
+        .expect("the tickets handle opens");
+    let key = stand.world.key(7);
+    tickets
+        .ticket(&key, Depth::Cut { notes: 0 }, None)
+        .expect("the read answers");
+    let mut writes = stand
+        .site
+        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("law"))
+        .expect("the writes handle opens");
+    writes
+        .note(&key, "A note from the law.", &[])
+        .expect("the note is taken");
+    let asked = w.asked();
+    assert_eq!(asked.len(), 2, "the asked log: {asked:?}");
+    assert!(matches!(asked[0].op, PortOp::Tickets(TicketsOp::Ticket)));
+    assert!(matches!(asked[1].op, PortOp::Tickets(TicketsOp::Note)));
+    assert!(asked[0].sent && asked[1].sent);
+    w.denied_nothing();
+}
+
+#[test]
+fn the_held_call_arrives_and_opens() {
+    let w = World::new("serve-held");
+    let gate = Gate::new();
+    let _stand = w.serve_with(served_issue(), |f| {
+        f.on(PortOp::Tickets(TicketsOp::Ticket), Fault::Held(gate))
+    });
+    let mut child = w.sh_spawn(&attach_read("out-held"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        gate.arrived();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the held call never arrived");
+    gate.open();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "the read did not answer after the gate");
+    assert_eq!(w.port_calls(PortOp::Tickets(TicketsOp::Ticket)), 1);
+    w.denied_nothing();
+}
+
+#[test]
+fn the_read_backs_hold_what_the_served_site_saw() {
+    let w = World::new("serve-backs");
+    let stand = w.serve(served_issue());
+    let mut writes = stand
+        .site
+        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("law"))
+        .expect("the writes handle opens");
+    let key = stand.world.key(7);
+    let text = "The note the law wrote.";
+    writes.note(&key, text, &[]).expect("the note is taken");
+    let wrote = w.writes();
+    assert_eq!(wrote.len(), 1, "the writes: {wrote:?}");
+    assert!(
+        matches!(
+            &wrote[0].what,
+            PortWrite::TicketNote { ticket, body, .. }
+                if ticket == &key && *body == PortBody::Text(text.to_string())
+        ),
+        "the write: {:?}",
+        wrote[0].what
+    );
+    let asked = w.asked();
+    assert_eq!(asked.len(), 1, "the asked log: {asked:?}");
+    assert!(
+        matches!(
+            &asked[0].write,
+            Some(PortWrite::TicketNote { body, .. })
+                if *body == PortBody::Text("The note the law wrote.".to_string())
+        ),
+        "the call's write: {:?}",
+        asked[0].write
+    );
+    assert_eq!(w.port_calls(PortOp::Tickets(TicketsOp::Note)), 1);
+    w.denied_nothing();
 }

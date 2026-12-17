@@ -19,6 +19,31 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.6 (2026-12-17)
+
+The sixth alpha of the 2.2 line. The console holds no person token and drops its own release reads, the neutral adapter host loads its table on the reach of the vetted entry, the dispatch laws answer on the served site with the pinned tool quiet, the preview laws answer the served reads, the list read fills its states, labels and milestones by the pinned table, and the image and sign-in rows close on the plugin's answers. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The console drops its own release reads on another project: the pins script and the console verb that asked it leave whole, and the tag gate treats their absence as a skip (tehas-app/tehas-factory#5370).
+- The tag release test fixture carries the head the freeze gate wants, a new case moves the pin to a plugin alpha and refuses the release candidate before any call, and the shell line ceiling follows the measured tree (tehas-app/tehas-factory#5376).
+- The neutral adapter host loads its table on the reach of the vetted entry and refuses it at load when the reach does not hold it or a load law breaks, a persisted route must end on the document word plain with every escaped, slashed or dot spelling refused, and the laws read the entry's own words from fixtures beside the table files (tehas-app/tehas-factory#5375).
+- The returned dispatch laws read the served site with the pinned tool quiet, closing the nineteen red dispatch rows (tehas-app/tehas-factory#5382).
+- The image fix moves the served fake onto the plugin replies, closing the four image laws of the development suite (tehas-app/tehas-factory#5383).
+- The sign-in cut leaves the console holding no person token, and the seven development laws return with the credential port kept for its own follow-up (tehas-app/tehas-factory#5384).
+- The relay law writes the named field format alone, the sandbox ask tool and its test land beside it, and the ceiling on counted test lines rises to 26432 (tehas-app/tehas-factory#5386).
+- The list read fills the states, labels and milestone words by the names the pinned table gives its list operation, the recent and count searches reach the plugin with no filter word, and six new laws pin the fills (tehas-app/tehas-factory#5387).
+- The preview realm reads its list, its head, its remote and the sweep's one question per number from the served code host: ten law files bind a served world and their rows leave the alpha list, with the label answers compared against the head the fake says it answered (tehas-app/tehas-factory#5390).
+
+### Known issues
+
+- The code host's own law suite stands red at 308 tests while its reads finish moving onto the plugin's answers, until the interface and chain passes land.
+- The console's four work laws stand red, and the release feed laws return with their follow-up change before the first beta.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.6), since latest never points at a pre-release.
+
 ## v2.2.0-alpha.5 (2026-12-17)
 
 The fifth alpha of the 2.2 line. The credential rows of the reach and the edge that fills, proves and takes, the gate, mcp, dispatch, cycle, relay and plan programs answer on the plugin's answers alone, a release carries its adapter route table beside its component, an egress instance reaches the code host out of the box, and the candidate and the final are held to the plugin release they ship. For test hosts only: interfaces may still change between alphas.

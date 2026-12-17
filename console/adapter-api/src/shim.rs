@@ -1435,7 +1435,7 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
         let entry = Entry::of("tickets.list", vec![("bound", as_number(bound.get()))])
-            .with(words::filter(filter));
+            .with(words::list_filter(filter));
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1448,8 +1448,9 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
-        let entry = Entry::of("tickets.recent", vec![("first", as_number(first.get()))])
-            .with(words::filter(filter));
+        // The search asks the filter itself, as the call's typed argument:
+        // the shim gives no filter word of its own, and holds nothing.
+        let entry = Entry::of("tickets.recent", vec![("first", as_number(first.get()))]);
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -1462,7 +1463,9 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn count(&mut self, filter: &Filter) -> Got<u64> {
-        let entry = Entry::of("tickets.count", vec![]).with(words::filter(filter));
+        // The search asks the filter itself, as `recent` does: no word,
+        // no hold, on the count's read.
+        let entry = Entry::of("tickets.count", vec![]);
         let filter = to::filter(filter);
         self.0.ask(
             &entry,

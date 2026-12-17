@@ -273,20 +273,19 @@ impl SiteView {
         let mut args = args;
         // Every call carries a request id of its own (5.4), and the
         // addresses core resolved; a port call carries the calling
-        // socket's bound too (10.4).
+        // socket's scope too (10.4).
         if let Some(id) = request_id() {
             args.push(("request".to_string(), Wire::Bytes(id.to_vec())));
         }
         let keys = self.inner.keys.as_ref();
-        // A bound of no permission and a name of no address say nothing:
+        // A scope of no word and a name of no address say nothing:
         // neither is sent.
-        let bound = keys
+        let scope = keys
             .filter(|_| port != Port::Site)
-            .and_then(|k| k.bound())
-            .filter(|b| !b.is_empty());
-        if let Some(bound) = bound {
-            let levels = bound.into_iter().map(|(k, v)| (k, Wire::Text(v)));
-            args.push(("permissions".to_string(), Wire::Map(levels.collect())));
+            .and_then(|k| k.scope())
+            .and_then(crate::words::scope_word);
+        if let Some(word) = scope {
+            args.push(("scope".to_string(), Wire::Text(word.to_string())));
         }
         let mut resolved = resolved;
         resolved.retain(|(_, addresses)| !addresses.is_empty());
@@ -531,16 +530,16 @@ fn request_id() -> Option<[u8; 16]> {
 
 /// What a caller sends the host with each port call: the token it lends,
 /// and the fresh one the host's renewal asks for (10.4), the calling
-/// socket's permission bound and the addresses core resolved (10.3,
+/// socket's scope, one word, and the addresses core resolved (10.3,
 /// 10.4). A program that connects with none lends nothing, and the host
 /// then sends nothing that needs the factory's token.
 pub trait Lender: Send + Sync {
     /// A token for one port call, with its expiry; None when core has none
     /// to give, and the call carries none.
     fn lend(&self) -> Option<p::Token>;
-    /// The calling socket's permission bound, as pairs of permission and
-    /// level, carried with each port call; None carries none.
-    fn bound(&self) -> Option<Vec<(String, String)>> {
+    /// The calling socket's scope, carried with each port call; None
+    /// carries none.
+    fn scope(&self) -> Option<p::Scope> {
         None
     }
     /// The addresses core resolved, by name, carried with every call;
