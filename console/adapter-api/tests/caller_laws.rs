@@ -1328,6 +1328,162 @@ fn a_stream_past_the_calls_limit_is_refused_too_large() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The tee a stream law writes through: what the caller's writer has
+/// been given, where the host on the other end can read it too.
+#[derive(Clone)]
+struct Tee(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Tee {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("the tee").extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn tag_name(name: &str) -> tehas_ports::TagName {
+    tehas_ports::TagName::new(name).expect("a name the ports accept")
+}
+
+fn file_name(name: &str) -> tehas_ports::FileName {
+    tehas_ports::FileName::new(name).expect("a name the ports accept")
+}
+
+/// The host's handshakes of a new handle, read and answered in order:
+/// the realms question, the open, and the call frame itself.
+fn open_handle(host: &mut Host, method: &str) -> Frame {
+    let realms = host.recv();
+    assert_eq!(realms.body.text("method"), Some("realms"));
+    host.end_ok(
+        realms.call,
+        Item::List(vec![
+            Item::Text("tickets".to_string()),
+            Item::Text("code-host".to_string()),
+        ]),
+    );
+    let open = host.recv();
+    assert_eq!(open.body.text("method"), Some("open"));
+    host.end_ok(open.call, Item::Int(3));
+    let call = host.recv();
+    assert_eq!(
+        call.body.text("method"),
+        Some(method),
+        "the call names the streamed method"
+    );
+    call
+}
+
+/// The socket carries the stream: the ack of a chunk is owed only once
+/// its bytes are written, so the host can see the first half of the
+/// file in the caller's hands before it sends the second. A caller
+/// without the carry could not know a byte had arrived before the
+/// whole file was read; here the file agrees byte for byte on both
+/// sides of the socket, chunk by chunk.
+#[test]
+fn a_sink_stream_is_written_as_it_is_read() {
+    let (dir, listener) = listening("stream-carry", Socket::Dispatch);
+    let at = dir.clone();
+    let have: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let writer = Tee(have.clone());
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&at, Socket::Dispatch, Ok(None))
+            .expect("the host answers the realms");
+        let mut h = site
+            .code_host(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test.caller"),
+            )
+            .expect("the host gives a handle");
+        let mut into = writer;
+        h.download(&tag_name("v1"), &file_name("README"), 1 << 20, &mut into)
+    });
+    let mut host = Host::accept(&listener);
+    let call = open_handle(&mut host, "download");
+    host.send(Kind::Chunk, call.call, Body::bytes(b"abcd".to_vec()));
+    let ack = host.recv();
+    assert_eq!(
+        ack.kind,
+        Kind::Ack,
+        "the credit is owed for the first chunk"
+    );
+    // The ack came after the write: the file's first half stands in the
+    // caller's own hands while the host still holds the second.
+    assert_eq!(
+        *have.lock().expect("the tee"),
+        b"abcd".to_vec(),
+        "the chunk was written before its ack, not gathered for an end that has not come"
+    );
+    host.send(Kind::Chunk, call.call, Body::bytes(b"efgh".to_vec()));
+    let ack = host.recv();
+    assert_eq!(
+        ack.kind,
+        Kind::Ack,
+        "the credit is owed for the second chunk"
+    );
+    let did = tehas_adapter_api::typed::encode(&tehas_ports::Did::Ok(()))
+        .expect("an answer in the subset");
+    host.end_ok(call.call, did);
+    assert_eq!(caller.join().expect("the call returns"), Ok(()));
+    assert_eq!(
+        *have.lock().expect("the tee"),
+        b"abcdefgh".to_vec(),
+        "the file crossed byte for byte, in order"
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A host that streams past the limit the call named is cut where the
+/// caller reads it: the answer is the file cut short, what was written
+/// stays written, and the connection ends with the call. A caller
+/// without the bound cannot stop: it would write the host's whole
+/// stream and call that the file.
+#[test]
+fn a_sink_cut_at_the_calls_limit_keeps_what_was_written() {
+    let (dir, listener) = listening("stream-cut", Socket::Dispatch);
+    let at = dir.clone();
+    let have: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let writer = Tee(have.clone());
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&at, Socket::Dispatch, Ok(None))
+            .expect("the host answers the realms");
+        let mut h = site
+            .code_host(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test.caller"),
+            )
+            .expect("the host gives a handle");
+        let mut into = writer;
+        h.download(&tag_name("v1"), &file_name("README"), 8, &mut into)
+    });
+    let mut host = Host::accept(&listener);
+    let call = open_handle(&mut host, "download");
+    host.send(Kind::Chunk, call.call, Body::bytes(b"abcd".to_vec()));
+    let ack = host.recv();
+    assert_eq!(ack.kind, Kind::Ack);
+    // Nine bytes across two chunks, past the eight the call named: the
+    // second is the cut, and the first stays where it was written.
+    host.send(Kind::Chunk, call.call, Body::bytes(b"efghi".to_vec()));
+    let got = caller.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Broken,
+            sent: Sent::Maybe,
+        }),
+        "a stream past the call's own limit is the file cut short: {got:?}"
+    );
+    assert_eq!(
+        *have.lock().expect("the tee"),
+        b"abcd".to_vec(),
+        "what was written before the cut stays written"
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_stalled_write_times_out_at_the_quiet_limit() {
     // The caller's socket carries a write timeout as its read does: a

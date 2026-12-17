@@ -1929,6 +1929,75 @@ fn a_gzip_answer_is_inflated_and_its_framing_dropped() {
     );
 }
 
+/// `spec` sent through `up` as a sink: the bytes of a 200 answer go
+/// into `into`, and the caller's own bound is `limit`.
+fn sink_into(
+    up: &mut Upstream,
+    spec: &Spec,
+    limit: u64,
+    into: &mut Vec<u8>,
+) -> Result<Incoming, Fault> {
+    let url = spec.url.parse().expect("the law's URL parses");
+    let token = spec
+        .token
+        .as_ref()
+        .map(|t| Token::new(Secret::new(t.as_str()), At::new(i64::MAX / 2)));
+    let out = Outgoing {
+        origin: "api",
+        method: spec.method,
+        url: &url,
+        headers: &spec.headers,
+        credential: token.as_ref(),
+        body: spec.body.as_deref(),
+        deadline: Instant::now() + spec.wait,
+        answer: spec.answer,
+        class: spec.class,
+        call: &spec.call,
+        until: spec.until.unwrap_or_else(|| SystemTime::now() + spec.wait),
+        request: spec.request.as_ref(),
+        bound: spec.bound.as_deref(),
+        resolved: &spec.resolved,
+    };
+    up.send_into(&out, limit, into)
+}
+
+/// A sink's gzipped 200 inflates under the gate's own answer cap, never
+/// under the caller's limit: a supplier that compresses a bomb bigger
+/// than the cap is refused there however wide the caller's bound is, and
+/// the host holds no more than a cap's worth before the refusal.
+#[test]
+fn a_gzip_sink_answer_is_inflated_under_the_answer_cap_not_the_callers_limit() {
+    let big = vec![b'a'; (1 << 16) + 7];
+    let body = gzip(&big);
+    let act = Act::Answer(answer_bytes(
+        FINE,
+        &[
+            ("content-type", "application/octet-stream"),
+            ("content-encoding", "gzip"),
+        ],
+        &body,
+    ));
+    let f = fake(A, vec![act]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let s = Spec {
+        answer: 1 << 12,
+        ..spec()
+    };
+    let mut written: Vec<u8> = Vec::new();
+    let got = sink_into(&mut up, &s, 1 << 30, &mut written);
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::TooLarge),
+        "an inflate past the gate's answer cap is refused, however wide the caller's bound"
+    );
+    assert!(
+        written.len() <= (1 << 12) + 1,
+        "the host held no more than a cap's worth before refusing: {}",
+        written.len()
+    );
+    drop(f);
+}
+
 /// An answer marked gzip with no body returns as it came, with its empty
 /// body: a HEAD, a 204, a 304 and an empty 200 have no bytes to inflate,
 /// and none of them is the upstream's fault.

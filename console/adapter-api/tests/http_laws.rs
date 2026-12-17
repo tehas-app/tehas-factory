@@ -18,7 +18,7 @@ use tehas_adapter_api::http::grant::{
 use tehas_adapter_api::http::wire::{
     Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
 };
-use tehas_adapter_api::http::{Begin, Gate};
+use tehas_adapter_api::http::{Begin, Gate, SINK_CALL_CAP};
 use tehas_ports::{At, Secret, Sent, Token};
 
 const FACTORY: &str = "factory-token-bytes";
@@ -44,6 +44,10 @@ struct FakeWire {
     pause: Duration,
     /// Whether the wire is an upstream's.
     upstream: bool,
+    /// Where set, the wire streams a 200: these chunks are the body,
+    /// each written through the caller's writer as it would arrive, and
+    /// a body past the call's limit is cut at the chunk that crosses it.
+    chunks: Option<Vec<Vec<u8>>>,
 }
 
 impl Wire for FakeWire {
@@ -58,6 +62,41 @@ impl Wire for FakeWire {
         });
         std::thread::sleep(self.pause);
         self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")))
+    }
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        self.seen.push(Seen {
+            method: out.method.to_string(),
+            url: out.url.to_string(),
+            credential: out.credential.map(|t| t.secret.expose().to_string()),
+            headers: out.headers.to_vec(),
+            body: out.body.map(<[u8]>::to_vec),
+            deadline: out.deadline,
+        });
+        std::thread::sleep(self.pause);
+        let Some(chunks) = self.chunks.take() else {
+            return self.script.pop_front().unwrap_or_else(|| Ok(ok(b"{}")));
+        };
+        let mut got: u64 = 0;
+        for chunk in &chunks {
+            if got.saturating_add(chunk.len() as u64) > limit {
+                // The bound cuts at the chunk that crosses it: what was
+                // already passed on stays written.
+                return Err(Fault::TooLarge);
+            }
+            into.write_all(chunk)
+                .map_err(|_| Fault::Unavailable(Sent::Maybe))?;
+            got += chunk.len() as u64;
+        }
+        Ok(answer(
+            200,
+            &[("Content-Type", "application/octet-stream")],
+            b"",
+        ))
     }
     fn upstream(&self) -> bool {
         self.upstream
@@ -131,6 +170,9 @@ impl Keys for FakeKeys {
         self.secrets
             .iter()
             .any(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
+    }
+    fn longest_secret(&self) -> usize {
+        self.secrets.iter().map(|s| s.len()).max().unwrap_or(0)
     }
     fn stamp(&self) -> Stamp {
         self.stamp.clone()
@@ -3473,4 +3515,161 @@ fn a_write_under_a_root_takes_the_adapters_word_only_when_chosen() {
         matches!(begun, Err(Begin::Invalid(_))),
         "an unchosen write of the adapter's word: {begun:?}"
     );
+}
+
+/// A file of the port's own bound passes the gate whole, in chunks,
+/// where the same bytes read whole are past the answer's cap: the sink's
+/// bytes are the port's `limit` to bound, not the answer's, and nothing
+/// of the file stands in the gate between the wire and the writer. A
+/// call that is no sink keeps the answer's cap: the same 200 read whole
+/// is too large, never passed on.
+#[test]
+fn a_sink_of_20_mib_passes_in_chunks() {
+    let limits = Limits {
+        answer: 1 << 20,
+        ..Limits::default()
+    };
+    let whole = vec![9u8; 20 << 20];
+    let chunks: Vec<Vec<u8>> = whole.chunks(64 << 10).map(<[u8]>::to_vec).collect();
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.wire_mut().chunks = Some(chunks);
+    g.begin(reads(), soon(), None).unwrap();
+    let mut have = Vec::new();
+    let answer = g
+        .request_sink(
+            get("/assets/{asset}", &[("asset", "7")]),
+            1 << 30,
+            &mut have,
+        )
+        .expect("the sink passes its file in chunks");
+    assert_eq!(answer.status, 200);
+    assert!(
+        answer.body.is_empty(),
+        "the bytes are the caller's, not the gate's"
+    );
+    assert_eq!(have, whole, "the file crossed byte for byte");
+    assert_eq!(
+        g.records()[0].got,
+        whole.len() as u64,
+        "the record counts what passed on"
+    );
+
+    // The very same answer, read whole by a call that is no sink, is
+    // past the answer's cap: what a caller without the bound cannot do
+    // is carry a file the answer's cap would refuse.
+    let mut g = gate_with(limits, vec![token(FACTORY, 3600)]);
+    g.wire_mut().script.push_back(Ok(ok(&whole)));
+    g.begin(reads(), soon(), None).unwrap();
+    assert_eq!(g.request(item_path()), Err(Error::TooLarge));
+}
+
+/// The path of an asset, as a sink asks it.
+fn item_path() -> Outbound {
+    get("/assets/{asset}", &[("asset", "7")])
+}
+
+/// The port's own bound cuts the stream, and what was written stays
+/// written: the caller holds a file cut short, not a whole one and not a
+/// lie of one. A caller without the bound cannot grow past it: the read
+/// ends at the chunk that crosses, and the answer is the gate's too
+/// large for the shim to read as a break.
+#[test]
+fn a_sink_stops_at_its_limit() {
+    let mut g = gate();
+    let chunks = vec![vec![3u8; 60], vec![3u8; 60]];
+    g.wire_mut().chunks = Some(chunks.clone());
+    g.begin(reads(), soon(), None).unwrap();
+    let mut have = Vec::new();
+    assert_eq!(
+        g.request_sink(item_path(), 100, &mut have),
+        Err(Error::TooLarge)
+    );
+    // The tail the checker still holds back, the longest secret minus
+    // one, is not written before the cut: what was checked is written,
+    // the rest of the chunk was not passed on.
+    let held_back = FACTORY.len() - 1;
+    assert_eq!(
+        have,
+        vec![3u8; chunks[0].len() - held_back],
+        "the bytes written before the cut stay written"
+    );
+}
+
+/// A secret that straddles two chunks is found before a byte of it is
+/// passed on: the checker holds back, at the tail of what it was given,
+/// the length of the longest secret minus one, so no byte of a token
+/// leaves the gate until the bytes that follow it have been read with
+/// it. The hit ends the call and says the file is not to be used; a
+/// caller without the check would have passed the token on.
+#[test]
+fn a_secret_across_two_chunks_is_found_before_a_byte_of_it_is_passed_on() {
+    let secret = PERSON.as_bytes();
+    // The token straddles the chunks in two halves, and neither half
+    // alone is a token: the first round passes its filler and holds back
+    // the tail, and the second is read with that tail, where the whole
+    // token appears and the stream ends.
+    let half = secret.len() / 2;
+    let first = secret[..half].to_vec();
+    let mut second = secret[half..].to_vec();
+    second.extend_from_slice(b"---trailing---");
+    let mut g = gate();
+    g.wire_mut().chunks = Some(vec![first, second]);
+    let person_call = call(
+        Credential::Person,
+        vec![read_route(), asset_route("api")],
+        0,
+    );
+    g.begin(person_call, soon(), Some(token(PERSON, 3600)))
+        .unwrap();
+    let mut have = Vec::new();
+    assert_eq!(
+        after_send(g.request_sink(item_path(), 1 << 20, &mut have)),
+        Rule::Secret
+    );
+    // The token occupies the stream from offset 17: not one of its
+    // bytes was passed on, and the token itself appears nowhere.
+    assert!(
+        have.len() <= 17,
+        "a byte past the token's first was passed on: {have:?}",
+    );
+    assert!(
+        !have.windows(secret.len()).any(|w| w == secret),
+        "the token was passed on: {have:?}",
+    );
+    assert_eq!(
+        g.records().last().map(|r| r.decision),
+        Some(Decision::RefusedAfterSend(Rule::Secret)),
+        "the call is refused after the send, as a held-back whole answer is"
+    );
+}
+
+/// A call that is no sink keeps its bounds: the request's bound of the
+/// poll stands on it, while the sink call runs to its own longer time,
+/// both short of the deadline the call carries. And no streaming wire
+/// carries a whole read past the answer's cap.
+#[test]
+fn a_call_that_is_no_sink_keeps_its_bounds() {
+    let far = Instant::now() + Duration::from_secs(3600);
+    let mut g = gate();
+    g.begin(reads(), far, None).unwrap();
+    g.request(item("7")).unwrap();
+    let seen = g.wire().seen[0].deadline;
+    assert!(
+        seen <= Instant::now() + Limits::default().request + Duration::from_secs(1),
+        "a call that is no sink answers by the request's bound: {:?}",
+        seen.elapsed(),
+    );
+
+    let mut g = gate();
+    g.wire_mut().chunks = Some(vec![vec![7u8; 8]]);
+    g.begin(reads(), far, None).unwrap();
+    let mut have = Vec::new();
+    g.request_sink(item_path(), 1 << 20, &mut have).unwrap();
+    let seen = g.wire().seen[0].deadline;
+    let left = seen.saturating_duration_since(Instant::now());
+    assert!(
+        left > Duration::from_secs(590) && left <= SINK_CALL_CAP,
+        "a sink call runs to its own cap, not to the served call's: {left:?}",
+    );
+    assert_eq!(have, vec![7u8; 8]);
 }
