@@ -43,7 +43,7 @@
 //! `O_EXCL`, so no planted name is ever written through.
 
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -93,12 +93,18 @@ impl Cache {
     fn bound_to(engine: &Engine, op: &Path, bound: u64) -> Cache {
         // The engine's own words on what it can deserialize: its
         // version, its config and the host's cpu. Bytes compiled by an
-        // engine that says otherwise are no entries of this cache.
-        let mut hash = DefaultHasher::new();
-        engine.precompile_compatibility_hash().hash(&mut hash);
+        // engine that says otherwise are no entries of this cache. The
+        // tag is sixteen hex of a sha256 over those words: the hash the
+        // standard library happens to ship today is no key to keep, and
+        // a name the operator's user can never make to match another
+        // engine's entry is the point of it.
+        let mut words = Vec::new();
+        engine
+            .precompile_compatibility_hash()
+            .hash(&mut HashWriter(&mut words));
         Cache {
             dir: op.join("cache"),
-            compat: format!("{:016x}", hash.finish()),
+            compat: sha256_hex(&words)[..16].to_string(),
             bound,
             compiled: AtomicUsize::new(0),
             made: AtomicU64::new(0),
@@ -405,6 +411,22 @@ impl Cache {
 /// to no writer still running.
 const TEMP_MAX_AGE: Duration = Duration::from_secs(180);
 
+/// The bytes a `Hash` writes, kept whole: the engine's compatibility
+/// words pass through `Hash` into these bytes, and the sha256 tags
+/// them. `finish` answers nothing, because the bytes, not a 64-bit
+/// fold of them, are what the tag is taken of.
+struct HashWriter<'a>(&'a mut Vec<u8>);
+
+impl Hasher for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        0
+    }
+}
+
 /// The cache's one report of a directory it would not stand to use:
 /// the asks go on answering by compile, and the reason is said once,
 /// not on every ask.
@@ -434,6 +456,43 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// The engine's compatibility tag is sixteen hex of a sha256 over
+    /// the engine's own words, not a fold of whatever hash the standard
+    /// library ships: two caches of one engine tag alike, the tag is
+    /// sixteen lowercase hex deep, and they are the sha256's own first
+    /// sixteen over what the engine says it can deserialize.
+    #[test]
+    fn the_compat_tag_is_sixteen_hex_of_a_sha256_over_the_engines_words() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let mut words = Vec::new();
+        engine
+            .precompile_compatibility_hash()
+            .hash(&mut HashWriter(&mut words));
+        assert!(!words.is_empty(), "the engine said no words to tag");
+        let whole = sha256_hex(&words);
+        assert_eq!(
+            cache.compat, &whole[..16],
+            "the tag is not the sha256's first sixteen over the engine's words"
+        );
+        assert_eq!(cache.compat.len(), 16, "the tag is not sixteen deep");
+        assert!(
+            cache
+                .compat
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()),
+            "the tag is not lowercase hex: {}",
+            cache.compat
+        );
+        let again = Cache::new(engine, &keep.path().join("other"));
+        assert_eq!(
+            cache.compat, again.compat,
+            "two caches of one engine tagged differently"
+        );
     }
 
     /// The second ask of one component deserializes when it carries the
