@@ -995,7 +995,7 @@ fn gate_on(up: Upstream) -> Gate<Upstream, FakeKeys> {
     let keys = FakeKeys {
         stamp: Stamp {
             request: Some([7; 16]),
-            bound: None,
+            scope: None,
             resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
         },
         failed: Vec::new(),
@@ -2231,7 +2231,6 @@ fn a_redirect_is_returned_not_followed() {
 // fault, line or `Debug`.
 
 use super::mint;
-use tehas_adapter_api::stamp::Caller;
 
 /// The factory's own repository: the one the answer may name.
 const REPO: &str = "acme/web";
@@ -2247,11 +2246,10 @@ const FUTURE_SECS: i64 = 32_503_679_999;
 /// The mint's deadline as the laws write it, so its header is one text.
 const UNTIL: u64 = 2_000_000_000;
 
-/// The cycle's bound as the caller's table gives it, the one source the
+/// The cycle's bound as its scope's table gives it, the one source the
 /// request's permissions and the answer's ceiling read from.
 fn cycle_bound(read_only: bool) -> Vec<(String, String)> {
-    Caller::Cycle
-        .permissions(read_only)
+    tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Cycle, read_only)
         .iter()
         .map(|(name, level)| (name.to_string(), level.to_string()))
         .collect()
