@@ -591,7 +591,15 @@ pub fn add_run<P: Log + 'static>(
                             // A growth past the run's cap is the named
                             // budget; any other trap is the run's own end,
                             // on its fuel or its time, or of the code.
-                            if prog.data().memory.over {
+                            // What the program left is the run's on every
+                            // end: a trap that gave the fuel back would
+                            // let a program grow past the cap to undo
+                            // what it spent.
+                            let over = prog.data().memory.over;
+                            let left = prog.get_fuel().unwrap_or(0);
+                            drop(prog);
+                            store.set_fuel(left)?;
+                            if over {
                                 budget.give_module_back();
                                 return Ok((Err(Error::Budget(format!(
                                     "run.module: the program {name} grew past the run's memory cap"

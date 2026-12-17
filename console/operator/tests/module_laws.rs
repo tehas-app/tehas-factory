@@ -380,6 +380,111 @@ fn a_module_over_the_runs_memory_cap_is_a_named_budget() {
     .expect("an over-sized module ends no run");
 }
 
+/// A program of a counted loop, the fuel burn of the two laws below.
+/// The write before the growth writes nothing (an empty iovec), but the
+/// call it is stands between the count and the growth: wasmtime writes
+/// the fuel a function spent back to its store at a wasm call, a
+/// function return and the out-of-gas check, and a trapped growth does
+/// none of those.
+fn count_program(name: &str, count: u32, grow: bool) -> String {
+    let grow = if grow {
+        " (drop (call $fd_write (i32.const 2) (i32.const 8) (i32.const 1) (i32.const 32))) \
+         (drop (memory.grow (i32.const 4)))"
+    } else {
+        ""
+    };
+    format!(
+        "(module ${name} \
+         (import \"wasi_snapshot_preview1\" \"fd_write\" \
+           (func $fd_write (param i32 i32 i32 i32) (result i32))) \
+         (memory (export \"memory\") 1) \
+         (func (export \"_start\") (local $i i32) \
+         (loop $l (local.set $i (i32.add (local.get $i) (i32.const 1))) \
+         (br_if $l (i32.lt_u (local.get $i) (i32.const {count})))){grow}))"
+    )
+}
+
+/// The fuel of the two laws below: one count of 200 000 turns with room,
+/// and less than two. The count's cost is fixed by the pinned wasmtime:
+/// a scan measured eight fuel a turn, so the burn spends 1.6M and the
+/// second program of 400 000 turns needs the rest and more.
+const BURN_FUEL: u64 = 4_000_000;
+
+fn burn_limits() -> Limits {
+    Limits {
+        memory: 2 * 64 * 1024,
+        fuel: BURN_FUEL,
+        ..limits()
+    }
+}
+
+fn run_module(
+    exports: &mut Exports<'_, Host<Ports>>,
+    entry: &str,
+) -> wasmtime::Result<Result<Exit, Error>> {
+    Ok(exports
+        .call::<_, (Result<Exit, Error>,)>(
+            "run-module",
+            (
+                entry.to_string(),
+                Vec::<String>::new(),
+                Vec::<(String, String)>::new(),
+            ),
+        )?
+        .0)
+}
+
+#[test]
+fn a_program_that_grows_past_the_cap_is_a_named_budget_not_the_runs_end() {
+    // The burn answers `budget` and the run lives: this pins the fuel of
+    // the law below, where the same burn must instead end the run on the
+    // second program's fuel. If the count's cost ever outgrows the room
+    // of `BURN_FUEL`, this law says so by name, and not by an ending.
+    let burn = count_program("burn", 200_000, true);
+    laws(&[("burn", &burn)], burn_limits(), |exports| {
+        match run_module(exports, "dist/wasm/burn.wasm")? {
+            Err(Error::Budget(why)) => {
+                assert!(why.contains("memory"), "the refusal names nothing: {why}")
+            }
+            other => panic!("a program past the cap answered {other:?}"),
+        }
+        assert_eq!(exports.call::<(), (i32,)>("after", ())?.0, 7);
+        Ok(())
+    })
+    .expect("a burn past the cap ends no run");
+}
+
+#[test]
+fn a_program_that_grows_past_the_cap_leaves_the_run_the_fuel_it_spent() {
+    // The burn spent a count's fuel and trapped past the cap: the named
+    // `budget` answer must not give that fuel back, or a plugin could
+    // burn fuel and grow past the cap to undo the spend, up to the host
+    // call cap. The second program counts twice as long: its fuel is
+    // twice what the burn spent, so it stands only in fuel the burn
+    // never took. Its fuel ending the run is the law; the law above
+    // holds that the burn itself ends nothing.
+    let burn = count_program("burn", 200_000, true);
+    let spend = count_program("spend", 400_000, false);
+    let r = laws(
+        &[("burn", &burn), ("spend", &spend)],
+        burn_limits(),
+        |exports| -> wasmtime::Result<()> {
+            match run_module(exports, "dist/wasm/burn.wasm")? {
+                Err(Error::Budget(why)) => {
+                    assert!(why.contains("memory"), "the refusal names nothing: {why}")
+                }
+                other => panic!("a program past the cap answered {other:?}"),
+            }
+            let answer = run_module(exports, "dist/wasm/spend.wasm")?;
+            panic!("the second program answered {answer:?}, with the run still whole");
+        },
+    );
+    match r {
+        Err(tehas_operator::Ended::Trapped(_)) | Err(tehas_operator::Ended::Failed(_)) => {}
+        other => panic!("the pair ended as {other:?}, not on the second program's fuel"),
+    }
+}
+
 #[test]
 fn a_program_exits_with_the_code_it_asked_for_and_its_writes_come_back() {
     let program = "
