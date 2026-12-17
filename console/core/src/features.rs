@@ -155,6 +155,7 @@ pub const FEATURES: &[Feature] = &[
             "TEHAS_PLUGIN_GRANTS_<NAME>",
             "TEHAS_PLUGIN_ACCESS",
             "TEHAS_PLUGIN_GATE_ADDR",
+            "TEHAS_PLUGIN_COMPONENT_MAX",
         ],
         since: "v1.2.0",
         programs: &["tehas-plugin-gate"],

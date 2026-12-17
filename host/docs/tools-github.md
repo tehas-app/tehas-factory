@@ -103,12 +103,15 @@ tehasbot github-token --release # Contents read on TEHAS_RELEASE_REPO, for the u
 What the gh shim, the poll and the cycles run for a token. A person checks
 the token with [tehas github check](#tehas-github-check).
 
-Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`,
-narrowed to the repository of `TEHAS_REPO` alone and the permissions the
-app's manifest asks: Contents, Issues, Pull requests and Commit statuses
-write, Metadata, Actions and Checks read. Every token the host makes names
-one repository; none asks for all the installation has. An installation
-that has not accepted all of those permissions gets no token.
+Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`.
+The host's own token asks nothing at the mint: its body is empty and GitHub
+gives it the permissions the installation holds, over every repository the App
+is installed on. Only the tokens given to containers are narrowed: their ask
+names one repository and the container's own permissions and nothing else, and
+GitHub refuses a mint that names a permission the installation does not hold.
+An app that holds fewer permissions than the manifest asks still gets the host
+token, because the installation's own permissions are what answer an empty ask.
+See [Which tokens are narrowed, and which are not](/github-app#which-tokens-are-narrowed-and-which-are-not).
 The app's installation on `TEHAS_REPO` and its login are looked up at GitHub
 with the app's key and kept in `~/tehas/state/github/installation` and
 `~/tehas/state/github/login`. Each new token asks GitHub for the login again

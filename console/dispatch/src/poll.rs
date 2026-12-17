@@ -1047,6 +1047,14 @@ fn body(
     end.tidy = d.tidy;
     w.host.bot = d.bot.clone();
     demand_health(home, w, &d);
+    // While an update still owes the building of its sandbox image, a cycle
+    // would run the new programs on the old image and park the issue it was
+    // started for: the poll reads `state/update-pending` once, and while it
+    // names sandbox no cycle starts, so the starts wait for the next poll
+    // (tehas-app/tehas-factory#5115).
+    let sandbox_owed = std::fs::read_to_string(Home::new(home).state(State::UpdatePending))
+        .is_ok_and(|b| b.lines().any(|l| l.trim() == "sandbox"));
+    let mut said_sandbox = false;
     // The decision's plan: its lines, its actions and the two steps the bash
     // takes where they fall. A poll an action ends logs nothing after it, as
     // the bash exits there.
@@ -1093,6 +1101,17 @@ fn body(
             .filter(|i| gate.keeps(*i))
             .map(|i| actions[i].clone())
             .collect();
+        // And a run of starts drops out whole while the update owes its
+        // sandbox image: one line each poll says why.
+        let keep = if starts(a) && sandbox_owed && !keep.is_empty() {
+            if !said_sandbox {
+                said_sandbox = true;
+                say("wait: an update still owes the sandbox image: the starts wait for the next poll");
+            }
+            Vec::new()
+        } else {
+            keep
+        };
         let done = if keep.is_empty() {
             crate::apply::Applied::default()
         } else {

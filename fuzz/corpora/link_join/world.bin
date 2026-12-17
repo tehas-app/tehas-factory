@@ -1,0 +1,2 @@
+import { log } from "tehas";
+export function run() { log.log(1); return "x"; }

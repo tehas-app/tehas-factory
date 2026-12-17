@@ -48,6 +48,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_UPDATE_LOCK_FD",
         "handed by tehas update to install.sh",
     ),
+    (
+        "TEHAS_INSTALL_STAGE",
+        "read by the installer inside the release: the base it makes the release's root's-alone staging place under",
+    ),
     ("TEHAS_FLAGS_TEST_NOW", "a test's clock"),
     ("TEHAS_STORE_TEST_NOW", "a test's clock"),
     (
@@ -57,6 +61,10 @@ pub const UNRULED: &[(&str, &str)] = &[
     (
         "TEHAS_GH_BIN",
         "the sandbox's gh shim: the real gh, for tests",
+    ),
+    (
+        "TEHAS_GH_WRAPPER",
+        "the sandbox's gh shim: the seam the image's wrapper stands at",
     ),
     ("TEHAS_GH_RETRY_WAIT", "the gh shims' pause, for tests"),
     (

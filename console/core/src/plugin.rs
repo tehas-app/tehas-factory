@@ -8,6 +8,7 @@
 //! `gitcall`, `modelcall`) read the clone with fixed git commands, through
 //! `exec`, and ask the model only through the curl their caller hands in.
 
+pub mod cache;
 pub mod channel;
 pub mod day;
 #[cfg(feature = "mask")]

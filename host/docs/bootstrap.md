@@ -112,9 +112,15 @@ that would stop stops the run before anything is changed. It checks it again
 just before it makes it, after the slice. `--repo <owner/name>`,
 `--move <id> <path>` and the upstream options below are the `plugins`
 part's: without `--repo`, `root` keeps the repository the installed unit
-carries, and stops where there is none, as `plugins` does. A source of an
-upstream credential that `plugins` would refuse stops `root` before the
-first package too.
+carries. Where it can read none, because no adapter host unit stands and
+none is given, `root` goes on: it leaves the adapter host unit and the
+callers' drop ins out, and says in one line the `plugins` run that adds
+them, with `--repo <owner/name>`. The installer's own `--repo` names where
+the releases are, not the instance's, so it is no answer there. Asked by
+name, and with any upstream option given, the `plugins` part still stops
+where it can read no repository: those runs came for the adapter host.
+A source of an upstream credential that `plugins` would refuse stops `root`
+before the first package too.
 
 ### `plugins <user> [--repo <owner/name>] [--move <id> <path>]`
 
@@ -139,10 +145,15 @@ From then on the record counts, not the hash. For each instance it makes:
   host's, group `tehas-<id>`, 2750: its sockets, which only `<user>` can
   open), `fetch` (root's, group `tehas-<id>`, 0770: the jobs `<user>`
   writes), `staged` (the adapter host's, group `tehas-<id>`, 0750: what the
-  fetch-only run fetched) and `op` (the operator's own, 0700);
+  fetch-only run fetched), `op` (the operator's own, 0700) and `door`
+  (root's, group `tehas-<id>`, 0751: the operator's socket, which systemd
+  makes and only `<user>` can open; root's, so no plugin user can put
+  another socket in its place);
 - the units `tehas-ad-<id>.service` (the adapter host),
   `tehas-af-<id>.service` (its fetch-only run) and `tehas-af-<id>.timer`
-  (each 15 minutes), and `tehas-op-<id>.service` (the operator), from
+  (each 15 minutes), and `tehas-op-<id>.service` (the operator) with
+  `tehas-op-<id>.socket`, which listens for it and starts it at the first
+  ask, from
   `host/plugins`, in `/etc/systemd/system`. They run the programs in
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
   there. Each sees an empty home but for the programs, read-only, with
@@ -169,6 +180,15 @@ From then on the record counts, not the hash. For each instance it makes:
   bootstrap wrote. `host/env.sh` exports its lines into every login shell,
   so the person's commands find the adapter host's socket without the
   units' environment. Clearing the drop ins removes this file too.
+
+The drop ins and the person's file come with an upstream, and with it
+alone: the GitHub plugin serves a factory only where the instance's
+adapter host unit names an upstream. `--upstream direct`, or a run that
+names none and reads none from the unit, writes no drop in and no socket
+file and takes out the ones an earlier run wrote; such a factory reads
+GitHub directly, as in 2.0. Where `root` has no upstream option and no
+repository to keep, it leaves the adapter host's unit out too and names
+the `plugins` run that adds it.
 
 The mode `2750`, owned by `<user>` with group `tehas-op-<id>`, is exactly
 the view root core accepts: core refuses one that is not setgid, that has
@@ -199,6 +219,20 @@ After the first install, `install.sh` prints the command with the
 instance's `TEHAS_REPO` filled in. A renamed repository means running
 `plugins` again with the new name; the unit is written again and restarted
 if it runs.
+
+`--component-max` names the instance's cap on a component ask, in bytes: a
+whole number of mebibytes from 1 MiB to 64 MiB, the rule the setting
+`TEHAS_PLUGIN_COMPONENT_MAX` holds. The door's unit carries it as
+`Environment=TEHAS_PLUGIN_COMPONENT_MAX=<bytes>`: the poll that sends an ask
+and the door that reads one must read the same number, so an ask the parts
+let through always reaches the door whole. Without the option a run keeps
+the number the installed `tehas-op-<id>.service` already carries, and a unit
+that names none gets the default `33554432`. `install.sh` stops with 78
+when the unit's line and the instance's setting name different numbers, and
+names the `plugins` run with `--component-max` that pairs them.
+
+The path through an adapter upstream is still being built, does no work in
+this release, and a factory that has to work names no upstream.
 
 The upstream of the adapter host is given the same way, as the instance's
 `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
@@ -238,7 +272,10 @@ root when the unit starts and hands the adapter host copies it alone can
 read. `--upstream direct` takes the four lines out. Without an upstream
 option, a run keeps the four lines of the installed unit, read as the
 repository is read; a unit with some of them, or a value out of its form,
-stops the run. Every adapter host unit stops for good, with no restart, on
+stops the run. The upstream also settles whether the part hands the adapter
+host to the factory: only a unit that names one brings the callers' drop
+ins and the person's socket file (above), and every other factory reads
+GitHub directly, as in 2.0. Every adapter host unit stops for good, with no restart, on
 78 and on 243, systemd's exit when it cannot load a credential.
 
 Keep the two files in `/etc/tehas/upstream/<user>/`: the directory root's
@@ -335,7 +372,8 @@ remove `tehas-adapter.conf` from `tehas-dispatch.service.d`,
 was made for, as that user, then a daemon-reload of that user's user manager
 (`systemctl --user daemon-reload`, as that user);
 `systemctl disable --now tehas-ad-<id>.service tehas-af-<id>.timer
-tehas-af-<id>.service tehas-op-<id>.service`; remove those four files from
+tehas-af-<id>.service tehas-op-<id>.socket tehas-op-<id>.service`; remove
+those five files from
 `/etc/systemd/system` and run `systemctl daemon-reload`;
 `rm -rf /var/lib/tehas/<id>`; take every member out of the group,
 `gpasswd -M '' tehas-<id>`, so no new login gets it;

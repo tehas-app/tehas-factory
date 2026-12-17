@@ -25,7 +25,7 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs"
 region = "fuzz-targets"
-sha256 = "d96a84be20463b1a7f2846a5d59e1920eb03aec5dd58fe057c43808bae430be6"
+sha256 = "d0f373aa78ebe3faa17587bb3ee43f132cc38b98934c616c31bcb1219b2a29c3"
 
 [[output]]
 path = "fuzz/fuzz_targets/adapter_frame.rs"
@@ -138,6 +138,14 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs/graphql_operation.toml"
 sha256 = "083e860b1c05c3def96adf0dd0792537ca14fa1c3a97980a27f1e49ac443262d"
+
+[[output]]
+path = "fuzz/fuzz_targets/link_join.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/link_join.toml"
+sha256 = "4f12160b984292c40d62025ee89f771267f00181113701b3d0f3df598844ab5a"
 
 [[output]]
 path = "fuzz/fuzz_targets/log_lines.rs"

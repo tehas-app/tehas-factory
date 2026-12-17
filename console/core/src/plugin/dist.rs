@@ -41,6 +41,7 @@ macro_rules! words {
 // vetting does (#3352).
 pub(crate) mod js;
 pub mod kit;
+pub mod link;
 pub mod operations;
 pub mod routes;
 mod web;

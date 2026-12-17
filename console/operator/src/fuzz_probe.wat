@@ -1,12 +1,11 @@
-;; The standing-in probe: a component that imports `load` of
+;; The probe: a component that imports `load` of
 ;; `tehas:plugin/wasm` and `module` of `tehas:plugin/run` of the world
 ;; tehas:plugin@2.0.0 and exports each again, so the fuzz bodies at the
-;; foot of the operator's fuzz module reach the door's standing-in rows the way a plugin
-;; does, through the canonical ABI. `load` would hand out a module handle;
-;; the standing-in row never does, and a handle is a number, so the probe
-;; asks for one and reads the refusal. The two rows stand in until their
-;; engines are linked (spec parts 1.1 and 1.2, tehas-app/tehas-factory#3298):
-;; every input of either must answer the named refusal, never success.
+;; foot of the operator's fuzz module reach the door's module rows the way a plugin
+;; does, through the canonical ABI. The rows are real (spec parts 1.1 and
+;; 1.2); the fuzz runs carry no modules, so every input of either row must
+;; answer a named refusal, never success. A handle is a number, so the
+;; probe asks for one and reads the refusal.
 ;; `after` answers 7: a run that calls it proves the run went on after
 ;; its host calls.
 
@@ -36,7 +35,8 @@
   (import "tehas:plugin/wasm@2.0.0" (instance $wasm
     (alias outer 1 $error (type $e4))
     (export "error" (type $e (eq $e4)))
-    (export "load" (func (param "name" string) (result (result u32 (error $e)))))))
+    (export "module" (type $module (sub resource)))
+    (export "load" (func (param "name" string) (result (result (own $module) (error $e)))))))
 
   ;; The memory, and a bump allocator that never frees: a probe lives for
   ;; one body call.

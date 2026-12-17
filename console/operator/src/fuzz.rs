@@ -3,10 +3,9 @@
 //! this module run, one per reader of the operator this build reaches: the
 //! door's ask reader, the no-follow opens of the run's files, the
 //! cleaning of a run's directories, the log lines of the run, the git
-//! reader's `show`, the model's `chat`, and the two rows that stand in
-//! until their engines are linked, `wasm.load` and `run.module` (part
-//! 1.4 of the operator's spec, the standing-in rows of
-//! tehas-app/tehas-factory#3298). Each body holds the property of its
+//! reader's `show`, the model's `chat`, and the two rows of the module
+//! engine, `wasm.load` and `run.module` (parts 1.1 and 1.2), each driven
+//! with an empty set of ask-carried modules. Each body holds the property of its
 //! reader, so the target, the corpus and the law have one owner. The
 //! default-off `fuzzing` feature names this module for the fuzz
 //! workspace, and `test` for the corpora: a build for shipping leaves it
@@ -33,6 +32,7 @@ use tehas_core::plugin::channel::{
     read_frame, Answer, Call, ChatAnswer as CoreAnswer, ErrorName, Frame, Reply, Request,
     ANSWER_MAX,
 };
+use tehas_core::plugin::dist::link;
 use tehas_plugin_api::bindings::tehas::plugin::model::{ChatAnswer, ChatRequest, Message, Role};
 use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
@@ -43,14 +43,13 @@ use tehas_plugin_api::port::{Fs, Log};
 
 use crate::files::{Files, Roots};
 use crate::hostfns::{add_git, add_model};
-use crate::imports::Imports;
+use crate::imports::{interface, Imports};
 use crate::lines::{Lines, LINE_MAX, TOTAL_MAX};
+use crate::module::{self, Entries};
 use crate::run::Operator;
 use crate::rundirs;
 use crate::service;
-use crate::service::{
-    add_run_standin, add_wasm_standin, COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX,
-};
+use crate::service::{COMPONENT_MAX, CTX_MAX, GRANTS_MAX, NAME_MAX, PATH_MAX};
 use crate::{CoreChannel, Limits};
 
 /// How long a fuzz body waits of a stream that has stopped talking. The
@@ -112,26 +111,32 @@ fn sweep(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// The body of the `door_ask` target: the door's ask reader over arbitrary
-/// bytes, fed through the socketpair the door reads on. No bytes make it
-/// panic, and every ask it accepts rides back out through its own writer
-/// and reads again as the same ask: the reader and the writer of the door
-/// agree, and nothing past the ask's limits is ever accepted.
-pub fn door_ask(data: &[u8]) {
+/// The bytes one door read sees: the ask a frame carries, or none when
+/// they are no ask the door takes. The whole input goes out before the
+/// reader starts and the writer closes after it: a short or malformed
+/// frame ends at its end of the stream, as a peer that stopped talking
+/// would. The fuzz body and the corpus law read through here, so the law
+/// judges exactly the read the target runs.
+fn read_one(data: &[u8]) -> Option<tehas_core::plugin::door::Ask> {
     let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
     theirs
         .set_write_timeout(Some(WAIT))
         .expect("a bounded writer");
     let mut ours = ours;
     ours.set_read_timeout(Some(WAIT)).expect("a bounded reader");
-    // The whole input goes out before the reader starts and the writer
-    // closes after it: a short or malformed frame ends at its end of the
-    // stream, as a peer that stopped talking would.
     let _ = theirs.write_all(data);
     drop(theirs);
-    let first = match service::read_ask(&mut ours) {
-        Ok(ask) => ask,
-        Err(_) => return,
+    service::read_ask(&mut ours).ok()
+}
+
+/// The body of the `door_ask` target: the door's ask reader over arbitrary
+/// bytes, fed through the socketpair the door reads on. No bytes make it
+/// panic, and every ask it accepts rides back out through its own writer
+/// and reads again as the same ask: the reader and the writer of the door
+/// agree, and nothing past the ask's limits is ever accepted.
+pub fn door_ask(data: &[u8]) {
+    let Some(first) = read_one(data) else {
+        return;
     };
     // Every accepted ask stands within the door's own caps: nothing past
     // them reads.
@@ -143,7 +148,7 @@ pub fn door_ask(data: &[u8]) {
     );
     assert!(first.ctx.len() <= CTX_MAX, "a ctx past its cap");
     assert!(
-        first.component.len() <= COMPONENT_MAX,
+        first.code.bytes() <= COMPONENT_MAX,
         "a component past its cap"
     );
     let bounded = [&first.product, &first.feed, &first.live, &first.given];
@@ -816,26 +821,32 @@ fn run_program(data: &[u8]) -> (String, Vec<String>, Vec<(String, String)>) {
     (entry, argv, env)
 }
 
+/// A log port that keeps nothing: these bodies hold no channel to answer.
+struct NoLog;
+
+impl Log for NoLog {
+    fn log(&mut self, _line: String) {}
+}
+
 /// The body of the `wasm_load` target: the bytes name a module, and the
-/// run's `wasm.load` asks the door for its handle. The row stands in
-/// until part 1.1's engine is linked: no name of any shape, empty,
-/// dashed, dotted, overlong or unprintable, ever answers a handle, and
-/// every answer is the named `unavailable` refusal naming the engine.
-/// The run goes on after the call, whatever the name was.
+/// run's `wasm.load` asks the door for its handle. The run carries no
+/// modules: no name of any shape, empty, dashed, dotted, overlong or
+/// unprintable, ever answers a handle, and every answer is a named
+/// refusal. The run goes on after the call, whatever the name was.
 pub fn wasm_load(data: &[u8]) {
     let name = std::string::String::from_utf8_lossy(data).into_owned();
     let operator = Operator::new(1).expect("an operator");
     let component = Component::new(operator.engine(), include_str!("fuzz_probe.wat"))
-        .expect("the standing-in probe compiles");
+        .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
-    add_wasm_standin(&mut imports).expect("the standing-in row links");
-    add_run_standin(&mut imports).expect("the standing-in row links");
+    module::add_wasm(&mut imports, Entries::default()).expect("the row links");
+    module::add_run(&mut imports, Entries::default()).expect("the row links");
     let (answer, went_on) = operator
         .run(
             &component,
             &imports,
             Limits::for_timeout(Duration::from_secs(30)),
-            (),
+            Host::new(Grants::new(Vec::new()), NoLog),
             |exports| {
                 let answer = exports
                     .call::<_, (Result<u32, Error>,)>("wasm-load", (name,))?
@@ -846,11 +857,7 @@ pub fn wasm_load(data: &[u8]) {
         )
         .expect("the run ends well: no name ends a run");
     match answer {
-        Err(Error::Unavailable(_)) => {}
-        Err(other) => panic!(
-            "wasm.load answered {other:?} for a name of {} bytes",
-            data.len()
-        ),
+        Err(_) => {}
         Ok(handle) => panic!(
             "wasm.load handed out handle {handle} for a name of {} bytes",
             data.len()
@@ -861,25 +868,24 @@ pub fn wasm_load(data: &[u8]) {
 
 /// The body of the `run_module` target: the bytes decode to an entry
 /// with arguments and environment, and the run's `run.module` asks the
-/// door to run them. The row stands in until part 1.2's JavaScript
-/// engine is linked: no entry of any shape, with or without arguments
-/// and environment, ever answers an exit, and every answer is the named
-/// `unavailable` refusal naming the engine. The run goes on after the
-/// call, whatever the program was.
+/// door to run them. The run carries no modules: no entry of any shape,
+/// with or without arguments and environment, ever answers an exit, and
+/// every answer is a named refusal. The run goes on after the call,
+/// whatever the program was.
 pub fn run_module(data: &[u8]) {
     let (entry, argv, env) = run_program(data);
     let operator = Operator::new(1).expect("an operator");
     let component = Component::new(operator.engine(), include_str!("fuzz_probe.wat"))
-        .expect("the standing-in probe compiles");
+        .expect("the probe compiles");
     let mut imports = Imports::new(&operator);
-    add_wasm_standin(&mut imports).expect("the standing-in row links");
-    add_run_standin(&mut imports).expect("the standing-in row links");
+    module::add_wasm(&mut imports, Entries::default()).expect("the row links");
+    module::add_run(&mut imports, Entries::default()).expect("the row links");
     let (answer, went_on) = operator
         .run(
             &component,
             &imports,
             Limits::for_timeout(Duration::from_secs(30)),
-            (),
+            Host::new(Grants::new(Vec::new()), NoLog),
             |exports| {
                 let answer = exports
                     .call::<_, (Result<Exit, Error>,)>("run-module", (entry, argv, env))?
@@ -890,11 +896,7 @@ pub fn run_module(data: &[u8]) {
         )
         .expect("the run ends well: no program ends a run");
     match answer {
-        Err(Error::Unavailable(_)) => {}
-        Err(other) => panic!(
-            "run.module answered {other:?} for {} bytes of program",
-            data.len()
-        ),
+        Err(_) => {}
         Ok(exit) => panic!(
             "run.module answered an exit, code {}, for {} bytes of program",
             exit.code,
@@ -902,6 +904,66 @@ pub fn run_module(data: &[u8]) {
         ),
     }
     assert_eq!(went_on, 7, "the run did not go on after its module call");
+}
+
+/// The body of the `link_join` target: the door's joiner of part 1 over
+/// a small file set, reached with its own reader. The bytes split on
+/// 0xFF: the first part is the text of the entry `dist/driver/main.js`,
+/// each later part the text of one further file, `dist/driver/a1.js`
+/// on. The entry imports every further file and each of them imports
+/// the next, so three parts already ask the joiner about a ring. The
+/// property: the joiner never panics, what it accepts ends with the
+/// driver it adds itself, what it refuses says why, and its own walk
+/// answers the same yes or no.
+pub fn link_join(bytes: &[u8]) {
+    const ENTRY: &str = "dist/driver/main.js";
+    let parts: Vec<&[u8]> = bytes.split(|b| *b == 0xFF).collect();
+    let last = parts.len() - 1;
+    let text = |i: usize| -> String {
+        let mut t = String::from_utf8_lossy(parts[i]).into_owned();
+        if i == 0 {
+            for k in 1..parts.len() {
+                t.push_str(&format!("import \"./a{k}.js\";\n"));
+            }
+        } else if last > 1 {
+            t.push_str(&format!("import \"./a{}.js\";\n", i % last + 1));
+        }
+        t
+    };
+    let file = |path: &str| -> Option<String> {
+        if path == ENTRY {
+            return Some(text(0));
+        }
+        let i = path
+            .strip_prefix("dist/driver/a")?
+            .strip_suffix(".js")?
+            .parse::<usize>()
+            .ok()?;
+        (i >= 1 && i <= last).then(|| text(i))
+    };
+    let Some(driver) = interface("driver") else {
+        return;
+    };
+    let Some((package, version)) = driver.split_once("/driver@") else {
+        return;
+    };
+    let joined = link::link(ENTRY, package, version, &file);
+    match &joined {
+        Ok(joined) => assert!(
+            joined.ends_with("export { tehas$driver as driver };\n"),
+            "an accepted join ends with no driver"
+        ),
+        Err(why) => assert!(!why.is_empty(), "a refusal says nothing at all"),
+    }
+    // The walk and the join agree: what the walk refuses the join cannot
+    // have joined. The join may refuse more: an entry that exports no run
+    // walks and joins no.
+    if joined.is_ok() {
+        assert!(
+            link::reaches(ENTRY, &file).is_ok(),
+            "the join joined what its own walk refused"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -914,7 +976,8 @@ mod corpora {
     //! nightly runs are the fuzz workspace's; this is the floor.
 
     use super::{
-        door_ask, fs_open, git_show, log_lines, model_chat, run_clean, run_module, wasm_load,
+        door_ask, fs_open, git_show, link_join, log_lines, model_chat, run_clean, run_module,
+        wasm_load,
     };
     use std::path::PathBuf;
 
@@ -947,9 +1010,131 @@ mod corpora {
         }
     }
 
+    /// The door's corpus, run as the fuzz body runs it, with the laws a
+    /// corpus of frames the reader refuses would leave untested: a
+    /// majority of the seeds must read as asks (an accepted seed writes
+    /// back as the same bytes, which `door_ask` holds for every seed it
+    /// takes), one accepted seed must carry the script form of the code
+    /// with two files, one must carry modules, and the seed claiming more
+    /// modules than a run could load must be refused. The seeds are
+    /// written by `fuzz/make_corpora.py`.
     #[test]
     fn the_door_ask_corpus_reads_and_writes_the_same_asks() {
-        run("door_ask", door_ask);
+        use tehas_core::plugin::door::{Code, MODULES_MAX};
+        let files = corpus("door_ask");
+        let mut accepted = Vec::new();
+        for file in &files {
+            let bytes = std::fs::read(file)
+                .unwrap_or_else(|why| panic!("{} does not read: {why}", file.display()));
+            door_ask(&bytes);
+            if let Some(ask) = super::read_one(&bytes) {
+                accepted.push(ask);
+            }
+        }
+        assert!(
+            accepted.len() * 2 > files.len(),
+            "the door_ask corpus holds {} accepted seeds of {}: a majority must read as an ask, or the reader is never shown one",
+            accepted.len(),
+            files.len(),
+        );
+        assert!(
+            accepted.iter().any(|ask| matches!(
+                &ask.code,
+                Code::Script { files, .. } if files.len() >= 2
+            )),
+            "no accepted seed carries a script of two files: Code::decode would read no script form",
+        );
+        assert!(
+            accepted.iter().any(|ask| !ask.modules.is_empty()),
+            "no accepted seed carries a module: the ask's modules field would read nowhere",
+        );
+        let over = files
+            .iter()
+            .find(|file| {
+                file.file_name()
+                    .is_some_and(|name| name == "modules-over-cap.bin")
+            })
+            .expect("the door_ask corpus must hold modules-over-cap.bin");
+        let bytes = std::fs::read(over)
+            .unwrap_or_else(|why| panic!("{} does not read: {why}", over.display()));
+        assert!(
+            super::read_one(&bytes).is_none(),
+            "an ask claiming {} modules was accepted",
+            MODULES_MAX + 1,
+        );
+    }
+
+    /// The joiner's corpus: the body already holds that an accepted join
+    /// ends with the driver and that the walk answers the same yes or no
+    /// as the join. The seeds reach every refusal shape of the joiner
+    /// and the file-count rule at its boundary; `fuzz/make_corpora.py`
+    /// writes them.
+    #[test]
+    fn the_link_join_corpus_joins_or_refuses_with_words() {
+        run("link_join", link_join);
+        // The law the seeds are written against: which side of the joiner
+        // each stands on, and the words it must say when it refuses. The
+        // file map mirrors the target's own, so this judges the same join
+        // `link_join` runs.
+        use tehas_core::plugin::dist::link;
+        const ENTRY: &str = "dist/driver/main.js";
+        let seed = |name: &str| -> Vec<u8> {
+            let path = corpus("link_join")
+                .into_iter()
+                .find(|file| file.file_name().is_some_and(|n| n == name))
+                .unwrap_or_else(|| panic!("the link_join corpus must hold {name}"));
+            std::fs::read(&path)
+                .unwrap_or_else(|why| panic!("{} does not read: {why}", path.display()))
+        };
+        let join = |bytes: &[u8]| -> Result<String, String> {
+            let parts: Vec<&[u8]> = bytes.split(|b| *b == 0xFF).collect();
+            let last = parts.len() - 1;
+            let text = |i: usize| -> String {
+                let mut t = String::from_utf8_lossy(parts[i]).into_owned();
+                if i == 0 {
+                    for k in 1..parts.len() {
+                        t.push_str(&format!("import \"./a{k}.js\";\n"));
+                    }
+                } else if last > 1 {
+                    t.push_str(&format!("import \"./a{}.js\";\n", i % last + 1));
+                }
+                t
+            };
+            let file = |path: &str| -> Option<String> {
+                if path == ENTRY {
+                    return Some(text(0));
+                }
+                let i = path
+                    .strip_prefix("dist/driver/a")?
+                    .strip_suffix(".js")?
+                    .parse::<usize>()
+                    .ok()?;
+                (i >= 1 && i <= last).then(|| text(i))
+            };
+            link::link(ENTRY, "tehas:plugin", "2.0.0", &file)
+        };
+        for name in ["unicode-ident.bin", "namespace-world.bin", "chain-256.bin"] {
+            assert!(join(&seed(name)).is_ok(), "{name} must join");
+        }
+        for (name, why) in [
+            ("own-dollar.bin", "tehas$"),
+            ("own-colon-import.bin", "neither tehas nor a file"),
+            ("import-call.bin", "an import()"),
+            ("import-meta.bin", "import.meta"),
+            ("top-await.bin", "an await at the file's top"),
+            ("parse-fail.bin", "does not parse"),
+            ("export-mutation.bin", "assigns again"),
+            ("missing-import.bin", "not in dist/"),
+            ("no-run.bin", "it exports no run"),
+            ("tehas-types.bin", "tehas has no types at run time"),
+            ("chain-257-over.bin", "over 256 files to join"),
+        ] {
+            let got = join(&seed(name)).expect_err(&format!("{name} must be refused"));
+            assert!(
+                got.contains(why),
+                "{name} refused with {got:?}, not naming {why:?}"
+            );
+        }
     }
 
     #[test]

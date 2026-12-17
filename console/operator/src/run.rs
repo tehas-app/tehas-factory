@@ -77,11 +77,20 @@ pub(crate) struct Run<T> {
     calls: u32,
     /// The cap [`call`](Self::call) refuses the past with `budget`.
     host_calls: u32,
+    /// Where the engine's steady clock stands, in nanoseconds.
+    steady: u64,
 }
 
 impl<T> Run<T> {
     pub(crate) fn data_mut(&mut self) -> &mut T {
         &mut self.data
+    }
+
+    /// The steady clock of the run, moved on by `step` and read: it counts
+    /// its own reads and nothing of the host's time.
+    pub(crate) fn steady(&mut self, step: u64) -> u64 {
+        self.steady = self.steady.saturating_add(step);
+        self.steady
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
@@ -120,6 +129,28 @@ impl<T> Run<T> {
             )));
         }
         Ok(())
+    }
+
+    /// Count one host call a row makes itself, on the run's own thread:
+    /// the rows of `crate::module` answer in place, so they count here
+    /// where `call` counts for the rows that spawn onto a deadline
+    /// thread. Past the cap it refuses as `call` does.
+    pub(crate) fn take_call(&mut self) -> Result<(), Error> {
+        self.call_left()?;
+        self.calls += 1;
+        Ok(())
+    }
+
+    /// The bytes of memory the run's cap still holds, for a module about
+    /// to be instantiated (part 1.1).
+    pub(crate) fn memory_left(&self) -> usize {
+        self.memory.left()
+    }
+
+    /// The epoch ticks of the time left to the run: a `run.module` program
+    /// runs on a store of its own and is cut by the same end (`crate::module`).
+    pub(crate) fn ticks_left(&self) -> u64 {
+        ticks(self.end.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -326,6 +357,7 @@ impl Operator {
             data,
             calls: 0,
             host_calls: limits.host_calls,
+            steady: 0,
         };
         let mut store = Store::new(&self.engine, run);
         store.limiter(|run| &mut run.memory);

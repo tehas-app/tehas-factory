@@ -452,7 +452,7 @@ fn a_header_written_behind_a_fence_hides_on_the_second_reading_too() {
 }
 
 // A private name that is a piece of a marker hides nothing it should: the
-// setting is refused as a secret name and the cycle runs on.
+// name is left out of the masked names and the cycle runs on.
 #[test]
 fn a_name_that_is_a_piece_of_a_marker_hides_nothing_it_should_not() {
     for name in ["begin", "openssh", "encrypted", "proc-type", "type"] {

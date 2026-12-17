@@ -14,7 +14,8 @@ plugin_host() { # <program to put in libexec, or none> <units: yes or no>
   mkdir -p "$dev_etc/tehas/instances" "$dev_etc/systemd/system" "$th/libexec"
   printf '%s\n' "${TEHAS_INSTANCE_DIR%/}" >"$dev_etc/tehas/instances/0a1b2c3d"
   echo "/elsewhere" >"$dev_etc/tehas/instances/99999999"
-  [ "$2" = no ] || touch "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service" "$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"
+  # The helper's door unit carries the cap line bootstrap.sh renders, as a real one does: the default when the instance names none.
+  [ "$2" = no ] || { touch "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service"; printf '%s\n' "Environment=TEHAS_PLUGIN_COMPONENT_MAX=${TEHAS_PLUGIN_COMPONENT_MAX:-33554432}" >"$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"; }
   [ "$1" = none ] || { echo '#!/bin/sh' >"$th/libexec/$1" && chmod +x "$th/libexec/$1"; }
 }
 
@@ -114,6 +115,42 @@ up_unit "$u" "$p" "$uc" "$uk"
 t_run "$install"
 t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "$none"
 t_contains "$t_out" "and none in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --upstream direct; nothing was installed"
+
+t_case "the door's unit must carry the instance's component cap, or the run stops with 78"
+fresh && instance TEHAS_PLUGIN_COMPONENT_MAX=16777216 && TEHAS_PLUGIN_COMPONENT_MAX=33554432 plugin_host tehas-operator yes # the unit left at the default
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "78::./tehas/libexec/tehas-operator"
+t_contains "$t_out" "TEHAS_PLUGIN_COMPONENT_MAX is 33554432 on $dev_etc/systemd/system/tehas-op-0a1b2c3d.service and 16777216 in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max 16777216; nothing was installed"
+fresh && instance TEHAS_PLUGIN_COMPONENT_MAX=16777216 && TEHAS_PLUGIN_COMPONENT_MAX=16777216 plugin_host tehas-operator yes # the unit lifted as the instance lifted it
+t_run "$install"
+t_eq "$t_rc" 0
+
+no_cap_unit() { # a door unit from before the cap line: it carries no Environment= of it
+  printf '%s\n' '[Unit]' '[Service]' >"$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"
+}
+
+t_case "a door unit from before the cap line runs on the default, so the check compares the default"
+fresh
+instance
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc" 0
+fresh
+instance TEHAS_PLUGIN_COMPONENT_MAX=33554432
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc" 0
+
+t_case "a door unit from before the cap line, with the instance's cap elsewhere, stops the run with 78"
+fresh
+instance TEHAS_PLUGIN_COMPONENT_MAX=16777216
+plugin_host tehas-operator yes
+no_cap_unit
+t_run "$install"
+t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "78::./tehas/libexec/tehas-operator"
+t_contains "$t_out" "TEHAS_PLUGIN_COMPONENT_MAX is 33554432 on $dev_etc/systemd/system/tehas-op-0a1b2c3d.service and 16777216 in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max 16777216; nothing was installed"
 
 t_case "with no plugin unit or no record there is no upstream check, and the later line carries the upstream"
 fresh

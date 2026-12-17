@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Regenerate the fixed fuzz corpora that this script owns.
+
+    python3 -I fuzz/make_corpora.py        # from the repository root
+
+It writes the seeds of two corpora, and only these two:
+
+  corpora/door_ask/   whole door frames for `tehas_operator::fuzz::door_ask`.
+                      The codec is `console/core/src/plugin/door.rs`: an
+                      18-byte head (version 2, kind, key, call id, body
+                      length, little endian) and a body whose grammar is
+                      `Ask::decode`. The script builds frames the way
+                      `Ask::encode` does, so every accepted seed reads back
+                      and re-encodes byte for byte. Seeds that exercise a
+                      refusal (bad version, bad tag, oversize length, over-
+                      cap module count, cut stream) stay refusing; the
+                      corpus law in `console/operator/src/fuzz.rs` holds a
+                      majority of the seeds accepted and requires the
+                      script form with two files, a non-empty module list,
+                      and the over-cap module seed.
+
+  corpora/link_join/  file sets for `tehas_operator::fuzz::link_join`. The
+                      joiner is `console/core/src/plugin/dist/link.rs`. The
+                      bytes split on 0xFF: the first part is the entry
+                      `dist/driver/main.js`, each later part one further
+                      file `dist/driver/a<i>.js`. The target appends an
+                      import line to every part, so each seed's last text
+                      line ends in `//` to keep the appended import of the
+                      shape the seed speaks of. Refusal shapes covered:
+                      a text holding the operator's `tehas$` prefix, a
+                      `tehas:`-prefixed import, an `import()`, `import.meta`,
+                      a top-level await, a parse failure, a missing import,
+                      an export assigned again, no run export, a run-time
+                      absent interface, and the file-count rule of
+                      `FILES_MAX` at its boundary both ways.
+
+Other corpora under `corpora/` are handcrafted or minimised by a campaign
+and are not written here. Run the fixed corpora as ordinary tests with:
+
+    cd console && cargo test --locked -p tehas-operator corpora
+"""
+
+import struct
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DOOR_DIR = HERE / "corpora" / "door_ask"
+LINK_DIR = HERE / "corpora" / "link_join"
+
+# The door's own caps, from console/core/src/plugin/door.rs.
+VERSION = 2
+KIND_ASK = 1
+KIND_ANSWER = 2
+NAME_MAX = 64
+GRANTS_MAX = 32
+CTX_MAX = 64 << 10
+PATH_MAX = 1024
+FILES_MAX = 1024
+MODULES_MAX = 16
+BODY_MAX = 24 << 20
+
+SEP = b"\xff"
+
+
+def u16(n):
+    return struct.pack("<H", n)
+
+
+def u32(n):
+    return struct.pack("<I", n)
+
+
+def u64(n):
+    return struct.pack("<Q", n)
+
+
+def text16(s):
+    b = s.encode("utf-8")
+    return u16(len(b)) + b
+
+
+def blob32(b):
+    return u32(len(b)) + b
+
+
+# ---- the door's ask, frame whole ------------------------------------------------
+
+def grant(g):
+    kind = g[0]
+    if kind == "product":
+        return bytes([0])
+    if kind == "history":
+        return bytes([1])
+    if kind == "keep":
+        return bytes([2])
+    if kind == "model":
+        return bytes([3]) + u32(g[1])
+    if kind == "feed":
+        return bytes([4]) + text16(g[1])
+    if kind == "live":
+        return bytes([5]) + bytes([g[1]])
+    if kind == "files":
+        return bytes([6]) + u32(g[1])
+    if kind == "module":
+        return bytes([7]) + text16(g[1])
+    raise ValueError(kind)
+
+
+def opt_path(p):
+    return b"\x00" if p is None else b"\x01" + text16(p)
+
+
+def code_component(b):
+    return b"\x00" + blob32(b)
+
+
+def code_script(entry, files, count=None):
+    body = b"\x01" + text16(entry) + u16(len(files) if count is None else count)
+    for path, text in files:
+        body += text16(path) + blob32(text.encode("utf-8"))
+    return body
+
+
+def modules_body(modules, count=None):
+    body = u16(len(modules) if count is None else count)
+    for name, b in modules:
+        body += text16(name) + blob32(b)
+    return body
+
+
+def head(kind, key, ident, length):
+    return bytes([VERSION, kind]) + u64(key) + u32(ident) + u32(length)
+
+
+def ask_frame(plugin, grants, timeout, ctx, roots, code, modules, key=7, ident=9,
+              plugin_len=None, ctx_len=None, module_count=None):
+    body = b""
+    pb = plugin.encode("utf-8")
+    body += u16(len(pb) if plugin_len is None else plugin_len) + pb
+    body += u16(len(grants)) + b"".join(grant(g) for g in grants)
+    body += u64(timeout)
+    cb = ctx.encode("utf-8")
+    body += u32(len(cb) if ctx_len is None else ctx_len) + cb
+    for root in roots:
+        body += opt_path(root)
+    body += code
+    body += modules_body(modules, module_count)
+    return head(KIND_ASK, key, ident, len(body)) + body
+
+
+MIN_COMPONENT = b"\x00asm\x01\x00\x00\x00"
+
+# The accepted seeds: every one reads as an ask and re-encodes whole.
+# `ask-script-two-files` carries the script form with two files and
+# `ask-modules` carries a non-empty module list: the corpus law at the foot
+# of console/operator/src/fuzz.rs demands both.
+DOOR_ACCEPTED = [
+    ("ask-min.bin", lambda: ask_frame(
+        "law", [], 30_000, '{"trigger":"gate"}',
+        (None, None, None, None), code_component(MIN_COMPONENT), [])),
+    ("ask-rich.bin", lambda: ask_frame(
+        "netwasm.playground",
+        [("product",), ("history",), ("keep",), ("model", 100_000),
+         ("feed", "feeds/nightly.md"), ("live", 3), ("files", 5),
+         ("module", "libscore.wasm")],
+        5_000, '{"item":42,"trigger":"cron"}',
+        ("/runs/product", "/runs/feed", "/srv/live", "/runs/given"),
+        code_component(MIN_COMPONENT), [])),
+    ("ask-grants-full.bin", lambda: ask_frame(
+        "grants-at-cap",
+        [("model", at) for at in range(GRANTS_MAX)],
+        60_000, "{}", (None, None, None, None),
+        code_script("dist/driver/main.js",
+                    [("dist/driver/main.js", "export function run(){ return 1; }\n")]),
+        [])),
+    ("ask-script-two-files.bin", lambda: ask_frame(
+        "two-files", [], 30_000, "{}",
+        (None, None, None, None),
+        code_script("dist/driver/main.js", [
+            ("dist/driver/main.js",
+             'import { answer } from "./util.js";\nexport function run(ctx) { return answer(ctx); }\n'),
+            ("dist/driver/util.js",
+             'export function answer(ctx) { return ctx; }\n')]),
+        [])),
+    ("ask-script-three-files.bin", lambda: ask_frame(
+        "three-files", [], 30_000, "{}",
+        (None, None, None, None),
+        code_script("dist/driver/main.js", [
+            ("dist/driver/main.js",
+             'import { a } from "./a.js";\nexport function run(){ return a(); }\n'),
+            ("dist/driver/a.js", 'import { b } from "./b.js";\nexport function a(){ return b(); }\n'),
+            ("dist/driver/b.js", 'export function b(){ return "b"; }\n')]),
+        [])),
+    ("ask-script-unicode.bin", lambda: ask_frame(
+        "ünïcode-plug", [], 30_000, '{"名前":"日本語"}',
+        (None, None, None, None),
+        code_script("dist/日本/main.js", [
+            ("dist/日本/main.js",
+             'const ünïcode = "日本語のプラグイン";\nexport function run(){ return ünïcode; }\n')]),
+        [])),
+    ("ask-modules.bin", lambda: ask_frame(
+        "with-modules", [("module", "score"), ("module", "map")],
+        30_000, "{}", (None, None, None, None),
+        code_script("dist/driver/main.js",
+                    [("dist/driver/main.js", "export function run(){ return 1; }\n")]),
+        [("score", MIN_COMPONENT), ("map", bytes(4096))])),
+    ("ask-modules-near-cap.bin", lambda: ask_frame(
+        "sixteen-modules", [], 30_000, "{}", (None, None, None, None),
+        code_script("dist/driver/main.js",
+                    [("dist/driver/main.js", "export function run(){ return 1; }\n")]),
+        [("m%d" % at, MIN_COMPONENT) for at in range(MODULES_MAX)])),
+    ("ask-name-cap.bin", lambda: ask_frame(
+        "n" * NAME_MAX, [], 1, "",
+        ("/" + "p" * (PATH_MAX - 1), None, None, "/" + "g" * (PATH_MAX - 1)),
+        code_component(MIN_COMPONENT), [])),
+    ("ask-component-empty.bin", lambda: ask_frame(
+        "empty-parts", [], 0, "", (None, None, None, None),
+        code_component(b""), [])),
+]
+
+# The refusing seeds: each one names the refusal the reader must reproduce.
+DOOR_REFUSED = [
+    ("empty.bin", lambda: b""),
+    ("wrong-version.bin", lambda: bytes([0x09])
+     + ask_frame("law", [], 30_000, "{}", (None, None, None, None),
+                 code_component(MIN_COMPONENT), [])[1:]),
+    ("head-only.bin", lambda: head(KIND_ASK, 7, 9, 40)),
+    ("ask-truncated.bin", lambda: head(KIND_ASK, 7, 9, 40) + bytes(16)),
+    ("huge-len.bin", lambda: head(KIND_ASK, 0, 0, 0xFFFF_FFFF)),
+    ("answer-frame.bin", lambda: head(KIND_ANSWER, 7, 9, 1) + b"\x03"),
+    ("bad-code-tag.bin", lambda: ask_frame(
+        "bad-tag", [], 30_000, "{}", (None, None, None, None),
+        b"\x07" + u32(0) + u16(0) + u16(0), [])),
+    ("oversize-plugin.bin", lambda: ask_frame(
+        "p" * 50, [], 30_000, "{}", (None, None, None, None),
+        code_component(MIN_COMPONENT), [], plugin_len=100)),
+    ("modules-over-cap.bin", lambda: ask_frame(
+        "over-modules", [], 30_000, "{}", (None, None, None, None),
+        code_component(MIN_COMPONENT), [("one", MIN_COMPONENT)],
+        module_count=MODULES_MAX + 1)),
+]
+
+
+def write_door():
+    for f in DOOR_DIR.glob("*.bin"):
+        f.unlink()
+    inventory = []
+    for name, make in DOOR_ACCEPTED:
+        (DOOR_DIR / name).write_bytes(make())
+        inventory.append((name, "accepted"))
+    for name, make in DOOR_REFUSED:
+        (DOOR_DIR / name).write_bytes(make())
+        inventory.append((name, "refused"))
+    return inventory
+
+
+# ---- the joiner's file sets -----------------------------------------------------
+
+def parts_seed(parts):
+    return SEP.join(p.encode("utf-8") for p in parts)
+
+
+def chain_parts(leaf_count, chain=64):
+    """An entry, a chain of `chain` files each importing the next by its
+    own text, and `leaf_count` further files the entry imports. The walk
+    reaches the joiner's bound `done + open == FILES_MAX` at the last
+    leaf's import: the bound is what the file-count rule counts, so the
+    seeds sit one file to each side of it. The chain is kept shallow on
+    purpose: the joiner walks it recursively, and the boundary of the
+    rule is the count, not the depth. Every part ends in `//` so the
+    import the target appends is a comment: with it the target's own
+    cycle (its last file imports its first) never forms, and only the
+    chain and fan the seed spells is walked."""
+    parts = ['export function run(){ return 1; }\nimport "./a1.js";\n//']
+    for i in range(1, chain + 1):
+        if i < chain:
+            parts.append('const v%d = %d;\nimport "./a%d.js";\n//' % (i, i, i + 1))
+        else:
+            parts.append('const v%d = %d;\n//' % (i, i))
+    for i in range(chain + 1, chain + 1 + leaf_count):
+        parts.append('const v%d = %d;\n//' % (i, i))
+    return parts
+
+
+LINK_NEW = [
+    # Accepted shapes.
+    ("unicode-ident.bin", "accepted: unicode identifiers and text",
+     lambda: parts_seed(['const ünïcode = "日本語のプラグイン";\n'
+                         'export function run(){ return ünïcode; }\n'])),
+    ("namespace-world.bin", "accepted: a namespace import of the world",
+     lambda: parts_seed(['import * as t from "tehas";\n'
+                         'export function run(){ return typeof t.log; }\n'])),
+    # The file-count rule of FILES_MAX at its boundary, both ways: 256
+    # files join, and the 257th is refused with its own words. The
+    # structure is a 64-file import chain the entry starts plus the rest
+    # as leaves of the entry; the rule counts the walk's files, and a
+    # 256-deep recursion of the joiner's own reader is not what the rule
+    # speaks of.
+    ("chain-256.bin", "accepted: FILES_MAX files, at the bound",
+     lambda: parts_seed(chain_parts(191))),
+    ("chain-257-over.bin", "refused: over FILES_MAX files to join",
+     lambda: parts_seed(chain_parts(192))),
+    # Refusal shapes, one seed each.
+    ("own-dollar.bin", "refused: the text holds the operator's tehas$ prefix",
+     lambda: parts_seed(['const tehas$m0 = 1;\nexport function run(){ return tehas$m0; }\n'])),
+    ("own-colon-import.bin", "refused: a tehas:-prefixed import is no file and no world",
+     lambda: parts_seed(['import { log } from "tehas:plugin/fs";\n'
+                         'export function run(){ return 1; }\n'])),
+    ("import-call.bin", "refused: an import()",
+     lambda: parts_seed(['export const run = () => import("./a1.js");\n'])),
+    ("import-meta.bin", "refused: import.meta",
+     lambda: parts_seed(['export const run = () => import.meta.url;\n'])),
+    ("top-await.bin", "refused: an await at the file's top",
+     lambda: parts_seed(['await 1;\nexport function run(){ return 1; }\n'])),
+    ("parse-fail.bin", "refused: it does not parse as a module",
+     lambda: parts_seed(['export const run = ;\n'])),
+    ("export-mutation.bin", "refused: an export assigned again",
+     lambda: parts_seed(['export let run = () => "x";\nrun = null;\n'])),
+    ("missing-import.bin", "refused: an import of a file not in dist/",
+     lambda: parts_seed(['import "./gone.js";\nexport function run(){ return 1; }\n'])),
+    ("no-run.bin", "refused: it exports no run",
+     lambda: parts_seed(['export const go = 1;\n'])),
+    ("tehas-types.bin", "refused: tehas has no types at run time",
+     lambda: parts_seed(['import { types } from "tehas";\n'
+                         'export function run(){ return 1; }\n'])),
+]
+
+
+def write_link():
+    inventory = []
+    for f in sorted(LINK_DIR.glob("*.bin")):
+        inventory.append((f.name, "kept (written by hand)"))
+    for name, why, make in LINK_NEW:
+        (LINK_DIR / name).write_bytes(make())
+        inventory.append((name, why))
+    return inventory
+
+
+def main():
+    if not DOOR_DIR.is_dir() or not LINK_DIR.is_dir():
+        sys.exit("run from the repository: fuzz/corpora/{door_ask,link_join} must exist")
+    print("door_ask:")
+    for name, kind in write_door():
+        print("  %-32s %s" % (name, kind))
+    print("link_join:")
+    for name, kind in write_link():
+        print("  %-32s %s" % (name, kind))
+
+
+if __name__ == "__main__":
+    main()

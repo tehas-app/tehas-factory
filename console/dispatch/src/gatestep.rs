@@ -7,8 +7,28 @@
 //! its whole word — and the instance serves it: a plugin the host keeps off
 //! on `TEHAS_PLUGINS_OFF`, or one whose `enablement.json` is no record of
 //! enabled, serves nothing, so its hook code runs nowhere and the gate asks
-//! nothing of it. What the poll cannot read of the pinned commit gates
-//! nothing blind either. The poll reads each gated manifest from the
+//! nothing of it. An enabled pinned plugin the poll cannot read at its pin
+//! holds its starts rather than passing them: no manifest the poll cannot
+//! read, no ready `state.json` at the pin and no host grants for the pin is
+//! ever an answer that nothing stands gated. The one exception is the pin
+//! this host has not fetched yet — the window `tehas update` itself opens
+//! by writing enablement before the fetch — and every way a plugin is
+//! skipped writes a line to the poll's log. The window opens only when
+//! two answers agree that nothing was fetched at the pin: the fetch's
+//! own record is cleanly not there, or reads and is neither ready at
+//! the pin's commit nor naming a manifest read there; and the
+//! repository is cleanly not there, or answers clean and silent that it
+//! holds neither the commit nor the kept ref that only a succeeded
+//! fetch writes. The exit code of the check of the commit is no answer
+//! by itself: a repository damaged past reading fails that selfsame
+//! check the way a missing object does, and only its kept ref still
+//! answers, without needing the object. A record that cannot be read or
+//! parsed holds, as does any other answer, with its reason; a git that
+//! was killed or could not start holds everything. The manifest is read
+//! first: a plugin whose readable manifest names no hook at the point
+//! is passed over with its line before its readiness is asked, while a plugin that
+//! names the hook and is not ready holds. A lift that stands is honoured,
+//! and spent, on every path that holds. The poll reads each gated manifest from the
 //! plugin's own `repo.git` at its pinned commit, asks the door of the start
 //! on that plugin's behalf with the hook's own component, and applies what
 //! came back: an allow lets the start through, a refusal drops it as the
@@ -27,11 +47,13 @@
 //! With the plugins switch off the step reads no manifest and connects the
 //! door no once: every start proceeds as it did before the gate.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,13 +61,21 @@ use serde_json::json;
 
 use tehas_core::features;
 use tehas_core::hold::{Held as ReportHeld, HELD_GATE};
+use tehas_core::plugin::cache;
 use tehas_core::plugin::channel::{serve, ErrorName, Reply};
-use tehas_core::plugin::door::{self, Ask, Grant, GRANTS_MAX, NAME_MAX};
+use tehas_core::plugin::dist::link;
+use tehas_core::plugin::door::{
+    self, Ask, Code, Grant, ModuleBytes, GRANTS_MAX, MODULES_MAX, MODULE_BYTES_MAX, NAME_MAX,
+};
 use tehas_core::plugin::exec::{self, Cmd, Done, Exec, Git};
 use tehas_core::plugin::fetch;
 use tehas_core::plugin::gate::{self, Gated, NoAnswer};
 use tehas_core::plugin::manifest::{self, Manifest};
-use tehas_core::plugin::{enablement, off_list, pins_of, Pin, MAX_DEFAULT};
+use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::supervise;
+use tehas_core::plugin::{
+    enablement, grants, grants_setting, off_list, pins_of, Grants, Pin, MAX_DEFAULT,
+};
 
 use crate::decide::Decision;
 use crate::settings::Settings;
@@ -75,8 +105,40 @@ const POLL_BUDGET: Duration = Duration::from_secs(1_500);
 /// its way: an ask with less to live in than this does not start at all.
 const MIN_ASK: Duration = Duration::from_secs(1);
 
-/// The most bytes of one component read for a gate ask.
-const COMPONENT_MAX: usize = 16 << 20;
+/// The setting naming the door's component cap, read like the pins and
+/// the off list: what the poll cannot read as a cap holds every start,
+/// never sending an ask the door may refuse.
+pub const COMPONENT_MAX_VAR: &str = "TEHAS_PLUGIN_COMPONENT_MAX";
+
+/// The seconds one git read of the pinned commit waits before it is
+/// killed. The reads are of a local repository and finish in moments;
+/// the wait is the bound against a wedged one, in the fetch's own
+/// shape — `timeout` with the wait before the command (msg 5382).
+const READ_WAIT: &str = "30";
+
+/// The bound on one host file of a plugin read by the gate. `state.json`
+/// and `enablement.json` are written by the updater and are small; the
+/// size is asked before the bytes, so a file grown past the bound by any
+/// hand is refused without its bytes filling the poll's memory.
+const HOST_FILE_MAX: u64 = 1 << 20;
+
+/// A host file, read whole within its bound: `Ok(None)` when it is
+/// cleanly not there, `Err` when it is there and unreadable, too big or
+/// unread — never a default, never an unbounded read.
+fn read_bounded(path: &Path) -> Result<Option<String>, String> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("it could not be read: {e}")),
+        Ok(md) if md.len() > HOST_FILE_MAX => return Err("it is over its bound".to_string()),
+        Ok(_) => {}
+    }
+    match fs::read_to_string(path) {
+        Ok(text) if (text.len() as u64) <= HOST_FILE_MAX => Ok(Some(text)),
+        Ok(_) => Err("it is over its bound".to_string()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("it could not be read: {e}")),
+    }
+}
 
 /// A start the gate holds: the action it stood on, the issue, the plugin
 /// whose answer is wanted, and the text the held book carries.
@@ -103,6 +165,11 @@ pub struct GateStep {
     /// The issues whose start went because the person's lift stood for it:
     /// the kept book spends each lift once it has carried a start.
     pub spent: Vec<u64>,
+    /// The words of every plugin the poll skipped, each naming the plugin
+    /// and the reason: kept off, serving nothing, not yet fetched at its
+    /// pin, or holding no hook at the point. Every skip writes a line here,
+    /// and the poll's log carries them all.
+    pub skipped: Vec<String>,
 }
 
 impl GateStep {
@@ -117,12 +184,32 @@ impl GateStep {
 /// Every start the poll would apply, held for want of a setting the poll
 /// cannot read: an unreadable pins value or off list is no answer that
 /// nothing stands gated or kept, so each start stands held, named for the
-/// setting that could not be read, until it can be.
-fn held_all(starts: &[(usize, u64)], what: &str, plugin: &str, why: &str) -> GateStep {
+/// setting that could not be read, until it can be. The person's lifts
+/// that stand are honoured first, as they are on the asking path: a
+/// lifted start goes by on its lift and the lift is spent there, and what
+/// no lift stands for keeps holding. The skip lines the loop has already
+/// earned ride along: a hold answers nothing of them, and a skip the poll
+/// already made keeps its line in the poll's log.
+fn held_all(
+    starts: &[(usize, u64)],
+    what: &str,
+    plugin: &str,
+    why: &str,
+    skipped: Vec<String>,
+    home: &Path,
+    entries: &[gate::HeldEntry],
+) -> GateStep {
+    let start_issues: Vec<u64> = starts.iter().map(|(_, n)| *n).collect();
+    let honoured = honour_lifts(home, entries, &lifted_standing(entries, &start_issues));
     GateStep {
-        proceed: Vec::new(),
+        proceed: starts
+            .iter()
+            .filter(|(_, issue)| honoured.contains(issue))
+            .map(|(i, _)| *i)
+            .collect(),
         held: starts
             .iter()
+            .filter(|(_, issue)| !honoured.contains(issue))
             .map(|(i, issue)| GateHold {
                 action: *i,
                 issue: *issue,
@@ -131,7 +218,87 @@ fn held_all(starts: &[(usize, u64)], what: &str, plugin: &str, why: &str) -> Gat
             })
             .collect(),
         refused: Vec::new(),
-        spent: Vec::new(),
+        spent: honoured,
+        skipped,
+    }
+}
+
+/// The person's lifts that stand for these starts: the issues the kept
+/// book marks lifted, among the starts of this tick, in the order the
+/// book gives them.
+fn lifted_standing(entries: &[gate::HeldEntry], start_issues: &[u64]) -> Vec<u64> {
+    entries
+        .iter()
+        .filter(|e| e.lifted && start_issues.contains(&e.issue))
+        .map(|e| e.issue)
+        .collect()
+}
+
+/// Honour the standing lifts of these starts: spend each in a copy of
+/// the kept book and write the book once. A lift is honoured only once
+/// its spend stands in the book: a start carried by a lift alone stands
+/// on nothing else, so a spend the book could not record honours no
+/// lift, and every lift stands on for a later tick whose book can be
+/// written. A path that proceeds holds nothing and asks for no lift:
+/// nothing is spent there.
+fn honour_lifts(home: &Path, entries: &[gate::HeldEntry], wanted: &[u64]) -> Vec<u64> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut book = entries.to_vec();
+    for issue in wanted {
+        gate::spend_lifted(&mut book, *issue);
+    }
+    if gate::write_book(home, &book).is_ok() {
+        wanted.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The window or the hold, for a pin whose manifest or readiness the poll
+/// cannot read: the one exception is the pin this host has not fetched,
+/// and [`commit_fetched`] opens it only when the fetch's own record and
+/// the repository's checks all answer clean that nothing was fetched at
+/// the pin — then the plugin is passed over with its line and nothing is
+/// held or spent. When an answer cannot be made at all, no window opens:
+/// every start stands held with the why of the read and the answer's own
+/// reason, the lifts that stand notwithstanding.
+fn window_or_hold(
+    home: &Path,
+    x: &mut dyn Exec,
+    starts: &[(usize, u64)],
+    pin: &Pin,
+    why: String,
+    skipped: &mut Vec<String>,
+    entries: &[gate::HeldEntry],
+) -> Option<GateStep> {
+    match commit_fetched(home, x, pin) {
+        Ok(false) => {
+            skipped.push(format!(
+                "{}: its pinned commit is not fetched here",
+                pin.name
+            ));
+            None
+        }
+        Ok(true) => Some(held_all(
+            starts,
+            &format!("plugin {}", pin.name),
+            &pin.name,
+            &why,
+            std::mem::take(skipped),
+            home,
+            entries,
+        )),
+        Err(probe) => Some(held_all(
+            starts,
+            &format!("plugin {}", pin.name),
+            &pin.name,
+            &format!("{why}; {probe}"),
+            std::mem::take(skipped),
+            home,
+            entries,
+        )),
     }
 }
 
@@ -142,16 +309,22 @@ pub fn poll_the_gate(home: &Path, settings: &Settings, d: &Decision, now: i64) -
     let begun = Instant::now();
     let get = |k: &str| std::env::var(k).unwrap_or_default();
     let mut host = exec::Host;
-    poll_the_gate_with(home, settings, d, now, &get, &mut host, &|| begun.elapsed())
+    let door = supervise::door_socket(
+        Path::new(supervise::RECORDS),
+        Path::new(supervise::VAR),
+        Path::new(&settings.instance_dir),
+    );
+    let clock = || begun.elapsed();
+    poll_the_gate_with(home, door.as_deref(), d, now, &get, &mut host, &clock)
 }
 
-/// [`poll_the_gate`] with its three host seams given: `get` reads the host's
-/// environment, `x` runs the reads of the pinned commits, and `clock` says
+/// [`poll_the_gate`] with its host seams given: `sock` is the door's socket,
+/// none where the instance has no record, `get` reads the host's environment, `x` runs the reads of the pinned commits, and `clock` says
 /// how long this poll has been asking, so a law can answer for the host,
 /// for git and for the poll's own bound without the world.
 pub fn poll_the_gate_with(
     home: &Path,
-    _settings: &Settings,
+    sock: Option<&Path>,
     d: &Decision,
     now: i64,
     get: &dyn Fn(&str) -> String,
@@ -177,8 +350,14 @@ pub fn poll_the_gate_with(
             held: Vec::new(),
             refused: Vec::new(),
             spent: Vec::new(),
+            skipped: Vec::new(),
         };
     }
+    // The person's lifts that stand in the kept book, read once for the
+    // tick: a lift is honoured, and spent, on every path that holds a
+    // start — a path that proceeds holds nothing, so nothing is spent
+    // there.
+    let entries = gate::read_book_file(home).1;
     // The plugins pinned for this instance, with the bound the instance
     // itself names, read the way the plugins' own load reads it. Pins
     // nothing sane names gate nothing; pins the poll cannot read are no
@@ -194,6 +373,9 @@ pub fn poll_the_gate_with(
                 &format!("the pins of {PLUGINS_VAR}"),
                 PLUGINS_VAR,
                 &why,
+                Vec::new(),
+                home,
+                &entries,
             )
         }
     };
@@ -210,34 +392,122 @@ pub fn poll_the_gate_with(
                 &format!("the off list of {PLUGINS_OFF_VAR}"),
                 PLUGINS_OFF_VAR,
                 &why,
+                Vec::new(),
+                home,
+                &entries,
             )
         }
     };
-    let mut gated: Vec<(Pin, Manifest)> = Vec::new();
+    // The door's component cap, the one the door itself reads: an ask is
+    // bounded, written and read, by the same number on both sides. A
+    // value the poll cannot read as a cap is no answer that any ask
+    // would do: every start stands held until it can be read again.
+    let Some(component_max) = door::component_max_of(&get(COMPONENT_MAX_VAR)) else {
+        return held_all(
+            &starts,
+            &format!("the cap of {COMPONENT_MAX_VAR}"),
+            COMPONENT_MAX_VAR,
+            "it names no component cap the door could carry",
+            Vec::new(),
+            home,
+            &entries,
+        );
+    };
+    let mut gated: Vec<(Pin, Manifest, Grants)> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     for pin in pins {
+        // The tick's bound covers the reading of the pins too: past it
+        // the poll reads no further and holds every start of the tick,
+        // never letting one pass whose pins it did not finish reading.
+        if clock() >= POLL_BUDGET {
+            return held_all(
+                &starts,
+                "the bound of the poll's own tick",
+                "",
+                "the tick spent its bound while the gated plugins were read",
+                skipped,
+                home,
+                &entries,
+            );
+        }
         if off.iter().any(|name| name == &pin.name) {
+            skipped.push(format!("{}: kept off on {PLUGINS_OFF_VAR}", pin.name));
             continue;
         }
         // Only a plugin the instance serves stands gated: no enablement
         // record, none readable, and a record of off each serve nothing,
         // so their hook code runs nowhere and the gate holds no start for
         // the want of an answer it would never ask.
-        let record =
-            fs::read_to_string(home.join("plugins").join(&pin.name).join("enablement.json")).ok();
+        let record = read_bounded(&home.join("plugins").join(&pin.name).join("enablement.json"))
+            .ok()
+            .flatten();
         if !enablement::serves(record) {
+            skipped.push(format!("{}: the instance serves it not", pin.name));
             continue;
         }
-        let Ok(m) = pinned_manifest(home, x, &pin) else {
-            // The commit is not there, or holds no readable manifest: the
-            // poll cannot know whether it names the hook, and a plugin it
-            // cannot read gates nothing blind — it starts as if it were
-            // not the gate's.
-            continue;
+        // The manifest is read first, from the plugin's own `repo.git`
+        // at its pinned commit: a plugin the poll can read and whose own
+        // words name no hook at the point gates nothing, and its
+        // readiness is asked no further. What the poll cannot read is no
+        // answer that nothing stands gated, except the one window.
+        let m = match pinned_manifest(home, x, &pin) {
+            Ok(m) => m,
+            Err(why) => {
+                if let Some(step) =
+                    window_or_hold(home, x, &starts, &pin, why, &mut skipped, &entries)
+                {
+                    return step;
+                }
+                continue;
+            }
         };
         if manifest::cycle_started_hooks(&m).is_empty() {
+            skipped.push(format!("{}: no hook at the point", pin.name));
             continue;
         }
-        gated.push((pin, m));
+        // The host's own readiness at the pin, asked only of a plugin
+        // that named its hook: the same two reads every other run of the
+        // plugin's code requires, the state its fetch wrote, ready at
+        // the pin's own commit, and the host's grants for that commit.
+        // Neither is an answer that nothing stands gated, and no code
+        // runs on the manifest's own asks when the host has granted
+        // nothing: a plugin that named its gate and is not ready holds.
+        let grants = match ready_at_pin(home, get, &pin) {
+            Ok(grants) => grants,
+            Err(why) => {
+                if let Some(step) =
+                    window_or_hold(home, x, &starts, &pin, why, &mut skipped, &entries)
+                {
+                    return step;
+                }
+                continue;
+            }
+        };
+        // The door compiles components and runs the plugin's own
+        // JavaScript: a gated hook is gateable when its entry names a
+        // core module the manifest itself lists under `wasm`, or ends
+        // `.js` (the manifest's own reading keeps every hook entry a
+        // file under `dist/`). Any other entry gives the plugin no way
+        // to answer its gate: that holds, with the reason said, and
+        // never passes.
+        if !gateable_entry(&m) {
+            let entry = manifest::cycle_started_hooks(&m)[0].entry.clone();
+            let why = if entry.ends_with(".wasm") {
+                format!("{entry} is not a core module the manifest lists")
+            } else {
+                format!("{entry} names neither a core module nor JavaScript")
+            };
+            return held_all(
+                &starts,
+                &format!("the gate hook of plugin {}", pin.name),
+                &pin.name,
+                &why,
+                skipped,
+                home,
+                &entries,
+            );
+        }
+        gated.push((pin, m, grants));
     }
     if gated.is_empty() {
         return GateStep {
@@ -245,45 +515,25 @@ pub fn poll_the_gate_with(
             held: Vec::new(),
             refused: Vec::new(),
             spent: Vec::new(),
+            skipped,
         };
     }
-    let sock = PathBuf::from(get(features::ADAPTER_SOCK_VAR));
-    // The person's lifts that stand in the kept book, read once for the
-    // tick: a lifted issue goes by without the door being asked at all,
-    // which is how the lift always works, with the operator down or not.
-    // A lift is honoured only once its spend stands in the book: a start
-    // carried by a lift alone stands on nothing else, so a spend the book
-    // could not record honours no lift — its start falls through to the
-    // door as if never lifted, and the lift is left standing for a later
-    // tick whose book can be written.
-    let entries = gate::read_book_file(home).1;
-    let lifted: Vec<u64> = entries
-        .iter()
-        .filter(|e| e.lifted)
-        .map(|e| e.issue)
-        .collect();
+    // The operator's build as core reads the installed program, once
+    // for the poll: the stamp of the record file and the fact the
+    // records are pruned on. Read once, so every ask of one tick
+    // stamps alike.
+    let operator = cache::operator_stamp(home).unwrap_or_default();
+    // A lifted issue goes by without the door being asked at all, which
+    // is how the lift always works, with the operator down or not.
     let start_issues: Vec<u64> = starts.iter().map(|(_, n)| *n).collect();
-    let lift_of_starts: Vec<u64> = lifted
-        .into_iter()
-        .filter(|n| start_issues.contains(n))
-        .collect();
-    let honoured: Vec<u64> = if lift_of_starts.is_empty() {
-        Vec::new()
-    } else {
-        let mut entries = entries.clone();
-        for issue in &lift_of_starts {
-            gate::spend_lifted(&mut entries, *issue);
-        }
-        if gate::write_book(home, &entries).is_ok() {
-            lift_of_starts
-        } else {
-            Vec::new()
-        }
-    };
+    let honoured = honour_lifts(home, &entries, &lifted_standing(&entries, &start_issues));
     // One ask per issue and plugin per tick: the same issue asked twice by
     // two starts of one tick is asked once.
     let mut asked: HashMap<(String, u64), Gated> = HashMap::new();
-    let mut step = GateStep::default();
+    let mut step = GateStep {
+        skipped,
+        ..Default::default()
+    };
     for (i, issue) in &starts {
         if honoured.contains(issue) {
             step.proceed.push(*i);
@@ -292,7 +542,7 @@ pub fn poll_the_gate_with(
         }
         let mut held: Option<(String, String)> = None;
         let mut refused: Option<String> = None;
-        for (pin, m) in &gated {
+        for (pin, m, grants) in &gated {
             let key = (pin.name.clone(), *issue);
             let gate = match asked.get(&key) {
                 Some(g) => g.clone(),
@@ -305,7 +555,22 @@ pub fn poll_the_gate_with(
                     let g = if left < MIN_ASK {
                         Gated::Unavailable(NoAnswer::Late)
                     } else {
-                        ask_the_door(home, &sock, x, pin, m, *issue, now, left)
+                        ask_the_door(
+                            home,
+                            sock,
+                            x,
+                            AskOf {
+                                pin,
+                                m,
+                                grants,
+                                issue: *issue,
+                                now,
+                                left,
+                                clock,
+                                component_max,
+                                operator: &operator,
+                            },
+                        )
                     };
                     asked.insert(key, g.clone());
                     g
@@ -346,54 +611,267 @@ pub fn poll_the_gate_with(
 }
 
 /// The plugin's manifest at its pinned commit, read from its own `repo.git`.
-/// Err: the plugin is not there, not readable, or not a manifest. What the
-/// poll cannot read gates nothing blind: the caller leaves such a plugin
-/// ungated rather than holding a start for the want of a manifest it
-/// cannot read.
-fn pinned_manifest(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<Manifest, ()> {
-    let bytes = blob(home, x, pin, fetch::MANIFEST, manifest::BYTES_MAX).ok_or(())?;
-    manifest::read(&bytes, &pin.name).map_err(|_| ())
+/// Err is why not, in words the hold names: a plugin the poll cannot read
+/// at a pin this host has fetched holds its starts, never passes them.
+fn pinned_manifest(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<Manifest, String> {
+    let bytes = blob(home, x, pin, fetch::MANIFEST, manifest::BYTES_MAX)
+        .ok_or_else(|| "its pinned commit holds no manifest the poll can read".to_string())?;
+    manifest::read(&bytes, &pin.name).map_err(|why| why.join("; "))
 }
 
-/// One file of the pinned commit, at most `max` bytes. None: the commit
-/// holds no such file, or git could not read it.
+/// Whether the hook at the point names bytes the door can compile: its
+/// entry is a `.wasm` module the manifest itself lists under `wasm`, the
+/// one dist file vetting admits and the door runs. The manifest reader
+/// asks nothing of an entry's kind, so the gate asks it here.
+fn gateable_entry(m: &Manifest) -> bool {
+    match manifest::cycle_started_hooks(m).first() {
+        Some(hook) => {
+            if hook.entry.ends_with(".js") {
+                true
+            } else {
+                hook.entry.ends_with(".wasm") && m.wasm.iter().any(|mo| mo.path == hook.entry)
+            }
+        }
+        None => false,
+    }
+}
+
+/// Whether this host has fetched the pin, read as two answers that must
+/// agree, never as one: the record the fetch left of this pin, and the
+/// repository's own clean words. The window the update itself opens by
+/// writing enablement before its fetch (the only way an unreadable pin
+/// is that window) stands only when both say nothing was fetched here.
+///
+/// The fetch's record: `state.json` is cleanly not there, or reads and
+/// is no evidence of a fetch of this pin. Evidence is a record naming
+/// the pin's own commit that is ready or carries a manifest hash: a
+/// fetch that refused wrote its refusal at the new commit and read no
+/// manifest, so it is no evidence and the window stays open while a
+/// fetch keeps failing. A record that cannot be read or parsed holds.
+///
+/// The repository: `repo.git` is cleanly not there, or the check of the
+/// commit answers clean, by its code and by its silence, that no such
+/// object is there, and the check of the kept ref answers clean and
+/// silent that that ref is not there either. The code alone is no
+/// answer: a repository damaged past reading fails the check of the
+/// commit exactly as a missing object does. The kept ref is written by
+/// no fetch that did not succeed, and its check answers without needing
+/// the object, so a fetched plugin whose objects cannot be read still
+/// says it was fetched.
+///
+/// Any other answer — another code, words on a check that should be
+/// silent, no code at all, git killed or unable to start, or any other
+/// error of a path's own — is an answer failing, which opens no window:
+/// the caller holds with the words it said. Every other failure of the
+/// readiness or the manifest holds too.
+fn commit_fetched(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<bool, String> {
+    // The fetch's own record of this pin, asked first: its readiness is
+    // the word the fetch wrote when it ended, and neither a refusal at
+    // the new commit nor a record of another commit says anything was
+    // fetched here. A record that cannot be read or parsed is no answer.
+    let state_path = home.join("plugins").join(&pin.name).join("state.json");
+    match read_bounded(&state_path) {
+        Err(e) => {
+            return Err(format!("the record of the fetch could not be read: {e}"));
+        }
+        Ok(None) => {}
+        Ok(Some(text)) => {
+            let state = State::read(&text)
+                .ok_or_else(|| "its state.json is no state: run tehas update".to_string())?;
+            let evidence = state.commit == pin.commit
+                && (state.state == Word::Ready || state.manifest_sha256.is_some());
+            if evidence {
+                return Ok(true);
+            }
+        }
+    }
+    // A plugin never fetched here has no repository at all: with the
+    // record already read as no fetch, the clean reading that the path
+    // is simply not there opens the window. Any other reading of the
+    // path is an answer failing.
+    let repo = home.join("plugins").join(&pin.name).join("repo.git");
+    match fs::metadata(&repo) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "the check of the pinned commit could not be made: {e}"
+            ))
+        }
+        Ok(_) => {}
+    }
+    // A clean absence is the code and the silence: a damaged repository
+    // of a fetched plugin can fail this check with the code of a missing
+    // object, with words or without. Words on a silent answer, another
+    // code, or no code at all is the check going blind, which opens no
+    // window.
+    // Under `timeout` like every other gate git: a repository wedged on
+    // a lock answers in silence forever otherwise, and this check sits
+    // on the path of every gated start.
+    let cmd = git_read(
+        &repo.display().to_string(),
+        &["cat-file", "-e", &pin.commit],
+    );
+    let Done { exit, err, .. } = x.run(&cmd);
+    if exit == Some(0) {
+        return Ok(true);
+    }
+    if exit != Some(1) || !err.trim().is_empty() {
+        return Err(format!(
+            "the check of the pinned commit could not be made: {} (exit {exit:?})",
+            err.trim()
+        ));
+    }
+    // The kept ref of a fetch that succeeded: only such a fetch writes
+    // it, and its check answers it without needing the object, so it
+    // reads even when the objects themselves cannot. With the ref
+    // standing the pin was fetched, however clean the check of the
+    // commit was about the object.
+    let cmd = git_read(
+        &repo.display().to_string(),
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &fetch::keep_ref(&pin.commit),
+        ],
+    );
+    let Done { exit, err, .. } = x.run(&cmd);
+    if exit == Some(0) {
+        return Ok(true);
+    }
+    if exit != Some(1) || !err.trim().is_empty() {
+        return Err(format!(
+            "the check of the kept ref could not be made: {} (exit {exit:?})",
+            err.trim()
+        ));
+    }
+    Ok(false)
+}
+
+/// The host's readiness for the plugin at its pin, the same two reads every
+/// other run of its code requires: the state its fetch wrote, ready at the
+/// pin's own commit, and the host's grants for that commit. Err is why not,
+/// in the words the ready load uses; the caller holds on any of them,
+/// except for the pin not yet fetched.
+fn ready_at_pin(home: &Path, get: &dyn Fn(&str) -> String, pin: &Pin) -> Result<Grants, String> {
+    let grants = grants(&get(&grants_setting(&pin.name)))?;
+    if grants.commit != pin.commit {
+        return Err("the grants are not for the pin".to_string());
+    }
+    let text = match read_bounded(&home.join("plugins").join(&pin.name).join("state.json")) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Err("it is unbuilt at its pin: run tehas update".to_string()),
+        Err(why) => return Err(format!("its state.json is not readable: {why}")),
+    };
+    let state = State::read(&text).ok_or("its state.json is no state: run tehas update")?;
+    if state.commit != pin.commit {
+        return Err("its state is of another commit: run tehas update".to_string());
+    }
+    if state.state != Word::Ready {
+        let word = state.state.word();
+        return Err(match &state.refusal {
+            Some(why) => format!("it is {word}: {why}"),
+            None => format!("it is {word}"),
+        });
+    }
+    Ok(grants)
+}
+
+/// One git command of the local repository, under `timeout`: the words
+/// are the fetch's own shape — the wait, then `git`, the repository and
+/// its config, then the command — and the command is given git's
+/// environment, as the updater's reads are.
+fn git_read(repo: &str, args: &[&str]) -> Cmd {
+    let mut words = vec![READ_WAIT.to_string(), "git".to_string()];
+    words.extend(fetch::git(repo, args));
+    Cmd {
+        git: Git::Local,
+        ..Cmd::new("timeout", words)
+    }
+}
+
+/// One file of the pinned commit, at most `max` bytes, each git read
+/// under `READ_WAIT`. None: the commit holds no such file, its object
+/// is empty or bigger than its place, or git could not read it. The
+/// size is asked before the bytes, as the updater reads a file: an
+/// object bigger than its place is refused before it is buffered, so
+/// an author's oversized blob never fills the poll's memory on its way
+/// to the cap.
 fn blob(home: &Path, x: &mut dyn Exec, pin: &Pin, path: &str, max: usize) -> Option<Vec<u8>> {
     let repo = home.join("plugins").join(&pin.name).join("repo.git");
+    let repo = repo.display().to_string();
     let spec = format!("{}:{}", pin.commit, path);
-    let cmd = Cmd::git(
-        Git::Local,
-        fetch::git(&repo.display().to_string(), &["cat-file", "blob", &spec]),
-    );
-    let Done { ok, out, .. } = x.run(&cmd);
+    let Done { ok, out, .. } = x.run(&git_read(&repo, &["cat-file", "-s", &spec]));
+    if !ok {
+        return None;
+    }
+    let size = String::from_utf8(out).ok()?.trim().parse::<usize>().ok()?;
+    if size > max {
+        return None;
+    }
+    if size == 0 {
+        // An empty file is legal bytes: the joiner reads a zero-byte
+        // module as the empty program, and an empty module is refused
+        // by the audit on its own. Its bytes are nothing, so no blob
+        // read is asked; the refusal of an oversized one still is.
+        return Some(Vec::new());
+    }
+    let Done { ok, out, .. } = x.run(&git_read(&repo, &["cat-file", "blob", &spec]));
     if !ok || out.is_empty() || out.len() > max {
         return None;
     }
     Some(out)
 }
 
+/// Everything the bounded ask of one issue on one gated plugin needs of
+/// the step's reading: the pin, its manifest and the host's grants at
+/// that pin, the issue, the tick's stamp and the time the poll still has.
+struct AskOf<'a> {
+    pin: &'a Pin,
+    m: &'a Manifest,
+    grants: &'a Grants,
+    issue: u64,
+    now: i64,
+    left: Duration,
+    clock: &'a dyn Fn() -> Duration,
+    /// The door's component cap, as the instance's setting gives it.
+    component_max: usize,
+    /// The operator's build as core read it from the installed program
+    /// ([`cache::operator_stamp`]): the stamp of the record file and
+    /// the fact the records are pruned on, read once for the poll.
+    /// Empty when the program is not there or does not read — the door
+    /// is down whenever it is not, so no ask rides on that word.
+    operator: &'a str,
+}
+
 /// The one ask of the door for one issue on one gated plugin: the plugin's
-/// hook component read at the entry its hook at the point names, at the
-/// pinned commit, its run asked with the manifest's grants and time and
+/// hook code, component or JavaScript, read at the entry its hook at the
+/// point names, at the pinned commit, its run asked with the host's grants
+/// for the pin —
+/// never the manifest's own asks, which grant nothing — and the time and
 /// bounded by the time `left` the poll still has, and its channel served
 /// the refusal of every call — the gate run answers from its own code.
 /// Whatever the ask ends as, it ends as a gate: only an answer that came
 /// back and says `allow` allows.
-// The ask needs every word of one plugin's run and none of them is spare:
-// the same shape the poll's own body keeps.
-#[allow(clippy::too_many_arguments)]
-fn ask_the_door(
-    home: &Path,
-    sock: &Path,
-    x: &mut dyn Exec,
-    pin: &Pin,
-    m: &Manifest,
-    issue: u64,
-    now: i64,
-    left: Duration,
-) -> Gated {
-    if sock.as_os_str().is_empty() {
+///
+/// Everything the bounded ask needs of the step's reading travels in one
+/// [`AskOf`], so the fn takes four words and needs no escape from the
+/// argument bound.
+fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>) -> Gated {
+    let AskOf {
+        pin,
+        m,
+        grants,
+        issue,
+        now,
+        left,
+        clock,
+        component_max,
+        operator,
+    } = a;
+    let Some(sock) = sock else {
         return Gated::Unavailable(NoAnswer::Down);
-    }
+    };
     // The gate run is the plugin's own hook code: the component its hook
     // at the point names by its entry, read at the pinned commit. That is
     // the one file of the plugin the operator can compile and drive; the
@@ -404,11 +882,100 @@ fn ask_the_door(
         Some(hook) => hook.entry.clone(),
         None => return Gated::Unavailable(NoAnswer::Failed),
     };
-    let component = match blob(home, x, pin, &entry, COMPONENT_MAX) {
-        Some(c) => c,
-        None => return Gated::Unavailable(NoAnswer::Failed),
+    // A hook whose entry is JavaScript travels as itself: the entry and
+    // the files it reaches through its imports, each read at the pinned
+    // commit, the door joining them when it runs the ask. A compiled
+    // entry travels as its bytes. A file the pinned commit does not
+    // answer for is no code: the plugin cannot answer the gate.
+    // The modules of the manifest ride with either kind of ask: the
+    // operator reads no repository, so `wasm.load` and `run.module`
+    // answer only what the ask carried, a component's own code among
+    // the rest.
+    //
+    // What the ask can carry is bounded whole, not file by file: every
+    // read, code or module, draws from one budget of the door's
+    // component cap, so a set that fits each on its own but not
+    // together fails as no answer before any of it is carried to the
+    // door. A module is further held to its own bytes, and a path read
+    // once answers its second asking from the cache.
+    let reads: RefCell<HashMap<String, Option<Vec<u8>>>> = RefCell::new(HashMap::new());
+    let bytes_left = RefCell::new(component_max);
+    let runner = RefCell::new(&mut *x);
+    // The tick's bound covers the reading as it covers the ask:
+    // past the deadline every read answers nothing, so the walk or
+    // the module set ends as the failed no answer and the start
+    // holds. Each read is timed; this keeps their worst case from
+    // stacking into hours for one plugin, the F3 tightening.
+    let deadline = clock().saturating_add(left);
+    let read_bytes = |path: &str, each: usize| -> Option<Vec<u8>> {
+        if clock() >= deadline {
+            return None;
+        }
+        if let Some(seen) = reads.borrow().get(path) {
+            return seen.clone();
+        }
+        let left = (*bytes_left.borrow()).min(each);
+        let got = blob(home, *runner.borrow_mut(), pin, path, left).inspect(|bytes| {
+            *bytes_left.borrow_mut() -= bytes.len();
+        });
+        reads.borrow_mut().insert(path.to_string(), got.clone());
+        got
     };
-    let mut stream = match door::connect(&door::door_sock_path(sock)) {
+    let read = |path: &str| -> Option<String> {
+        read_bytes(path, component_max).and_then(|bytes| String::from_utf8(bytes).ok())
+    };
+    // The manifest's module set, whole or nothing: more modules than
+    // one run could ever load, or a module the read cannot answer at
+    // its size or in its bytes, is the gate's failed no answer: the
+    // start holds, the door hears nothing, and never a half set.
+    let the_modules = || -> Option<Vec<ModuleBytes>> {
+        if m.wasm.len() > MODULES_MAX {
+            return None;
+        }
+        let mut modules: Vec<ModuleBytes> = Vec::new();
+        for module in &m.wasm {
+            modules.push(ModuleBytes {
+                name: module.name.clone(),
+                bytes: read_bytes(&module.path, MODULE_BYTES_MAX)?,
+            });
+        }
+        Some(modules)
+    };
+    let mut code_key_of: Option<String> = None;
+    let (code, modules) = if entry.ends_with(".js") {
+        match link::reaches(&entry, &read) {
+            Err(_) => return Gated::Unavailable(NoAnswer::Failed),
+            Ok(paths) => {
+                let Some(modules) = the_modules() else {
+                    return Gated::Unavailable(NoAnswer::Failed);
+                };
+                (
+                    Code::Script {
+                        entry: entry.clone(),
+                        files: paths
+                            .into_iter()
+                            .filter_map(|p| read(&p).map(|text| (p, text)))
+                            .collect(),
+                    },
+                    modules,
+                )
+            }
+        }
+    } else {
+        let Some(code) = read_bytes(&entry, component_max) else {
+            return Gated::Unavailable(NoAnswer::Failed);
+        };
+        // The key of the record: the sha256 of these very bytes, the
+        // one word the asker and the operator agree on without the
+        // engine (H5). The entry the operator keeps is named by it.
+        let code_key = tehas_core::sum::sha256_hex(&code);
+        let Some(modules) = the_modules() else {
+            return Gated::Unavailable(NoAnswer::Failed);
+        };
+        code_key_of = Some(code_key);
+        (Code::Component(code), modules)
+    };
+    let mut stream = match door::connect(sock) {
         Ok(s) => s,
         Err(stopped) => return door::gate_of(Err(&stopped)),
     };
@@ -441,18 +1008,63 @@ fn ask_the_door(
     let ctx = json!({"trigger": "gate", "item": {"number": issue.to_string()}}).to_string();
     let mut a = Ask::new(
         pin.name.clone(),
-        wire_grants(&m.asks),
+        wire_grants(&grants.words),
         timeout_ms,
         ctx,
-        component,
+        code,
     );
     a.key = (now.unsigned_abs() << 8) ^ issue;
     a.id = 1;
-    // The ask's own time, and never more than the time the poll has left.
+    a.modules = modules;
+    // The records of the entry, when core kept any for these bytes
+    // (H5): the ask carries every name the record holds under the
+    // key, so the door may deserialize only the one whose
+    // compatibility tag is its engine's (H4). A component the door
+    // has never stored carries nothing, compiles, and its answer
+    // reports the new record.
+    if let Some(key) = &code_key_of {
+        // The records are brought to what core knows of its own before
+        // the ask goes out (J1): the stamp of the installed operator,
+        // and this pin's own bytes as core read them — never a word an
+        // operator reported. A file of another build, or one that
+        // keeps nothing of the pinned bytes, answers no ask: its
+        // records go, and the fresh key lands on first use.
+        cache::align(home, &pin.name, key, operator);
+        a.cache = cache::records(home, &pin.name, key);
+    }
+    // The ask's own time, and never more than the time the poll has
+    // left. The door's cold compile stands outside it: the asker waits
+    // the compile's bound (never past what the poll has left) for the
+    // door's word that the component is ready, and the run's limit
+    // starts from that word — a component slower than any run's timeout
+    // is answered, not lost to a compile it can never record.
     let limit = Duration::from_millis(timeout_ms.saturating_add(PATIENCE_MS)).min(left);
-    let answer = door::ask(&mut stream, &a, &gifted, limit);
+    let (receipt, reported) = door::ask_report_at(
+        &mut stream,
+        &a,
+        &gifted,
+        limit,
+        component_max,
+        Some(door::COMPILE_MAX.min(left)),
+    );
     drop(gifted);
-    let gated = door::gate_of(answer.as_ref().map(|b| b.as_slice()));
+    let gated = door::gate_of(receipt.as_ref().map(|r| r.bytes.as_slice()));
+    // An entry the door stored is recorded here, where the operator's
+    // user cannot write, for the next ask to carry: seen from the
+    // answer or from the door's word that the component was ready, so
+    // the record stands even when the run itself then failed, passed
+    // its time or crashed — it vouches for the compile, not the run. A
+    // note that cannot land is a missed record, never a failed ask.
+    if let Some(key) = &code_key_of {
+        let entry = receipt
+            .as_ref()
+            .ok()
+            .and_then(|r| r.entry.clone())
+            .or(reported);
+        if let Some(entry) = entry {
+            let _ = cache::note(home, &pin.name, key, operator, &entry);
+        }
+    }
     // The ask is over: the channel ends with it, however quiet the door
     // was, and its server ends with the channel.
     let _ = end.shutdown(Shutdown::Both);
@@ -460,14 +1072,15 @@ fn ask_the_door(
     gated
 }
 
-/// The manifest's ask words the wire can carry: the closed grants of the
-/// plain words, the token budget and the feed, each as the operator's own
-/// mapper reads them. A word that gives a run nothing to reach — a view, a
-/// hook, a skill — rides as nothing, and `live:` is left out: its name
-/// belongs to a closed list the poll cannot name.
-fn wire_grants(asks: &[String]) -> Vec<Grant> {
+/// The host's grant words for the pin, as far as the wire can carry them:
+/// the closed grants of the plain words, the token budget and the feed,
+/// each as the operator's own mapper reads them. A word that gives a run
+/// nothing to reach — a view, a hook, a skill — rides as nothing, and
+/// `live:` is left out: its name belongs to a closed list the poll cannot
+/// name. The gate run reaches no further than the host granted at the pin.
+fn wire_grants(words: &[String]) -> Vec<Grant> {
     let mut out: Vec<Grant> = Vec::new();
-    for word in asks {
+    for word in words {
         if out.len() >= GRANTS_MAX {
             break;
         }
@@ -555,6 +1168,9 @@ pub fn said(step: &GateStep) -> Vec<String> {
     }
     for (_, text) in &step.refused {
         lines.push(format!("refused: {text}"));
+    }
+    for w in &step.skipped {
+        lines.push(format!("skipped: {w}"));
     }
     lines
 }

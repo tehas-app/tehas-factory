@@ -21,18 +21,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_core::plugin::channel::{read_frame, Answer, Call, Frame, Reply};
-use tehas_core::plugin::door::{write_frame, Ended, Grant};
+use tehas_core::plugin::door::{self, write_frame, Ended, Grant};
 use tehas_core::plugin::gate::{Gated, NoAnswer};
 use tehas_operator::ask::{ask, connect, gate_of};
 use tehas_operator::service::{
-    self, accepts, Answer as DoorAnswer, Ask, Cred, Peer, Service, Stopped, DOOR_REFUSALS, REFUSALS,
+    self, accepts, Answer as DoorAnswer, Ask, Code, Cred, Peer, Service, Stopped, DOOR_REFUSALS,
+    REFUSALS,
 };
 use tehas_operator::Operator;
 
-/// The probe: it imports every port the door links, exports each again,
-/// and its driver asks `git.head` before answering the gate allow, so a
-/// law can hold a run inside that one host call.
-const PROBE: &str = include_str!("service_laws/probe.wat");
+/// The probe, committed compiled as the plugin's entry bytes stand in a
+/// commit: it imports every port the door links, exports each again, and
+/// its driver asks `git.head` before answering the gate allow, so a law
+/// can hold a run inside that one host call. The door audits the bytes
+/// of a component ask before it compiles them, so the asks carry the
+/// binary and not the text; the source stands beside it at
+/// `service_laws/probe.wat`, for the reader of the fixture alone.
+const PROBE: &[u8] = include_bytes!("service_laws/probe.wasm");
 
 /// The gate's allow, as the probe's driver answers it.
 const ALLOW: &[u8] = br#"{"api":1,"answer":"allow"}"#;
@@ -176,7 +181,7 @@ fn law_ask(plugin: &str, key: u64) -> Ask {
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         CTX.to_string(),
-        PROBE.as_bytes().to_vec(),
+        PROBE.to_vec(),
     );
     a.key = key;
     a.id = 1;
@@ -211,6 +216,65 @@ fn ask_the_door(
     let answer = ask(&mut stream, a, &ours, limit);
     drop(ours);
     (answer, seen)
+}
+
+/// One full ask read the way an asker that keeps records reads it: the
+/// receipt, whose `entry` is the door's report of a compile it newly
+/// stored (H5). The law that carries a record on its second ask asks
+/// through this.
+fn ask_the_door_receipt(
+    path: &Path,
+    a: &Ask,
+    scripts: Vec<Script>,
+    release: &Release,
+    limit: Duration,
+) -> (Result<door::Receipt, Stopped>, Seen) {
+    let mut stream = UnixStream::connect(path).expect("the door's socket");
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    drop(core_side(scripts, release.clone(), theirs, seen.clone()));
+    let answer = door::ask_receipt_at(&mut stream, a, &ours, limit, door::COMPONENT_MAX);
+    drop(ours);
+    (answer, seen)
+}
+
+/// What one ask of `ask_the_door_report` came back with: the receipt
+/// and, beside it, the entry the door reported when it stored one —
+/// seen even when the run itself failed, passed its time or crashed.
+struct Reported {
+    receipt: Result<door::Receipt, Stopped>,
+    reported: Option<door::CacheEntry>,
+}
+
+/// One full ask read the way the gate's asker reads it. `compile_bound`
+/// is the door's compile given its own bound: with it, the run's
+/// `limit` starts at the door's word that the component is ready, not
+/// at the ask.
+fn ask_the_door_report(
+    path: &Path,
+    a: &Ask,
+    scripts: Vec<Script>,
+    release: &Release,
+    limit: Duration,
+    compile_bound: Option<Duration>,
+) -> Reported {
+    let mut stream = UnixStream::connect(path).expect("the door's socket");
+    let (ours, theirs) = UnixStream::pair().expect("the run's channel");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    drop(core_side(scripts, release.clone(), theirs, seen.clone()));
+    let answer = door::ask_report_at(
+        &mut stream,
+        a,
+        &ours,
+        limit,
+        door::COMPONENT_MAX,
+        compile_bound,
+    );
+    drop(ours);
+    Reported {
+        receipt: answer.0,
+        reported: answer.1,
+    }
 }
 
 /// Wait until `test` holds, or fail: a law never spins forever.
@@ -744,7 +808,7 @@ fn a_grant_the_door_cannot_name_comes_back_refused_keyed_to_its_ask() {
         vec![Grant::Live(0)],
         30_000,
         CTX.to_string(),
-        PROBE.as_bytes().to_vec(),
+        PROBE.to_vec(),
     );
     a.key = 43;
     a.id = 1;
@@ -923,6 +987,23 @@ fn the_cap_holds_under_a_storm() {
         String::new(),
     );
     let release = Release::new();
+    // The cache is warmed first: one ask stores the component, and
+    // every storm ask carries its record, so the storm goes the
+    // deserializing road. The compiles' own caps answer at most two
+    // compiles of these bytes in all; the laws of those caps ask
+    // elsewhere, and here the cap to prove is the runs' cap, filled by
+    // runs and not starved by compiles.
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &law_ask("law-warm", 0),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let record = receipt
+        .expect("the warm ask answered")
+        .entry
+        .expect("the warm ask stored its compile");
     // The sampler watches the door while every ask is held inside its
     // head call: the runs at once never pass the operator's cap, which
     // the door shares and does not answer with a count of its own.
@@ -948,8 +1029,10 @@ fn the_cap_holds_under_a_storm() {
         let answers = answers.clone();
         let path = path.clone();
         let release = release.clone();
+        let record = record.clone();
         askers.push(thread::spawn(move || {
-            let a = law_ask(&format!("law-{at}"), at as u64 + 1);
+            let mut a = law_ask(&format!("law-{at}"), at as u64 + 1);
+            a.cache = vec![record.clone()];
             let result = ask_the_door(
                 &path,
                 &a,
@@ -1084,7 +1167,7 @@ fn an_ask_that_cannot_be_encoded_ends_at_once() {
         vec![Grant::Product, Grant::History, Grant::Model { tokens: 100 }],
         30_000,
         "c".repeat(1 << 20),
-        PROBE.as_bytes().to_vec(),
+        PROBE.to_vec(),
     );
     a.key = 40;
     a.id = 1;
@@ -1186,4 +1269,857 @@ fn an_over_cap_ask_ends_at_once_not_after_its_wait() {
     release.go();
     let (first, _seen) = held.join().expect("the held ask ends");
     assert!(first.is_ok(), "the held run ended {first:?}");
+}
+
+/// Part 1.1's audit stands before the door compiles a component ask's
+/// bytes, as it stands before every other compile of plugin bytes: the
+/// door's loader is not one that merely tries what the wire carries. The
+/// empty core module is the tell: wasmtime compiles it, and the run
+/// could then fail only at the drive, so an ending that names the audit
+/// proves the audit ran before the compile. And text is no exception:
+/// wasmtime reads WAT too, which the header check of the one audit has
+/// never allowed a plugin.
+#[test]
+fn the_door_audits_a_component_ask_before_it_compiles_the_bytes() {
+    let (_service, path, _keep) = open_door(
+        Operator::new(1).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let mut a = Ask::new(
+        "law".to_string(),
+        vec![Grant::Product],
+        30_000,
+        CTX.to_string(),
+        b"\0asm\x01\0\0\0".to_vec(),
+    );
+    a.key = 11;
+    a.id = 1;
+    let (answer, _seen) = ask_the_door(&path, &a, vec![], &release, Duration::from_secs(30));
+    let Err(Stopped::Ended(Ended::Failed(why))) = answer else {
+        panic!("an unaudited module read otherwise: {answer:?}");
+    };
+    assert!(
+        why.contains("the plugin's gate module is refused by the audit")
+            && why.contains("a core module where the adapter's component stands"),
+        "the door did not audit before it compiled: {why}"
+    );
+}
+
+/// The component cap the instance names is the door's frame bound: the
+/// head is read against the body bound of the cap and every length of
+/// the body against the cap itself. An ask whose component passes the
+/// asker's default and not the door's own cap is refused as no ask of
+/// the door before anything compiles or runs; the same size at the
+/// door's cap reaches the audit.
+#[test]
+fn the_door_reads_asks_at_the_cap_the_setting_names() {
+    let cap = tehas_core::plugin::door::COMPONENT_MAX_MIN;
+    let keep = tempfile::tempdir().expect("the instance's place");
+    let path = keep.path().join("op.sock");
+    let listener = UnixListener::bind(&path).expect("the door's socket");
+    let service = Arc::new(Service::new_at(
+        Operator::new(2).expect("an operator"),
+        my_peer(),
+        String::new(),
+        op_dir(keep.path()),
+        cap,
+    ));
+    assert_eq!(service.component_max(), cap, "the door keeps its cap");
+    let door = service.clone();
+    thread::spawn(move || {
+        let _ = door.serve(&listener);
+    });
+    let release = Release::new();
+    let code = |len: usize| {
+        let mut a = Ask::new(
+            "law".to_string(),
+            vec![],
+            30_000,
+            CTX.to_string(),
+            Code::Component(vec![0u8; len]),
+        );
+        a.key = 21;
+        a.id = 1;
+        a
+    };
+    // One byte past the door's cap: no ask of this door, and the door
+    // never compiled nor ran anything for it.
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &code(cap + 1),
+        vec![],
+        &release,
+        Duration::from_secs(30),
+    );
+    let Err(Stopped::Refused(why)) = answer else {
+        panic!("an ask past the door's cap read otherwise: {answer:?}");
+    };
+    assert_eq!(why, DOOR_REFUSALS[0], "the cap refusal names itself");
+    assert_eq!(service.started(), 0, "the refused ask started no run");
+    // At the cap the bytes pass the door's reading and reach the audit,
+    // which refuses them for what they are: not a component.
+    let (answer, _seen) =
+        ask_the_door(&path, &code(cap), vec![], &release, Duration::from_secs(30));
+    let Err(Stopped::Ended(Ended::Failed(why))) = answer else {
+        panic!("the ask at the cap read otherwise: {answer:?}");
+    };
+    assert!(
+        why.contains("refused by the audit"),
+        "the ask at the cap never reached the audit: {why}"
+    );
+}
+
+/// The compile cache in the operator's own directory answers the second
+/// ask of one component without compiling it again, when that ask
+/// carries the record the first ask reported (H5): the door's counter
+/// of compiles stands at one after both asks, the cached run still
+/// answers, and the entry that did it stands under the operator's own
+/// directory, named by the sha256 of the audited bytes.
+#[test]
+fn the_second_ask_of_one_component_deserializes_and_does_not_compile_again() {
+    let (service, path, keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &law_ask("cache", 61),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let receipt = receipt.expect("the first ask answered");
+    let record = receipt
+        .entry
+        .expect("the storing ask reported its entry to carry");
+    assert_eq!(
+        receipt.bytes, ALLOW,
+        "the first ask lost the driver's answer"
+    );
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    let mut second = law_ask("cache", 62);
+    second.cache = vec![record];
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &second,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        answer.expect("the second ask answered"),
+        ALLOW,
+        "the cached run lost the driver's answer"
+    );
+    assert_eq!(service.compiles(), 1, "the second ask compiled again");
+    let entries: Vec<String> = fs::read_dir(keep.path().join("var/op/cache"))
+        .expect("the cache's directory")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "the cache kept more than one entry: {entries:?}"
+    );
+    assert!(
+        entries[0].starts_with(&tehas_core::sum::sha256_hex(PROBE))
+            && entries[0].ends_with(".cwasm"),
+        "the entry is not keyed by the sha256 of the audited bytes: {}",
+        entries[0]
+    );
+}
+
+/// The ask carries every record core holds for its bytes (H4), and
+/// the door deserializes the one whose compatibility tag is its own
+/// engine's: a record of a stale tag planted before the true one still
+/// lets these bytes deserialize with no new compile. Before the set
+/// rode, the record core carried was the smallest name under the key —
+/// the stale tag's on half of engine rebuilds — and every ask of these
+/// bytes compiled again.
+#[test]
+fn an_ask_carrying_two_records_of_one_sha_deserializes_on_its_own_tag() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let mut a = law_ask("two-tags", 66);
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let record = receipt
+        .expect("the first ask answered")
+        .entry
+        .expect("the storing ask reported its entry");
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    // The record of a build this door's engine is not: the key of
+    // these bytes whole, a tag of another's, sorting first.
+    let stale = door::CacheEntry {
+        name: format!(
+            "{}-0000000000000000.cwasm",
+            tehas_core::sum::sha256_hex(PROBE)
+        ),
+        sha256: record.sha256.clone(),
+    };
+    a.cache = vec![stale, record];
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        answer.expect("the ask with two records answered"),
+        ALLOW,
+        "the ask with a record set lost the driver's answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the door did not pick its own tag from the carried set"
+    );
+}
+
+/// The compile is the door's own bound, not the run's: an ask whose
+/// cold compile outlasts the run's timeout is answered, its entry
+/// reported, and the next ask of the same bytes deserializes — the
+/// compile counter stands at one across both asks. Without the door's
+/// word that the component is ready the asker goes Late at the run's
+/// limit, records nothing, and every later ask drops the entry and
+/// compiles again, forever.
+#[test]
+fn a_cold_compile_longer_than_the_run_is_answered_and_the_next_ask_deserializes() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    service.set_compile_delay(Duration::from_millis(900));
+    let release = Release::new();
+    let mut a = law_ask("slow", 81);
+    a.timeout_ms = 300;
+    // The run's time is seconds, not the six hundred milliseconds the
+    // point once stood on: instantiating the probe and driving it is
+    // what has to fit there, and a loaded runner takes more than six
+    // hundred ms of that. The stub's nine hundred ms still outruns the
+    // ask's own three hundred ms timeout, which is the point.
+    let Reported {
+        receipt, reported, ..
+    } = ask_the_door_report(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(4),
+        Some(Duration::from_secs(30)),
+    );
+    let receipt = receipt.expect("the run's timeout did not cut off the door's compile");
+    assert_eq!(
+        receipt.bytes, ALLOW,
+        "the slow ask lost the driver's answer"
+    );
+    let record = receipt
+        .entry
+        .clone()
+        .or(reported)
+        .expect("the storing ask reported its entry");
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    // The second ask carries what the first reported: deserialized,
+    // and no second compile.
+    a.cache = vec![record];
+    let (second, _seen) = ask_the_door_receipt(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        second.expect("the second ask answered").bytes,
+        ALLOW,
+        "the cached run lost the driver's answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the second ask compiled the entry again"
+    );
+}
+
+/// The stored entry is reported when the component is ready, before
+/// the run goes on: a run that goes past its time — or fails, or
+/// crashes — has still brought the record of its compile to the asker
+/// with the door's word. The asker keeps the entry beside the failed
+/// ending, and the next ask of these bytes deserializes instead of
+/// compiling again.
+#[test]
+fn the_stored_entry_is_reported_even_when_the_run_goes_past_its_time() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    service.set_compile_delay(Duration::from_millis(100));
+    let release = Release::new();
+    let mut a = law_ask("timed-out", 85);
+    // The core side takes the driver's head call and holds it: the run
+    // goes past the time the asker gave the run after its word, and no
+    // answer of the run ever comes.
+    let Reported {
+        receipt, reported, ..
+    } = ask_the_door_report(
+        &path,
+        &a,
+        vec![Script::Hold],
+        &release,
+        Duration::from_millis(300),
+        Some(Duration::from_secs(30)),
+    );
+    let Err(stopped @ Stopped::Late) = receipt else {
+        release.go();
+        panic!("a held run read otherwise: {receipt:?}");
+    };
+    let entry = reported.expect("the entry rode the door's word, not the run's answer");
+    assert_eq!(service.compiles(), 1, "the ask did not compile and store");
+    release.go();
+    wait_until("the held run ended", || service.running() == 0);
+    // The next ask of these bytes carries the entry the held run
+    // reported: deserialized, and no second compile. The held run's
+    // plugin slot stands until the door's connection thread is done
+    // with it, so the law waits it out before the second ask.
+    a.cache = vec![entry];
+    // Bounded: the place frees when the connection thread ends, which
+    // the wait above already watched for the run; should it never
+    // free, the law fails with a word rather than spinning.
+    let mut second = None;
+    for _ in 0..3_000 {
+        let (got, _seen) = ask_the_door_receipt(
+            &path,
+            &a,
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        if matches!(got, Err(Stopped::Ended(Ended::Full))) {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        second = Some(got);
+        break;
+    }
+    let second = second.expect("the held run's place at the door never freed");
+    assert_eq!(
+        second.expect("the second ask answered").bytes,
+        ALLOW,
+        "the entry the held run reported did not answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the entry of the held run compiled again: {stopped:?}"
+    );
+}
+
+/// A compile past the door's own bound is no reason to hold the
+/// plugin's place at the door: at the bound the place frees and the
+/// ask itself is answered as timed out on the compile, while the
+/// compile runs out on its thread all the same. While it runs, it is
+/// the compile's own marker that answers later asks of these bytes
+/// busy at once (H2) — no place, no waiting, and no second compile of
+/// bytes already compiling; the place stands free, and the ask that
+/// follows the compile's end gets through. The word, said before the
+/// timeout's answer, brings the record to the asker that is still
+/// reading; the next ask of these bytes, carrying that record,
+/// deserializes and compiles nothing new.
+#[test]
+fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred; the door waits three
+    // hundred. The asker's compile bound is generous, so the asker is
+    // still reading when the late word comes.
+    service.set_compile_delay(Duration::from_millis(900));
+    service.set_compile_wait(Duration::from_millis(300));
+    let release = Release::new();
+    let a = law_ask("slow-place", 95);
+    let a2 = a.clone();
+    let path2 = path.clone();
+    let release2 = release.clone();
+    // The first ask of the plugin, on a thread of the law's own: it
+    // waits the door's compile out and takes the door's word with it.
+    let first = thread::spawn(move || {
+        ask_the_door_report(
+            &path2,
+            &a2,
+            vec![Script::Say],
+            &release2,
+            Duration::from_secs(30),
+            Some(Duration::from_secs(30)),
+        )
+    });
+    // Past the door's bound and inside the stub's end: the plugin's
+    // place at the door stands free, and the running compile answers
+    // this ask busy at once. Before the compile caps stood, this ask
+    // waited its own compile out — a second compile of the very same
+    // bytes, standing beside the first. The margins: three hundred ms
+    // of bound, three hundred of grace here, three hundred more before
+    // the stub's end.
+    thread::sleep(Duration::from_millis(600));
+    let at = Instant::now();
+    let (second, _seen) = ask_the_door(
+        &path,
+        &law_ask("slow-place", 96),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(second, Err(Stopped::Ended(Ended::Full))),
+        "an ask during the running compile of its bytes was not met busy: {second:?}"
+    );
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "the busy answer waited the compile instead of answering at once: {:?}",
+        at.elapsed()
+    );
+    let Reported {
+        receipt, reported, ..
+    } = first.join().expect("the first ask ends");
+    let Err(Stopped::Ended(Ended::Failed(why))) = receipt else {
+        panic!("the compile that passed the door's bound read otherwise: {receipt:?}");
+    };
+    assert_eq!(
+        why, "the door's compile passed its time",
+        "the ask did not end timed out on the compile"
+    );
+    let entry = reported.expect("the late compile said its entry with the door's word");
+    // The busy ask added no compile: one stands, the first ask's own.
+    assert_eq!(
+        service.compiles(),
+        1,
+        "an ask during the running compile started another"
+    );
+    // The next ask of these bytes carries the late compile's record:
+    // deserialized, no new compile. (The plugin's place freed at the
+    // bound: this ask reaches the door and the cache.)
+    let mut third = law_ask("slow-place", 97);
+    third.cache = vec![entry];
+    let (third, _seen) = ask_the_door_receipt(
+        &path,
+        &third,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        third.expect("the recorded ask answered").bytes,
+        ALLOW,
+        "the late compile's entry did not answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the late compile's entry compiled afresh"
+    );
+}
+
+/// The probe's bytes with a custom section of their own: still the
+/// probe, still audited, and another sha256 — so a law's several slow
+/// components are several components to the compile cache.
+fn probe_variant(tag: u8) -> Vec<u8> {
+    let mut v = PROBE.to_vec();
+    // A wasm custom section: id 0, a six-byte payload (the name `law`
+    // with its length byte, then two bytes of data), whole at the tail
+    // of the binary.
+    v.extend_from_slice(&[0x00, 0x06, 0x03, b'l', b'a', b'w', tag, 0x00]);
+    v
+}
+
+/// A burst of asks of one slow component starts one compile: the first
+/// ask waits the compile out, and every ask that reaches the door
+/// while the compile runs is met busy at once — no waiting to the
+/// door's bound, no second compile, and no second copy of the bytes in
+/// Cranelift's hands. The gate holds on the busy answer, fails closed,
+/// and asks again next poll. Before the marker stood, each ask of the
+/// burst started a compile of the same bytes beside the first.
+#[test]
+fn a_burst_of_asks_of_one_slow_component_starts_one_compile() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    service.set_compile_delay(Duration::from_millis(900));
+    service.set_compile_wait(Duration::from_millis(300));
+    let release = Release::new();
+    let a = law_ask("burst", 101);
+    let path2 = path.clone();
+    let release2 = release.clone();
+    let first = thread::spawn(move || {
+        ask_the_door_report(
+            &path2,
+            &a,
+            vec![Script::Say],
+            &release2,
+            Duration::from_secs(30),
+            Some(Duration::from_secs(30)),
+        )
+    });
+    // Past the door's bound (the plugin's place frees there) and well
+    // inside the stub's end: the burst. The margins: three hundred ms
+    // of bound, a hundred of grace, and the stub runs to nine hundred.
+    thread::sleep(Duration::from_millis(400));
+    for key in 102..105u64 {
+        let at = Instant::now();
+        let (answer, _seen) = ask_the_door(
+            &path,
+            &law_ask("burst", key),
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        assert!(
+            matches!(answer, Err(Stopped::Ended(Ended::Full))),
+            "an ask of the burst was not met busy at once: {answer:?}"
+        );
+        assert!(
+            at.elapsed() < Duration::from_millis(200),
+            "the busy answer waited the compile instead of answering at once: {:?}",
+            at.elapsed()
+        );
+    }
+    let _reported = first.join().expect("the first ask ends");
+    assert_eq!(
+        service.compiles(),
+        1,
+        "a burst of asks of one slow component started more than one compile"
+    );
+}
+
+/// The caps hold across components: while two slow components compile,
+/// a third's first ask is answered busy at once and starts nothing,
+/// and the compiles their askers abandoned — each gave up at its own
+/// compile bound, as the gate's does, never waiting the door's — are
+/// still held to the caps until they end. The operator of a crafted
+/// slow component cannot stack compiles past the bounds.
+#[test]
+fn a_third_slow_component_while_two_compile_is_answered_busy() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred; the door waits its default
+    // fifteen minutes, so the door never frees the compiles — and the
+    // askers give up at their own short bound at once: three asks, all
+    // abandoned, and the compiles are abandoned too.
+    service.set_compile_delay(Duration::from_millis(900));
+    let release = Release::new();
+    let abandoned = |plugin: &'static str, key: u64, code: Vec<u8>| {
+        let path = path.clone();
+        let release = release.clone();
+        thread::spawn(move || {
+            let mut a = law_ask(plugin, key);
+            a.code = Code::Component(code);
+            let reported = ask_the_door_report(
+                &path,
+                &a,
+                vec![Script::Say],
+                &release,
+                Duration::from_secs(30),
+                Some(Duration::from_millis(150)),
+            );
+            // The asker is gone at its own bound, long before the
+            // compile ends: the compiles stand abandoned.
+            assert!(
+                matches!(reported.receipt, Err(Stopped::Late)),
+                "{plugin}: the ask read otherwise: {:?}",
+                reported.receipt
+            );
+        })
+    };
+    let one = abandoned("cap-a", 111, PROBE.to_vec());
+    let two = abandoned("cap-b", 112, probe_variant(1));
+    wait_until("the two compiles stand in flight", || {
+        service.compiling() == 2
+    });
+    // The third slow component, while both compile: busy at once, and
+    // no third compile starts anywhere.
+    let at = Instant::now();
+    let mut third = law_ask("cap-c", 113);
+    third.code = Code::Component(probe_variant(2));
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &third,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Full))),
+        "a third slow component was not met busy while two compile: {answer:?}"
+    );
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "the busy answer waited instead of answering at once: {:?}",
+        at.elapsed()
+    );
+    assert!(
+        service.compiling() <= 2,
+        "the caps let a third compile in flight"
+    );
+    one.join().expect("the first abandoned ask ends");
+    two.join().expect("the second abandoned ask ends");
+    wait_until("the two abandoned compiles end", || service.compiles() == 2);
+    // The places free with the compiles, not with their asks: the set
+    // empties with them, and a compile never holds a place past its
+    // own end.
+    wait_until("the places freed with the compiles", || {
+        service.compiling() == 0
+    });
+}
+
+/// The record of a compile that outlived its ask is not lost with the
+/// timeout. In production the asker's compile bound never exceeds the
+/// door's, so the asker of an overrun compile is gone before the door
+/// speaks: it leaves with nothing, as it did before the late word. The
+/// entry stands in the cache and on the list of entries stored and not
+/// yet reported, and the next ask of those bytes is met with the
+/// door's word naming it before anything else — the asker takes the
+/// record of the compile, and core binds it to that ask's bytes as it
+/// binds every report (G2). That ask deletes nothing and compiles
+/// nothing (J2): it is answered busy, as one whose place is taken is
+/// — the gate holds, fails closed, and asks again next poll — and the
+/// entry it was told of stands for the ask that comes with the record.
+/// Before the list stood, the record was heard by no asker at all and
+/// every poll compiled the bytes again; before the busy answer stood,
+/// the very ask that carried the word deleted the entry and started a
+/// second over-bound compile of the same bytes.
+#[test]
+fn the_late_entry_of_an_abandoned_compile_reaches_the_next_ask() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred; the door waits three
+    // hundred; the asker's compile bound is a hundred and fifty — the
+    // production shape, the asker never outlasting the door.
+    service.set_compile_delay(Duration::from_millis(900));
+    service.set_compile_wait(Duration::from_millis(300));
+    let release = Release::new();
+    let first = ask_the_door_report(
+        &path,
+        &law_ask("late-list", 121),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+        Some(Duration::from_millis(150)),
+    );
+    assert!(
+        matches!(first.receipt, Err(Stopped::Late)),
+        "the asker of the overrun compile read otherwise: {:?}",
+        first.receipt
+    );
+    assert!(
+        first.reported.is_none(),
+        "the abandoned ask heard the word it could not have"
+    );
+    // The compile ends on its thread and remembers its entry,
+    // unreported; its place in the caps frees with it. The law waits
+    // the word onto the list before the next ask is sent, so no ask
+    // races the late compile's last step.
+    wait_until("the abandoned compile ended", || service.compiling() == 0);
+    wait_until("the late entry landed unreported", || service.late() == 1);
+    assert_eq!(service.compiles(), 1, "the abandoned compile did not land");
+    // The next ask of these bytes, carrying no record: the door says
+    // the late entry with its word before anything else, and the
+    // asker keeps the record of the compile with it. The ask itself
+    // deletes nothing and compiles nothing (J2): it ends busy, as one
+    // whose place is taken does, and the entry it was told of stands
+    // for the ask that comes with the record.
+    let second = ask_the_door_report(
+        &path,
+        &law_ask("late-list", 122),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+        Some(Duration::from_secs(30)),
+    );
+    assert!(
+        matches!(second.receipt, Err(Stopped::Ended(Ended::Full))),
+        "the ask of the late entry it reported was not met busy: {:?}",
+        second.receipt
+    );
+    assert_eq!(
+        service.compiling(),
+        0,
+        "the busy ask of the late entry took a place"
+    );
+    let entry = second
+        .reported
+        .expect("the late entry reached the next ask of its bytes");
+    assert!(
+        entry.name.starts_with(&tehas_core::sum::sha256_hex(PROBE))
+            && entry.name.ends_with(".cwasm"),
+        "the word named another component's entry: {}",
+        entry.name
+    );
+    // The record answers the ask after: deserialized, and the compile
+    // count stands at one — the abandoned compile's own. The ask that
+    // carried the word compiled nothing, and the entry it was told of
+    // was not deleted to make room for a second compile.
+    let mut third = law_ask("late-list", 123);
+    third.cache = vec![entry];
+    let (third, _seen) = ask_the_door_receipt(
+        &path,
+        &third,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        third.expect("the recorded ask answered").bytes,
+        ALLOW,
+        "the late entry the next ask carried did not answer"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the late entry was dropped and compiled afresh: {} compiles",
+        service.compiles()
+    );
+}
+
+/// The door's record reports ride only an ask that showed the new
+/// shape: an ask written before the record's tail stood decodes as one
+/// that takes no reports, and its answer is the plain returned bytes
+/// even when the door kept a new entry — the entry stands in the cache
+/// all the same. An ask of the new shape is answered with the report
+/// of its store.
+#[test]
+fn an_old_shape_ask_is_answered_the_way_it_was_before_the_reports() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let mut old = law_ask("skew", 91);
+    old.takes_reports = false;
+    let (receipt, _seen) = ask_the_door_receipt(
+        &path,
+        &old,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let receipt = receipt.expect("the old-shape ask is answered");
+    assert_eq!(receipt.bytes, ALLOW, "the old ask lost its answer");
+    assert!(
+        receipt.entry.is_none(),
+        "the door sent a record report to an ask that takes none"
+    );
+    assert_eq!(
+        service.compiles(),
+        1,
+        "the old ask's bytes did not compile and store"
+    );
+    // The same bytes, asked in the new shape: the unrecorded ask drops
+    // the entry, compiles, and its answer reports the store.
+    let (again, _seen) = ask_the_door_receipt(
+        &path,
+        &law_ask("skew", 92),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    let again = again.expect("the new-shape ask is answered");
+    assert!(
+        again.entry.is_some(),
+        "a new-shape ask got no report of its store"
+    );
+    assert_eq!(
+        service.compiles(),
+        2,
+        "the new-shape ask did not compile to store"
+    );
+}
+
+/// What an ask may deserialize is bounded by the record it carries
+/// (H5), end to end through the door: the answer that stored an entry
+/// reports its name and its bytes' sha256 truly; an ask of the same
+/// bytes with no record compiles again instead of deserializing; and so
+/// does an ask whose record does not match the entry's bytes.
+#[test]
+fn the_storing_answer_reports_its_entry_and_an_unrecorded_ask_never_deserializes() {
+    let (service, path, keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    let ask_again = |key: u64, records: Vec<door::CacheEntry>| {
+        let mut a = law_ask("recorded", key);
+        a.cache = records;
+        let (receipt, _seen) = ask_the_door_receipt(
+            &path,
+            &a,
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        receipt.expect("the ask answered")
+    };
+    let first = ask_again(71, Vec::new());
+    assert_eq!(service.compiles(), 1, "the first ask did not compile");
+    let entry = first.entry.expect("the storing ask reported its entry");
+    // The report names the standing file truly: the name is the cache's
+    // own, and the sha256 is the sha256 of the bytes that stand there.
+    let file = fs::read(keep.path().join("var/op/cache").join(&entry.name))
+        .expect("the reported entry stands");
+    assert_eq!(
+        entry.sha256,
+        tehas_core::sum::sha256_hex(&file),
+        "the answer's report lied about its entry"
+    );
+    // The same bytes with no record: the entry is deleted and the ask
+    // is answered by a compile, never by the unvouched file.
+    let unrecorded = ask_again(72, Vec::new());
+    assert_eq!(service.compiles(), 2, "an unrecorded ask deserialized");
+    assert!(
+        unrecorded.entry.is_some(),
+        "the recompile reported no entry to record afresh"
+    );
+    // A record that does not match the entry's bytes: same ending.
+    let lie = door::CacheEntry {
+        name: entry.name.clone(),
+        sha256: "0".repeat(64),
+    };
+    let recorded_wrong = ask_again(73, vec![lie]);
+    assert_eq!(
+        service.compiles(),
+        3,
+        "a mismatching record fell through to a deserialization"
+    );
+    // With the record the recompile just reported, the ask deserializes.
+    let right = recorded_wrong
+        .entry
+        .expect("the recompile reported its entry");
+    let _ = ask_again(74, vec![right]);
+    assert_eq!(service.compiles(), 3, "the recorded ask compiled again");
 }

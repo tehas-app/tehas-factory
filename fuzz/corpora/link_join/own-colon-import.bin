@@ -1,0 +1,2 @@
+import { log } from "tehas:plugin/fs";
+export function run(){ return 1; }

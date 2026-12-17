@@ -27,7 +27,7 @@ use crate::plugin::gate::{self, Gated, NoAnswer, Reply};
 
 /// The one version of the door's own frame. A frame of any other is
 /// refused.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /// The two frames of the door: the ask in, the answer out.
 pub const KIND_ASK: u8 = 1;
@@ -37,14 +37,66 @@ pub const KIND_ANSWER: u8 = 2;
 /// length, eighteen bytes, the numbers little endian.
 const HEAD_LEN: usize = 18;
 
-/// The most bytes a door frame's body may hold: a whole component with
-/// room for the ask's every other part.
-const BODY_MAX: usize = 24 << 20;
+/// What the body bound gives the ask's every other part beside the code
+/// and the modules: the ctx, the paths, the grants and the names never
+/// fill a mebibyte.
+const BODY_HEAD: usize = 1 << 20;
 
-/// The largest component the door compiles. Past it the ask is refused:
-/// a dist module is held to its own bytes by the vetting, and 16 MiB
-/// leaves room past every vetted plugin.
-pub const COMPONENT_MAX: usize = 16 << 20;
+/// The most bytes a door frame's body may hold for a component cap: the
+/// whole code and the whole module set, each held to the cap, beside
+/// [`BODY_HEAD`] for everything else. An ask the parts' own bounds let
+/// through always fits it, and the door refuses a frame whose head claims
+/// more before it reads a byte of its body.
+pub const fn body_max(component_max: usize) -> usize {
+    component_max.saturating_mul(2).saturating_add(BODY_HEAD)
+}
+
+/// The body bound of the default component cap.
+const BODY_MAX: usize = body_max(COMPONENT_MAX);
+
+/// The largest component the door compiles when the instance names no
+/// other: the default of `TEHAS_PLUGIN_COMPONENT_MAX`. Past the cap the
+/// ask is refused. A 12 MB componentize-js driver leaves room under
+/// 32 MiB that 16 MiB did not (the probes of 2026-12-16).
+pub const COMPONENT_MAX: usize = 32 << 20;
+
+/// The least and the greatest `TEHAS_PLUGIN_COMPONENT_MAX` may name. The
+/// least is a run's own module bound; the greatest is what the vetting
+/// of a dist module holds a component to (`tehas_ops::plugin`), so the
+/// door never caps lower than the factory already does above it.
+pub const COMPONENT_MAX_MIN: usize = 1 << 20;
+pub const COMPONENT_MAX_MAX: usize = 64 << 20;
+
+/// The component cap the setting's text names: `Some` a whole number of
+/// mebibytes within [`COMPONENT_MAX_MIN`] and [`COMPONENT_MAX_MAX`],
+/// `None` for text that names no cap. The empty text is the instance
+/// leaving the setting out: the default, not a refusal.
+pub fn component_max_of(text: &str) -> Option<usize> {
+    if text.is_empty() {
+        return Some(COMPONENT_MAX);
+    }
+    // Digits alone, no sign and no leading zero: the grammar of "a
+    // whole number". The parse below would take "+33554432" and
+    // "033554432" as the same number written otherwise; the setting
+    // names one grammar, and anything else names no cap.
+    if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let bytes = text.parse::<usize>().ok()?;
+    ((COMPONENT_MAX_MIN..=COMPONENT_MAX_MAX).contains(&bytes)
+        && bytes.is_multiple_of(COMPONENT_MAX_MIN))
+    .then_some(bytes)
+}
+
+/// The most files of a script one ask carries.
+pub const FILES_MAX: usize = 1024;
+
+/// The most modules one ask carries: the run's module budget of part 1.1,
+/// so an ask never carries more than a run could load.
+pub const MODULES_MAX: usize = 16;
+
+/// The largest one module's bytes: part 1.1 holds each module to 8 MiB.
+pub const MODULE_BYTES_MAX: usize = 8 << 20;
 
 /// The longest plugin name and grant word.
 pub const NAME_MAX: usize = 64;
@@ -62,20 +114,36 @@ pub const PATH_MAX: usize = 1024;
 /// under 1 KiB (`tehas_core::plugin::gate`); past this the run failed.
 pub const ANSWER_MAX_BYTES: usize = 64 << 10;
 
+/// The largest body an answer of the door can make: the widest answer
+/// there is, a stored one — its tag, the returned bytes at their cap,
+/// and an entry's name and sha beside them. The reader of answers
+/// holds a head to this before it allocates a byte of body: what a
+/// head claims is no room to reserve, and no answer is wider than
+/// this even when it lies.
+pub const ANSWER_BODY_MAX: usize = 1 + 4 + ANSWER_MAX_BYTES + 2 + ENTRY_NAME_MAX + 2 + SHA256_HEX;
+
 /// The longest reason an answer may carry for the asker's log.
 const REASON_MAX: usize = 1 << 10;
 
-/// The name of the door's socket, the one name the asker and the door's
-/// unit read: the asker's convention is the sock directory the host's
-/// units name under [`ADAPTER_SOCK_VAR`](crate::features::ADAPTER_SOCK_VAR),
-/// and the door stands at `op.sock` in it.
+/// The door's bound on one cold compile, apart from any run's time:
+/// the asker waits this long for the door's [`Answer::Started`] that
+/// says the component is ready, and the run's own limit starts from
+/// that word (spec part 1, the start-up caches). A ~43 MB
+/// componentize-js component compiles in about six minutes on a quiet
+/// host; fifteen is room with an end, so a component that never comes
+/// is held as the Late no answer, and never recompiled ask after ask
+/// with the record lost each time.
+pub const COMPILE_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// The name of the door's socket in its directory, the one name the asker
+/// and the operator's socket unit read.
 pub const DOOR_SOCKET: &str = "op.sock";
 
-/// The door's socket path: [`DOOR_SOCKET`] under the instance's sock
-/// directory. Reading the environment is the caller's: core only joins
-/// the one name.
-pub fn door_sock_path(sock_dir: &Path) -> PathBuf {
-    sock_dir.join(DOOR_SOCKET)
+/// The door's socket path: [`DOOR_SOCKET`] in `dir`, which
+/// [`supervise::door_socket`](crate::plugin::supervise::door_socket) finds
+/// for an instance.
+pub fn door_sock_path(dir: &Path) -> PathBuf {
+    dir.join(DOOR_SOCKET)
 }
 
 /// The reasons the peer check answers, each with its index on the wire.
@@ -302,13 +370,207 @@ pub struct Ask {
     pub live: Option<PathBuf>,
     /// The directory of the given files, one per issue, or none.
     pub given: Option<PathBuf>,
-    /// The plugin's compiled component.
-    pub component: Vec<u8>,
+    /// What the run runs.
+    pub code: Code,
+    /// The core modules the manifest lists, which the ask carries:
+    /// `wasm.load` answers a module only for a name carried here, and
+    /// `run.module` runs only a program carried here. A compiled
+    /// component's ask carries none: a component loads no other module.
+    pub modules: Vec<ModuleBytes>,
+    /// The records of this component's cache entries, which core keeps
+    /// where the operator's user cannot write (H5): every name the
+    /// record holds for these bytes, at most [`ENTRY_NAMES_MAX`]. The
+    /// operator deserializes only the record whose compatibility tag
+    /// is its own engine's, checking that entry's bytes against it; no
+    /// record matching, or an entry that does not match its record, is
+    /// dropped and the component is compiled again from the audited
+    /// bytes. Every name rides because the record keeps every name:
+    /// after an engine rebuild the old tag's name stands beside the
+    /// new one's, and a single carried name that is not the engine's
+    /// would cost every ask a compile (H4). An ask of JavaScript
+    /// carries none: only a compiled component has an entry.
+    pub cache: Vec<CacheEntry>,
+    /// Whether this ask was written in the new shape: the asker wrote
+    /// the record's tail, empty or not. Only such an ask is answered
+    /// with the door's record reports (`Stored`, and the report that
+    /// says the compile is done); an ask from before the tail decodes
+    /// as one that takes none, and is answered as it was answered
+    /// before the reports existed, so a door and an asker of different
+    /// releases meet as silence and old answers, never as an answer the
+    /// older decoder refuses. The door's decoder sets it from the wire:
+    /// the tail says it, and a body ending at the modules does not.
+    pub takes_reports: bool,
+}
+
+/// One core module the ask carries: the name the manifest gives it, and
+/// its bytes. The operator reads no repository: `wasm.load` and
+/// `run.module` answer only the modules the ask carried, so a JavaScript
+/// plugin can run what its manifest lists (part 1.1). The gate reads
+/// these at the pinned commit and draws their bytes from the same budget
+/// as the script, so an ask never holds more than the door could carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleBytes {
+    /// The name the manifest's `wasm` table gives the module.
+    pub name: String,
+    /// The module's bytes: [`MODULE_BYTES_MAX`] at most, and the ask's
+    /// modules together the ask's component cap at most.
+    pub bytes: Vec<u8>,
+}
+
+/// The record of one compile the operator's cache kept (spec 10.8 H5):
+/// the entry's name in the operator's cache, and the sha256 of the
+/// entry's bytes. The operator reports it in its answer when it stores
+/// a new entry; core keeps the record where the operator's user cannot
+/// write, and carries it on the next ask of the same bytes so the
+/// operator can check the entry against it before it deserializes. A
+/// shape beyond these two texts is no record: the door's decoder
+/// refuses it, and an entry the record does not vouch for is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheEntry {
+    /// The entry's name: the sha256 of the audited bytes, the engine's
+    /// compatibility tag, and the `.cwasm` ending, as
+    /// `tehas_operator::compile` writes it.
+    pub name: String,
+    /// The sha256 of the entry's bytes, sixty-four lowercase hex.
+    pub sha256: String,
+}
+
+/// The longest entry name the wire carries: the name itself is
+/// sixty-four hex, a dash, sixteen hex and `.cwasm`; the bound leaves
+/// room for a longer compatibility tag should the engine's grow.
+pub const ENTRY_NAME_MAX: usize = 256;
+
+/// The most entry names one component's record set may hold: one per
+/// engine build kept. The record of one component's bytes is whole
+/// within it: [`cache`](super::cache) refuses a fresh name past the
+/// cap rather than move a name that stands, and the door reads no ask
+/// that carries more records than it.
+pub const ENTRY_NAMES_MAX: usize = 4;
+
+/// The length of a sha256 in hex text.
+pub const SHA256_HEX: usize = 64;
+
+/// Whether `bytes` are exactly `len` lowercase hex digits.
+fn is_hex(bytes: &[u8], len: usize) -> bool {
+    bytes.len() == len
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// Whether `name` is the shape of a cache entry's name: sixty-four
+/// lowercase hex, a dash, sixteen lowercase hex, and `.cwasm`.
+///
+/// The parts are cut on bytes and never as text: an entry's name is
+/// text the operator side answers with, and its decoder reads it as
+/// text the wire allows up to [`ENTRY_NAME_MAX`] bytes. A name of
+/// eighty-seven bytes with a multi-byte character across one of the
+/// part bounds is no entry's name whatever it is, and cutting it as
+/// text at a byte that is no character boundary would panic the reader
+/// — core's asker among them — on the one frame of a hostile door.
+/// Bytes answer the shape; text is never cut.
+pub fn entry_shape(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() == 87
+        && is_hex(&b[..64], 64)
+        && b[64] == b'-'
+        && is_hex(&b[65..81], 16)
+        && &b[81..] == b".cwasm"
+}
+
+/// Whether `text` reads as the sha256 of an entry's bytes.
+pub fn sha_shape(text: &str) -> bool {
+    is_hex(text.as_bytes(), SHA256_HEX)
+}
+
+/// What the asker got back from one ask: the run's answer bytes, and
+/// the record of a compile the door newly stored, if the answer named
+/// one (H5): the asker's reader records it where the operator's user
+/// cannot write, and the next ask of these bytes carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    /// The bytes the run returned.
+    pub bytes: Vec<u8>,
+    /// The entry the door says it newly stored, or none.
+    pub entry: Option<CacheEntry>,
+}
+
+/// The code of one run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Code {
+    /// A compiled component of the plugin world.
+    Component(Vec<u8>),
+    /// JavaScript, which the operator joins and loads into its engine: the
+    /// entry's path in `dist/`, and each file it may import by its path.
+    Script {
+        entry: String,
+        files: Vec<(String, String)>,
+    },
+}
+
+impl From<Vec<u8>> for Code {
+    fn from(component: Vec<u8>) -> Code {
+        Code::Component(component)
+    }
+}
+
+impl Code {
+    /// The bytes of code it carries, which the ask's component cap holds.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Code::Component(bytes) => bytes.len(),
+            Code::Script { files, .. } => files.iter().map(|(_, text)| text.len()).sum(),
+        }
+    }
+
+    fn encode(&self, body: &mut Vec<u8>, component_max: usize) -> Result<(), &'static str> {
+        match self {
+            Code::Component(bytes) => {
+                body.push(0);
+                bounded32(body, bytes, component_max)
+            }
+            Code::Script { entry, files } => {
+                body.push(1);
+                bounded(body, entry, PATH_MAX)?;
+                if files.len() > FILES_MAX {
+                    return Err(DOOR_REFUSALS[0]);
+                }
+                body.extend_from_slice(&(files.len() as u16).to_le_bytes());
+                let mut left = component_max;
+                for (path, text) in files {
+                    bounded(body, path, PATH_MAX)?;
+                    bounded32(body, text.as_bytes(), left)?;
+                    left -= text.len();
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>, component_max: usize) -> Result<Code, &'static str> {
+        match r.u8()? {
+            0 => Ok(Code::Component(r.bytes(component_max)?)),
+            1 => {
+                let entry = r.text(PATH_MAX)?;
+                let count = r.count(FILES_MAX)?;
+                let mut files = Vec::with_capacity(count);
+                let mut left = component_max;
+                for _ in 0..count {
+                    let path = r.text(PATH_MAX)?;
+                    let text = String::from_utf8(r.bytes(left)?).map_err(|_| DOOR_REFUSALS[0])?;
+                    left -= text.len();
+                    files.push((path, text));
+                }
+                Ok(Code::Script { entry, files })
+            }
+            _ => Err(DOOR_REFUSALS[0]),
+        }
+    }
 }
 
 impl Ask {
     /// One ask whole: the plugin's name, the run's grants, time and
-    /// ctx, and the component bytes to run. The asker's four roots ride
+    /// ctx, and the code to run. The asker's four roots ride
     /// as its own fields: the run's `out`, `work` and `state` are the
     /// door's own and are not sent. The asker sets `key` and `id` on the
     /// ask itself: they tie its answer.
@@ -317,7 +579,7 @@ impl Ask {
         grants: Vec<Grant>,
         timeout_ms: u64,
         ctx: String,
-        component: Vec<u8>,
+        code: impl Into<Code>,
     ) -> Ask {
         Ask {
             key: 0,
@@ -330,12 +592,29 @@ impl Ask {
             feed: None,
             live: None,
             given: None,
-            component,
+            code: code.into(),
+            modules: Vec::new(),
+            cache: Vec::new(),
+            // An ask built by this codec reads the door's record
+            // reports and says so on the wire.
+            takes_reports: true,
         }
     }
 
-    /// The bytes of this ask as one door frame.
+    /// The bytes of this ask as one door frame, at the default component
+    /// cap.
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        self.encode_at(COMPONENT_MAX)
+    }
+
+    /// The bytes of this ask as one door frame, at the ask's component
+    /// cap: every length is read against the cap before a byte of it is
+    /// written, and the whole body against [`body_max`] of the cap, so
+    /// the asker never sends bytes the door would refuse before reading
+    /// them. Asker and door read the same instance setting,
+    /// `TEHAS_PLUGIN_COMPONENT_MAX`, so an ask the parts' bounds let
+    /// through always reaches the door whole.
+    pub fn encode_at(&self, component_max: usize) -> Result<Vec<u8>, &'static str> {
         let mut body = Vec::new();
         bounded(&mut body, &self.plugin, NAME_MAX)?;
         if self.grants.len() > GRANTS_MAX {
@@ -355,13 +634,70 @@ impl Ask {
         opt_path(&mut body, self.feed.as_deref())?;
         opt_path(&mut body, self.live.as_deref())?;
         opt_path(&mut body, self.given.as_deref())?;
-        bounded32(&mut body, &self.component, COMPONENT_MAX)?;
+        self.code.encode(&mut body, component_max)?;
+        // The modules ride whole: the count is read against its cap and
+        // every size against its cap and what the total leaves, before
+        // a byte of any of them is taken.
+        if self.modules.len() > MODULES_MAX {
+            return Err(DOOR_REFUSALS[0]);
+        }
+        body.extend_from_slice(&(self.modules.len() as u16).to_le_bytes());
+        let mut left = component_max;
+        for module in &self.modules {
+            bounded(&mut body, &module.name, NAME_MAX)?;
+            bounded32(&mut body, &module.bytes, MODULE_BYTES_MAX.min(left))?;
+            left -= module.bytes.len();
+        }
+        // The records of these bytes, when core holds any (H5). They
+        // ride behind the modules, and a frame without them reads as
+        // "no record": the field is added at the tail, so the shape
+        // every asker wrote before it stands decodes as it did. An
+        // asker that reads the door's record reports always writes
+        // the tail, a bare `0` when it holds no record: the report is
+        // sent only to an ask that showed the new shape, so a decoder
+        // from before it never meets an answer it cannot read. One
+        // record rides in the one-record shape exactly as it did
+        // before the set (H4, expand before contract): a door from
+        // before the set still reads a one-record ask. Two or more —
+        // every name the record holds for these bytes, at most
+        // [`ENTRY_NAMES_MAX`] — ride under a `2` with their count, a
+        // shape only a door that knows the set is asked to read.
+        if self.cache.len() > 1 {
+            if self.cache.len() > ENTRY_NAMES_MAX {
+                return Err(DOOR_REFUSALS[0]);
+            }
+            body.push(2);
+            body.extend_from_slice(&(self.cache.len() as u16).to_le_bytes());
+            for entry in &self.cache {
+                bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+                bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+            }
+        } else if let Some(entry) = self.cache.first() {
+            body.push(1);
+            bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+            bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+        } else if self.takes_reports {
+            body.push(0);
+        }
+        // The body's own bound is the door's reading bound: the code and
+        // the modules, each held to the cap, always fit it, so a frame
+        // that passes the parts' bounds passes this one too.
+        if body.len() > body_max(component_max) {
+            return Err(DOOR_REFUSALS[0]);
+        }
         Ok(frame(KIND_ASK, self.key, self.id, &body))
     }
 
-    /// The ask of one door frame's body, every length read against its
-    /// cap before a byte of it is taken.
+    /// The ask of one door frame's body at the default component cap.
     pub fn decode(body: &[u8]) -> Result<Ask, &'static str> {
+        Ask::decode_at(body, COMPONENT_MAX)
+    }
+
+    /// The ask of one door frame's body at the door's component cap,
+    /// every length read against its cap before a byte of it is taken:
+    /// a claimed length past the cap is refused with the bytes never
+    /// read, so a frame never makes the door allocate past the cap.
+    pub fn decode_at(body: &[u8], component_max: usize) -> Result<Ask, &'static str> {
         let mut r = Reader::new(body);
         let plugin = r.text(NAME_MAX)?;
         let count = r.count(GRANTS_MAX)?;
@@ -378,7 +714,60 @@ impl Ask {
         let feed = r.path()?;
         let live = r.path()?;
         let given = r.path()?;
-        let component = r.bytes(COMPONENT_MAX)?;
+        let code = Code::decode(&mut r, component_max)?;
+        let count = r.count(MODULES_MAX)?;
+        let mut modules = Vec::with_capacity(count);
+        let mut left = component_max;
+        for _ in 0..count {
+            let name = r.text(NAME_MAX)?;
+            let bytes = r.bytes(MODULE_BYTES_MAX.min(left))?;
+            left -= bytes.len();
+            modules.push(ModuleBytes { name, bytes });
+        }
+        // The records behind the modules, when the asker has any:
+        // their shapes are the wire's own, and a record of another
+        // shape is no ask. A body that ends at the modules is the old
+        // shape: no record, and no reading of the door's reports
+        // either. A bare `0` is the new shape with no record held: the
+        // ask took the tail, so the door may answer it with a report.
+        // A `1` is the one-record shape, read as it was before the
+        // set; a `2` carries the count of a record set, every name the
+        // record holds for these bytes, at most [`ENTRY_NAMES_MAX`].
+        let (cache, takes_reports) = if r.at_end() {
+            (Vec::new(), false)
+        } else {
+            match r.u8()? {
+                0 => (Vec::new(), true),
+                1 => {
+                    let name = r.text(ENTRY_NAME_MAX)?;
+                    let sha256 = r.text(SHA256_HEX)?;
+                    if !entry_shape(&name) || !sha_shape(&sha256) {
+                        return Err(DOOR_REFUSALS[0]);
+                    }
+                    (vec![CacheEntry { name, sha256 }], true)
+                }
+                2 => {
+                    // A set counts at least two — one record rides in
+                    // the one-record shape — and never past the cap of
+                    // one key's set.
+                    let count = r.count(ENTRY_NAMES_MAX)?;
+                    if count < 2 {
+                        return Err(DOOR_REFUSALS[0]);
+                    }
+                    let mut records = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let name = r.text(ENTRY_NAME_MAX)?;
+                        let sha256 = r.text(SHA256_HEX)?;
+                        if !entry_shape(&name) || !sha_shape(&sha256) {
+                            return Err(DOOR_REFUSALS[0]);
+                        }
+                        records.push(CacheEntry { name, sha256 });
+                    }
+                    (records, true)
+                }
+                _ => return Err(DOOR_REFUSALS[0]),
+            }
+        };
         if !r.at_end() {
             return Err(DOOR_REFUSALS[0]);
         }
@@ -393,7 +782,10 @@ impl Ask {
             feed,
             live,
             given,
-            component,
+            code,
+            modules,
+            cache,
+            takes_reports,
         })
     }
 }
@@ -405,6 +797,26 @@ impl Ask {
 pub enum Answer {
     /// The run returned these bytes.
     Returned(Vec<u8>),
+    /// The run returned these bytes, and the door says it kept a new
+    /// compile in its cache (spec 10.8 H5): the entry's name and the
+    /// sha256 of its bytes. The asker's reader records the entry where
+    /// the operator's user cannot write; the next ask of these bytes
+    /// carries it, and the door checks its entry against it before it
+    /// deserializes.
+    Stored {
+        returned: Vec<u8>,
+        entry: CacheEntry,
+    },
+    /// The door's word that the ask's component is ready and the run
+    /// has started: the asker's own bound on the run begins with this
+    /// frame, so the door's cold compile — bounded by [`COMPILE_MAX`],
+    /// and the door's, not the run's — stands outside the run's time.
+    /// The entry the door stored for the component, if it stored one,
+    /// rides with the word: the asker then holds the record even when
+    /// the run itself afterwards fails, passes its time or crashes,
+    /// for what the record vouches for is the compile. Sent only to an
+    /// ask that took reports, and read by no other decoder.
+    Started { entry: Option<CacheEntry> },
     /// The peer is not the instance's. The reason is one of `REFUSALS`.
     Peer(&'static str),
     /// The door never took the ask. The reason is one of `DOOR_REFUSALS`.
@@ -442,6 +854,23 @@ impl Answer {
                 body.push(0);
                 bounded32(&mut body, bytes, ANSWER_MAX_BYTES)?;
             }
+            Answer::Stored { returned, entry } => {
+                body.push(6);
+                bounded32(&mut body, returned, ANSWER_MAX_BYTES)?;
+                bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+                bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+            }
+            Answer::Started { entry } => {
+                body.push(7);
+                match entry {
+                    None => body.push(0),
+                    Some(entry) => {
+                        body.push(1);
+                        bounded(&mut body, &entry.name, ENTRY_NAME_MAX)?;
+                        bounded(&mut body, &entry.sha256, SHA256_HEX)?;
+                    }
+                }
+            }
             Answer::Peer(why) => {
                 body.push(1);
                 body.push(index(&REFUSALS, why)?);
@@ -472,6 +901,33 @@ impl Answer {
         let mut r = Reader::new(body);
         let answer = match r.u8()? {
             0 => Answer::Returned(r.bytes(ANSWER_MAX_BYTES)?),
+            6 => {
+                let returned = r.bytes(ANSWER_MAX_BYTES)?;
+                let name = r.text(ENTRY_NAME_MAX)?;
+                let sha256 = r.text(SHA256_HEX)?;
+                if !entry_shape(&name) || !sha_shape(&sha256) {
+                    return Err(DOOR_REFUSALS[0]);
+                }
+                Answer::Stored {
+                    returned,
+                    entry: CacheEntry { name, sha256 },
+                }
+            }
+            7 => {
+                let entry = match r.u8()? {
+                    0 => None,
+                    1 => {
+                        let name = r.text(ENTRY_NAME_MAX)?;
+                        let sha256 = r.text(SHA256_HEX)?;
+                        if !entry_shape(&name) || !sha_shape(&sha256) {
+                            return Err(DOOR_REFUSALS[0]);
+                        }
+                        Some(CacheEntry { name, sha256 })
+                    }
+                    _ => return Err(DOOR_REFUSALS[0]),
+                };
+                Answer::Started { entry }
+            }
             1 => Answer::Peer(r.at(&REFUSALS)?),
             2 => Answer::Refused(r.at(&DOOR_REFUSALS)?),
             3 => Answer::Full,
@@ -513,8 +969,16 @@ fn frame(kind: u8, key: u64, id: u32, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The head of the next frame: its version, kind, key, id and body.
+/// The head of the next frame: its version, kind, key, id and body, at
+/// the default body bound.
 pub fn read_head(stream: &mut UnixStream) -> Result<(u8, u64, u32, usize), Bad> {
+    read_head_at(stream, BODY_MAX)
+}
+
+/// The head of the next frame, with the body bound the reader's component
+/// cap gives: a head whose length claims more than the bound is refused
+/// before a byte of the body is read.
+pub fn read_head_at(stream: &mut UnixStream, bound: usize) -> Result<(u8, u64, u32, usize), Bad> {
     let mut head = [0u8; HEAD_LEN];
     read_exact(stream, &mut head)?;
     if head[0] != VERSION {
@@ -523,7 +987,7 @@ pub fn read_head(stream: &mut UnixStream) -> Result<(u8, u64, u32, usize), Bad> 
     let key = u64::from_le_bytes(head[2..10].try_into().expect("eight bytes"));
     let id = u32::from_le_bytes(head[10..14].try_into().expect("four bytes"));
     let len = u32::from_le_bytes(head[14..18].try_into().expect("four bytes")) as usize;
-    if len > BODY_MAX {
+    if len > bound {
         return Err(Bad::Shape);
     }
     Ok((head[1], key, id, len))
@@ -545,7 +1009,10 @@ pub fn read_exact(stream: &mut UnixStream, buf: &mut [u8]) -> Result<(), Bad> {
 /// one came. An answer always carries its key and id: there is no answer
 /// without them, so nothing here reads as `None`.
 pub fn read_answer_at(stream: &mut UnixStream) -> Result<(u64, u32, Answer), Bad> {
-    let (kind, key, id, len) = read_head(stream)?;
+    // The bound is the answer's own, not the ask's: a head claiming a
+    // body wider than any answer can be is refused here, before a byte
+    // is read and before a byte is allocated for the claim.
+    let (kind, key, id, len) = read_head_at(stream, ANSWER_BODY_MAX)?;
     if kind != KIND_ANSWER {
         return Err(Bad::Shape);
     }
@@ -568,10 +1035,19 @@ pub fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-/// The asker's whole ask out, as one door frame. The run's channel
-/// follows it as a gift of the same stream, gifted by the asker itself.
+/// The asker's whole ask out, as one door frame at the default component
+/// cap. The run's channel follows it as a gift of the same stream, gifted
+/// by the asker itself.
 pub fn write_ask(stream: &mut UnixStream, ask: &Ask) -> io::Result<()> {
-    write_frame(stream, &ask.encode().map_err(io::Error::other)?)
+    write_ask_at(stream, ask, COMPONENT_MAX)
+}
+
+/// The asker's whole ask out at its component cap, as one door frame.
+pub fn write_ask_at(stream: &mut UnixStream, ask: &Ask, component_max: usize) -> io::Result<()> {
+    write_frame(
+        stream,
+        &ask.encode_at(component_max).map_err(io::Error::other)?,
+    )
 }
 
 /// The asker's read endings, as `read_answer` reports them: gone, quiet,
@@ -816,14 +1292,24 @@ pub fn gate_of(answer: Result<&[u8], &Stopped>) -> Gated {
 /// The door's own answer of one ask, for the asker: mapped from the
 /// door's frame to the asker's endings. The one mapping, kept here where
 /// the asker reads, so no caller shapes the hold on its own.
-fn mapped(answer: Answer) -> Result<Vec<u8>, Stopped> {
+fn mapped(answer: Answer) -> Result<Receipt, Stopped> {
     match answer {
-        Answer::Returned(bytes) => Ok(bytes),
+        Answer::Returned(bytes) => Ok(Receipt { bytes, entry: None }),
+        Answer::Stored { returned, entry } => Ok(Receipt {
+            bytes: returned,
+            entry: Some(entry),
+        }),
         Answer::Peer(why) => Err(Stopped::Peer(why)),
         Answer::Refused(why) => Err(Stopped::Refused(why)),
         Answer::Full => Err(Stopped::Ended(Ended::Full)),
         Answer::Trapped(cause) => Err(Stopped::Ended(Ended::Trapped(cause))),
         Answer::Failed(reason) => Err(Stopped::Ended(Ended::Failed(reason))),
+        // The word that the component is ready is not an answer: the
+        // asker that reads it absorbs it and keeps asking (above). A
+        // reader that cannot absorb it has no ending but silence.
+        Answer::Started { .. } => Err(Stopped::Ended(Ended::Failed(
+            "the door's word came where no answer stands".to_string(),
+        ))),
     }
 }
 
@@ -847,45 +1333,180 @@ pub fn ask(
     channel: &UnixStream,
     limit: Duration,
 ) -> Result<Vec<u8>, Stopped> {
-    let deadline = Instant::now() + limit;
-    stream
-        .set_read_timeout(Some(limit))
-        .map_err(|_| Stopped::Crashed)?;
+    ask_at(stream, a, channel, limit, COMPONENT_MAX)
+}
+
+/// [`ask`] with the asker's component cap: the cap the setting names, so
+/// the frame the asker writes is the frame the door of the same instance
+/// reads. The door's report of a newly stored entry, if any, is dropped:
+/// an asker that keeps records asks with [`ask_receipt_at`].
+pub fn ask_at(
+    stream: &mut UnixStream,
+    a: &Ask,
+    channel: &UnixStream,
+    limit: Duration,
+    component_max: usize,
+) -> Result<Vec<u8>, Stopped> {
+    ask_receipt_at(stream, a, channel, limit, component_max).map(|r| r.bytes)
+}
+
+/// [`ask_at`] keeping the door's report: the answer's bytes and the
+/// record of a compile the door newly stored, if its answer named one.
+/// The asker records it where the operator's user cannot write, and the
+/// next ask of these bytes carries it (H5).
+pub fn ask_receipt_at(
+    stream: &mut UnixStream,
+    a: &Ask,
+    channel: &UnixStream,
+    limit: Duration,
+    component_max: usize,
+) -> Result<Receipt, Stopped> {
+    ask_report_at(stream, a, channel, limit, component_max, None).0
+}
+
+/// [`ask_receipt_at`] with the compile given its own bound: a
+/// component ask of an asker that takes reports is answered with the
+/// door's [`Answer::Started`] once the component is ready — a cold
+/// compile and all — and the run's `limit` starts from that word, not
+/// from the ask. The wait for the word is bounded by `compile_bound`:
+/// none, and the ask keeps the single bound it always had and lets no
+/// word reset it. The answer comes back as it would from
+/// [`ask_receipt_at`], and beside it the entry the door reported when
+/// it stored one — seen even when the run itself then failed, passed
+/// its time or crashed, so the asker can still record what the door
+/// kept: the record is the compile's, not the run's.
+pub fn ask_report_at(
+    stream: &mut UnixStream,
+    a: &Ask,
+    channel: &UnixStream,
+    limit: Duration,
+    component_max: usize,
+    compile_bound: Option<Duration>,
+) -> (Result<Receipt, Stopped>, Option<CacheEntry>) {
+    // The compile phase stands for a component ask of an asker that
+    // takes reports alone: the door sends the word to no other, and a
+    // script ask has no compile to wait on. The compile's bound is the
+    // patience of that phase only: an ask that can never receive the
+    // word is timed out by the run's own limit, or a silent door would
+    // hold a script ask for the compile's quarter of an hour on the
+    // strength of a bound that was never its ask's to wait.
+    let two_phase =
+        compile_bound.is_some() && a.takes_reports && matches!(a.code, Code::Component(_));
+    let mut deadline = Instant::now()
+        + match (two_phase, compile_bound) {
+            (true, Some(bound)) => bound,
+            _ => limit,
+        };
     // The ask and its channel go out whole, and within the ask's own
     // bound: a door that accepts and never reads its backlog holds the
     // write, and that is the door's silence, not the asker's endless wait.
     // A write or a send that fails or stalls ends the ask at once, with
     // the ending a failed read of the same stream answers: nothing went
     // out, so nothing waits.
-    stream
-        .set_write_timeout(Some(limit))
-        .map_err(|_| Stopped::Crashed)?;
-    write_ask(stream, a).map_err(|_| Stopped::Crashed)?;
-    send_channel(stream, channel).map_err(|_| Stopped::Crashed)?;
+    if stream.set_write_timeout(Some(limit)).is_err()
+        || write_ask_at(stream, a, component_max).is_err()
+        || send_channel(stream, channel).is_err()
+    {
+        return (Err(Stopped::Crashed), None);
+    }
+    // Every entry the door reports is bound to this ask before core
+    // keeps it: the name's hash part must be the sha256 of the very
+    // component bytes this ask sent, taken here from what core holds,
+    // never from the name the operator wrote. A report naming another
+    // component's hash is the shape of a rotation aimed at core's
+    // record — a name core never vouched for, under an ask that
+    // compiled nothing of it — so it is refused and said on the log,
+    // and its entry reaches no record.
+    let asked_sha: Option<String> = match &a.code {
+        Code::Component(bytes) => Some(crate::sum::sha256_hex(bytes)),
+        Code::Script { .. } => None,
+    };
+    let binds = |entry: &CacheEntry| match &asked_sha {
+        Some(sha) => entry_shape(&entry.name) && entry.name.starts_with(sha.as_str()),
+        // A script ask has no compile and no entry: whatever it names,
+        // no report of it binds to what this ask sent.
+        None => false,
+    };
+    let refused = |entry: &CacheEntry| {
+        eprintln!(
+            "tehas: the door reported {} for an ask of another component's bytes; the entry was dropped",
+            entry.name
+        );
+    };
+    let mut stored: Option<CacheEntry> = None;
+    let mut started = false;
     loop {
         // The bound is the ask's whole life, not each read's: what is
         // left of it bounds the next read, and when nothing is left the
         // answer that never came is `Late`, however lively the frames
-        // that passed were.
+        // that passed were. The two-phase ask has two such lives: the
+        // compile's, and the run's, which begins at the door's word.
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Stopped::Late);
+            return (Err(Stopped::Late), stored);
         }
-        stream
-            .set_read_timeout(Some(left))
-            .map_err(|_| Stopped::Crashed)?;
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return (Err(Stopped::Crashed), stored);
+        }
         match read_answer(stream) {
-            Ok((key, id, answer)) if key == a.key && id == a.id => return mapped(answer),
+            // The door's word that the component is ready: its entry,
+            // if it named one, is the asker's to keep, and the run's
+            // time starts here — once. A second word changes nothing.
+            Ok((key, id, Answer::Started { entry })) if key == a.key && id == a.id => {
+                // The word stands whatever its entry says: a report of
+                // another component's name is refused, but the door's
+                // word that the component is ready is the door's own.
+                let entry = match entry {
+                    Some(entry) if binds(&entry) => Some(entry),
+                    Some(entry) => {
+                        refused(&entry);
+                        None
+                    }
+                    None => None,
+                };
+                if entry.is_some() && stored.is_none() {
+                    stored = entry;
+                }
+                if two_phase && !started {
+                    started = true;
+                    deadline = Instant::now() + limit;
+                }
+                continue;
+            }
+            Ok((key, id, answer)) if key == a.key && id == a.id => {
+                let seen = stored.clone();
+                return (
+                    mapped(answer).map(|mut r| {
+                        if let Some(entry) = &r.entry {
+                            if !binds(entry) {
+                                refused(entry);
+                                r.entry = None;
+                            }
+                        }
+                        if r.entry.is_none() {
+                            r.entry = seen.clone();
+                        }
+                        r
+                    }),
+                    seen,
+                );
+            }
             // The door's own refusal of a peer or an ask it never read:
             // the door cannot know this ask's key when it answers, so it
-            // answers at key 0 and id 0. A refusal read early can only
-            // harden the ending, never soften it, so it is taken.
-            Ok((0, 0, answer)) if !matches!(answer, Answer::Returned(_)) => return mapped(answer),
+            // answers at key 0 and id 0. Only the two answers it can
+            // write before reading an ask — a peer refusal and a door
+            // refusal — stand unkeyed; any other is a reply of some run
+            // and must carry its ask's key, or it is dropped like any
+            // other. A refusal read early can only harden the ending,
+            // never soften it, so it is taken.
+            Ok((0, 0, answer)) if matches!(answer, Answer::Peer(_) | Answer::Refused(_)) => {
+                return (mapped(answer), stored)
+            }
             // A reply of another ask, whole or left from before a
             // restart: dropped, and the read goes on (the rule of
             // #4219).
             Ok(_) => continue,
-            Err(stopped) => return Err(stopped),
+            Err(stopped) => return (Err(stopped), stored),
         }
     }
 }
@@ -893,8 +1514,11 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::{
-        ask, connect, door_sock_path, gate_of, read_answer, read_head, write_ask, Answer, Ask,
-        Cause, Ended, Stopped, DOOR_SOCKET, KIND_ASK,
+        ask, ask_receipt_at, ask_report_at, component_max_of, connect, door_sock_path, entry_shape,
+        gate_of, read_answer, read_answer_at, read_head, sha_shape, write_ask, Answer, Ask, Bad,
+        CacheEntry, Cause, Code, Ended, ModuleBytes, Stopped, ANSWER_BODY_MAX, BODY_MAX,
+        COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, ENTRY_NAMES_MAX, HEAD_LEN,
+        KIND_ANSWER, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS, VERSION,
     };
     use crate::plugin::gate::{Gated, NoAnswer};
     use std::io::{Read, Write};
@@ -936,7 +1560,7 @@ mod tests {
         assert_eq!(back.plugin, a.plugin, "the plugin rode wrong");
         assert_eq!(back.timeout_ms, a.timeout_ms, "the time rode wrong");
         assert_eq!(back.ctx, a.ctx, "the ctx rode wrong");
-        assert_eq!(back.component, a.component, "the component rode wrong");
+        assert_eq!(back.code, a.code, "the component rode wrong");
         // The answer goes back the same way, keyed to its ask.
         let frame = Answer::Returned(b"answer".to_vec())
             .encode(42, 1)
@@ -945,6 +1569,153 @@ mod tests {
         let (key, id, answer) = read_answer(&mut asker).expect("the answer reads");
         assert_eq!((key, id), (42, 1), "the answer does not echo its ask");
         assert_eq!(answer, Answer::Returned(b"answer".to_vec()));
+    }
+
+    /// The modules of an ask ride whole (part 1.1, #3298): the operator
+    /// reads no repository, so what the gate read at the pin is what the
+    /// run can load. An ask with modules writes and reads back the same
+    /// ask, the modules among it.
+    #[test]
+    fn the_ask_carries_its_modules_whole() {
+        let mut a = law_ask(42);
+        a.code = Code::Script {
+            entry: "dist/hook/before.js".to_string(),
+            files: vec![(
+                "dist/hook/before.js".to_string(),
+                "export function run() {}".to_string(),
+            )],
+        };
+        a.modules = vec![
+            ModuleBytes {
+                name: "score".to_string(),
+                bytes: b"(module)".to_vec(),
+            },
+            ModuleBytes {
+                name: "map".to_string(),
+                bytes: vec![0u8; 4096],
+            },
+        ];
+        let frame = a.encode().expect("an ask with modules frames");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask reads back");
+        assert_eq!(back.modules, a.modules, "the modules rode wrong");
+        assert_eq!(back.code, a.code, "the script rode wrong beside them");
+    }
+
+    /// Every over-cap shape of the modules is refused on the way out:
+    /// more modules than the run could load, one module past its own
+    /// bytes, and a set that fits each alone but not within the total
+    /// the door could carry.
+    #[test]
+    fn an_ask_past_the_module_caps_is_refused() {
+        let mut a = law_ask(1);
+        a.modules = (0..=MODULES_MAX)
+            .map(|at| ModuleBytes {
+                name: at.to_string(),
+                bytes: vec![0u8],
+            })
+            .collect();
+        assert!(
+            a.encode().is_err(),
+            "more than {MODULES_MAX} modules is no ask"
+        );
+        let mut a = law_ask(1);
+        a.modules = vec![ModuleBytes {
+            name: "big".to_string(),
+            bytes: vec![0u8; MODULE_BYTES_MAX + 1],
+        }];
+        assert!(
+            a.encode().is_err(),
+            "one module past {MODULE_BYTES_MAX} bytes is no ask"
+        );
+        // Each module fits its own bound; together they pass what the door
+        // could ever carry: the total is checked as the bytes are written.
+        let mut a = law_ask(1);
+        a.modules = (0..MODULES_MAX)
+            .map(|at| ModuleBytes {
+                name: at.to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            })
+            .collect();
+        assert!(
+            a.encode().is_err(),
+            "a module total past {COMPONENT_MAX} bytes is no ask"
+        );
+        // The bounds themselves fit: two modules of eight MiB each, and
+        // nothing further.
+        let mut a = law_ask(1);
+        a.modules = vec![
+            ModuleBytes {
+                name: "one".to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            },
+            ModuleBytes {
+                name: "two".to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            },
+        ];
+        assert!(
+            a.encode().is_ok(),
+            "two modules of the own bound must fit the total"
+        );
+    }
+
+    /// The same caps hold on the way in, before anything is allocated:
+    /// a claimed count past the cap and a claimed length past the module
+    /// bound or past what the total leaves are refused with the bytes
+    /// never taken.
+    #[test]
+    fn a_module_frame_past_its_caps_is_refused_before_it_allocates() {
+        // A frame of no modules, written in the old shape, ends with
+        // its zero count: the laws build on that head and append the
+        // shape they speak of.
+        let head = |a: &Ask| -> Vec<u8> {
+            let mut plain = a.clone();
+            plain.takes_reports = false;
+            let mut body = plain.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+            body.truncate(body.len() - 2);
+            body
+        };
+        let text = |s: &str| -> Vec<u8> {
+            let mut out = (s.len() as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(s.as_bytes());
+            out
+        };
+        let a = law_ask(1);
+        let mut body = head(&a);
+        body.extend_from_slice(&((MODULES_MAX + 1) as u16).to_le_bytes());
+        assert!(
+            Ask::decode(&body).is_err(),
+            "a count past {MODULES_MAX} is refused before anything is reserved"
+        );
+        // One module claiming more than its own bound, with the body
+        // carrying no such bytes: the length is read against the cap,
+        // not the other way around.
+        let mut body = head(&a);
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&text("one"));
+        body.extend_from_slice(&((MODULE_BYTES_MAX + 1) as u32).to_le_bytes());
+        assert!(
+            Ask::decode(&body).is_err(),
+            "one module past {MODULE_BYTES_MAX} bytes is refused on the way in"
+        );
+        // Modules that pass their own bounds but not the shared one:
+        // each fits 8 MiB, enough of them fill the total exactly, and
+        // the next name cannot draw from an empty total.
+        let whole = COMPONENT_MAX / MODULE_BYTES_MAX;
+        let mut body = head(&a);
+        body.extend_from_slice(&((whole + 1) as u16).to_le_bytes());
+        for _ in 0..whole {
+            body.extend_from_slice(&text("m"));
+            body.extend_from_slice(&((MODULE_BYTES_MAX) as u32).to_le_bytes());
+            body.extend_from_slice(&vec![0u8; MODULE_BYTES_MAX]);
+        }
+        body.extend_from_slice(&text("last"));
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.push(0);
+        assert!(
+            Ask::decode(&body).is_err(),
+            "a set past the {COMPONENT_MAX} total is refused as the next is read"
+        );
     }
 
     /// Every way a door's ask ends with no answer names its way, and none
@@ -1009,6 +1780,204 @@ mod tests {
         assert_eq!(answer.expect("the ask got its own answer"), b"fresh");
     }
 
+    /// A part 1.4 tie: the door's code is one codec on both sides of the
+    /// wire, and the body bound rides on the component cap. The largest
+    /// ask the parts' own bounds allow: the code at the cap and modules
+    /// filling it too, always fits the body bound, so the asker never
+    /// sends whole a frame the door would refuse before reading it.
+    #[test]
+    fn the_largest_ask_the_caps_allow_fits_the_body_bound() {
+        let mut a = law_ask(9);
+        a.code = Code::Component(vec![0u8; COMPONENT_MAX]);
+        a.modules = (0..COMPONENT_MAX / MODULE_BYTES_MAX)
+            .map(|at| ModuleBytes {
+                name: at.to_string(),
+                bytes: vec![0u8; MODULE_BYTES_MAX],
+            })
+            .collect();
+        let frame = a
+            .encode()
+            .expect("the code and the modules, each at the cap, fit the body bound");
+        assert!(
+            frame.len() - HEAD_LEN <= BODY_MAX,
+            "the largest allowed ask is {} bytes, over the bound of {BODY_MAX}",
+            frame.len() - HEAD_LEN
+        );
+        // And the door's reading bound is the same one: a head claiming
+        // one byte past it is refused before the body is read. Only the
+        // head goes onto the wire: the bound must stop a claim, not
+        // wait for the body a claim would carry.
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let over = {
+            let mut head = frame[..HEAD_LEN].to_vec();
+            head[14..18].copy_from_slice(&((BODY_MAX + 1) as u32).to_le_bytes());
+            asker.write_all(&head).expect("the head goes out");
+            read_head(&mut door_end)
+        };
+        assert!(
+            matches!(over, Err(Bad::Shape)),
+            "a body one byte past the bound is read, not refused: {over:?}"
+        );
+    }
+
+    /// The cap of the setting on the wire: an ask whose component is
+    /// exactly at the cap writes and reads back whole; one byte past it
+    /// is refused on the way out, and a frame claiming one byte past it
+    /// is refused on the way in before a byte of the claim is taken.
+    #[test]
+    fn an_ask_at_the_cap_round_trips_and_one_past_is_refused() {
+        let mut a = law_ask(3);
+        a.code = Code::Component(vec![7u8; COMPONENT_MAX]);
+        let frame = a.encode().expect("the cap itself is carried");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask at the cap reads back");
+        assert_eq!(back.code, a.code, "the component at the cap rode wrong");
+        let mut over = law_ask(3);
+        over.code = Code::Component(vec![7u8; COMPONENT_MAX + 1]);
+        assert!(
+            over.encode().is_err(),
+            "one byte past the cap is no ask on the way out"
+        );
+        // On the way in: the claim is read against the cap, not the
+        // bytes, so the door never allocates past the cap for a claim.
+        // The old shape: the body ends at the module count, which the
+        // claim is written over.
+        let mut plain = law_ask(3);
+        plain.takes_reports = false;
+        let mut body = plain.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+        // The code stands where the last zero-length component stood:
+        // rewrite its kind and length as a claim one past the cap.
+        let claim = {
+            let at = body.len() - 2; // before the zero module count
+                                     // walk back over the component: kind, length, bytes are the
+                                     // ask's tail before the count; rewrite the kind to a
+                                     // component claim of COMPONENT_MAX + 1 bytes.
+            body.truncate(at);
+            body.push(0);
+            ((COMPONENT_MAX + 1) as u32).to_le_bytes().to_vec()
+        };
+        body.extend_from_slice(&claim);
+        assert!(
+            Ask::decode(&body).is_err(),
+            "a component claim one byte past the cap is refused before it allocates"
+        );
+    }
+
+    /// The setting changes the cap: a component the default would carry
+    /// is refused at a smaller one, on both sides of the wire, and the
+    /// reading of the setting's text holds the shape the load's rule
+    /// holds it to.
+    #[test]
+    fn the_setting_changes_the_cap() {
+        let small = COMPONENT_MAX_MIN;
+        let mut a = law_ask(4);
+        a.code = Code::Component(vec![9u8; small]);
+        let frame = a
+            .encode_at(small)
+            .expect("a component at the small cap frames");
+        assert!(
+            Ask::decode_at(&frame[HEAD_LEN..], small).is_ok(),
+            "the small cap reads its own ask"
+        );
+        let mut over = law_ask(4);
+        over.code = Code::Component(vec![9u8; small + 1]);
+        assert!(
+            over.encode_at(small).is_err(),
+            "one byte past the small cap is no ask"
+        );
+        // The same bytes pass at the default: it is the cap that speaks,
+        // not the codec.
+        assert!(
+            Ask::decode_at(&frame[HEAD_LEN..], COMPONENT_MAX).is_ok(),
+            "the default cap must read what a smaller cap wrote"
+        );
+        // The setting's text, as the load's rule reads it too.
+        for (text, want) in [
+            ("", Some(COMPONENT_MAX)),
+            ("33554432", Some(32 << 20)),
+            ("1048576", Some(1 << 20)),
+            ("67108864", Some(64 << 20)),
+            ("1048575", None),
+            ("524288", None),
+            ("0", None),
+            ("786432", None),
+            ("1048577", None),
+            ("70254592", None),
+            ("12mib", None),
+            ("-1", None),
+            ("+33554432", None),
+            ("033554432", None),
+            (" 33554432", None),
+            ("33554432 ", None),
+        ] {
+            assert_eq!(
+                component_max_of(text),
+                want,
+                "the text {text:?} reads wrong"
+            );
+        }
+    }
+
+    /// The rule of #4219, told from the other side: an answer that is no
+    /// run's is no ask's ending. The door answers at key 0 and id 0 only
+    /// before it has read an ask — a refusal of a peer, a refusal of the
+    /// ask — so those two endings and those only may stand unkeyed. A
+    /// trapped or failed run, or a full door, is the ending of an ask it
+    /// read, and must carry that ask's key: unkeyed, it is dropped like
+    /// any other, and the ask is answered only by what follows that does
+    /// answer it.
+    #[test]
+    fn only_the_doors_pre_ask_endings_stand_at_key_zero() {
+        for (key, id, answer) in [
+            (0u64, 0u32, Answer::Full),
+            (0, 0, Answer::Trapped(Cause::Fuel)),
+            (0, 0, Answer::Failed("another run's failure".to_string())),
+            (7, 0, Answer::Trapped(Cause::Time)),
+            (0, 3, Answer::Full),
+        ] {
+            let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+            let frame = answer.encode(key, id).expect("a frame");
+            door_end
+                .write_all(&frame)
+                .expect("the unkeyed run ending goes out");
+            let fresh = Answer::Returned(b"the ask's own answer".to_vec())
+                .encode(42, 1)
+                .expect("a frame");
+            door_end
+                .write_all(&fresh)
+                .expect("the real answer goes out");
+            let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+            let a = law_ask(42);
+            let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
+            assert_eq!(
+                answer.expect("the ask got its own answer, not a stranger's ending"),
+                b"the ask's own answer",
+                "an unkeyed run ending at ({key}, {id}) read as this ask's answer"
+            );
+        }
+    }
+
+    /// And the two endings the door can really answer with before it has
+    /// read an ask are taken at key 0 and id 0: a peer refusal read early
+    /// hardens the ask to `Peer`, a door refusal to `Refused`, neither
+    /// waits for a keying it could never carry.
+    #[test]
+    fn the_doors_own_refusals_are_taken_at_key_zero() {
+        for answer in [Answer::Peer(REFUSALS[1]), Answer::Refused(DOOR_REFUSALS[0])] {
+            let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+            let frame = answer.encode(0, 0).expect("a frame");
+            door_end.write_all(&frame).expect("the refusal goes out");
+            let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+            let a = law_ask(42);
+            let stopped = ask(&mut asker, &a, &ours, Duration::from_secs(10))
+                .expect_err("the refusal ends the ask");
+            match (&answer, &stopped) {
+                (Answer::Peer(want), Stopped::Peer(got)) => assert_eq!(got, want),
+                (Answer::Refused(want), Stopped::Refused(got)) => assert_eq!(got, want),
+                (a, s) => panic!("the door's refusal read as {s:?} from {a:?}"),
+            }
+        }
+    }
+
     /// A gate reading a stopped ask holds the act: the stopped ask maps
     /// to `Gated::Unavailable` without wasmtime anywhere on the way.
     #[test]
@@ -1023,18 +1992,520 @@ mod tests {
         assert!(!back.holds(), "an allow does not hold the act");
     }
 
-    /// The door names its socket once: `op.sock` in the sock directory,
-    /// the convention the asker reads under the adapter's socket-dir
-    /// variable, so the asker and the door's unit read one name and
-    /// cannot drift.
+    /// A record of a stored entry rides the ask whole, and the shapes
+    /// without one still read (H5, expand before contract): a new
+    /// asker writes the tail as a bare `0` and reads as taking the
+    /// door's reports; the frame an asker wrote before the tail stood
+    /// ends at the modules, reads as no record, and reads as taking no
+    /// reports either.
     #[test]
-    fn the_door_socket_is_op_sock_under_the_sock_dir() {
+    fn an_ask_carries_its_record_and_the_old_shape_still_reads() {
+        let mut a = law_ask(11);
+        a.cache = vec![CacheEntry {
+            name: entry_name(),
+            sha256: "b".repeat(64),
+        }];
+        let frame = a.encode().expect("an ask with a record frames");
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the ask reads back");
+        assert_eq!(back.cache, a.cache, "the record rode wrong");
+        assert!(
+            back.takes_reports,
+            "an ask carrying a record read as not taking reports"
+        );
+        // The new shape with no record: the tail stands as a bare `0`.
+        let plain = law_ask(11);
+        let frame = plain.encode().expect("an ask without a record frames");
+        assert_eq!(
+            *frame.last().expect("the tail byte"),
+            0,
+            "an asker that takes reports must write the empty tail"
+        );
+        let back = Ask::decode(&frame[HEAD_LEN..]).expect("the empty tail reads");
+        assert!(back.cache.is_empty(), "an absent record read as one");
+        assert!(
+            back.takes_reports,
+            "the empty tail did not say the new shape"
+        );
+        // The old shape: no trailing byte at all. The record stands
+        // behind the modules, so what a former asker wrote simply ends
+        // at the module count and reads as no record — and as an asker
+        // that understands no report.
+        let old =
+            Ask::decode(&frame[HEAD_LEN..frame.len() - 1]).expect("the old shape still reads");
+        assert!(old.cache.is_empty(), "the old shape read a record");
+        assert!(
+            !old.takes_reports,
+            "the old shape read as taking the door's reports"
+        );
+    }
+
+    /// Every record core holds for the ask's bytes rides with the ask
+    /// (H4), and the shapes stay readable both ways (R9): a set of
+    /// names frames whole and reads back whole in the order it rode, a
+    /// single record is still written in the one-record shape so a
+    /// door from before the set reads it, and a set of no names, of
+    /// one name, or past the cap of one key's set is no ask.
+    #[test]
+    fn an_ask_carries_every_record_of_its_bytes() {
+        let entries = |count: usize| -> Vec<CacheEntry> {
+            (0..count)
+                .map(|i| CacheEntry {
+                    name: format!(
+                        "{}-{:016x}.cwasm",
+                        crate::sum::sha256_hex(b"(component)"),
+                        0xabcd_u64 + i as u64,
+                    ),
+                    sha256: "b".repeat(64),
+                })
+                .collect()
+        };
+        let mut a = law_ask(11);
+        a.cache = entries(ENTRY_NAMES_MAX);
+        let back = Ask::decode(&a.encode().expect("an ask with a set frames")[HEAD_LEN..])
+            .expect("the set reads back");
+        assert_eq!(back.cache, a.cache, "a record set rode wrong");
+        assert!(back.takes_reports, "a set read as taking no reports");
+        // The one-record shape stands: a single record is written as
+        // it was before the set, so a door that knows no `2` still
+        // reads a one-record ask whole.
+        let mut one = law_ask(11);
+        one.takes_reports = false;
+        one.cache = entries(1);
+        let body = one.encode().expect("a single record frames")[HEAD_LEN..].to_vec();
+        let mut bare = law_ask(11);
+        bare.takes_reports = false;
+        let bare = bare.encode().expect("a plain ask frames")[HEAD_LEN..].to_vec();
+        assert_eq!(
+            body[bare.len()],
+            1,
+            "a single record did not ride the one-record shape"
+        );
+        // The set shape by hand: a `2` with its count, read at the
+        // bounds of one key's set and refused past them.
+        let text = |s: &str| -> Vec<u8> {
+            let mut out = (s.len() as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(s.as_bytes());
+            out
+        };
+        let set_body = |names: &[CacheEntry]| -> Vec<u8> {
+            let mut body = bare.clone();
+            body.push(2);
+            body.extend_from_slice(&(names.len() as u16).to_le_bytes());
+            for entry in names {
+                body.extend_from_slice(&text(&entry.name));
+                body.extend_from_slice(&text(&entry.sha256));
+            }
+            body
+        };
+        assert_eq!(
+            Ask::decode(&set_body(&entries(2)))
+                .expect("a two-name set reads")
+                .cache
+                .len(),
+            2,
+            "the set shape read otherwise"
+        );
+        assert!(
+            Ask::decode(&set_body(&entries(0))).is_err(),
+            "a set of no names read as an ask"
+        );
+        assert!(
+            Ask::decode(&set_body(&entries(1))).is_err(),
+            "a one-name set read where the one-record shape stands"
+        );
+        assert!(
+            Ask::decode(&set_body(&entries(ENTRY_NAMES_MAX + 1))).is_err(),
+            "a set past the cap of one key read as an ask"
+        );
+        // The encoder keeps the cap too: no over-cap set frames.
+        let mut over = law_ask(11);
+        over.cache = entries(ENTRY_NAMES_MAX + 1);
+        assert!(over.encode().is_err(), "an over-cap set framed");
+    }
+
+    /// A record of a shape the wire does not name is refused on the way
+    /// in: a name that is no entry's, and a sha of other than sixty-four
+    /// lowercase hex, are no record and no ask.
+    #[test]
+    fn a_record_of_another_shape_is_refused() {
+        let text = |s: &str| -> Vec<u8> {
+            let mut out = (s.len() as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(s.as_bytes());
+            out
+        };
+        let body_of = |name: &str, sha: &str| -> Vec<u8> {
+            // The old-shape body, ending at the module count: the
+            // record tail is appended by hand onto it.
+            let mut plain = law_ask(1);
+            plain.takes_reports = false;
+            let mut body = plain.encode().expect("an ask frames")[HEAD_LEN..].to_vec();
+            body.push(1);
+            body.extend_from_slice(&text(name));
+            body.extend_from_slice(&text(sha));
+            body
+        };
+        assert_eq!(
+            Ask::decode(&body_of(&entry_name(), &"b".repeat(64)))
+                .expect("a whole record reads")
+                .cache
+                .first()
+                .expect("the record reads back")
+                .name,
+            entry_name()
+        );
+        assert!(
+            Ask::decode(&body_of("nope.cwasm", &"b".repeat(64))).is_err(),
+            "a name of no entry's shape was taken"
+        );
+        assert!(
+            Ask::decode(&body_of(&entry_name(), &"B".repeat(64))).is_err(),
+            "uppercase hex read as a sha"
+        );
+        assert!(
+            Ask::decode(&body_of(&entry_name(), &"b".repeat(63))).is_err(),
+            "a short sha read as one"
+        );
+    }
+
+    /// The door's report of a newly stored entry rides the answer whole
+    /// and comes back to the asker's reader: `ask_receipt_at` keeps the
+    /// entry the door named, and the plain reader of the same frame sees
+    /// the run's bytes (H5).
+    #[test]
+    fn the_doors_report_of_a_stored_entry_reaches_the_asks_reader() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let entry = CacheEntry {
+            name: entry_name(),
+            sha256: "c".repeat(64),
+        };
+        let frame = Answer::Stored {
+            returned: b"allow".to_vec(),
+            entry: entry.clone(),
+        }
+        .encode(42, 1)
+        .expect("a stored answer frames");
+        door_end.write_all(&frame).expect("the answer goes out");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let receipt = ask_receipt_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(10),
+            COMPONENT_MAX,
+        )
+        .expect("the ask got its answer");
+        assert_eq!(receipt.bytes, b"allow", "the run's bytes came back");
+        assert_eq!(receipt.entry, Some(entry), "the report was lost");
+    }
+
+    /// A report that names another component's hash is refused where
+    /// the asker reads it: the name's hash part must be the sha256 of
+    /// the very bytes this ask sent, computed from what core holds and
+    /// never from the name the operator wrote. Neither the word's
+    /// entry nor a stored answer's entry survives under an alien name,
+    /// and the ask's own ending is answered whole — the record of bytes
+    /// this ask never compiled reaches no record.
+    #[test]
+    fn an_entry_named_for_another_component_is_refused_and_lost() {
+        let alien = CacheEntry {
+            name: format!("{}-{:016x}.cwasm", "a".repeat(64), 0xabcd_u64),
+            sha256: "d".repeat(64),
+        };
+        // The word's entry: the door's word stands, its alien entry
+        // does not.
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let word = Answer::Started {
+            entry: Some(alien.clone()),
+        }
+        .encode(42, 1)
+        .expect("the word frames");
+        door_end.write_all(&word).expect("the word goes out");
+        let frame = Answer::Returned(b"allow".to_vec())
+            .encode(42, 1)
+            .expect("an answer frames");
+        door_end.write_all(&frame).expect("the answer goes out");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(10),
+            COMPONENT_MAX,
+            Some(Duration::from_secs(30)),
+        );
+        let receipt = receipt.expect("the ask is answered on its own bytes");
+        assert_eq!(receipt.bytes, b"allow", "the answer was lost");
+        assert!(receipt.entry.is_none(), "the alien entry rode the receipt");
+        assert!(stored.is_none(), "the alien entry was kept for a record");
+        // The stored answer's entry: the run's bytes stand, the report
+        // does not.
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let stored_frame = Answer::Stored {
+            returned: b"allow".to_vec(),
+            entry: alien.clone(),
+        }
+        .encode(42, 1)
+        .expect("a stored answer frames");
+        door_end
+            .write_all(&stored_frame)
+            .expect("the answer goes out");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let receipt = ask_receipt_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(10),
+            COMPONENT_MAX,
+        )
+        .expect("the ask is answered");
+        assert_eq!(receipt.bytes, b"allow", "the stored answer was lost");
+        assert!(
+            receipt.entry.is_none(),
+            "a report of another component's entry landed"
+        );
+    }
+
+    /// The answer's reader bounds the claim of the head, not the other
+    /// way round: a head of an answer claiming a body wider than the
+    /// widest answer there is is refused as `Shape` at the head, before
+    /// a byte of body is read for it. Before the bound stood, the claim
+    /// was taken as room to lay out, and the read of an unanswered
+    /// claim ended as `Closed` only after the bytes were reserved.
+    #[test]
+    fn an_answer_head_past_the_answer_cap_is_refused_as_shape() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let mut head = [0u8; HEAD_LEN];
+        head[0] = VERSION;
+        head[1] = KIND_ANSWER;
+        head[2..10].copy_from_slice(&42u64.to_le_bytes());
+        head[10..14].copy_from_slice(&1u32.to_le_bytes());
+        let claim = (ANSWER_BODY_MAX + 1) as u32;
+        head[14..18].copy_from_slice(&claim.to_le_bytes());
+        door_end.write_all(&head).expect("the head goes");
+        drop(door_end);
+        assert!(
+            matches!(read_answer_at(&mut asker), Err(Bad::Shape)),
+            "the over-long claim was not refused as shape"
+        );
+    }
+
+    /// A cold compile longer than the run's time is not too long for a
+    /// two-phase ask: the door writes its word that the component is
+    /// ready, and the run's limit starts from that word, not from the
+    /// ask. A door that compiles past the run's limit and then answers
+    /// is answered, its reported entry kept — not left `Late` while the
+    /// compile was still its own bound's business.
+    #[test]
+    fn the_run_time_starts_at_the_doors_word_that_the_component_is_ready() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let entry = CacheEntry {
+            name: entry_name(),
+            sha256: "d".repeat(64),
+        };
+        let slow = thread::spawn(move || {
+            // Past the run's limit, as a cold compile may well be: the
+            // word, and the answer the run then gives.
+            thread::sleep(Duration::from_millis(400));
+            let word = Answer::Started { entry: Some(entry) }
+                .encode(42, 1)
+                .expect("the word frames");
+            door_end.write_all(&word).expect("the word goes out");
+            let frame = Answer::Returned(b"allow".to_vec())
+                .encode(42, 1)
+                .expect("an answer frames");
+            door_end.write_all(&frame).expect("the answer goes out");
+        });
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_millis(300),
+            COMPONENT_MAX,
+            Some(Duration::from_secs(30)),
+        );
+        slow.join().expect("the slow door ends");
+        let receipt = receipt.expect("the compile's own bound, not the run's, held the ask");
+        assert_eq!(receipt.bytes, b"allow", "the slow compile lost the answer");
+        assert_eq!(
+            stored.as_ref().map(|e| &e.sha256),
+            Some(&"d".repeat(64)),
+            "the word's entry was lost"
+        );
+    }
+
+    /// The compile's bound is no ask's to wait who can never receive
+    /// its word: a script ask has no compile, and a quiet door ends it
+    /// at the run's own limit, not at the compile's patience. A door
+    /// that answers nothing must hold a script ask no longer than the
+    /// run's time and its patience, however long a bound the asker
+    /// carried for a component it never asked with.
+    #[test]
+    fn a_script_ask_of_a_quiet_door_gives_up_at_the_runs_own_time() {
+        let (mut asker, door_end) = UnixStream::pair().expect("a connection");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let mut a = law_ask(42);
+        a.code = Code::Script {
+            entry: "dist/hook/main.js".to_string(),
+            files: vec![(
+                "dist/hook/main.js".to_string(),
+                "export function run(ctx) { return ctx; }".to_string(),
+            )],
+        };
+        let at = Instant::now();
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_millis(300),
+            COMPONENT_MAX,
+            Some(Duration::from_secs(30)),
+        );
+        drop(door_end);
+        assert!(
+            matches!(receipt, Err(Stopped::Late)),
+            "the quiet door ends the script ask Late, got {receipt:?}"
+        );
+        assert!(stored.is_none(), "a quiet door reported an entry");
+        assert!(
+            at.elapsed() < Duration::from_secs(5),
+            "the script ask waited the compile's bound, not the run's limit: {:?}",
+            at.elapsed()
+        );
+    }
+
+    /// The compile bound expiring is an ending, not a wait without one:
+    /// a two-phase ask of a quiet door is `Late` with nothing beside it
+    /// when the word never comes in the compile's own time, and the
+    /// bound of that time is kept by the ask, not by the door's
+    /// liveliness. The margin is seconds-wide: a loaded runner is no
+    /// reason to blame the bound for its own slowness.
+    #[test]
+    fn a_word_past_the_compile_bound_ends_the_ask_late_with_nothing() {
+        let (mut asker, door_end) = UnixStream::pair().expect("a connection");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let a = law_ask(42);
+        let at = Instant::now();
+        let (receipt, stored) = ask_report_at(
+            &mut asker,
+            &a,
+            &ours,
+            Duration::from_secs(30),
+            COMPONENT_MAX,
+            Some(Duration::from_millis(300)),
+        );
+        drop(door_end);
+        assert!(
+            matches!(receipt, Err(Stopped::Late)),
+            "the bound ends the ask Late, got {receipt:?}"
+        );
+        assert!(stored.is_none(), "a quiet door reported an entry");
+        assert!(
+            at.elapsed() < Duration::from_secs(5),
+            "the compile's bound, not the run's thirty seconds, ended the ask: {:?}",
+            at.elapsed()
+        );
+    }
+
+    /// The two shapes the record vouches for, tested at their owner: an
+    /// entry's name and a sha's hex, and nothing beside them.
+    #[test]
+    fn the_record_shapes_are_theirs_alone() {
+        assert!(entry_shape(&entry_name()));
+        assert!(
+            !entry_shape(&entry_name().to_uppercase()),
+            "hex must be lowercase"
+        );
+        assert!(!entry_shape(&entry_name().replace('-', "_")));
+        assert!(!entry_shape(&entry_name().replace(".cwasm", ".wat")));
+        assert!(sha_shape(&"0".repeat(64)));
+        assert!(!sha_shape(&"0".repeat(65)));
+        assert!(!sha_shape(""));
+    }
+
+    /// The name is the operator side's text, and no name of it may
+    /// cut core down: an entry name of eighty-seven bytes with a
+    /// two-byte character across one of the part bounds — the byte 64
+    /// where the hash part was cut, the byte 81 where the ending was
+    /// — reads as no entry's shape and panics nothing, and the answer
+    /// that names it is refused with a word. Before the checks went
+    /// to bytes, the one such frame from the operator side panicked
+    /// the asker's thread: a name was cut as text at a byte that is
+    /// no character boundary.
+    #[test]
+    fn an_entry_name_of_a_wide_character_is_refused_and_cuts_nothing() {
+        // Sixty-three hex, then a two-byte character across the byte
+        // the hash part was cut at, then the fill of an entry name.
+        let mut across_64 = "a".repeat(63);
+        across_64.push('é');
+        across_64.push_str(&"0".repeat(22));
+        assert_eq!(across_64.len(), 87, "the name fills an entry's bytes");
+        // The other part: sixty-four hex, the dash, fifteen hex, and a
+        // two-byte character across the byte the ending was cut at.
+        let mut across_81 = "a".repeat(64);
+        across_81.push('-');
+        across_81.push_str(&"0".repeat(15));
+        across_81.push('é');
+        across_81.push_str(&"0".repeat(5));
+        assert_eq!(across_81.len(), 87, "the name fills an entry's bytes");
+        for name in [&across_64, &across_81] {
+            assert!(
+                !entry_shape(name),
+                "a name of a wide character read as an entry's: {name}"
+            );
+            // The answer that names it is refused with a word, and
+            // nothing of the read panics: this reader is core's asker
+            // itself, and no frame of a hostile door is to reach
+            // core's thread with a panic.
+            let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+            let frame = Answer::Started {
+                entry: Some(CacheEntry {
+                    name: name.clone(),
+                    sha256: "b".repeat(64),
+                }),
+            }
+            .encode(42, 1)
+            .expect("the word frames");
+            door_end.write_all(&frame).expect("the word goes out");
+            assert!(
+                read_answer(&mut asker).is_err(),
+                "the wide entry name was read as an answer: {name}"
+            );
+        }
+        // The sha is judged the same way: sixty-four bytes are not
+        // sixty-four hex when one of them opens a character.
+        let mut wide_sha = "0".repeat(62);
+        wide_sha.push('é');
+        assert_eq!(wide_sha.len(), 64);
+        assert!(!sha_shape(&wide_sha), "a wide byte read as a hex digit");
+    }
+
+    /// The name of a law's own entry: the sha256 of the bytes a law's
+    /// ask carries, the compatibility tag's sixteen hex, and the
+    /// ending, as `compile` writes it. The asker binds every report to
+    /// the bytes of the ask that produced it, so a law's entry must be
+    /// named by what its own ask sent.
+    fn entry_name() -> String {
+        format!(
+            "{}-{:016x}.cwasm",
+            crate::sum::sha256_hex(b"(component)"),
+            0xabcd_u64
+        )
+    }
+
+    /// The door names its socket once, so the asker and the unit cannot
+    /// drift.
+    #[test]
+    fn the_door_socket_is_op_sock_in_its_directory() {
         assert_eq!(DOOR_SOCKET, "op.sock", "the door's socket has one name");
-        let path = door_sock_path(Path::new("/run/tehas/instance/sock"));
+        let path = door_sock_path(Path::new("/var/lib/tehas/0a1b2c3d/door"));
         assert_eq!(
             path,
-            PathBuf::from("/run/tehas/instance/sock/op.sock"),
-            "the door's path is its name under the sock directory"
+            PathBuf::from("/var/lib/tehas/0a1b2c3d/door/op.sock"),
+            "the door's path is its name in its directory"
         );
     }
 
@@ -1095,7 +2566,7 @@ mod tests {
         let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
         let mut a = law_ask(42);
         // More bytes than any socket buffer holds: the write must stand.
-        a.component = vec![0u8; 8 << 20];
+        a.code = vec![0u8; 8 << 20].into();
         let at = Instant::now();
         let answer = ask(&mut asker, &a, &ours, Duration::from_millis(500));
         assert!(

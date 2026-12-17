@@ -155,6 +155,12 @@ pub enum Parsed {
     Run(Args),
 }
 
+/// The release workflow hands a release's notes to jq as one argument, which
+/// Linux refuses above 131071 bytes, and GitHub takes at most 125000
+/// characters: a section at or over this number of bytes cannot be
+/// published, so tag-release refuses it before it tags.
+pub const NOTES_MAX_BYTES: usize = 120_000;
+
 /// std4 §7's reason, as both refusals say it.
 const PROOFS_WHY: &str = "std4 §7 tags a release candidate or a final only on a release gate run in which every Kani proof passed, and no option of the tagging tool skips them, the local gate included";
 
@@ -780,6 +786,18 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         say!("tag-release: the {name} section of CHANGELOG.md lists no changes: it needs a \"### Changes\" heading with a line under it; nothing was tagged");
         return 1;
     }
+    // The release workflow hands the notes to jq as one argument, which
+    // Linux refuses above 131071 bytes, and GitHub takes at most 125000
+    // characters: the section the task has just measured, read by the same
+    // `section` the release-notes task runs for the tag, cannot be
+    // published once it reaches NOTES_MAX_BYTES, so it is refused before
+    // the tag and in the dry run as well. A prerelease whose page is what
+    // is new since the tag before it takes its notes another way, so a
+    // large Unreleased does not refuse it here.
+    if (a.pre.is_none() || name == next) && text.len() >= NOTES_MAX_BYTES {
+        say!("tag-release: the {name} section of CHANGELOG.md is {} bytes, at or over the {NOTES_MAX_BYTES} byte limit for a release's notes: the release workflow hands them to jq as one argument, which Linux refuses above 131071 bytes, and GitHub takes at most 125000 characters; nothing was tagged", text.len());
+        return 1;
+    }
     // The release carries its plugin lists inside its tarball, and a chain
     // run of another repository reads the adapter's default entries and the
     // blessed list from a release alone, so a head that cannot carry both is
@@ -833,6 +851,14 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         }
         if rename {
             say!("tag-release: would name the Unreleased section of CHANGELOG.md {next} ({date}) in a pull request, with a new empty Unreleased above it");
+        }
+        // The polyfills and the pinned tools can still stop a real run; a
+        // dry run asks neither script, so it says that plainly.
+        if head_exec(root, &head, "scripts/polyfills.sh") {
+            say!("tag-release: the dry run does not check the polyfills: a real run may stop there; nothing was tagged");
+        }
+        if a.pins && head_exec(root, &head, "scripts/pins.sh") {
+            say!("tag-release: the dry run does not check the pinned tools: a real run may stop there; nothing was tagged");
         }
         say!(
             "tag-release: would tag {branch} at {} as {next} ({count} commits since {since})",
@@ -1265,6 +1291,18 @@ fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(o.stdout)
+}
+
+/// Whether the commit carries an executable regular file at `path`: what
+/// makes the polyfills and the pinned tools a step of a real run.
+fn head_exec(root: &Path, commit: &str, path: &str) -> bool {
+    let o = match git_quiet(root).args(["ls-tree", commit, path]).output() {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+    String::from_utf8_lossy(&o.stdout).lines().any(|entry| {
+        entry.starts_with("100755 blob ") && entry.split('\t').next_back() == Some(path)
+    })
 }
 
 /// The changelog fragments of a commit, (path, text) in the order they are

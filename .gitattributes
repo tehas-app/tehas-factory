@@ -13,6 +13,7 @@
 /fuzz/fuzz_targets/git_show.rs linguist-generated
 /fuzz/fuzz_targets/grant_paths.rs linguist-generated
 /fuzz/fuzz_targets/graphql_operation.rs linguist-generated
+/fuzz/fuzz_targets/link_join.rs linguist-generated
 /fuzz/fuzz_targets/log_lines.rs linguist-generated
 /fuzz/fuzz_targets/model_chat.rs linguist-generated
 /fuzz/fuzz_targets/origins.rs linguist-generated

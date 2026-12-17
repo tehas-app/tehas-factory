@@ -155,7 +155,7 @@ t_contains "$t_out" "the app tehas-app is installed on acme/widget and may write
 t_contains "$t_out" "bin/tehas is not installed, so the product's gates were not run"
 t_contains "$t_out" "http://127.0.0.1:8080/"
 t_contains "$(t_calls curl)" "https://api.github.com/repos/acme/widget/installation"
-t_contains "$(t_calls curl)" '--data {"repositories":["widget"],"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"write"}} -H Accept: application/vnd.github+json https://api.github.com/app/installations/88/access_tokens'
+t_contains "$(t_calls curl)" '--data {} -H Accept: application/vnd.github+json https://api.github.com/app/installations/88/access_tokens'
 t_contains "$(t_calls shim)" "repo clone acme/widget"
 t_eq "$(cat "$T/gh-token")" "ghs_shim"
 t_eq "$(t_calls app-auth | grep -c 'Authorization: Bearer ')" "$(t_calls app-auth | grep -c .)"

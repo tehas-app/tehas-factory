@@ -119,6 +119,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "link_join"
+path = "fuzz_targets/link_join.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "log_lines"
 path = "fuzz_targets/log_lines.rs"
 test = false

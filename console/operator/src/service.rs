@@ -2,14 +2,14 @@
 //! spec 10.5 and 10.10, floating part 1.2). The door listens on the
 //! socket it is given on its standard input, the way a systemd
 //! `StandardInput=socket` unit hands one. Its unit starts the command;
-//! until an instance's socket hands the door its standard input, the door
-//! stops on that setting and the unit stays stopped. No host program
-//! asks the door yet. It
+//! with no socket on it the door stops on that setting and the unit stays
+//! stopped. The dispatcher asks it before it starts a cycle that a plugin's
+//! start hook gates. It
 //! checks each peer before it reads a frame of its ask,
 //! takes a run slot from the operator's own cap or refuses with `Full`,
 //! links the run's four ports `fs`, `log`, `git` and `model`, and the
-//! standing-in rows of the other two of the six the world imports,
-//! `wasm` and `run`,
+//! `wasm` and `run` rows of the module engine (`crate::module`), which
+//! answer only the modules of the ask itself,
 //! runs the plugin through the operator's own path, and answers keyed: the
 //! reply carries the `key` and the call id of its ask, so a reply left over
 //! from an earlier ask can never be read as this ask's answer (#4219).
@@ -37,29 +37,31 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::compile::{Cache, Compile};
+use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{self, KIND_ASK};
 use tehas_plugin_api::bindings::tehas::plugin::model::ChatRequest;
-use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::budget::Budget;
 use tehas_plugin_api::ctx::Ctx;
 use tehas_plugin_api::grant::{Grant, Grants, Live, Name as GrantName};
 use tehas_plugin_api::host::Host;
 use tehas_plugin_api::port::{Fs, Git, Log, Model};
-use wasmtime::component::Component;
 use wasmtime::Engine;
 
 use crate::channel::CoreChannel;
+use crate::engine::{self, add_engine, Script};
 use crate::files::Files;
 use crate::hostfns::{add_fs, add_git, add_log, add_model};
-use crate::imports::Imports;
+use crate::imports::{interface, Imports};
 use crate::limits::Limits;
 use crate::lines::Lines;
+use crate::module::{self, Entries};
 use crate::run::{Exports, Operator, RUNS};
 use crate::rundirs::RunDirs;
 
@@ -68,8 +70,9 @@ use crate::rundirs::RunDirs;
 /// door re-exports it so the asker and the laws keep one reading of
 /// it beside the peer check and the run wiring the door keeps here.
 pub use tehas_core::plugin::door::{
-    read_answer, read_answer_at, write_ask, write_frame, Answer, Ask, Bad, Stopped, COMPONENT_MAX,
-    CTX_MAX, DOOR_REFUSALS, GRANTS_MAX, NAME_MAX, PATH_MAX, REFUSALS,
+    read_answer, read_answer_at, write_ask, write_frame, Answer, Ask, Bad, Code, ModuleBytes,
+    Stopped, COMPONENT_MAX, CTX_MAX, DOOR_REFUSALS, GRANTS_MAX, MODULES_MAX, MODULE_BYTES_MAX,
+    NAME_MAX, PATH_MAX, REFUSALS,
 };
 
 /// How long the door waits for a peer to write its whole ask before it
@@ -78,10 +81,21 @@ pub use tehas_core::plugin::door::{
 /// waits this long.
 const ASK_WAIT: Duration = Duration::from_secs(30);
 
+/// The door's words when a fresh compile ran past the door's own bound:
+/// the ask timed out on the compile, not on the run. The asker's reader
+/// has no ending softer than any failed run's, and the record follows
+/// the compile whenever it lands.
+const COMPILE_TIMEOUT: &str = "the door's compile passed its time";
+
 /// The environment variable naming the instance's login user, which the
 /// program that starts the door gives it. Without it the door cannot
 /// check a peer's uid against anything, so it does not start.
 const LOGIN_UID_ENV: &str = "TEHAS_OPERATOR_LOGIN_UID";
+
+/// The environment naming the door's component cap, the instance setting
+/// of the same name: the door reads every ask's frame at it, and the
+/// poll writes them at it, from the same load.
+const COMPONENT_MAX_ENV: &str = "TEHAS_PLUGIN_COMPONENT_MAX";
 
 /// Who the peer of an ask's connection must be: the instance's login
 /// user, holding the instance's group. The uid is what the door's
@@ -212,21 +226,43 @@ fn group_of(group_text: &str, gid: u32) -> Option<String> {
     name
 }
 
-/// The whole ask of the next connection, head and body. Err says why
-/// there is none: the peer closed, went quiet, or wrote no ask of the
-/// door.
+/// The whole ask of the next connection, head and body, at the default
+/// component cap. Err says why there is none: the peer closed, went
+/// quiet, or wrote no ask of the door. The fuzz surface reads asks this
+/// way; the door itself reads them at its own cap through `read_ask_at`.
+#[cfg(any(feature = "fuzzing", test))]
 pub(crate) fn read_ask(stream: &mut UnixStream) -> Result<Ask, Bad> {
-    let (kind, key, id, len) = door::read_head(stream)?;
+    read_ask_at(stream, COMPONENT_MAX)
+}
+
+/// [`read_ask`] at the door's component cap: the head's length is read
+/// against the body bound of the cap, and every length of the body
+/// against the cap, before a byte of it is taken.
+fn read_ask_at(stream: &mut UnixStream, component_max: usize) -> Result<Ask, Bad> {
+    let (kind, key, id, len) = door::read_head_at(stream, door::body_max(component_max))?;
     if kind != KIND_ASK {
         return Err(Bad::Shape);
     }
-    let mut body = vec![0u8; len];
-    door::read_exact(stream, &mut body)?;
-    let mut ask = Ask::decode(&body).map_err(|_| Bad::Shape)?;
+    // The body is laid out as it is read, [`READ_CHUNK`] bytes at a
+    // time: a head that claims the whole bound of the cap makes the
+    // door hold the claim's bytes and nothing more, so an unanswered
+    // claim is never an allocation.
+    let mut body = Vec::new();
+    let mut chunk = [0u8; READ_CHUNK];
+    while body.len() < len {
+        let want = (len - body.len()).min(READ_CHUNK);
+        door::read_exact(stream, &mut chunk[..want])?;
+        body.extend_from_slice(&chunk[..want]);
+    }
+    let mut ask = Ask::decode_at(&body, component_max).map_err(|_| Bad::Shape)?;
     ask.key = key;
     ask.id = id;
     Ok(ask)
 }
+
+/// The most bytes of a claimed body taken at a time: see
+/// [`read_ask_at`].
+const READ_CHUNK: usize = 64 << 10;
 
 /// The channel an ask gifted: the descriptor that rode with the byte.
 /// Ok(None) says the peer closed before the gift, or sent the byte and
@@ -435,44 +471,18 @@ impl Model for Bundle {
     }
 }
 
-/// The rows of `wasm` and `run` the door links itself: each answers the
-/// named `unavailable`, naming the engine it waits on, and the run goes
-/// on (part 1.2: a row the host cannot serve fails the call, not the
-/// run). `wasm.load` and `run.module` are the rows a plugin can reach;
-/// the module's own calls follow no handle, because no load hands one
-/// out. `wasm.load`'s success case would carry the module's handle as a
-/// number; no refusal of the door ever answers one.
-pub(crate) fn add_wasm_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
-    imports.func("wasm.load", |_data, (_name,): (String,)| {
-        Ok((
-            || -> Result<u32, Error> {
-                Err(Error::Unavailable(
-                    "wasm.load: the module engine of part 1.1 is not linked into the door yet"
-                        .to_string(),
-                ))
-            },
-            || (),
-        ))
+/// The one script of an ask's files (`tehas_core::plugin::dist::link`).
+fn joined(entry: &str, files: &[(String, String)]) -> Result<String, String> {
+    let driver = interface("driver").unwrap_or_default();
+    let (package, version) = driver
+        .split_once("/driver@")
+        .ok_or("the world names no package")?;
+    link::link(entry, package, version, &|path| {
+        files
+            .iter()
+            .find(|(at, _)| at == path)
+            .map(|(_, text)| text.clone())
     })
-}
-
-/// `run.module`: the JavaScript engine's row, standing in and naming the
-/// engine it waits on (issue #4200).
-pub(crate) fn add_run_standin<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Result<()> {
-    imports.func(
-        "run.module",
-        |_data, (_entry, _argv, _env): (String, Vec<String>, Vec<(String, String)>)| {
-            Ok((
-                || -> Result<Exit, Error> {
-                    Err(Error::Unavailable(
-                        "run.module: the JavaScript engine is not linked into the door yet"
-                            .to_string(),
-                    ))
-                },
-                || (),
-            ))
-        },
-    )
 }
 
 /// The door: the operator behind it, the peer every connection must
@@ -490,6 +500,23 @@ pub struct Service {
     made: AtomicU64,
     started: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
+    /// The JavaScript engine, or why there is none. Unset while it is
+    /// being compiled.
+    script: Arc<OnceLock<Result<Script, String>>>,
+    /// The door's component cap, as the instance's setting gives it: the
+    /// frame bound of every ask this door reads, and the cap its decoder
+    /// never allocates past.
+    component_max: usize,
+    /// The operator's cache of compiled components, standing in its own
+    /// directory: the second ask of one component deserializes.
+    compiles: Cache,
+    /// The door's own bound on one fresh compile, nanoseconds: while a
+    /// compile stands within it the plugin's place at the door stands
+    /// held, as it always did; a compile that runs past it finishes on
+    /// its thread alone, and the plugin's place is freed at the bound.
+    /// The default is the asker's own compile bound: the door is no
+    /// less patient of its own than the asker is of the door.
+    compile_wait: AtomicU64,
 }
 
 impl Service {
@@ -504,6 +531,20 @@ impl Service {
         group_text: String,
         op: std::path::PathBuf,
     ) -> Service {
+        Service::new_at(operator, peer, group_text, op, COMPONENT_MAX)
+    }
+
+    /// A door at the component cap its instance names: the cap the
+    /// asker's frame is written at and this door reads at, so the two
+    /// sides of the wire hold the same number.
+    pub fn new_at(
+        operator: Operator,
+        peer: Peer,
+        group_text: String,
+        op: std::path::PathBuf,
+        component_max: usize,
+    ) -> Service {
+        let compiles = Cache::new(operator.engine(), &op);
         Service {
             operator,
             peer,
@@ -512,7 +553,76 @@ impl Service {
             made: AtomicU64::new(0),
             started: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
+            script: Arc::new(OnceLock::new()),
+            component_max,
+            compiles,
+            compile_wait: AtomicU64::new(door::COMPILE_MAX.as_nanos() as u64),
         }
+    }
+
+    /// The component cap this door reads asks at.
+    pub fn component_max(&self) -> usize {
+        self.component_max
+    }
+
+    /// How many components this door has compiled rather than read from
+    /// its cache. A law drives one component twice and reads this
+    /// between the asks to see the second one deserialized.
+    pub fn compiles(&self) -> usize {
+        self.compiles.compiled()
+    }
+
+    /// How many compiles this door has in flight now, held or
+    /// abandoned — the number the laws of the compile caps read to see
+    /// it never pass the bounds of `crate::compile`.
+    pub fn compiling(&self) -> usize {
+        self.compiles.compiling()
+    }
+
+    /// How many entries this door has stored and not yet reported: the
+    /// list the next ask of those bytes carries home.
+    pub fn late(&self) -> usize {
+        self.compiles.late_len()
+    }
+
+    /// The law's slow-compile stand-in: every fresh compile of this
+    /// door's cache waits `at` first, so a law can stand a compile
+    /// longer than a run's time and read what the ask does around it.
+    /// The door of an instance never sets it.
+    pub fn set_compile_delay(&self, at: Duration) {
+        self.compiles.set_delay(at);
+    }
+
+    /// The door's own bound on one fresh compile: within it the
+    /// plugin's place at the door stands held and the answer follows
+    /// the compile; past it the place is freed, the ask answered as
+    /// timed out, and the compile finished on its thread alone — still
+    /// storing its entry, still saying the door's word if the asker
+    /// can hear it. The law that stands a slow compile sets it; the
+    /// door of an instance waits the asker's compile bound.
+    pub fn set_compile_wait(&self, at: Duration) {
+        self.compile_wait
+            .store(at.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// Opens the JavaScript engine at `path` and compiles it. Asks of a
+    /// component are answered meanwhile, so a caller does this beside the
+    /// door's loop. The answer says why there is no engine.
+    pub fn open_engine(&self, path: &Path) -> Result<(), String> {
+        let opened = self
+            .script
+            .get_or_init(|| Script::open(&self.operator, path));
+        opened.as_ref().map(|_| ()).map_err(String::clone)
+    }
+
+    /// The engine a script runs in.
+    fn script(&self) -> Result<&Script, Stopped> {
+        let why = match self.script.get() {
+            Some(Ok(script)) => return Ok(script),
+            Some(Err(why)) => why.as_str(),
+            None => "the JavaScript engine is not ready",
+        };
+        Err(failed(wasmtime::Error::msg(why.to_string())))
     }
 
     /// The engine a component is compiled with.
@@ -555,7 +665,7 @@ impl Service {
 
     /// One plugin run, from this ask to the body's answer: the plugin's
     /// one place, the component compiled, the four ports linked once and
-    /// the standing-in rows with them, and the run through the operator's
+    /// the module engine's rows with them, and the run through the operator's
     /// own path. The run's channel goes whole to the run's `git` and
     /// `model` ports; its asker keeps its own end.
     ///
@@ -570,11 +680,14 @@ impl Service {
         &self,
         ask: &Ask,
         channel: UnixStream,
+        ready: impl FnOnce(Option<door::CacheEntry>),
+        word_stream: Option<UnixStream>,
         body: impl FnOnce(&mut Exports<'_, Host<Bundle>>) -> wasmtime::Result<R>,
-    ) -> Result<R, Stopped> {
-        let _held = self
-            .take_plugin(&ask.plugin)
-            .ok_or(Stopped::Ended(door::Ended::Full))?;
+    ) -> Result<(R, Option<door::CacheEntry>), Stopped> {
+        let mut held = Some(
+            self.take_plugin(&ask.plugin)
+                .ok_or(Stopped::Ended(door::Ended::Full))?,
+        );
         let grants = Grants::new(
             ask.grants
                 .iter()
@@ -587,15 +700,175 @@ impl Service {
                 "the ctx is no ctx of this api: {why}"
             )))
         })?;
-        let component = Component::new(self.engine(), &ask.component).map_err(failed)?;
+        let compiled;
+        let mut stored = None;
+        let mut wasi = None;
+        let (component, script) = match &ask.code {
+            Code::Component(bytes) => {
+                // Part 1.1's audit stands before the compile, as it
+                // stands before every other compile of plugin bytes:
+                // what the door runs is a component the one audit
+                // keeps, never bytes it merely tries.
+                let whys = module::audit(bytes, true);
+                if !whys.is_empty() {
+                    return Err(failed(wasmtime::Error::msg(format!(
+                        "the plugin's gate module is refused by the audit: {}",
+                        whys.join("; ")
+                    ))));
+                }
+                // The word of a compile that outlived its ask goes
+                // first, before anything else of this ask: an entry
+                // stored after its ask was answered stands on the
+                // list of entries stored and not yet reported, and the
+                // next ask of those bytes reports it with the door's
+                // word — the record the abandoned compile could not
+                // deliver itself. The asker binds it to this ask's
+                // bytes as it binds every report (G2), and the next
+                // ask of them carries it. The entry goes with the word
+                // into the cache call below (J2): this ask carries no
+                // record of it — core has not heard of it yet — and an
+                // entry this operator itself stored and has only just
+                // reported is neither deleted nor compiled again.
+                let late = word_stream
+                    .as_ref()
+                    .and_then(|s| s.try_clone().ok())
+                    .and_then(|mut words| {
+                        let late = self.compiles.take_late(bytes)?;
+                        let _ = write_answer(
+                            &mut words,
+                            ask.key,
+                            ask.id,
+                            &Answer::Started {
+                                entry: Some(late.clone()),
+                            },
+                        );
+                        Some(late)
+                    });
+                // The compile cache of the operator's own directory
+                // answers the second ask of these bytes, and only with
+                // the record core carries (H5): the file there is
+                // deserialized only when its bytes match it, and an ask
+                // whose compile stores a new entry carries its record
+                // back to core in the answer.
+                //
+                // The caps on compiles in flight (H2, and the polls'
+                // side of G3): at most one compile of one component's
+                // bytes and two in all. A compile whose place is taken
+                // says so at once, from its thread, as the ask's thread
+                // is barely started: the ask is answered busy, the gate
+                // holds as it holds on a taken place, fails closed, and
+                // asks again next poll — no poll waits a full compile
+                // bound on bytes some earlier ask is already
+                // compiling, and the abandoned compiles of abandoned
+                // asks cannot stack past the caps. A busy ask keeps no
+                // place and the deserializing road needs none.
+                //
+                // The compile goes on a thread of its own, waited on to
+                // the door's own bound. Within the bound all is as it
+                // was: the plugin's place at the door stands held and
+                // the answer follows the compile. Past it the compile
+                // keeps only its thread: the plugin's place is freed at
+                // the bound and the ask ends timed out on the compile,
+                // while the compile itself runs out on its thread
+                // (wasmtime cannot be interrupted), still storing its
+                // entry, and still saying the door's word — before the
+                // answer — if the asker can hear it. What it stored
+                // past the answer goes on the list for the next ask of
+                // these bytes, and its place in the caps frees when it
+                // ends. The connection thread waits the compile out all
+                // the same, but holds nothing of the door's while it
+                // does.
+                let bound = Duration::from_nanos(self.compile_wait.load(Ordering::Relaxed));
+                let (tx, rx) = mpsc::channel();
+                let overrun = Arc::new(AtomicBool::new(false));
+                let (entry_component, report) = thread::scope(|scope| {
+                    let said = overrun.clone();
+                    let compiles = &self.compiles;
+                    let engine = self.engine();
+                    let records = ask.cache.as_slice();
+                    let late_entry = late.as_ref();
+                    scope.spawn(move || {
+                        let made = compiles.component(engine, bytes, records, late_entry);
+                        if said.load(Ordering::SeqCst) {
+                            if let Ok((_, Some(entry))) = &made {
+                                // Stored past its ask's answer: keep
+                                // the entry for the next ask of these
+                                // bytes to report, and say the word
+                                // still, for the asker that is
+                                // reading past its bound.
+                                compiles.note_late(bytes, entry);
+                                if let Some(mut stream) = word_stream {
+                                    let _ = write_answer(
+                                        &mut stream,
+                                        ask.key,
+                                        ask.id,
+                                        &Answer::Started {
+                                            entry: Some(entry.clone()),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        let _ = tx.send(made);
+                    });
+                    match rx.recv_timeout(bound) {
+                        Ok(Ok(made)) => Ok(made),
+                        // The place was taken: the fast busy answer,
+                        // the gate holds and asks again next poll.
+                        Ok(Err(Compile::Busy)) => Err(Stopped::Ended(door::Ended::Full)),
+                        Ok(Err(Compile::Failed(why))) => Err(failed(wasmtime::Error::msg(why))),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // Past the door's patience: the plugin's
+                            // place goes, the compile keeps its thread.
+                            overrun.store(true, Ordering::SeqCst);
+                            held.take();
+                            Err(Stopped::Ended(door::Ended::Failed(
+                                COMPILE_TIMEOUT.to_string(),
+                            )))
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Err(failed(
+                            wasmtime::Error::msg("the door's compile ended without a component"),
+                        )),
+                    }
+                })?;
+                compiled = entry_component;
+                stored = report;
+                // The component is ready: the run's own time begins
+                // here, and the door says so with the entry it stored,
+                // if it stored one. The asker holds the record from
+                // this word on, whatever the run then does.
+                ready(stored.clone());
+                (&compiled, None)
+            }
+            Code::Script { entry, files } => {
+                let source =
+                    joined(entry, files).map_err(|why| failed(wasmtime::Error::msg(why)))?;
+                (self.script()?.component(), Some((entry.as_str(), source)))
+            }
+        };
         let budget = Budget::new(&grants);
         let mut imports = Imports::new(&self.operator);
         add_fs(&mut imports).map_err(failed)?;
         add_log(&mut imports).map_err(failed)?;
         add_git(&mut imports).map_err(failed)?;
         add_model(&mut imports).map_err(failed)?;
-        add_wasm_standin(&mut imports).map_err(failed)?;
-        add_run_standin(&mut imports).map_err(failed)?;
+        if script.is_some() {
+            add_engine(&mut imports).map_err(failed)?;
+        } else {
+            // The component asks get the hand-linked WASI of part 1's
+            // start caches: clocks, random and the streams, nothing
+            // else. The script's component is the engine's own and
+            // brings its imports with it, under add_engine above.
+            let sink = module::Sink::new();
+            crate::wasi::add_wasi(&mut imports, sink.clone()).map_err(failed)?;
+            wasi = Some(sink);
+        }
+        // The module engine answers only the modules of this ask: the
+        // gate read them at the pin and the asker carried them, script
+        // hook or component alike. Any other name is refused.
+        let entries = Entries::of(&ask.modules);
+        module::add_wasm(&mut imports, entries.clone()).map_err(failed)?;
+        module::add_run(&mut imports, entries).map_err(failed)?;
         let limits = Limits::for_timeout(Duration::from_millis(ask.timeout_ms));
         self.started.fetch_add(1, Ordering::Relaxed);
         let op = self.op.clone();
@@ -607,7 +880,7 @@ impl Service {
         let made = &self.made;
         self.operator
             .run_made(
-                &component,
+                component,
                 &imports,
                 limits,
                 || -> Result<Host<Bundle>, crate::run::Ended> {
@@ -632,21 +905,40 @@ impl Service {
                     };
                     Ok(Host::with_budget(grants.clone(), bundle, budget.clone()))
                 },
-                body,
+                |exports| {
+                    if let Some((entry, source)) = &script {
+                        engine::load(exports, entry, source)?.map_err(wasmtime::Error::msg)?;
+                    }
+                    let answer = body(exports);
+                    // Whatever the driver's call ended with, the lines
+                    // the run wrote to its streams go to the log now,
+                    // as a module row drains its own sink.
+                    if let Some(sink) = &wasi {
+                        module::flush(sink, exports.data_mut());
+                    }
+                    answer
+                },
             )
+            .map(|answer| (answer, stored))
             .map_err(stopped_of_ended)
     }
 
     /// One ask as the asker's `drive` asks it: the run of the ask's
     /// component, its driver called with its ctx, and the answer's
     /// bytes. An answer past `ANSWER_MAX_BYTES` is a run that failed.
-    fn run(&self, ask: &Ask, channel: UnixStream) -> Result<Vec<u8>, Stopped> {
-        let answer = self.run_with(ask, channel, |exports| {
+    fn run(
+        &self,
+        ask: &Ask,
+        channel: UnixStream,
+        ready: impl FnOnce(Option<door::CacheEntry>),
+        word_stream: Option<UnixStream>,
+    ) -> Result<(Vec<u8>, Option<door::CacheEntry>), Stopped> {
+        let (answer, stored) = self.run_with(ask, channel, ready, word_stream, |exports| {
             let ctx = Ctx::read(&ask.ctx).expect("run_with read the same ctx first");
             exports.drive(&ctx)
         })?;
         match answer {
-            Ok(text) if text.len() <= door::ANSWER_MAX_BYTES => Ok(text.into_bytes()),
+            Ok(text) if text.len() <= door::ANSWER_MAX_BYTES => Ok((text.into_bytes(), stored)),
             Ok(_) => Err(failed(wasmtime::Error::msg(
                 "the run's answer is past its bytes",
             ))),
@@ -666,7 +958,7 @@ impl Service {
             let _ = write_answer(stream, 0, 0, &Answer::Peer(why));
             return;
         }
-        let ask = match read_ask(stream) {
+        let ask = match read_ask_at(stream, self.component_max) {
             Ok(ask) => ask,
             Err(Bad::Shape) => {
                 let _ = write_answer(stream, 0, 0, &Answer::Refused(DOOR_REFUSALS[0]));
@@ -689,8 +981,37 @@ impl Service {
                 return;
             }
         };
-        let out = match self.run(&ask, channel) {
-            Ok(bytes) => Answer::Returned(bytes),
+        // The door's word that the component is ready rides the ask's
+        // own connection when the asker reads reports: the run's time
+        // starts there, not at the ask, and the entry the compile
+        // stored rides with the word — so a run that then fails, passes
+        // its time or crashes has still brought core the record of its
+        // compile, and the next ask of these bytes will not compile
+        // them again. A compile that outlasts the door's own bound
+        // speaks from its own thread, on a handle of its own to this
+        // same connection: the word of a late entry still reaches an
+        // asker that is waiting, before the answer of the timeout.
+        let word_stream = if ask.takes_reports {
+            stream.try_clone().ok()
+        } else {
+            None
+        };
+        let ready = |entry: Option<door::CacheEntry>| {
+            if ask.takes_reports {
+                let _ = write_answer(stream, key, id, &Answer::Started { entry });
+            }
+        };
+        // A record report rides only an ask that showed the new shape:
+        // an asker from before the tail would refuse the answer it
+        // cannot decode, so the door answers it as it answered before
+        // the reports existed — and keeps the entry all the same, for
+        // an ask of the new shape to carry later.
+        let out = match self.run(&ask, channel, ready, word_stream) {
+            Ok((bytes, Some(entry))) if ask.takes_reports => Answer::Stored {
+                returned: bytes,
+                entry,
+            },
+            Ok((bytes, _)) => Answer::Returned(bytes),
             Err(stopped) => Answer::of(&stopped),
         };
         let _ = write_answer(stream, key, id, &out);
@@ -901,14 +1222,14 @@ pub fn instance_group(listener: &UnixListener) -> Result<u32, String> {
 }
 
 /// The operator's own directory, read from the door's socket: the socket
-/// stands at `<var>/sock/op.sock`, so the operator's place is the `op`
-/// directory beside `sock`. No environment name is needed: the socket
+/// stands at `<var>/door/op.sock`, so the operator's place is the `op`
+/// directory beside `door`. No environment name is needed: the socket
 /// says where the instance's var is.
 fn operator_dir(listener: &UnixListener) -> Result<std::path::PathBuf, String> {
     let path = bound_path(listener)?;
     let var = path
         .parent()
-        .and_then(|sock_dir| sock_dir.parent())
+        .and_then(|door| door.parent())
         .ok_or_else(|| {
             format!(
                 "the door's socket path {} stands too shallow",
@@ -960,6 +1281,13 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     let op = operator_dir(&listener)?;
     check_operator_dir(&op)?;
     let var = |key: &str| std::env::var(key).ok();
+    // The component cap, the one the asker's poll reads from the same
+    // instance settings: text that names no cap stops the door before it
+    // listens, as every unreadable setting does (hard rule 2), because a
+    // door that reads asks at another cap than the asker writes them is
+    // a door that answers its instance's asks with refusals.
+    let component_max = door::component_max_of(&var(COMPONENT_MAX_ENV).unwrap_or_default())
+        .ok_or_else(|| format!("{COMPONENT_MAX_ENV} names no component cap: the door would read asks at a bound its asker does not write"))?;
     let login = var(LOGIN_UID_ENV).ok_or(format!("{LOGIN_UID_ENV} is not set"))?;
     let login_uid = login
         .parse::<u32>()
@@ -998,11 +1326,12 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
     }
     let operator = Operator::new(RUNS).map_err(|e| format!("the operator: {e}"))?;
     Ok((
-        Service::new(
+        Service::new_at(
             operator,
             Peer::new(login_uid, login_name, group, group_gid),
             group_text,
             op,
+            component_max,
         ),
         listener,
     ))
@@ -1012,9 +1341,123 @@ pub fn door_from_env() -> Result<(Service, UnixListener), String> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Write;
     use std::os::fd::{AsFd, BorrowedFd};
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
+
+    /// The laws' clock of memory: the largest single allocation made
+    /// while a law holds the gate on, counted on that thread alone. The
+    /// cells are const-initialised, so the counting asks no allocation
+    /// of its own and never recurses into itself.
+    mod counted {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static ON: Cell<bool> = const { Cell::new(false) };
+            static MAX_SINGLE: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub struct Counted;
+
+        unsafe impl GlobalAlloc for Counted {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                ON.with(|on| {
+                    if on.get() {
+                        MAX_SINGLE.with(|m| m.set(m.get().max(layout.size())));
+                    }
+                });
+                // SAFETY: the layout is the caller's, passed on unchanged.
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                // SAFETY: `ptr` was given by `alloc` above with this layout.
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+
+        /// Runs `f` with the gate on, and answers the largest single
+        /// allocation it made.
+        pub fn measured(f: impl FnOnce()) -> usize {
+            MAX_SINGLE.with(|m| m.set(0));
+            ON.with(|on| on.set(true));
+            f();
+            ON.with(|on| on.set(false));
+            MAX_SINGLE.with(|m| m.get())
+        }
+    }
+
+    #[global_allocator]
+    static COUNTED: counted::Counted = counted::Counted;
+
+    /// A head that claims the whole body bound of the cap, and four
+    /// body bytes behind it, is refused as ended — and the claim is
+    /// never an allocation: the reader lays out only the bytes that
+    /// come, chunk by chunk, so an unanswered claim costs nothing of
+    /// the door's memory.
+    #[test]
+    fn a_head_claiming_the_whole_body_never_allocates_the_claim() {
+        let (ours, mut theirs) = UnixStream::pair().expect("the ask's connection");
+        let mut ours = ours;
+        ours.set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a bounded reader");
+        // The door's wire head: version 2 (`VERSION` in `door.rs`), the
+        // ask kind, key and id of none, and the claimed length.
+        let mut head = [0u8; 18];
+        head[0] = 2;
+        head[1] = KIND_ASK;
+        let claim = door::body_max(COMPONENT_MAX) as u32;
+        head[14..18].copy_from_slice(&claim.to_le_bytes());
+        theirs.write_all(&head).expect("the head goes");
+        theirs.write_all(b"body").expect("four bytes follow");
+        drop(theirs);
+        let largest = counted::measured(|| {
+            assert!(
+                matches!(read_ask(&mut ours), Err(Bad::Closed)),
+                "the claim was not refused as ended"
+            );
+        });
+        assert!(
+            largest < 1 << 20,
+            "the reader laid out the claim: {largest} bytes in one allocation"
+        );
+    }
+
+    /// The answer's reader holds its own bound, not the ask's: a head
+    /// of an answer claiming sixty-four mebibytes behind it is refused
+    /// as shape at the head — no answer is that wide, whatever the
+    /// head claims — and the claim is never an allocation either: the
+    /// reader reserves for answers, not for claims.
+    #[test]
+    fn a_head_claiming_past_the_answer_cap_is_refused_before_it_allocates() {
+        let (ours, mut theirs) = UnixStream::pair().expect("the answer's connection");
+        let mut ours = ours;
+        ours.set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a bounded reader");
+        // The door's wire head: version 2, the answer kind, key 7, id
+        // 3, and a claim past any answer there is.
+        let mut head = [0u8; 18];
+        head[0] = 2;
+        head[1] = tehas_core::plugin::door::KIND_ANSWER;
+        head[2..10].copy_from_slice(&7u64.to_le_bytes());
+        head[10..14].copy_from_slice(&3u32.to_le_bytes());
+        let claim = 64u32 << 20;
+        head[14..18].copy_from_slice(&claim.to_le_bytes());
+        theirs.write_all(&head).expect("the head goes");
+        drop(theirs);
+        let largest = counted::measured(|| {
+            assert!(
+                matches!(read_answer_at(&mut ours), Err(Bad::Shape)),
+                "the over-long claim was not refused as shape"
+            );
+        });
+        assert!(
+            largest < 1 << 20,
+            "the reader laid out the claim: {largest} bytes in one allocation"
+        );
+    }
 
     /// A door of one's own, with its operator's directory standing under
     /// a kept temporary place at 0700 as the instance's bootstrap makes
@@ -1372,19 +1815,19 @@ mod tests {
         drop((_kept, gift_end));
     }
 
-    /// The socket at `<var>/sock/op.sock` names the operator's place
+    /// The socket at `<var>/door/op.sock` names the operator's place
     /// `<var>/op`, read from the listener's own bound path.
     #[test]
-    fn the_socket_names_the_operators_directory_beside_the_sock() {
+    fn the_socket_names_the_operators_directory_beside_its_own() {
         let keep = tempfile::tempdir().expect("a place for the socket");
-        let sock_dir = keep.path().join("sock");
-        fs::create_dir_all(&sock_dir).expect("the sock directory");
-        let listener = UnixListener::bind(sock_dir.join("op.sock")).expect("the door's socket");
+        let door = keep.path().join("door");
+        fs::create_dir_all(&door).expect("the door's directory");
+        let listener = UnixListener::bind(door.join("op.sock")).expect("the door's socket");
         let op = operator_dir(&listener).expect("the socket names the operator's place");
         assert_eq!(
             op,
             keep.path().join("op"),
-            "the socket at <var>/sock/op.sock must name <var>/op"
+            "the socket at <var>/door/op.sock must name <var>/op"
         );
     }
 }
