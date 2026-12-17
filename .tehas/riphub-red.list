@@ -10,7 +10,7 @@
 # removed tests, named with their reasons in the words of
 # tehas-app/tehas-factory#5342. The shared law module of the refresh family,
 # console/dispatch/tests/refresh/mod.rs, came back with its users.
-# F-L15: the preview run reads its list, its head and its remote from the served code host; the named preview laws stand red until the preview fixtures answer the served reads (cure owner l5-fac-prog, follow-up tehas-app/tehas-factory#5362).
+# F-L15: the preview run reads its list, its head and its remote from the served code host; the named preview laws stood red until the preview fixtures answered the served reads, which the cure tehas-app/tehas-factory#5362 brought, so its ten rows left with this comment's past tense (cure owner l5-fac-prog).
 # F-L6: the start comments the issue only as a note through the tickets port and holds no credential of its own; these four cycle laws ask the deleted built-in path (the comment of that path, and the credential it kept). They stand red until their words are read as write records on the fake (cure owner l5-fac-prog).
 console/cycle work_approval
 console/cycle work_container
