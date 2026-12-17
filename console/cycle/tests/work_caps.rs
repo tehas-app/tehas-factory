@@ -16,9 +16,7 @@ use work::{
 };
 
 fn world(name: &str) -> World {
-    let w = World::new(&format!("caps-{name}"));
-    w.stub_github();
-    w
+    World::new(&format!("caps-{name}"))
 }
 
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
@@ -66,7 +64,8 @@ fn caps_refused(w: &World, r: &Run) {
     assert_eq!(w.calls("docker.caps").lines().count(), 1);
     assert!(w.cycle_args().is_empty());
     assert!(!there(&w.ws));
-    assert_eq!(w.gh(), "");
+    // No stub stands in for a program: a start refused here asked nobody.
+    w.denied_nothing();
 }
 
 fn clear_calls_dir(w: &World) {
