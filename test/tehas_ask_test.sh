@@ -85,7 +85,7 @@ Two lines.
 t_eq "$(wc -c <"$T/asked/ready")" 0
 # Every field stands beside a ready that was made last: the host read the
 # directory only when ready did, so none of these was written after it.
-t_eq "$(ls -A "$T/asked" | sort | tr '\n' ' ')" "body op ready title "
+t_eq "$(find "$T/asked" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" "body op ready title "
 # The ask's own answer directory goes with it.
 t_eq "$(ls -A "$relay")" ""
 
@@ -107,7 +107,7 @@ ask_reset
 host_answer 0 posted ""
 ask_answered "edit 12 --title New"
 t_eq "$t_rc" 0
-t_eq "$(ls -A "$T/asked" | sort | tr '\n' ' ')" "no op ready title "
+t_eq "$(find "$T/asked" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" "no op ready title "
 
 t_case "comment takes its body from standard input"
 ask_reset
@@ -120,7 +120,7 @@ t_eq "$t_rc" 0
 same_bytes "$T/asked/op" "comment"
 same_bytes "$T/asked/no" "3"
 same_bytes "$T/asked/body" "from stdin"
-t_eq "$(ls -A "$T/asked" | sort | tr '\n' ' ')" "body no op ready "
+t_eq "$(find "$T/asked" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" "body no op ready "
 
 t_case "open carries no number; an extra one is refused by name"
 ask_reset
