@@ -437,28 +437,37 @@ pub const ENTRY_NAME_MAX: usize = 256;
 /// The length of a sha256 in hex text.
 pub const SHA256_HEX: usize = 64;
 
-/// Whether `text` is exactly `len` lowercase hex digits.
-fn is_hex(text: &str, len: usize) -> bool {
-    text.len() == len
-        && text
-            .bytes()
+/// Whether `bytes` are exactly `len` lowercase hex digits.
+fn is_hex(bytes: &[u8], len: usize) -> bool {
+    bytes.len() == len
+        && bytes
+            .iter()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// Whether `name` is the shape of a cache entry's name: sixty-four
 /// lowercase hex, a dash, sixteen lowercase hex, and `.cwasm`.
+///
+/// The parts are cut on bytes and never as text: an entry's name is
+/// text the operator side answers with, and its decoder reads it as
+/// text the wire allows up to [`ENTRY_NAME_MAX`] bytes. A name of
+/// eighty-seven bytes with a multi-byte character across one of the
+/// part bounds is no entry's name whatever it is, and cutting it as
+/// text at a byte that is no character boundary would panic the reader
+/// — core's asker among them — on the one frame of a hostile door.
+/// Bytes answer the shape; text is never cut.
 pub fn entry_shape(name: &str) -> bool {
     let b = name.as_bytes();
     b.len() == 87
-        && is_hex(&name[..64], 64)
+        && is_hex(&b[..64], 64)
         && b[64] == b'-'
-        && is_hex(&name[65..81], 16)
-        && &name[81..] == ".cwasm"
+        && is_hex(&b[65..81], 16)
+        && &b[81..] == b".cwasm"
 }
 
 /// Whether `text` reads as the sha256 of an entry's bytes.
 pub fn sha_shape(text: &str) -> bool {
-    is_hex(text, SHA256_HEX)
+    is_hex(text.as_bytes(), SHA256_HEX)
 }
 
 /// What the asker got back from one ask: the run's answer bytes, and
@@ -2279,6 +2288,71 @@ mod tests {
         assert!(sha_shape(&"0".repeat(64)));
         assert!(!sha_shape(&"0".repeat(65)));
         assert!(!sha_shape(""));
+    }
+
+    /// The name is the operator side's text, and no name of it may
+    /// cut core down: an entry name of eighty-seven bytes with a
+    /// two-byte character across one of the part bounds — the byte 64
+    /// where the hash part was cut, the byte 81 where the ending was
+    /// — reads as no entry's shape and panics nothing, and the answer
+    /// that names it is refused with a word. Before the checks went
+    /// to bytes, the one such frame from the operator side panicked
+    /// the asker's thread: a name was cut as text at a byte that is
+    /// no character boundary.
+    #[test]
+    fn an_entry_name_of_a_wide_character_is_refused_and_cuts_nothing() {
+        // Sixty-three hex, then a two-byte character across the byte
+        // the hash part was cut at, then the fill of an entry name.
+        let mut across_64 = "a".repeat(63);
+        across_64.push('é');
+        across_64.push_str(&"0".repeat(22));
+        assert_eq!(
+            across_64.as_bytes().len(),
+            87,
+            "the name fills an entry's bytes"
+        );
+        // The other part: sixty-four hex, the dash, fifteen hex, and a
+        // two-byte character across the byte the ending was cut at.
+        let mut across_81 = "a".repeat(64);
+        across_81.push('-');
+        across_81.push_str(&"0".repeat(15));
+        across_81.push('é');
+        across_81.push_str(&"0".repeat(5));
+        assert_eq!(
+            across_81.as_bytes().len(),
+            87,
+            "the name fills an entry's bytes"
+        );
+        for name in [&across_64, &across_81] {
+            assert!(
+                !entry_shape(name),
+                "a name of a wide character read as an entry's: {name}"
+            );
+            // The answer that names it is refused with a word, and
+            // nothing of the read panics: this reader is core's asker
+            // itself, and no frame of a hostile door is to reach
+            // core's thread with a panic.
+            let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+            let frame = Answer::Started {
+                entry: Some(CacheEntry {
+                    name: name.clone(),
+                    sha256: "b".repeat(64),
+                }),
+            }
+            .encode(42, 1)
+            .expect("the word frames");
+            door_end.write_all(&frame).expect("the word goes out");
+            assert!(
+                read_answer(&mut asker).is_err(),
+                "the wide entry name was read as an answer: {name}"
+            );
+        }
+        // The sha is judged the same way: sixty-four bytes are not
+        // sixty-four hex when one of them opens a character.
+        let mut wide_sha = "0".repeat(62);
+        wide_sha.push('é');
+        assert_eq!(wide_sha.as_bytes().len(), 64);
+        assert!(!sha_shape(&wide_sha), "a wide byte read as a hex digit");
     }
 
     /// The name of a law's own entry: the sha256 of the bytes a law's
