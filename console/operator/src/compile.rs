@@ -36,7 +36,11 @@
 //!
 //! Entries are written atomically, a temp file renamed into place, and
 //! the cache as a whole is held to [`CACHE_MAX`] bytes: the oldest
-//! entries go first when the newest would pass it.
+//! entries go first when the newest would pass it. One entry is read
+//! only within [`ENTRY_READ_MAX`], a bound tied to the largest
+//! component the setting admits rather than to the whole cache: a
+//! planted file of a wilder claim is refused at the size it claims
+//! before a byte of it is laid out.
 //!
 //! Every open of this module is made by handle from the cache
 //! directory's own descriptor, the way the `fs` port and the run
@@ -71,6 +75,19 @@ use wasmtime::Engine;
 /// component's `.cwasm` is about 43 MB, so this is room for a score of
 /// plugin versions before the oldest starts going.
 pub const CACHE_MAX: u64 = 1 << 30;
+
+/// The most bytes one entry file may claim to be before it is read:
+/// the whole cache's [`CACHE_MAX`] is no bound to read a single file
+/// by, and an ask's deserialize road takes no place, so concurrent
+/// asks of planted files used to be able to lay out a gigabyte each
+/// in an operator capped at `MemoryMax=2G` by its unit. The bound is
+/// tied to what an honest entry can be: a component is at most
+/// [`door::COMPONENT_MAX_MAX`] bytes (the greatest
+/// `TEHAS_PLUGIN_COMPONENT_MAX` the setting admits, 64 MiB), and a
+/// precompile of one is a small multiple of its size — four times is
+/// the headroom, said plainly so a wider claim is rubbish and is
+/// judged at the size it claims before a byte of it is read.
+pub const ENTRY_READ_MAX: u64 = 4 * (door::COMPONENT_MAX_MAX as u64);
 
 /// The most compiles this cache may have in flight for one component's
 /// bytes. A compile outliving its ask cannot be interrupted (wasmtime
@@ -412,21 +429,24 @@ impl Cache {
             return None;
         }
         // A file is judged at the size it claims before a byte of it is
-        // read: no entry of a whole cache is wider than the cache's own
-        // bound, and nothing standing here is trusted. A sparse plant
-        // or a file that swells after this moment costs the reader the
-        // bound at most, never the claim; either way the sha check
-        // falls on it and it goes.
-        if stat.st_size as u64 > CACHE_MAX {
+        // read, at the entry's own bound ([`ENTRY_READ_MAX`], tied to
+        // the largest component the setting admits): no honest entry
+        // of a cache this operator keeps is wider, and nothing
+        // standing here is trusted. A sparse plant or a file that
+        // swells after this moment costs the reader the bound at most,
+        // never the claim, and concurrent asks of planted files cannot
+        // stack past a multiple of it; either way the sha check falls
+        // on it and it goes.
+        if stat.st_size as u64 > ENTRY_READ_MAX {
             let _ = rfs::unlinkat(&dir, name, AtFlags::empty());
             return None;
         }
         let mut bytes = Vec::new();
         if fs::File::from(handle)
-            .take(CACHE_MAX + 1)
+            .take(ENTRY_READ_MAX + 1)
             .read_to_end(&mut bytes)
             .is_err()
-            || bytes.len() as u64 > CACHE_MAX
+            || bytes.len() as u64 > ENTRY_READ_MAX
         {
             let _ = rfs::unlinkat(&dir, name, AtFlags::empty());
             return None;
@@ -776,13 +796,28 @@ mod tests {
         );
     }
 
-    /// A file wider than the cache's own bound is refused at the size
-    /// it claims, before a byte of it is read: a sparse plant of a
-    /// hostile hand costs the reader the bound at most, never the
-    /// claim. It is taken away as the rubbish is, and the ask compiles
-    /// afresh and rewrites the entry.
+    /// A file wider than an entry may be is refused at the size it
+    /// claims, before a byte of it is read — at the entry's own bound,
+    /// not the cache's whole. The bound is tied to the largest
+    /// component the setting admits (four times the greatest
+    /// `TEHAS_PLUGIN_COMPONENT_MAX`, so a precompile of an honest
+    /// component never meets it) and stands well under the whole
+    /// cache's bound: a claim the cache's own bound would let stand is
+    /// still refused at the entry bound and taken away as the rubbish
+    /// is, and the ask compiles afresh and rewrites the entry. A
+    /// sparse plant costs the reader the bound at most, never the
+    /// claim; that cost is what the whole-cache bound let a hand with
+    /// the directory's write ask the reader to pay, and it is not
+    /// observable from a test without timing — the law pins the
+    /// contract, as the first bound's law did.
     #[test]
-    fn a_file_wider_than_the_cache_is_refused_and_taken_away() {
+    fn a_file_wider_than_an_entry_is_refused_at_the_size_it_claims() {
+        // The bound is tied to the setting, and it is not the whole.
+        assert_eq!(ENTRY_READ_MAX, 4 * (door::COMPONENT_MAX_MAX as u64));
+        assert!(
+            ENTRY_READ_MAX < CACHE_MAX,
+            "the entry's read bound is no bound beside the whole cache"
+        );
         let keep = tempfile::tempdir().expect("the operator's place");
         let operator = Operator::new(1).expect("an operator");
         let engine = operator.engine();
@@ -791,25 +826,28 @@ mod tests {
         let (_, report) = cache
             .component(engine, &bytes, &[], None)
             .expect("the first ask compiles");
-        let report = report.expect("the storing ask reported its entry");
+        let mut report = report.expect("the storing ask reported its entry");
         let path = keep.path().join("cache").join(cache.name(&bytes));
-        // A sparse claim of more than the whole cache's bound: a seed
-        // byte and a size the file has never touched.
-        fs::write(&path, b"x").expect("the seed goes in");
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .expect("the plant opens")
-            .set_len(CACHE_MAX + 1)
-            .expect("the claim goes in");
-        let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&report), None)
-            .expect("the wide claim still answers its ask");
-        assert_eq!(cache.compiled(), 2, "the wide claim was not refused");
-        assert!(
-            fresh.is_some(),
-            "the ask past the wide claim stored nothing"
-        );
+        // Past the entry's bound and under the whole cache's, then
+        // past both: a seed byte and a size the file has never touched.
+        for (round, claim) in [ENTRY_READ_MAX + 1, CACHE_MAX + 1].into_iter().enumerate() {
+            fs::write(&path, b"x").expect("the seed goes in");
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("the plant opens")
+                .set_len(claim)
+                .expect("the claim goes in");
+            let (_, fresh) = cache
+                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .expect("the wide claim still answers its ask");
+            assert_eq!(
+                cache.compiled(),
+                round as usize + 2,
+                "a claim of {claim} was not refused"
+            );
+            report = fresh.expect("the ask past the wide claim stored nothing");
+        }
     }
 
     /// An entry standing under the right name with no record is never
