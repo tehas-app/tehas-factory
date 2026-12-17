@@ -134,15 +134,14 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
 
     let mut error = imports.linker_mut().instance(&face("io/error"))?;
     error.resource("error", ResourceType::host::<IoError>(), |_, _| Ok(()))?;
-    // The one thing a guest can ask of the door's error: its words. The
-    // door makes an error only for a write the stream refused, and this
-    // is what it says of itself.
+    // The one thing a guest can ask of the door's error: its words, in
+    // the name the interface gives them (wasi:io/error 0.2's
+    // to-debug-string). The door makes an error only for a write the
+    // stream refused, and this is what it says of itself.
     error.func_wrap(
-        "[method]error.to-string",
+        "[method]error.to-debug-string",
         |_: StoreContextMut<'_, Run<T>>, (_err,): (Resource<IoError>,)| {
-            Ok((Some(
-                "the write was longer than check-write answered".to_string(),
-            ),))
+            Ok(("the write was longer than check-write answered".to_string(),))
         },
     )?;
 
@@ -187,8 +186,8 @@ pub fn add_wasi<T: 'static>(imports: &mut Imports<T>, sink: Sink) -> wasmtime::R
         // word by holding no more than that at once.
         if contents.len() as u64 > CHECK_WRITABLE {
             // The handle of the door's one error shape: its words are
-            // the `to-string` answer above, the only question a guest
-            // may ask of it.
+            // the `to-debug-string` answer above, the only question a
+            // guest may ask of it.
             let err = Resource::<IoError>::new_own(1);
             return Ok((Err(StreamError::LastOperationFailed(err)),));
         }

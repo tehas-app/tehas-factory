@@ -210,6 +210,23 @@ fn a_write_longer_than_check_write_answered_is_refused() {
     assert_eq!(sink.held(), 0, "a refused write stood in the host");
 }
 
+/// The words of the door's error reach the guest under the name the
+/// interface gives them: `wasi:io/error` 0.2's `to-debug-string`. A
+/// guest that asks the refused write's error what it is hears the
+/// sentence the door says of it — a method linked under another name,
+/// or answering another shape, ends the run in a link failure or a
+/// trap, not in these words.
+#[test]
+fn the_words_of_a_refused_writes_error_reach_the_guest() {
+    let (runs, sink) = sink_run(r#"{"trigger":"d"}"#);
+    assert_eq!(
+        answered(runs),
+        "the write was longer than check-write answered",
+        "the error does not tell the guest its own words"
+    );
+    assert_eq!(sink.held(), 0, "the refused write still stood in the host");
+}
+
 /// A loop of writes of all that `check-write` answers holds the host
 /// under the sink's bound: the twelve mebibytes the loop offers leave
 /// what will not fit, the run goes on to answer, and what the sink

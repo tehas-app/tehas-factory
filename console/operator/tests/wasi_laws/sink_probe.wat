@@ -22,10 +22,17 @@
 ;;           answering, with code 0; an answer here means the host let
 ;;           the exit come back.
 ;;   "r":    `exit` with the err status: the same ending, with code 1.
+;;   "d":    a refused big write, and the error's own words: the run
+;;           calls `[method]error.to-debug-string` on the handle the
+;;           stream error carried and answers with the string the host
+;;           says. The law reads the answer: those words, in the name
+;;           the interface gives them.
 
 (component
   (import "wasi:io/error@0.2.12" (instance $ioerror
-    (export "error" (type $err0 (sub resource)))))
+    (export "error" (type $err0 (sub resource)))
+    (export "[method]error.to-debug-string"
+      (func (param "self" (borrow $err0)) (result string)))))
   (alias export $ioerror "error" (type $err))
   (type $ty-poll
     (instance
@@ -105,6 +112,10 @@
   (core func $get-stdout (canon lower (func $stdout "get-stdout") (memory $mem) (realloc $realloc)))
   (core func $write (canon lower (func $streams "[method]output-stream.write") (memory $mem) (realloc $realloc)))
   (core func $subscribe (canon lower (func $streams "[method]output-stream.subscribe") (memory $mem) (realloc $realloc)))
+  ;; The one question a guest may ask of the door's error, in the name
+  ;; wasi:io/error gives it. The string the host says comes back as its
+  ;; place and length.
+  (core func $to-debug (canon lower (func $ioerror "[method]error.to-debug-string") (memory $mem) (realloc $realloc)))
   ;; The borrow list stands as its place and length; the answer list of
   ;; u32s is complex and returns through the trailing place.
   (core func $pollf (canon lower (func $poll "poll") (memory $mem) (realloc $realloc)))
@@ -119,6 +130,9 @@
     (import "host" "subscribe" (func $subscribe (param i32) (result i32)))
     (import "host" "poll" (func $pollf (param i32 i32 i32)))
     (import "host" "exit" (func $exitf (param i32)))
+    ;; The debug string is complex: the host lays its place and length
+    ;; at the trailing place the probe gives.
+    (import "host" "to-debug" (func $to-debug (param i32 i32)))
 
     ;; The driver's `run`: the trigger's character at 12 of the ctx
     ;; picks the law; the answer's case, place and length stand at 16,
@@ -149,6 +163,19 @@
               (local.set $text (i32.const 65000))
               (local.set $size (i32.const 2)))))
         (else
+          (if (i32.eq (local.get $c) (i32.const 100))
+            (then
+              ;; "d": the words of the door's error. A write past what
+              ;; `check-write` answered is refused with the stream
+              ;; error; the run takes the error's handle from the
+              ;; answer's place, asks it its debug string, and answers
+              ;; with the words the host says.
+              (call $write (local.get $rep) (i32.const 2048) (i32.const 65537) (i32.const 16))
+              (local.set $pol (i32.load (i32.const 24)))
+              (call $to-debug (local.get $pol) (i32.const 40))
+              (local.set $text (i32.load (i32.const 40)))
+              (local.set $size (i32.load (i32.const 44))))
+            (else
           (if (i32.eq (local.get $c) (i32.const 98))
             (then
               ;; "big": one write of 65537 bytes, one past what
@@ -187,7 +214,7 @@
                           (br_if $done (i32.ge_u (local.get $i) (i32.const 200)))
                           (br $l)))))
                 (local.set $text (i32.const 65000))
-                (local.set $size (i32.const 2))))))))
+                (local.set $size (i32.const 2))))))))))
       (i32.store8 (i32.const 16) (i32.const 0))
       (i32.store (i32.const 20) (local.get $text))
       (i32.store (i32.const 24) (local.get $size))
@@ -200,7 +227,8 @@
       (export "write" (func $write))
       (export "subscribe" (func $subscribe))
       (export "poll" (func $pollf))
-      (export "exit" (func $exitf))))))
+      (export "exit" (func $exitf))
+      (export "to-debug" (func $to-debug))))))
 
   (func $x.run (param "ctx" string) (result (result string (error $error)))
     (canon lift (core func $probe "driver-run") (memory $mem) (realloc $realloc)))
