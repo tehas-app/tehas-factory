@@ -8,6 +8,13 @@
 //! deserialized only when its bytes match it. The record is core's
 //! knowledge of the cache; the cache directory itself is the
 //! operator's, and no reader here ever opens it.
+//!
+//! The record is write-once per entry name: core keeps the first
+//! sha256 it was told for a name and refuses a different one for the
+//! same name, said on the log. The same engine and config compile the
+//! same bytes to the same entry, so an honest recompile reproduces the
+//! recorded sha256; a report of another one is the shape of tampering,
+//! and it loses nothing core holds.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -133,13 +140,48 @@ pub fn look(home: &Path, plugin: &str, code_sha256: &str) -> Option<CacheEntry> 
     parse(&text)?.remove(code_sha256)
 }
 
+/// What one note of a reported entry does to a record the file already
+/// holds for that entry name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The entry stands under this name with these very bytes' sha256
+    /// already: the note repeats what is held.
+    Kept,
+    /// No record of this name stands yet (or the entry itself is a
+    /// different one, a new compatibility tag): the note is the first
+    /// word core was told of it.
+    Stored,
+    /// A record of this name stands with another sha256. Core keeps
+    /// the first it was told: the report is refused, nothing core
+    /// holds is lost, and the note does not land.
+    Refused,
+}
+
+/// The one reading of a held record against a reported entry that says
+/// what a note may do: the write-once rule of H5, kept the first sha256
+/// core was told for an entry name. Cranelift answers the same engine
+/// and config with the same bytes, so a recompile of a lost entry
+/// reproduces the recorded sha256; a `Stored` report of another sha256
+/// for a name already recorded is the shape of tampering, not of a
+/// fresh compile, and it changes nothing.
+pub fn decide(held: Option<&CacheEntry>, entry: &CacheEntry) -> Note {
+    match held {
+        Some(held) if held.name == entry.name && held.sha256 != entry.sha256 => Note::Refused,
+        Some(held) if held == entry => Note::Kept,
+        _ => Note::Stored,
+    }
+}
+
 /// Note the entry the operator reported for one plugin's component
 /// bytes, so the next ask of them carries its record: read the file,
-/// set this entry, hold the whole to [`ENTRIES_MAX`] (the oldest key
-/// going first, the smallest key of the set), and rename the new file
-/// into place. The record is a cache of a cache: a write that cannot
-/// happen is a missed record, never a failed ask, so this answers
-/// whether the file stands, and the caller needs no answer of it.
+/// set this entry unless a record of this name already stands with
+/// another sha256 (then the note is refused, kept as it is, and said
+/// on the log — H5's write-once), hold the whole to [`ENTRIES_MAX`]
+/// (the oldest key going first, the smallest key of the set), and
+/// rename the new file into place. The record is a cache of a cache: a
+/// write that cannot happen is a missed record, never a failed ask, so
+/// this answers whether the file stands with the report it was given,
+/// and the caller needs no answer of it.
 pub fn note(home: &Path, plugin: &str, code_sha256: &str, entry: &CacheEntry) -> bool {
     if !plugin_shape(plugin)
         || !door::sha_shape(code_sha256)
@@ -153,6 +195,13 @@ pub fn note(home: &Path, plugin: &str, code_sha256: &str, entry: &CacheEntry) ->
     let mut entries = read_text(&path)
         .and_then(|text| parse(&text))
         .unwrap_or_default();
+    if decide(entries.get(code_sha256), entry) == Note::Refused {
+        eprintln!(
+            "tehas: a report named {} with another sha256 than the one core keeps; the record stands as it was",
+            entry.name
+        );
+        return false;
+    }
     entries.insert(code_sha256.to_string(), entry.clone());
     while entries.len() > ENTRIES_MAX {
         let oldest = match entries.first_key_value() {
@@ -302,13 +351,10 @@ mod tests {
         let good = entry_for(&key);
         assert!(note(&home, "a", &key, &good), "the note did not land");
         assert_eq!(look(&home, "a", &key), Some(good.clone()));
-        // A second note of the same bytes replaces the entry whole.
-        let newer = CacheEntry {
-            sha256: "f".repeat(64),
-            ..good.clone()
-        };
-        assert!(note(&home, "a", &key, &newer));
-        assert_eq!(look(&home, "a", &key), Some(newer));
+        // The note of the same report again repeats what stands: the
+        // record is unchanged and the note says it landed.
+        assert!(note(&home, "a", &key, &good), "the repeat note failed");
+        assert_eq!(look(&home, "a", &key), Some(good.clone()));
         // Lies of every shape are refused before the file is touched.
         assert!(!note(&home, "a", "nope", &good), "a key lie landed");
         assert!(
@@ -351,6 +397,53 @@ mod tests {
                 .mode()
         };
         assert_eq!(mode & 0o777, 0o600, "the record is not 0600");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The record is write-once per entry name (H5): a second report
+    /// that names an already-recorded entry with another sha256 is the
+    /// shape of tampering, not of a fresh compile — the same engine
+    /// and config reproduce the recorded sha256. It lands nowhere:
+    /// the note says it did not, the reading that refuses it is
+    /// `decide`'s `Refused` (the one condition the refusal is said
+    /// under), and the first sha256 core was told stands unchanged. A
+    /// report of a different entry of the same key, a new
+    /// compatibility tag, is not that shape and stands in its place.
+    #[test]
+    fn a_second_report_of_another_sha256_for_the_same_name_changes_nothing() {
+        let home = fresh_home("write-once");
+        let key = code_sha();
+        let good = entry_for(&key);
+        assert!(note(&home, "a", &key, &good));
+        let lie = CacheEntry {
+            sha256: "f".repeat(64),
+            ..good.clone()
+        };
+        assert_eq!(
+            decide(Some(&good), &lie),
+            Note::Refused,
+            "the lying report read as a fresh entry"
+        );
+        assert_eq!(decide(Some(&good), &good), Note::Kept, "a repeat read as new");
+        assert!(!note(&home, "a", &key, &lie), "the lying report landed");
+        assert_eq!(
+            look(&home, "a", &key),
+            Some(good.clone()),
+            "the lying report overwrote the record"
+        );
+        // Another entry of the same key: a new compatibility tag, a
+        // different file. Not the refused shape; it stands.
+        let other = CacheEntry {
+            name: format!("{key}-fedcba9876543210.cwasm"),
+            sha256: "e".repeat(64),
+        };
+        assert_eq!(
+            decide(Some(&good), &other),
+            Note::Stored,
+            "a fresh entry read as the refused shape"
+        );
+        assert!(note(&home, "a", &key, &other), "the fresh entry note failed");
+        assert_eq!(look(&home, "a", &key), Some(other));
         let _ = fs::remove_dir_all(&home);
     }
 
