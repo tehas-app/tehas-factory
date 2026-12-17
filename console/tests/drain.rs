@@ -1,8 +1,9 @@
 //! `tehas drain` end to end: the limit of no new work it sets, and its wait
 //! for the running cycles to end and for a poll that holds the dispatcher's
 //! lock. A cycle here is its lock, held by this process; a poll is the
-//! dispatcher's lock, held by a thread. gh is a stub that answers nothing: a
-//! drain asks GitHub for nothing.
+//! dispatcher's lock, held by a thread. The host is served: its programs
+//! reach the ports' fake over the real sockets, and a drain asks it for
+//! nothing.
 
 mod common;
 
@@ -13,11 +14,24 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tehas_core::home::State;
 
-fn host(name: &str) -> World {
+fn host(name: &str) -> (World, Stand) {
     let w = World::new(&format!("drain-{name}"));
-    w.gh_stub("");
+    let s = w.serve(served_world());
     fs::create_dir_all(w.at().cycles_dir()).unwrap();
-    w
+    (w, s)
+}
+
+/// A law of the served host: the drain took nothing to the site, and no
+/// denied program ran. The harness's Drop checks the record of denied
+/// runs, so a case cannot forget that part.
+#[track_caller]
+fn wrote_nothing(s: &Stand) {
+    assert!(s.writes().is_empty(), "the drain wrote: {:?}", s.writes());
+    assert!(
+        s.asked().iter().all(|c| !c.op.is_write()),
+        "the drain asked a write: {:?}",
+        s.asked()
+    );
 }
 
 fn file(w: &World) -> PathBuf {
@@ -86,7 +100,7 @@ fn poll(w: &World, after: Duration, hold: Duration, n: Option<u32>) -> thread::J
 
 #[test]
 fn with_nothing_running_the_limit_is_set_and_drain_is_done_at_once() {
-    let w = host("idle");
+    let (w, s) = host("idle");
     let r = drain(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
@@ -98,7 +112,6 @@ fn with_nothing_running_the_limit_is_set_and_drain_is_done_at_once() {
         json_without(&kept(&w), "/set"),
         r#"{"cycles":0,"plan":false,"reason":"draining","until":null,"v":1}"#
     );
-    assert_eq!(w.gh(), "");
 
     w.reset();
     let r = drain(&w, &["--json"]);
@@ -108,11 +121,12 @@ fn with_nothing_running_the_limit_is_set_and_drain_is_done_at_once() {
         json_without(&r.out, "/limit/set"),
         r#"{"api":1,"drained":true,"limit":{"cycles":0,"plan":false,"reason":"draining","state":"ok"},"running":[]}"#
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_cycle_still_running_is_exit_3_and_named() {
-    let w = host("running");
+    let (w, s) = host("running");
     let _cycle = running(&w, 7);
     let r = drain(&w, &["--json"]);
     assert_eq!(r.rc, 3, "{}", r.out);
@@ -123,21 +137,23 @@ fn a_cycle_still_running_is_exit_3_and_named() {
     let start = Instant::now();
     assert_eq!(drain(&w, &["--wait", "1"]).rc, 3);
     assert!(start.elapsed() < Duration::from_secs(30));
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_cycle_that_ends_during_the_wait_is_exit_0() {
-    let w = host("ends");
+    let (w, s) = host("ends");
     let cycle = ends_in(&w, 7, Duration::from_secs(1));
     let r = drain(&w, &["--wait", "20", "--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(said(&r.out), ["true", "[]"]);
     cycle.join().unwrap();
+    wrote_nothing(&s);
 }
 
 #[test]
 fn drain_replaces_a_limit_with_an_expiry_by_one_until_cleared() {
-    let w = host("replace");
+    let (w, s) = host("replace");
     fs::write(
         file(&w),
         r#"{"v":1,"cycles":3,"plan":true,"until":"2036-01-01T00:00:00Z","reason":"industry"}"#,
@@ -147,11 +163,12 @@ fn drain_replaces_a_limit_with_an_expiry_by_one_until_cleared() {
     let limit = kept(&w);
     let got = ["/cycles", "/plan", "/until", "/reason"].map(|k| json_at(&limit, k));
     assert_eq!(got, ["0", "false", "null", r#""draining""#]);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn bad_arguments_are_64_and_write_nothing() {
-    let w = host("bad");
+    let (w, s) = host("bad");
     let mut last = String::new();
     for words in [
         &["--wait"][..],
@@ -168,11 +185,12 @@ fn bad_arguments_are_64_and_write_nothing() {
         last = r.out;
     }
     has(&last, "usage: tehas drain");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_limit_that_cannot_be_written_is_exit_1_and_prints_no_object() {
-    let w = host("unwritable");
+    let (w, s) = host("unwritable");
     let state = w.at().state_dir();
     fs::remove_dir_all(&state).unwrap();
     fs::write(&state, "").unwrap();
@@ -180,19 +198,21 @@ fn a_limit_that_cannot_be_written_is_exit_1_and_prints_no_object() {
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "tehas limit: could not create");
     assert!(!r.out.lines().any(|l| l.starts_with('{')), "{}", r.out);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn without_an_instance_nothing_is_written_exit_78() {
-    let w = host("noinstance");
+    let (w, s) = host("noinstance");
     w.no_instance();
     assert_eq!(drain(&w, &[]).rc, 78);
     assert!(!file(&w).exists());
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_cycle_a_running_poll_starts_after_the_limit_was_written_is_counted() {
-    let w = host("race");
+    let (w, s) = host("race");
     // The poll outlives the drain, so the drain cannot have counted a cycle of
     // a poll it had already let go: the take of the lock is what waits for it.
     let _poll = poll(
@@ -204,11 +224,12 @@ fn a_cycle_a_running_poll_starts_after_the_limit_was_written_is_counted() {
     let r = drain(&w, &["--wait", "4", "--json"]);
     assert_eq!(r.rc, 3, "{}", r.out);
     assert_eq!(said(&r.out), ["false", "[7]"]);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_poll_that_starts_nothing_is_waited_for_then_no_cycle_is_said() {
-    let w = host("quietpoll");
+    let (w, s) = host("quietpoll");
     let held = poll(&w, Duration::ZERO, Duration::from_secs(1), None);
     let start = Instant::now();
     let r = drain(&w, &["--wait", "4", "--json"]);
@@ -220,11 +241,12 @@ fn a_poll_that_starts_nothing_is_waited_for_then_no_cycle_is_said() {
     // It waited for the poll, which held the lock a second, not for its --wait.
     assert!(start.elapsed() < Duration::from_secs(4));
     held.join().unwrap();
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_poll_that_holds_its_lock_through_the_wait_is_exit_3_with_one_answer() {
-    let w = host("heldpoll");
+    let (w, s) = host("heldpoll");
     let _poll = poll(&w, Duration::ZERO, Duration::from_secs(30), None);
     let r = drain(&w, &["--wait", "1", "--json"]);
     assert_eq!(r.rc, 3, "{}", r.out);
@@ -236,4 +258,5 @@ fn a_poll_that_holds_its_lock_through_the_wait_is_exit_3_with_one_answer() {
         &r.out,
         "not drained: a poll held its lock for the whole wait",
     );
+    wrote_nothing(&s);
 }
