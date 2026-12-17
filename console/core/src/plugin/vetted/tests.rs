@@ -2472,7 +2472,14 @@ fn the_entry_names_its_version_one_way() {
 
 #[test]
 fn a_version_may_carry_one_pre_release() {
-    for good in ["1.0.0", "1.0.0-rc.6", "2.1.0-beta.4", "1.0.0-rc.0"] {
+    for good in [
+        "1.0.0",
+        "1.0.0-rc.6",
+        "2.1.0-beta.4",
+        "1.0.0-rc.0",
+        "1.0.0-alpha.1",
+        "2.0.0-alpha.4",
+    ] {
         assert!(version_parts(good).is_some(), "{good}");
     }
     for bad in [
@@ -2480,7 +2487,10 @@ fn a_version_may_carry_one_pre_release() {
         "1.0.0-rc.",
         "1.0.0-rc.06",
         "1.0.0-RC.1",
-        "1.0.0-alpha.1",
+        "1.0.0-alpha",
+        "1.0.0-alpha.01",
+        "1.0.0-ALPHA.1",
+        "1.0.0-alpine.1",
         "1.0.0-rc.1.2",
         "1.0.0-rc.1-x",
         "1.0.0-rc.1+b",
@@ -2499,6 +2509,9 @@ fn a_version_may_carry_one_pre_release() {
 fn a_pre_release_sorts_below_its_release() {
     let want = [
         "0.9.9",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.9",
+        "1.0.0-alpha.10",
         "1.0.0-beta.1",
         "1.0.0-beta.9",
         "1.0.0-rc.1",
@@ -2523,8 +2536,13 @@ fn an_entry_version_may_carry_a_pre_release() {
         list.plugins[0].vetted.as_ref().expect("vetted").version,
         "1.0.0-rc.6"
     );
-    let err = parse(list_with_version("1.0.0-alpha.1").as_bytes())
-        .expect_err("no other pre-release word");
+    let alpha = parse(list_with_version("1.0.0-alpha.1").as_bytes()).expect("an alpha entry");
+    assert_eq!(
+        alpha.plugins[0].vetted.as_ref().expect("vetted").version,
+        "1.0.0-alpha.1"
+    );
+    let err =
+        parse(list_with_version("1.0.0-zeta.1").as_bytes()).expect_err("no other pre-release word");
     assert!(err.contains("is not <major>.<minor>.<patch>"), "{err}");
 }
 
