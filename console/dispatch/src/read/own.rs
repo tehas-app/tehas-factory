@@ -19,7 +19,10 @@ pub const CAP: usize = 20;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Open,
-    Closed,
+    /// Closed, with the marks the one read saw on it: the snapshot keeps
+    /// them with the word, so the clear of a parked issue rests on this
+    /// read alone and asks the site no second time.
+    Closed(Vec<Mark>),
     /// The read failed: the outcome's line.
     Unread(String),
 }
@@ -29,7 +32,7 @@ impl Answer {
     pub fn word(&self) -> Option<&'static str> {
         match self {
             Answer::Open => Some("open"),
-            Answer::Closed => Some("closed"),
+            Answer::Closed(_) => Some("closed"),
             Answer::Unread(_) => None,
         }
     }
@@ -120,7 +123,7 @@ pub fn read_asking(
                     }
                     Answer::Open
                 }
-                TicketState::Closed(_) => Answer::Closed,
+                TicketState::Closed(_) => Answer::Closed(d.marks),
             },
             Err(o) => Answer::Unread(o.line().to_string()),
         };
@@ -207,7 +210,7 @@ mod tests {
         let mut t = tickets(&world());
         let got = read(Some(t.as_mut()), &[2, 3], never);
         assert_eq!(got[&2], Answer::Open);
-        assert_eq!(got[&3], Answer::Closed);
+        assert_eq!(got[&3], Answer::Closed(vec![]));
     }
 
     #[test]

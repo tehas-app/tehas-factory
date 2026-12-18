@@ -298,9 +298,14 @@ impl Poll<'_> {
             }
             if i.closed {
                 // The closed list may be cut: the mark comes off only an
-                // issue its own read answered closed, and apply reads the
-                // mark again before it takes it off.
-                if !matches!(self.known(n), Known::Closed(_)) {
+                // issue its own read answered closed and marked this poll.
+                // That one read is the whole ask of the site: the memory of
+                // its marks stands in the place of the read apply once made
+                // again before taking the mark off.
+                let Known::Closed(r) = self.known(n) else {
+                    continue;
+                };
+                if !r.has_mark(RUNNING) {
                     continue;
                 }
                 let line = format!(
@@ -315,7 +320,7 @@ impl Poll<'_> {
                             &[RUNNING],
                             format!("WARN: label change on #{n} failed"),
                         )
-                        .reread(RUNNING, Some(line)),
+                        .first(line),
                     ));
                 }
                 continue;

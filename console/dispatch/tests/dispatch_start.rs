@@ -153,10 +153,12 @@ fn a_poll_that_finds_the_lock_held_leaves_the_ended_cycles_request_so_the_path_u
 }
 
 #[test]
-fn the_issue_is_read_again_before_it_is_parked_and_a_failed_read_ends_the_poll() {
-    // #9 stands closed and still carries the running mark: before the poll
-    // parks it, it reads the issue again through the tickets port, and the
-    // refusal of that read ends the poll. Nothing is marked and nothing
+fn the_parked_clear_rests_on_the_parked_set_read_and_a_failed_read_ends_the_poll() {
+    // #9 stands closed and still carries the running mark. The clear rests
+    // on the pass's reads alone: the closed running list read names the
+    // parked issue and the one own read remembers its state and marks, and
+    // the apply asks the site nothing more. Refuse the read behind the
+    // parked set and the poll ends there: nothing is marked and nothing
     // starts on this road.
     let site = tehas_ports::fake::World::new().ticket(9, |t| {
         t.title("Nine")
@@ -164,21 +166,17 @@ fn the_issue_is_read_again_before_it_is_parked_and_a_failed_read_ends_the_poll()
             .mark(Mark::State(State::Running))
             .closed(CloseReason::Done)
     });
-    // The pass makes exactly two several calls on this road: the own read
-    // of the ends (read/build.rs known_of, through read/own.rs) and the
-    // mark read again by the apply (apply.rs, the reread branch). A
-    // several call names no item to the fake (faulty.rs: the method
-    // wrapper fills About::none for it), so the arming counts calls, and
-    // the second one is the re-read.
     let w = World::new("st-marked-read-fails");
     let s = w.serve_with(site, |f| {
-        f.on(Op::Tickets(TicketsOp::Several), Fault::Unreachable)
-            .after(1)
+        f.on(Op::Tickets(TicketsOp::List), Fault::Unreachable)
     });
     let r = w.poll();
     drop(s);
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "GitHub's answer for #9 could not be read");
+    has(
+        &r.out,
+        "ERROR: the issues marked as running could not be read",
+    );
     assert_eq!(w.marks(None), 0);
     assert_eq!(w.started(), "");
 }

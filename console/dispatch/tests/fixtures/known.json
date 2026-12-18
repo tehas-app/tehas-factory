@@ -1011,7 +1011,12 @@
           }
         ],
         "known": {
-          "9": "closed"
+          "9": {
+            "state": "closed",
+            "marks": [
+              "tehas:running"
+            ]
+          }
         }
       },
       "expect": {
@@ -1022,12 +1027,50 @@
             "remove": [
               "tehas:running"
             ],
-            "reread": "tehas:running",
             "first": "clear #9: it is closed, marked tehas:running, and no cycle holds its lock"
           },
           {
             "reap": "tehas-work-9",
             "lock": 9
+          }
+        ]
+      }
+    },
+    {
+      "case": "a closed issue marked running whose read saw no running mark keeps the mark",
+      "snapshot": {
+        "marked": [
+          {
+            "number": 9,
+            "state": "CLOSED"
+          }
+        ],
+        "known": {
+          "9": {
+            "state": "closed",
+            "marks": [
+              "tehas:ready"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "exit": 0,
+        "log_lacks": [
+          "clear #9"
+        ],
+        "actions": [
+          {
+            "reap": "tehas-work-9",
+            "lock": 9
+          }
+        ],
+        "no_actions": [
+          {
+            "issue": 9,
+            "remove": [
+              "tehas:running"
+            ]
           }
         ]
       }

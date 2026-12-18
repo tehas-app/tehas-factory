@@ -257,6 +257,14 @@ impl LabelChange {
         self.first = first;
         self
     }
+
+    /// The line logged once the change is known due, asked of no second
+    /// read: a change that rests on the snapshot's own memory says its
+    /// line here.
+    pub fn first(mut self, line: impl Into<String>) -> Self {
+        self.first = Some(line.into());
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

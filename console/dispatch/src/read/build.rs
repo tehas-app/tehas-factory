@@ -884,13 +884,22 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         asking: &asking,
         left: &left,
     };
-    let (known, unread) = known_of(src.tickets.as_deref_mut(), &q, unread, &ends, src.now);
+    let (known, unread) = known_of(
+        src.tickets.as_deref_mut(),
+        &q,
+        unread,
+        &ends,
+        src.now,
+        src.mark_name,
+    );
     s["known"] = known
         .into_iter()
-        .map(|(n, (w, off))| {
-            let v = match off {
-                None => json!(w),
-                Some(at) => json!({"state": w, "question_off": at}),
+        .map(|(n, (w, off, marks))| {
+            let v = match (off, marks.is_empty()) {
+                (None, true) => json!(w),
+                (Some(at), true) => json!({"state": w, "question_off": at}),
+                (None, false) => json!({"state": w, "marks": marks}),
+                (Some(at), false) => json!({"state": w, "question_off": at, "marks": marks}),
             };
             (n.to_string(), v)
         })
@@ -923,8 +932,9 @@ struct Ends<'a> {
 }
 
 /// What the snapshot's `known` says of one issue: the word of its read,
-/// and for an open one when the question mark came off it.
-type KnownEntry = (&'static str, Option<String>);
+/// the marks that same read saw on it, and for an open one when the
+/// question mark came off it.
+type KnownEntry = (&'static str, Option<String>, Vec<String>);
 
 /// What the poll knows of the issues it would end something of (`Ends`).
 /// One the queue's page gave is open; one it did not is read by its own
@@ -938,6 +948,7 @@ fn known_of(
     unread: Vec<(u64, String)>,
     e: &Ends,
     now: i64,
+    mark_name: crate::apply::MarkName,
 ) -> (BTreeMap<u64, KnownEntry>, BTreeMap<u64, String>) {
     let page: BTreeSet<u64> = q.open.iter().map(|o| o.number).collect();
     let queued: BTreeMap<u64, String> = unread.into_iter().collect();
@@ -965,9 +976,18 @@ fn known_of(
         .chain(e.left)
     {
         if page.contains(&n) {
-            known.insert(n, ("open", None));
-        } else if let Some(w) = answers.get(&n).and_then(super::own::Answer::word) {
-            known.insert(n, (w, None));
+            known.insert(n, ("open", None, vec![]));
+        } else if let Some(a) = answers.get(&n) {
+            match a {
+                super::own::Answer::Closed(marks) => {
+                    known.insert(n, ("closed", None, marks.iter().map(mark_name).collect()));
+                }
+                other => {
+                    if let Some(w) = other.word() {
+                        known.insert(n, (w, None, vec![]));
+                    }
+                }
+            }
         }
     }
     for &n in e.sessions {
@@ -976,7 +996,10 @@ fn known_of(
             continue;
         }
         if let Some(at) = super::own::question_off(tickets.as_deref_mut(), n) {
-            known.insert(n, ("open", Some(crate::decide::iso(at.max(0) as u64))));
+            known.insert(
+                n,
+                ("open", Some(crate::decide::iso(at.max(0) as u64)), vec![]),
+            );
         }
     }
     let mut lines = queued;
