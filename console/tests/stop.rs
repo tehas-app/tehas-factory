@@ -489,8 +489,8 @@ esac"#;
 
 /// A host as `host` makes it, with the ports' fake standing on the
 /// operator's socket: a stop reads the issue's marks there and takes the
-/// running one off there. The drained stub gh answers nothing: a stop calls
-/// it no more, and a host with no site standing refuses its handles.
+/// running one off there. No gh stands on the PATH at all: a stop calls
+/// none, and a host with no site standing refuses its handles.
 fn served_host(name: &str) -> (World, Stand) {
     let w = host(name);
     let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
@@ -503,8 +503,8 @@ fn running() -> Mark {
 }
 
 /// Issue `n` on the fake: open, titled, carrying these marks. Laws seed it
-/// where they seeded the drained stub's issue fixture; what the stop does
-/// to it reads back from the fake's record of writes.
+/// as the old issue fixture answered it; what the stop does to it reads
+/// back from the fake's record of writes.
 fn seeded(st: &Stand, n: u64, marks: &[Mark]) {
     let marks = marks.to_vec();
     st.world.clone().ticket(n, |t| {
@@ -804,7 +804,7 @@ fn a_second_run_finds_nothing_to_do_and_asks_the_port_for_nothing() {
 
 #[test]
 fn no_instance_settings_is_78_with_nothing_removed_and_nothing_called() {
-    let (w, _st) = served_host("no-instance");
+    let (w, st) = served_host("no-instance");
     w.no_instance();
     cycle_files(&w, 5);
     let r = stop(&w, &["5"]);
@@ -812,7 +812,7 @@ fn no_instance_settings_is_78_with_nothing_removed_and_nothing_called() {
     has(&r.out, "no instance.env");
     assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
     assert_eq!(w.calls(SYSTEMCTL_BIN), "");
-    assert_eq!(w.gh(), "");
+    assert!(st.asked().is_empty(), "the site was asked");
 }
 
 #[test]
