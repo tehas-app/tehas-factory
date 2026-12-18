@@ -4786,9 +4786,58 @@ fn the_row_carries_only_the_port_method_it_names() {
 #[test]
 fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
     let mut reach = vetted_reach();
-    reach.exact[0]
-        .methods
-        .push(s("blueprint-writes.edit_comment"));
+    // The place of this law is one plain path of the origin of no
+    // credential, of no variable. Two rows stand at it: the standing
+    // row of the credential ports, the call's own row decided by its
+    // call above, and the token row of the arm, naming the call's
+    // method and saying the factory's word. A credentials call sends
+    // its rows by that call alone, so the standing row is the door
+    // this hop leaves by, and the arm may only be asked the question
+    // the line below answers: a call of its own in flight is above it.
+    let plain =
+        |methods: &[&str], answer: Option<tehas_ports::reach::Answer>| tehas_ports::Exact {
+            origin: s(PAGES),
+            method: s("GET"),
+            path: s("/boards/standing"),
+            vars: std::collections::BTreeMap::new(),
+            keys: std::collections::BTreeMap::new(),
+            body: None,
+            credential: tehas_ports::Class::Factory,
+            search: None,
+            methods: methods.iter().map(|m| s(m)).collect(),
+            at: None,
+            answer,
+            app: None,
+            grants: None,
+            needs: None,
+            pages: None,
+            form: None,
+        };
+    reach.exact.push(plain(
+        &["identity.standing"],
+        Some(tehas_ports::reach::Answer {
+            take: [
+                ("login", vec!["login"]),
+                ("level", vec!["level"]),
+                ("account-id", vec!["id"]),
+                ("account-login", vec!["login"]),
+            ]
+            .into_iter()
+            .map(|(w, p)| {
+                (
+                    w.to_string(),
+                    p.into_iter()
+                        .map(|m| tehas_ports::reach::Member::Word(m.to_string()))
+                        .collect(),
+                )
+            })
+            .collect(),
+            equal: Default::default(),
+            standings: Default::default(),
+            show: None,
+        }),
+    ));
+    reach.exact.push(plain(&["blueprint-writes.edit_comment"], None));
     let keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
     let mut g = Gate::new(
         "adapter",
@@ -4809,7 +4858,17 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
         Call {
             method: s("blueprint-writes.edit_comment"),
             credential: Credential::Factory,
-            routes: vec![thread_route(PAGES, vec![])],
+            routes: vec![Route {
+                origin: s(PAGES),
+                method: s("GET"),
+                path: s("/boards/standing"),
+                vars: vec![],
+                query: vec![],
+                body: None,
+                write: false,
+                idempotent: true,
+                persisted: None,
+            }],
             writes: 0,
         },
         soon(),
@@ -4817,8 +4876,16 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
     )
     .expect("the credentials call begins");
     g.arm_credential(cred_values());
-    g.request(thread(PAGES))
-        .expect("the place has a row that names the call's method");
+    g.request(Outbound {
+        origin: s(PAGES),
+        method: s("GET"),
+        path: s("/boards/standing"),
+        args: vec![],
+        query: vec![],
+        headers: vec![],
+        body: None,
+    })
+    .expect("the place has a row that names the call's method");
     assert_eq!(
         g.keys_asked(),
         0,
