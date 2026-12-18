@@ -2578,6 +2578,36 @@ mod tests {
         Value::Object(m).to_string()
     }
 
+    /// The manifest with one kit half stood as a bare null beside the
+    /// other half whole.
+    fn kit_null_one(field: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"][field] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
+    /// The kit pair with both halves stood as bare nulls.
+    fn kit_null_both() -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_sha256"] = Value::Null;
+        m["adapter"]["kit_names"] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
+    /// The kit half stood as a bare null with the other absent.
+    fn kit_null_alone(field: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"][field] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
+    /// The adapter block with one optional field stood as a bare null.
+    fn adapter_field_null(field: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"][field] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
     /// The kit pair with nine names, one past the kit list's bound.
     fn kit_names_nine() -> String {
         let names: Vec<String> = (0..9).map(|i| format!("n{i}")).collect();
@@ -3619,6 +3649,42 @@ mod tests {
             (
                 "a kit name named twice",
                 kit_names(&["build", "build"]),
+                false,
+            ),
+            (
+                "a kit hash with its names stood null",
+                kit_null_one("kit_names"),
+                false,
+            ),
+            (
+                "kit names with their hash stood null",
+                kit_null_one("kit_sha256"),
+                false,
+            ),
+            ("a kit pair both stood null", kit_null_both(), false),
+            (
+                "a kit hash stood null alone",
+                kit_null_alone("kit_sha256"),
+                false,
+            ),
+            (
+                "an adapter docs stood null",
+                adapter_field_null("docs"),
+                false,
+            ),
+            (
+                "an adapter git root stood null",
+                adapter_field_null("git_root"),
+                false,
+            ),
+            (
+                "adapter container hosts stood null",
+                adapter_field_null("container_hosts"),
+                false,
+            ),
+            (
+                "adapter token shapes stood null",
+                adapter_field_null("token_shapes"),
                 false,
             ),
         ];
