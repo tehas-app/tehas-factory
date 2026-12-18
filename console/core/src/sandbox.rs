@@ -763,6 +763,10 @@ pub fn image_holds_helper(image: &str) -> Result<bool, String> {
         cmd.arg(w);
     }
     cmd.stdin(Stdio::null());
+    // The ask runs no git and signs nothing: the docker client of the
+    // question carries no GH_TOKEN of the host's own environment
+    // (tehas-app/tehas-factory#5087).
+    cmd.env_remove("GH_TOKEN");
     let out = cmd.output().map_err(|e| e.to_string())?;
     let rc = out.status.code().unwrap_or(NOT_EXECUTABLE);
     let line = probe_line(&out.stderr);
