@@ -972,18 +972,14 @@ fn is_shown_scalar(value: &Word) -> bool {
     }
 }
 
-/// Whether a rendered mint body names its repositories: a
-/// `repositories` list with a member, or a `repository_ids` list with
-/// one. The mint is never sent on a body that names none: a token of
-/// every repository the installation holds is wider than any call
-/// asked. The singular `repository` is no key the code host knows:
-/// sent alone it is ignored and the token comes good for every
-/// repository of the installation, so it names nothing here
-/// (tehas-app/tehas-factory#5533).
+/// Whether a rendered mint body names a repository: a `repository` of
+/// text not empty, or a `repository_ids` list with a member. The mint
+/// is never sent on a body that names none: a token of every
+/// repository the installation holds is wider than any call asked.
 fn names_a_repository(word: &Word) -> bool {
     match word {
         Word::Object(entries) => entries.iter().any(|(k, v)| match (k.as_str(), v) {
-            ("repositories", Word::Array(list)) => !list.is_empty(),
+            ("repository", Word::Text(t)) => !t.is_empty(),
             ("repository_ids", Word::Array(list)) => !list.is_empty(),
             _ => false,
         }),

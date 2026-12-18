@@ -214,26 +214,6 @@ pub(super) fn shape_map(pairs: &[(&str, &str)]) -> Shape {
     )
 }
 
-/// The mint's body as the entry words it: the one repository of the
-/// call rides the `repositories` list, and the scope marker rides
-/// `permissions`. The code host knows the list and `repository_ids`
-/// alone: the singular key of the shipped row is ignored there and
-/// would leave the token good for every repository of the installation
-/// (tehas-app/tehas-factory#5533).
-pub(super) fn mint_body() -> Shape {
-    Shape::Map(
-        [
-            (
-                "repositories".to_string(),
-                Shape::List(vec![Shape::Text("{repo}".to_string())]),
-            ),
-            ("permissions".to_string(), Shape::Text("{scope}".to_string())),
-        ]
-        .into_iter()
-        .collect(),
-    )
-}
-
 pub(super) fn app_spec() -> AppSpec {
     AppSpec {
         assertion: "jwt-rs256".to_string(),
@@ -342,7 +322,10 @@ pub(super) fn token_row() -> Exact {
         path: "/v9/installations/{grant}/access_tokens".to_string(),
         vars,
         keys: text(&[]),
-        body: Some(mint_body()),
+        body: Some(shape_map(&[
+            ("repository", "{repo}"),
+            ("permissions", "{scope}"),
+        ])),
         credential: Class::App,
         search: None,
         methods: words(&["credentials.mint"]),

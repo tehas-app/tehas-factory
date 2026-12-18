@@ -24,6 +24,7 @@
 
 use std::collections::BTreeMap;
 
+use tehas_adapter_api::credential as cred;
 use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_core::features::{release_routes_sha256, AdapterPin};
@@ -315,10 +316,34 @@ impl Table {
                     methods.push(&p.route.method);
                 }
             }
+            // The origins of the credential rows are granted with
+            // their caps: the rows of the credential ports are loaded
+            // into no call and planned by no method, so an origin that
+            // stands under such rows alone would fall away here with
+            // no methods, and a row with a body would meet no body the
+            // origin may carry. The rows' own methods join the
+            // methods, and a row with a body caps its origin as a
+            // rest write does (tehas-app/tehas-factory#5533).
+            let mut bodies: Vec<Option<u32>> = on.iter().map(|p| p.route.body).collect();
+            for row in entry.reach.exact.iter().filter(|r| {
+                r.origin == o.id
+                    && r.methods.iter().any(|m| {
+                        cred::Method::ALL
+                            .iter()
+                            .any(|mm| *m == format!("credentials.{}", mm.row_word()))
+                    })
+            }) {
+                if !methods.contains(&row.method.as_str()) {
+                    methods.push(row.method.as_str());
+                }
+                if row.body.is_some() {
+                    bodies.push(Some(REST_WRITE_BODY));
+                }
+            }
             if methods.is_empty() {
                 continue;
             }
-            let body = origin_body(on.iter().map(|p| p.route.body));
+            let body = origin_body(bodies);
             let url = format!("https://{}", o.host);
             let credential = o.credential != routes::Credential::None;
             origins.push(

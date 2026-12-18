@@ -969,10 +969,21 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     pub fn arm_credential(&mut self, values: Values) {
         if let Some(f) = self.call.as_mut() {
             if f.credential.is_none() {
-                f.credential = Some(CredentialCall {
-                    values,
-                    taken: Taken::default(),
-                });
+                // The opening seeds the closed list of the two words
+                // the call itself brings: code and back stand taken
+                // from the first row, so a row whose variable has the
+                // taken source fills from what the call gave and not
+                // from nothing (tehas-app/tehas-factory#5533). No
+                // other word is seeded: the taken table still holds
+                // only what a proof read, beside these two.
+                let mut taken = Taken::default();
+                if let Some(code) = values.code.as_ref() {
+                    taken.seed("code", code.expose());
+                }
+                if let Some(back) = values.back.as_ref() {
+                    taken.seed("back", back);
+                }
+                f.credential = Some(CredentialCall { values, taken });
             }
         }
     }
@@ -1520,11 +1531,30 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 url = next;
                 body = rd.body.clone();
             }
+            // The gate's own words for the rows of the credential
+            // calls: the exchange answers json only to a request that
+            // asks with an accept header, and a row that sends a body
+            // sends json. These two headers ride the rows of the
+            // credential calls and nothing else, and they are the
+            // gate's words, never words of a provider
+            // (tehas-app/tehas-factory#5533).
+            let entry_headers: Vec<(String, String)> = match &row {
+                Some(r) => {
+                    let mut h = vec![("accept".to_string(), "application/json".to_string())];
+                    if r.body.is_some() {
+                        h.push(("content-type".to_string(), "application/json".to_string()));
+                    }
+                    h
+                }
+                None => Vec::new(),
+            };
+            let headers: &[(String, String)] =
+                if row.is_some() { &entry_headers } else { &b.headers };
             let out = Outgoing {
                 origin: &origin_id,
                 method: &method,
                 url: &url,
-                headers: &b.headers,
+                headers,
                 credential,
                 body: body.as_deref(),
                 deadline: end,

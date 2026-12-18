@@ -78,6 +78,7 @@ use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::stamp::permissions;
+use tehas_adapter_api::words::Keys;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
 use tehas_ports::reach::edge;
 use tehas_ports::{self as p, At, Sent};
@@ -276,6 +277,12 @@ pub struct CredentialDesk {
     rt: Arc<Runtime>,
     way: Option<Way>,
     settings_row: bool,
+    /// The wire a law scripts, made fresh for each pass of the desk:
+    /// the credential laws run the desk over a wire that answers as
+    /// the code host answers, through the very mount the settings' way
+    /// takes (tehas-app/tehas-factory#5533).
+    #[cfg(test)]
+    test_wire: Option<Box<dyn Fn() -> Box<dyn Wire + Send> + Send + Sync>>,
 }
 
 impl CredentialDesk {
@@ -287,6 +294,27 @@ impl CredentialDesk {
             rt,
             way,
             settings_row,
+            #[cfg(test)]
+            test_wire: None,
+        }
+    }
+
+    /// The desk of the credential laws: the same desk, the same path,
+    /// its pass mounted on the wire the law scripts instead of the
+    /// way the settings give. The mount is the production mount, and
+    /// no rule of the desk or the gate stands aside for it
+    /// (tehas-app/tehas-factory#5533).
+    #[cfg(test)]
+    pub(super) fn new_with_wire(
+        rt: Arc<Runtime>,
+        settings_row: bool,
+        make: impl Fn() -> Box<dyn Wire + Send> + Send + Sync + 'static,
+    ) -> Self {
+        CredentialDesk {
+            rt,
+            way: None,
+            settings_row,
+            test_wire: Some(Box::new(make)),
         }
     }
 }
@@ -327,25 +355,59 @@ impl CredentialHost for CredentialDesk {
                 .clone()
                 .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?,
         };
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let end = at.unwrap_or_else(|| At::new(secs + limits().request.as_secs() as i64));
+        // The exchange row of the sign-in reads the App's client from
+        // the caller's holder: the desk asks the desk's own connection
+        // for it inside a sign-in alone, once, and the answer fills
+        // the row's body (tehas-app/tehas-factory#5533). No other of
+        // the five asks a holder question of its own: the App's
+        // assertion is asked at the rows that sign, by the gate.
+        let client = matches!(method, Method::SignedIn)
+            .then(|| desk.clone().client(instant_of(end)))
+            .flatten();
         let values = edge::Values {
             project: project.clone(),
             scope: args.scope,
             code: args.code.clone(),
             back: args.back.clone(),
             name: args.name.clone(),
-            client: None,
+            client,
         };
         // The call's one name against the rows: the underscore spelling
         // of the method, as the rows and the design have it. The frame
         // word with its dashes is for the frame alone, and no row and
         // no operation of the table ever reads it.
         let word = format!("credentials.{}", method.row_word());
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        let end = at.unwrap_or_else(|| At::new(secs + limits().request.as_secs() as i64));
         // One instance, one call: the port keeps nothing between two.
-        let adapter = match instance(&self.rt, desk, self.way.clone()) {
+        // A law's desk may stand the same path on a wire it scripts
+        // itself: the mount is the same code, only the wire of the
+        // settings is replaced, never bypassed (tehas-app/tehas-factory#5533).
+        #[cfg(test)]
+        let adapter = match &self.test_wire {
+            Some(make) => {
+                let data = Data::with_wire(
+                    &self.rt.plugin,
+                    &self.rt.instance,
+                    Vec::new(),
+                    self.rt.table.clone(),
+                    make(),
+                    &self.rt.site_hosts,
+                    desk.clone(),
+                )
+                .map_err(|_| p::Outcome::Unavailable {
+                    why: p::Passing::Unreachable,
+                    sent: p::Sent::No,
+                })?;
+                mount(&self.rt, data, desk)
+            }
+            None => instance(&self.rt, desk, self.way.clone()),
+        };
+        #[cfg(not(test))]
+        let adapter = instance(&self.rt, desk, self.way.clone());
+        let adapter = match adapter {
             Ok(a) => a,
             Err(_) => {
                 return Err(p::Outcome::Unavailable {
@@ -357,10 +419,14 @@ impl CredentialHost for CredentialDesk {
         if !adapter.with_data_mut(|d| d.enter_credential(&word, values, end)) {
             return Err(p::Outcome::Refused(p::Refusal::Unsupported));
         }
-        let _ = adapter.credential_call(method.word());
+        // The component's own answer, payload and all: what the `app`
+        // and `is-group` exports answer decides their ends, and the
+        // host passes it on (tehas-app/tehas-factory#5533).
+        let answer = adapter.credential_call(method.word());
         adapter.with_data_mut(|d| {
             let unread = d.gate.credential_unread();
-            let got = credential_item(method, d.gate.credential_taken(), &project, args.scope);
+            let got =
+                credential_item(method, answer, d.gate.credential_taken(), &project, args.scope);
             d.gate.end();
             if unread {
                 return Err(p::Outcome::Unread(p::Unread::Inconsistent));
@@ -370,68 +436,78 @@ impl CredentialHost for CredentialDesk {
     }
 }
 
-/// The end's item of one credential call, read out of the row its hops
-/// took: the words the reach row's take names record under the names
-/// the credential contract gives (`console/adapter-api/src/credential.rs`).
-/// A row with no take, or one missing a word the method's end needs,
-/// is an answer the host cannot read.
+/// The end's item of one credential call. The `app` and `is-group`
+/// calls are the component's to answer: their ends pass the export's
+/// own answer on, and the host proves nothing of its own there — the
+/// facts, the installed list, the here, and the group answer all come
+/// from the component, and a trapped export is an answer the host
+/// cannot read. The other three ends are the host's: read out of the
+/// row their hops took, the words the reach row's take names record
+/// under the names the credential contract gives
+/// (`console/adapter-api/src/credential.rs`). A row with no take, or
+/// one missing a word the method's end needs, is an answer the host
+/// cannot read (tehas-app/tehas-factory#5533).
 fn credential_item(
     method: Method,
+    answer: Option<Result<shim::CredentialAnswer, p::Outcome>>,
     taken: Option<&edge::Taken>,
     project: &str,
     scope: Option<p::Scope>,
 ) -> Result<Item, p::Outcome> {
     let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
-    let row = taken.ok_or_else(unread)?;
-    let number =
-        |name: &str| -> Option<i64> { row.number(name).and_then(|n| i64::try_from(n).ok()) };
-    let token = || -> Option<p::Token> {
-        Some(p::Token::new(
-            row.secret(cred::row::TOKEN)?.clone(),
-            cred::row::until(row)?,
-        ))
-    };
     match method {
         Method::App => {
+            // The component answers the App's facts; the host's own
+            // taken row answers its account alone, as the wit has it.
+            let facts = match answer.ok_or_else(unread)? {
+                Ok(shim::CredentialAnswer::App { grants, on, here }) => (grants, on, here),
+                Ok(_) => return Err(unread()),
+                Err(why) => return Err(why),
+            };
+            let row = taken.ok_or_else(unread)?;
             let account = account_of(row, p::AccountKind::Bot)?;
-            let grants = row
-                .map(cred::row::GRANTED)
-                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                .unwrap_or_default();
-            let on = row
-                .map(cred::row::INSTALLED)
-                .map(|m| m.keys().map(|k| p::Login::new(k.clone())).collect())
-                .unwrap_or_default();
-            let mut facts = p::AppFacts::new(account, grants, on);
-            facts.here = number(cred::row::HERE).map(|n| n != 0).ok_or_else(unread)?;
-            Ok(cred::end_app(&facts))
+            let on = facts.1.into_iter().map(p::Login::new).collect();
+            let mut made = p::AppFacts::new(account, facts.0, on);
+            made.here = facts.2;
+            Ok(cred::end_app(&made))
         }
-        Method::IsGroup => {
-            let group = number(cred::row::GROUP)
-                .map(|n| n != 0)
-                .ok_or_else(unread)?;
-            Ok(Item::Bool(group))
-        }
+        Method::IsGroup => match answer.ok_or_else(unread)? {
+            // The row holds no answer to take: the component reads the
+            // shown answer's type and says true for an organisation and
+            // false for a person, and the host passes that on.
+            Ok(shim::CredentialAnswer::Group(group)) => Ok(Item::Bool(group)),
+            Ok(_) => Err(unread()),
+            Err(why) => Err(why),
+        },
         Method::Mint => {
+            let row = taken.ok_or_else(unread)?;
             let scope = scope.ok_or_else(unread)?;
             let name = p::ProjectName::new(project.to_string());
             let id = row
                 .number(cred::row::PROJECT_ID)
                 .map(|n| p::ProjectId::new(n.to_string()))
                 .ok_or_else(unread)?;
-            let minted = p::Minted::new(token().ok_or_else(unread)?, scope, name, id);
+            let minted = p::Minted::new(token_of(row).ok_or_else(unread)?, scope, name, id);
             cred::end_mint(&minted).ok_or_else(unread)
         }
         Method::SignedIn => {
+            let row = taken.ok_or_else(unread)?;
             let account = account_of(row, p::AccountKind::Person)?;
-            let signed = p::SignedIn::new(account, token().ok_or_else(unread)?);
+            let signed = p::SignedIn::new(account, token_of(row).ok_or_else(unread)?);
             Ok(cred::end_signed_in(&signed))
         }
         Method::AppMade => {
-            let app = row
-                .text(cred::row::APP)
-                .map(str::to_string)
-                .ok_or_else(unread)?;
+            let row = taken.ok_or_else(unread)?;
+            // The made App's figure stands taken as a number, as the
+            // row reads the answer's id: the end carries it as text,
+            // the way the account id does (tehas-app/tehas-factory#5533).
+            let app = match row.number(cred::row::APP) {
+                Some(n) => n.to_string(),
+                None => row
+                    .text(cred::row::APP)
+                    .ok_or_else(unread)?
+                    .to_string(),
+            };
             let login = row
                 .text(cred::row::LOGIN)
                 .map(p::Login::new)
@@ -452,12 +528,26 @@ fn credential_item(
     }
 }
 
+/// The token a row took, with its end read from the row's own words:
+/// the answer's `until`, or now plus `lasts` where the row bounds the
+/// life that way (tehas-app/tehas-factory#5533).
+fn token_of(row: &edge::Taken) -> Option<p::Token> {
+    Some(p::Token::new(
+        row.secret(cred::row::TOKEN)?.clone(),
+        cred::row::until(row)?,
+    ))
+}
+
 /// The account a credential row records: its login alone is needed,
 /// its kind and stable id where the row names them.
 fn account_of(row: &edge::Taken, kind: p::AccountKind) -> Result<p::Account, p::Outcome> {
     let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
+    // The rows keep the account under `account-login`; the older word
+    // `login` stands as the fallback for a row that speaks it alone
+    // (tehas-app/tehas-factory#5533).
     let login = row
-        .text(cred::row::LOGIN)
+        .text(cred::row::ACCOUNT_LOGIN)
+        .or_else(|| row.text(cred::row::LOGIN))
         .map(p::Login::new)
         .ok_or_else(unread)?;
     let kind = match row.text(cred::row::KIND) {
@@ -1497,6 +1587,15 @@ pub enum Held {
         /// than the words beside it, and the variants share one size.
         reach: Box<tehas_ports::Reach>,
     },
+    /// The pin's entry with its reach alone replaced: the credential
+    /// laws stand the published files as they ship, beside a copy of
+    /// the entry's rows cured ahead of the pin move. The routes file,
+    /// the operations and every other word of the entry stay the
+    /// release's own (tehas-app/tehas-factory#5533).
+    Rig {
+        /// The reach the entry stands under: the marked copy's.
+        reach: Box<tehas_ports::Reach>,
+    },
 }
 
 #[cfg(test)]
@@ -1563,6 +1662,19 @@ impl Runtime {
                     defaults: &defaults,
                 },
             ),
+            Held::Rig { reach } => {
+                let (pin, defaults) = rig_release(&reach);
+                Runtime::open(
+                    component,
+                    instance,
+                    site_hosts,
+                    repository,
+                    &Release {
+                        pin: &pin,
+                        defaults: &defaults,
+                    },
+                )
+            }
             Held::Hash { sha, reach } => {
                 let bytes = std::fs::read(component).unwrap_or_default();
                 let (pin, defaults) = laws_release(&bytes, &sha, &reach);
@@ -1666,6 +1778,26 @@ fn laws_release(wasm: &[u8], routes_sha: &str, reach: &tehas_ports::Reach) -> (S
     (pin, all.to_string().into_bytes())
 }
 
+/// The release of the credential laws' rig: the pin's own words stand
+/// as they ship, the entry's reach alone replaced by the marked copy's.
+/// Where the shipped files hold, they hold: the routes file, the
+/// operations, the origins and the digests are the release's own, read
+/// from `api/plugins-default` and the staged release beside it
+/// (tehas-app/tehas-factory#5533).
+#[cfg(test)]
+fn rig_release(reach: &tehas_ports::Reach) -> (String, Vec<u8>) {
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry.insert(
+        "reach".to_string(),
+        serde_json::to_value(reach).expect("the reach writes"),
+    );
+    (COMPONENT_PIN.to_string(), all.to_string().into_bytes())
+}
+
 /// The world's imports, which the component may ask and nothing else:
 /// the host's loader holds that rule of the component itself
 /// (`imports::check`, whose use joins the gate's vetting of the entry).
@@ -1679,15 +1811,33 @@ fn link(linker: &mut Linker<Data>) -> wasmtime::Result<()> {
 /// One pass's instance of the adapter: its store, its imports linked, the
 /// host's links for the board the adapter leaves to the host.
 pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<Data>, String> {
+    // Given no way out at all, the pass gets the direct wire of no
+    // entry: it dials nothing, as the pass of a held adapter must.
+    let way = way.unwrap_or_else(|| Way::Direct(direct::Direct::empty()));
+    let mut data = Data::new(
+        &rt.plugin,
+        &rt.instance,
+        rt.table.clone(),
+        &rt.site_hosts,
+        desk.clone(),
+        way,
+    )?;
+    mount(rt, data, desk)
+}
+
+/// The pass over the host's data, made however the data was made: the
+/// store, the imports linked, the host's links for the board the
+/// adapter leaves to the host, and the naming of the instance. The
+/// desk of the credential laws mounts its own data here, so its pass
+/// is the production pass with the wire only exchanged
+/// (tehas-app/tehas-factory#5533).
+fn mount(rt: &Runtime, mut data: Data, desk: &Desk) -> Result<Adapter<Data>, String> {
     let component = rt
         .component
         .as_ref()
         .ok_or_else(|| rt.held().unwrap_or("no component").to_string())?;
     let mut linker = Linker::new(&rt.engine);
     link(&mut linker).map_err(|why| why.to_string())?;
-    // Given no way out at all, the pass gets the direct wire of no
-    // entry: it dials nothing, as the pass of a held adapter must.
-    let way = way.unwrap_or_else(|| Way::Direct(direct::Direct::empty()));
     // The words are split only here, where the setting's one word
     // becomes the two the world asks for: owner and name, where the
     // setting gives a repository the release's rules would have. None
@@ -1702,14 +1852,6 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
             owner: owner.to_string(),
             name: name.to_string(),
         });
-    let mut data = Data::new(
-        &rt.plugin,
-        &rt.instance,
-        rt.table.clone(),
-        &rt.site_hosts,
-        desk.clone(),
-        way,
-    )?;
     if rt.names && words.is_none() {
         // A copy that carries the naming export promised the remote
         // confinement, so the pass that was named no project holds no
@@ -2018,6 +2160,9 @@ mod plugin_laws_tests;
 
 #[cfg(test)]
 mod credential_laws;
+
+#[cfg(test)]
+mod pinworld_laws;
 
 #[cfg(test)]
 mod tests {
@@ -2772,20 +2917,40 @@ mod tests {
         )
     }
 
+    /// The component's own answer of the App's facts, as the export lifts it.
+    fn app_answer(grants: &[(&str, &str)], on: &[&str], here: bool) -> shim::CredentialAnswer {
+        shim::CredentialAnswer::App {
+            grants: grants
+                .iter()
+                .map(|(n, l)| (n.to_string(), l.to_string()))
+                .collect(),
+            on: on.iter().map(|n| n.to_string()).collect(),
+            here,
+        }
+    }
+
     #[test]
-    fn the_app_item_is_read_from_the_words_the_row_took() {
+    fn the_app_facts_come_from_the_component_and_its_account_from_the_row() {
         let taken = cred_taken(
-            r#"{"granted":{"metadata":"read"},"here":1,"kind":"bot","login":"tehas-bot","id":7}"#,
+            r#"{"kind":"bot","account-login":"tehas-bot","account-id":7}"#,
             &[
-                ("granted", &["granted"]),
-                ("here", &["here"]),
                 ("kind", &["kind"]),
-                ("login", &["login"]),
-                ("account-id", &["id"]),
+                ("account-login", &["account-login"]),
+                ("account-id", &["account-id"]),
             ],
         );
-        let got = credential_item(Method::App, Some(&taken), "acme/widgets", None)
-            .expect("the app reads");
+        let got = credential_item(
+            Method::App,
+            Some(Ok(app_answer(
+                &[("metadata", "read")],
+                &["tehas-owner"],
+                true,
+            ))),
+            Some(&taken),
+            "acme/widgets",
+            None,
+        )
+        .expect("the app reads");
         let facts = cred::of_app(&got).expect("the caller reads the facts back");
         assert_eq!(facts.account.login.as_str(), "tehas-bot");
         assert_eq!(
@@ -2793,27 +2958,76 @@ mod tests {
             Some("7"),
             "the id a row proves is a number, and the ports' id is its text"
         );
-        assert!(facts.here, "a here of one is the App installed here");
+        assert!(facts.here, "the component's here is the end's here");
+        assert_eq!(
+            facts
+                .on
+                .iter()
+                .map(|l| l.as_str().to_string())
+                .collect::<Vec<_>>(),
+            vec!["tehas-owner".to_string()],
+            "the installed list the component answers is the end's list"
+        );
         assert_eq!(
             facts.grants,
             vec![("metadata".to_string(), "read".to_string())],
-            "the grant the answer carried is the grant the end gives"
+            "the grants the component answers are the end's grants"
         );
     }
 
     #[test]
-    fn a_group_is_a_bool_and_nothing_else() {
-        let taken = cred_taken(r#"{"group":1}"#, &[("group", &["group"])]);
+    fn a_group_is_the_component_s_answer_and_nothing_else() {
+        // The host proves nothing of its own at this end: it passes the
+        // export's answer on, and the faults of the export are the
+        // call's faults (tehas-app/tehas-factory#5533).
         assert_eq!(
-            credential_item(Method::IsGroup, Some(&taken), "acme/widgets", None)
-                .expect("the group reads"),
+            credential_item(
+                Method::IsGroup,
+                Some(Ok(shim::CredentialAnswer::Group(true))),
+                None,
+                "acme/widgets",
+                None
+            )
+            .expect("the group reads"),
             Item::Bool(true)
         );
-        let no_group = cred_taken(r#"{"other":1}"#, &[("other", &["other"])]);
         assert_eq!(
-            credential_item(Method::IsGroup, Some(&no_group), "acme/widgets", None),
+            credential_item(
+                Method::IsGroup,
+                Some(Ok(shim::CredentialAnswer::Group(false))),
+                None,
+                "acme/widgets",
+                None
+            )
+            .expect("the person reads"),
+            Item::Bool(false)
+        );
+        assert_eq!(
+            credential_item(
+                Method::IsGroup,
+                Some(Err(p::Outcome::NotFound)),
+                None,
+                "acme/widgets",
+                None
+            ),
+            Err(p::Outcome::NotFound),
+            "not there passes on as not there, as the site knows no such account"
+        );
+        assert_eq!(
+            credential_item(
+                Method::IsGroup,
+                Some(Ok(shim::CredentialAnswer::Unit)),
+                None,
+                "acme/widgets",
+                None
+            ),
             Err(p::Outcome::Unread(p::Unread::Inconsistent)),
-            "a row that took no group answered nothing the call can read"
+            "an answer with no group in it is one the host cannot read"
+        );
+        assert_eq!(
+            credential_item(Method::IsGroup, None, None, "acme/widgets", None),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "an export that trapped leaves the host no answer to pass on"
         );
     }
 
@@ -2830,6 +3044,7 @@ mod tests {
         );
         let got = credential_item(
             Method::Mint,
+            Some(Ok(shim::CredentialAnswer::Unit)),
             Some(&taken),
             "acme/widgets",
             Some(p::Scope::Files),
@@ -2865,8 +3080,14 @@ mod tests {
                 ("account-id", &["id"]),
             ],
         );
-        let got = credential_item(Method::SignedIn, Some(&taken), "acme/widgets", None)
-            .expect("the sign-in reads");
+        let got = credential_item(
+            Method::SignedIn,
+            Some(Ok(shim::CredentialAnswer::Unit)),
+            Some(&taken),
+            "acme/widgets",
+            None,
+        )
+        .expect("the sign-in reads");
         let signed = cred::of_signed_in(&got).expect("the caller reads the person back");
         assert_eq!(signed.account.login.as_str(), "tehas-person");
         assert_eq!(signed.account.id.as_ref().map(|i| i.as_str()), Some("77"));
@@ -2886,8 +3107,14 @@ mod tests {
                 ("client-secret", &["client-secret"]),
             ],
         );
-        let got = credential_item(Method::AppMade, Some(&taken), "acme/widgets", None)
-            .expect("the made app reads");
+        let got = credential_item(
+            Method::AppMade,
+            Some(Ok(shim::CredentialAnswer::Unit)),
+            Some(&taken),
+            "acme/widgets",
+            None,
+        )
+        .expect("the made app reads");
         let made = cred::of_app_made(&got).expect("the caller reads the app back");
         assert_eq!(made.app, "My App");
         assert_eq!(made.login.as_str(), "tehas-bot");
@@ -2899,28 +3126,44 @@ mod tests {
 
     #[test]
     fn a_row_with_no_take_is_an_answer_the_host_cannot_read() {
-        for (method, scope) in [
-            (Method::App, None),
-            (Method::Mint, Some(p::Scope::Files)),
-            (Method::SignedIn, None),
-            (Method::AppMade, None),
+        for (method, scope, answer) in [
+            (
+                Method::App,
+                None,
+                Some(Ok(app_answer(&[], &[], true))),
+            ),
+            (Method::Mint, Some(p::Scope::Files), None),
+            (Method::SignedIn, None, None),
+            (Method::AppMade, None, None),
         ] {
+            let answer = match answer {
+                Some(a) => a,
+                None => Some(Ok(shim::CredentialAnswer::Unit)),
+            };
             assert_eq!(
-                credential_item(method, None, "acme/widgets", scope),
+                credential_item(method, answer, None, "acme/widgets", scope),
                 Err(p::Outcome::Unread(p::Unread::Inconsistent)),
                 "a call whose row took nothing is read as unread, never as empty: {:?}",
                 method.word()
             );
         }
-        let no_here = cred_taken(
-            r#"{"granted":{"metadata":"read"},"login":"tehas-bot"}"#,
-            &[("granted", &["granted"]), ("login", &["login"])],
+        // Where the site does not know the install the component says
+        // so with its here of none, and the call ends installed
+        // nowhere: not a fault (tehas-app/tehas-factory#5533).
+        let account = cred_taken(
+            r#"{"account-login":"tehas-bot"}"#,
+            &[("account-login", &["account-login"])],
         );
-        assert_eq!(
-            credential_item(Method::App, Some(&no_here), "acme/widgets", None),
-            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
-            "an App without its here names no installation and reads as unread"
-        );
+        let got = credential_item(
+            Method::App,
+            Some(Ok(app_answer(&[], &[], false))),
+            Some(&account),
+            "acme/widgets",
+            None,
+        )
+        .expect("the nowhere install reads");
+        let facts = cred::of_app(&got).expect("the caller reads the facts back");
+        assert!(!facts.here, "the App stands installed nowhere");
         let (_, cal) = an_hour_on();
         let no_id = cred_taken(
             &format!(r#"{{"access_token":"m1nt-tok3n","expires_at":"{cal}"}}"#),
@@ -2929,6 +3172,7 @@ mod tests {
         assert_eq!(
             credential_item(
                 Method::Mint,
+                Some(Ok(shim::CredentialAnswer::Unit)),
                 Some(&no_id),
                 "acme/widgets",
                 Some(p::Scope::Files)
@@ -2937,7 +3181,13 @@ mod tests {
             "a mint with no project id is no mint"
         );
         assert_eq!(
-            credential_item(Method::Mint, Some(&no_id), "acme/widgets", None),
+            credential_item(
+                Method::Mint,
+                Some(Ok(shim::CredentialAnswer::Unit)),
+                Some(&no_id),
+                "acme/widgets",
+                None
+            ),
             Err(p::Outcome::Unread(p::Unread::Inconsistent)),
             "a mint that asked no scope is no mint"
         );
