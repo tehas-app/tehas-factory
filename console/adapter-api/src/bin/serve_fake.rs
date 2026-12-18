@@ -17,10 +17,12 @@
 // "tickets" (numbered items with a title, a text, the marks they carry
 // as the port names them, and, for a closed one, the reason), "changes"
 // (numbered items with a title, which the items' question answers as
-// changes) and "faults" (each one a method of the tickets port, "what_is",
+// changes), "faults" (each one a method of the tickets port, "what_is",
 // "ticket", "marks" or "ensure_mark", answered with "server", "timed_out"
-// or "unreachable"). A number it names nowhere is no item, as a site
-// answers a missing issue.
+// or "unreachable") and "accounts" (each login with the user id the site
+// gives it, or null for no account of that login; the record of ids reads
+// those numbers through the identity port, as a host's plugin gives them).
+// A number it names nowhere is no item, as a site answers a missing issue.
 //
 // The evidence: asked.json holds one line per call the fake was handed,
 // its method named, the item it named where it named one, the actor it
@@ -92,6 +94,11 @@ struct Given {
     /// The faults to arm on the way to the fake; none when absent.
     #[serde(default)]
     faults: Vec<FaultSpec>,
+    /// The accounts the site answers with: each login with the user id
+    /// the site gives it, or null for no account of that login. A login
+    /// the file names nowhere is the fake's own answer.
+    #[serde(default)]
+    accounts: BTreeMap<String, Option<u64>>,
 }
 
 /// The world file read and parsed, or the line naming what it is not.
@@ -150,6 +157,180 @@ fn site(given: &Given, world: &World) -> Result<Arc<Faulty<FakeSite>>, String> {
         site = site.on(Op::Tickets(op), fault);
     }
     Ok(Arc::new(site))
+}
+
+/// The identity of the served fake: the fake's own, save that a login the
+/// world gave an id answers account-by-login with that number, as a host's
+/// plugin answers the provider's user ids. A login the world gave null is
+/// no account; one the world names nowhere is the fake's own answer. The
+/// record of ids reads through here, so the install settles those reads on
+/// the served child as it does on a host.
+struct ServedIdentity {
+    inner: Box<dyn tehas_ports::Identity + Send>,
+    accounts: Arc<BTreeMap<String, Option<u64>>>,
+}
+
+impl tehas_ports::Reports for ServedIdentity {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        self.inner.take_reports()
+    }
+}
+
+impl tehas_ports::Identity for ServedIdentity {
+    fn me(&mut self) -> tehas_ports::Got<tehas_ports::Account> {
+        self.inner.me()
+    }
+
+    fn standing(
+        &mut self,
+        who: &tehas_ports::AccountId,
+    ) -> tehas_ports::Got<tehas_ports::Standing> {
+        self.inner.standing(who)
+    }
+
+    fn account_by_login(
+        &mut self,
+        login: &tehas_ports::Login,
+    ) -> tehas_ports::Got<tehas_ports::Account> {
+        match self.accounts.get(login.as_str()) {
+            Some(Some(id)) => Ok(tehas_ports::Account {
+                realm: tehas_ports::Realm::CodeHost,
+                login: login.clone(),
+                id: Some(tehas_ports::AccountId::new(id.to_string())),
+                kind: tehas_ports::AccountKind::Person,
+            }),
+            Some(None) => Err(tehas_ports::Outcome::NotFound),
+            None => self.inner.account_by_login(login),
+        }
+    }
+
+    fn assignable(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
+        self.inner.assignable(who)
+    }
+}
+
+/// The site the fake serves: the world's fake, with its identity read
+/// through the accounts the world named. Every other read is the fake's
+/// own answer, and every call the same one the fake records.
+struct ServedSite {
+    inner: Arc<dyn tehas_ports::Site>,
+    accounts: Arc<BTreeMap<String, Option<u64>>>,
+}
+
+impl tehas_ports::Site for ServedSite {
+    fn configure_instance(&self, words: &tehas_ports::InstanceWords) {
+        self.inner.configure_instance(words);
+    }
+
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        self.inner.realms()
+    }
+
+    fn tickets(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        self.inner.tickets(by, caller)
+    }
+
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        self.inner.ticket_writes(by, caller)
+    }
+
+    fn blueprints(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        self.inner.blueprints(by, caller)
+    }
+
+    fn blueprint_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        self.inner.blueprint_writes(by, caller)
+    }
+
+    fn code_host(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        self.inner.code_host(by, caller)
+    }
+
+    fn code_host_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        self.inner.code_host_writes(by, caller)
+    }
+
+    fn identity(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        Ok(Box::new(ServedIdentity {
+            inner: self.inner.identity(by, caller)?,
+            accounts: Arc::clone(&self.accounts),
+        }))
+    }
+
+    fn board(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        self.inner.board(by, caller)
+    }
+
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        self.inner.meter()
+    }
+
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+
+    fn marker_text(&self, marker: &tehas_ports::Marker) -> String {
+        self.inner.marker_text(marker)
+    }
+
+    fn names_in(&self, text: &str) -> Vec<tehas_ports::Named> {
+        self.inner.names_in(text)
+    }
+
+    fn project_of(&self, remote: &tehas_ports::GitRemote) -> Option<tehas_ports::ProjectName> {
+        self.inner.project_of(remote)
+    }
+
+    fn page(&self, page: &tehas_ports::SitePage) -> Option<tehas_ports::WebLink> {
+        self.inner.page(page)
+    }
+
+    fn holds_marker(&self, text: &str) -> bool {
+        self.inner.holds_marker(text)
+    }
+
+    fn commit_email(&self, who: &tehas_ports::Account) -> Option<String> {
+        self.inner.commit_email(who)
+    }
+
+    fn until(&self, until: tehas_ports::At) -> Arc<dyn tehas_ports::Site> {
+        Arc::new(ServedSite {
+            inner: self.inner.until(until),
+            accounts: Arc::clone(&self.accounts),
+        })
+    }
 }
 
 /// The method of a call, as asked.json names it: the port, lower case,
@@ -216,7 +397,11 @@ fn main() -> ExitCode {
         }
     };
     let dir = Path::new(&words[2]);
-    let served = match Served::start(dir, Arc::clone(&site) as Arc<dyn tehas_ports::Site>) {
+    let served_site: Arc<dyn tehas_ports::Site> = Arc::new(ServedSite {
+        inner: Arc::clone(&site) as Arc<dyn tehas_ports::Site>,
+        accounts: Arc::new(given.accounts.clone()),
+    });
+    let served = match Served::start(dir, served_site) {
         Ok(served) => served,
         Err(why) => {
             eprintln!("serve-fake: {}: {why}", dir.display());

@@ -26,6 +26,9 @@ real_console
 plant_adapter() {
   local world=$1
   mkdir -p "$th/libexec"
+  # The one file the planter stands where a release install puts the
+  # adapter host; the fixture case expects it by this name and by no other.
+  planted_adapter_file=./tehas/libexec/tehas-adapter
   rm -f "$T/asked-child.json" "$T/writes-child.json"
   cat >"$th/libexec/tehas-adapter" <<EOF
 #!/bin/sh
@@ -46,21 +49,23 @@ if [ -z "\$sock" ] || [ -z "\$owner" ] || [ -z "\$name" ] || [ "\$owner" = "\$fo
   exit 64
 fi
 d=\$(mktemp -d "$T/child-XXXXXX")
+s="\$d/\$owner/\$name"  # the caller reads the child's sockets under the project's two steps
+mkdir -p "\$s"
 mkfifo "\$d/in"
-$T_SERVE_BIN "$world" "\$d" <"\$d/in" 2>/dev/null &
+$T_SERVE_BIN "$world" "\$s" <"\$d/in" 2>/dev/null &
 sf=\$!
 exec 3<>"\$d/in"
-for w in \$(seq 200); do [ -e "\$d/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding" >&2; exit 78; }; sleep 0.05; done; echo "ready \$d"  # the fake writes its own ready file after binding
+for w in \$(seq 200); do [ -e "\$s/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding" >&2; exit 78; }; sleep 0.05; done; echo "ready \$d"  # the ready line names the child's directory, whose project folder holds the bound sockets and the evidence
 cat >/dev/null
 exec 3>&-
 wait "\$sf"
 for f in asked writes; do
-  [ -e "\$d/\$f.json" ] || continue
+  [ -e "\$s/\$f.json" ] || continue
   if [ -e "$T/\$f-child.json" ]; then
-    $JQ -s 'add // []' "$T/\$f-child.json" "\$d/\$f.json" \\
+    $JQ -s 'add // []' "$T/\$f-child.json" "\$s/\$f.json" \\
       >"$T/\$f-child.json.new" && mv "$T/\$f-child.json.new" "$T/\$f-child.json"
   else
-    cp "\$d/\$f.json" "$T/\$f-child.json"
+    cp "\$s/\$f.json" "$T/\$f-child.json"
   fi
 done
 EOF
@@ -71,13 +76,13 @@ JQ=$(command -v jq)
 
 # The control issue of the carry cases, paused: the pause mark as the port
 # names it, the read of the carry judging it as on a host.
-world_pause() { printf '{"tickets":{"1":{"title":"control","text":"","marks":[{"type":"Act","value":"Pause"}]}}}\n' >"$1"; }
+world_pause() { printf '{"tickets":{"1":{"title":"control","text":"","marks":[{"type":"Act","value":"Pause"}]}},"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$1"; }
 
 t_case "labels that cannot be made leave only the labels owed: the core units are enabled"
 fresh
 instance
 plant_adapter "$T/world.json"
-printf '{"faults":[{"op":"ensure_mark","fault":"server"}]}\n' >"$T/world.json"
+printf '{"faults":[{"op":"ensure_mark","fault":"server"}],"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$T/world.json"
 t_serve "$T/world.json"
 t_run "$install"
 t_eq "$t_rc" 0
@@ -109,7 +114,7 @@ t_case "an id that is not the recorded one stops the install with 78 and names b
 fresh
 instance
 plant_adapter "$T/world.json"
-printf '{}\n' >"$T/world.json"
+printf '{"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$T/world.json"
 t_serve "$T/world.json"
 t_run "$install"
 t_eq "$t_rc" 0
@@ -186,14 +191,19 @@ t_eq "$([ -e "$planted/COMMIT" ] || [ -e "$planted/VERSION" ] && echo there)" ""
 t_eq "$(cat "$planted_fixture/COMMIT")" "$(git -C "$planted" rev-parse HEAD)"
 t_eq "$(cat "$planted_fixture/VERSION")" "$(git -C "$planted" rev-parse --short=7 HEAD)"
 plant_adapter "$T/w-fixture.json"
-printf '{}\n' >"$T/w-fixture.json"
+printf '{"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$T/w-fixture.json"
 t_serve "$T/w-fixture.json"
 t_run "$planted_fixture/install.sh"
 t_eq "$t_rc" 0
 t_serve_end
 t_eq "$(t_calls gh)" ""
 t_eq "$(cd "$home" && find . -name 'zz-untracked.md' -o -name 'polyfill-zz.sh')" ""
-t_eq "$(install_list_report "$(sorted "$files")" "$(core_files)")" ""
+# The planter of this case stands the release-carried adapter host in the
+# home, the file a release install gives it and a checkout copies of none:
+# the home holds it as a release's home does, so the list expects the one
+# name the planter set. An install that brought the file by itself, from a
+# tree outside this suite, would still fall for the list not knowing it.
+t_eq "$(install_list_report "$(sorted "$files" "$planted_adapter_file")" "$(core_files)")" ""
 # A tracked file a person is mid-way through deleting does not stop the build,
 # and a tag that is no version, above v1.2.0, is not the version it names.
 rm "$planted_fixture/lib/paths.sh" "$planted/lib/paths.sh"
