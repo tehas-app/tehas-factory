@@ -3800,6 +3800,10 @@ pub fn match_identity<'a>(
     }))
 }
 
+fn bare<'v>(v: &'v str, address: &str) -> &'v str {
+    v.strip_prefix(address).unwrap_or(v)
+}
+
 fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), VerifyFailure> {
     let bad = |field: IdentityField, got: String, want: &str| {
         Err(VerifyFailure::Identity {
@@ -3810,9 +3814,8 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
     };
     // The certificate writes the whole address before the repository: the
     // matched row's own address bares it, and only its own (tehas-app/tehas-factory#5087).
-    let bare = |v: &str| v.strip_prefix(a.address.as_str()).unwrap_or(v);
-    let repository = bare(&signer.repository);
-    let workflow = bare(&signer.workflow);
+    let repository = bare(&signer.repository, a.address.as_str());
+    let workflow = bare(&signer.workflow, a.address.as_str());
     if signer.issuer != a.issuer {
         return bad(IdentityField::Issuer, signer.issuer.clone(), &a.issuer);
     }
