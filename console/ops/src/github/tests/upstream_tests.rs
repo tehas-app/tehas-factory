@@ -36,7 +36,7 @@ use tehas_adapter_api::caller::end_of;
 use tehas_adapter_api::frame::{self, Frame, Kind as FrameKind};
 use tehas_adapter_api::http::wire::{Cause, Fault, Keys, Stamp};
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::mint::Minter;
+use tehas_adapter_api::credential::Minter;
 use tehas_adapter_api::{serve, sockets};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
