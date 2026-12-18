@@ -851,7 +851,9 @@ fn mint_head(
 ) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
     let scope = scope_of(Some(ask.bound)).ok_or_else(unformed)?;
-    let uri: Uri = format!("/v2/mint/{scope}").parse().map_err(|_| unformed())?;
+    let uri: Uri = format!("/v2/mint/{scope}")
+        .parse()
+        .map_err(|_| unformed())?;
     let id = ask.request.ok_or_else(unformed)?;
     let secs = deadline_secs(ask.until, now)?;
     let own = stamped_headers(inner, id, secs)?;

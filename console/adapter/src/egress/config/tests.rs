@@ -2556,7 +2556,10 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
     };
     let id_of = |what: &str| format!("{{\"id\": {what}, \"name\": \"{REPO}\"}}");
     let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("a token of a number", whole("12345", &q(FUTURE), &s(), &own)),
+        (
+            "a token of a number",
+            whole("12345", &q(FUTURE), &s(), &own),
+        ),
         ("a token null", whole("null", &q(FUTURE), &s(), &own)),
         ("a token true", whole("true", &q(FUTURE), &s(), &own)),
         ("an empty token", whole("\"\"", &q(FUTURE), &s(), &own)),
@@ -2576,7 +2579,10 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
             "a token of a tab",
             whole("\"ghs\\ttok\"", &q(FUTURE), &s(), &own),
         ),
-        ("a token not ASCII", whole("\"ghsé\"", &q(FUTURE), &s(), &own)),
+        (
+            "a token not ASCII",
+            whole("\"ghsé\"", &q(FUTURE), &s(), &own),
+        ),
         (
             "a key that came twice",
             answer(mint_body(&t(), &q(FUTURE), &s(), &own).replacen(
@@ -2696,10 +2702,7 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
             "a scope of no table",
             whole(&t(), &q(FUTURE), &q("everything"), &own),
         ),
-        (
-            "a scope of nothing",
-            whole(&t(), &q(FUTURE), &q(""), &own),
-        ),
+        ("a scope of nothing", whole(&t(), &q(FUTURE), &q(""), &own)),
         ("a scope of a number", whole(&t(), &q(FUTURE), "7", &own)),
         ("a scope null", whole(&t(), &q(FUTURE), "null", &own)),
         (
@@ -2749,12 +2752,7 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
         ),
         (
             "no id",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &s(),
-                &format!("{{\"name\": \"{REPO}\"}}"),
-            ),
+            whole(&t(), &q(FUTURE), &s(), &format!("{{\"name\": \"{REPO}\"}}")),
         ),
         (
             "no name",
@@ -2803,12 +2801,7 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
         ),
         (
             "a name of nothing",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &s(),
-                &project(&format!("\"1\""), "\"\""),
-            ),
+            whole(&t(), &q(FUTURE), &s(), &project(&format!("\"1\""), "\"\"")),
         ),
         (
             "a project of no object",

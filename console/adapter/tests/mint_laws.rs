@@ -343,7 +343,10 @@ fn port_send(
         until: SystemTime::now() + Duration::from_secs(600),
         request: Some(&REQ),
         bound: held.as_deref(),
-        resolved: &[(NAME.to_string(), vec!["127.0.0.1".parse().expect("loopback")])],
+        resolved: &[(
+            NAME.to_string(),
+            vec!["127.0.0.1".parse().expect("loopback")],
+        )],
     };
     up.send(&out).map(|_| ())
 }
@@ -920,10 +923,7 @@ fn no_frame_asks_wider_than_the_writable_cycle_table() {
                 "the frame's own entries crossed nowhere: {saw}"
             );
             assert!(
-                saw.starts_with(&format!(
-                    "post /v2/mint/{} http/1.1",
-                    scope_word(read_only)
-                )),
+                saw.starts_with(&format!("post /v2/mint/{} http/1.1", scope_word(read_only))),
                 "the asked table's word alone, {socket:?} read_only {read_only}: {saw}"
             );
             assert!(
@@ -1026,7 +1026,9 @@ fn the_port_call_lines_are_version_two_and_scope_rides_the_adapter_class_alone()
     let saw = f.requests();
     assert_eq!(saw.len(), 3, "three calls, three requests");
     assert!(
-        saw[0].starts_with("get /v2/adapter/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"),
+        saw[0].starts_with(
+            "get /v2/adapter/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"
+        ),
         "the adapter class under its word: {}",
         saw[0]
     );
@@ -1036,7 +1038,9 @@ fn the_port_call_lines_are_version_two_and_scope_rides_the_adapter_class_alone()
         saw[0]
     );
     assert!(
-        saw[1].starts_with("get /v2/person/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"),
+        saw[1].starts_with(
+            "get /v2/person/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"
+        ),
         "the person class under its word: {}",
         saw[1]
     );
@@ -1046,19 +1050,38 @@ fn the_port_call_lines_are_version_two_and_scope_rides_the_adapter_class_alone()
         saw[1]
     );
     assert!(
-        saw[2].starts_with("get /v2/none/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"),
+        saw[2]
+            .starts_with("get /v2/none/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"),
         "the none class under its word: {}",
         saw[2]
     );
     for one in &saw {
-        assert!(!one.contains("tehas-permissions"), "no permissions header: {one}");
+        assert!(
+            !one.contains("tehas-permissions"),
+            "no permissions header: {one}"
+        );
         assert!(!one.contains("contents"), "no bound name crosses: {one}");
         assert!(!one.contains("statuses"), "no bound name crosses: {one}");
-        assert!(one.contains("tehas-port-method: tickets.list\r\n"), "the call is told: {one}");
+        assert!(
+            one.contains("tehas-port-method: tickets.list\r\n"),
+            "the call is told: {one}"
+        );
     }
-    assert!(!saw[1].contains("tehas-scope"), "no scope on a person's call: {}", saw[1]);
-    assert!(!saw[2].contains("tehas-scope"), "no scope on a call of none: {}", saw[2]);
-    assert!(!saw[2].contains("authorization"), "none carries no authority: {}", saw[2]);
+    assert!(
+        !saw[1].contains("tehas-scope"),
+        "no scope on a person's call: {}",
+        saw[1]
+    );
+    assert!(
+        !saw[2].contains("tehas-scope"),
+        "no scope on a call of none: {}",
+        saw[2]
+    );
+    assert!(
+        !saw[2].contains("authorization"),
+        "none carries no authority: {}",
+        saw[2]
+    );
 }
 
 /// A bound the fixed table does not name is refused before a socket
@@ -1069,40 +1092,55 @@ fn the_port_call_lines_are_version_two_and_scope_rides_the_adapter_class_alone()
 #[test]
 fn a_bound_outside_the_fixed_table_refuses_before_a_socket_opens() {
     let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
-        ("a bound that only covers the cycle's list", vec![
-            ("contents", "write"),
-            ("pull_requests", "write"),
-        ]),
-        ("a bound wider than the cycle's list", vec![
-            ("contents", "write"),
-            ("pull_requests", "write"),
-            ("issues", "read"),
-            ("metadata", "read"),
-        ]),
-        ("the writer's list without its last name", vec![
-            ("contents", "write"),
-            ("issues", "write"),
-            ("pull_requests", "write"),
-            ("metadata", "read"),
-            ("actions", "read"),
-            ("checks", "read"),
-        ]),
-        ("the cycle's reads out of their order", vec![
-            ("pull_requests", "read"),
-            ("contents", "read"),
-            ("issues", "read"),
-        ]),
-        ("a name no table holds", vec![
-            ("contents", "read"),
-            ("issues", "read"),
-            ("pull_requests", "read"),
-            ("gists", "read"),
-        ]),
-        ("a level no table holds", vec![
-            ("contents", "write"),
-            ("pull_requests", "write"),
-            ("issues", "admin"),
-        ]),
+        (
+            "a bound that only covers the cycle's list",
+            vec![("contents", "write"), ("pull_requests", "write")],
+        ),
+        (
+            "a bound wider than the cycle's list",
+            vec![
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+                ("metadata", "read"),
+            ],
+        ),
+        (
+            "the writer's list without its last name",
+            vec![
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+            ],
+        ),
+        (
+            "the cycle's reads out of their order",
+            vec![
+                ("pull_requests", "read"),
+                ("contents", "read"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "a name no table holds",
+            vec![
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+                ("gists", "read"),
+            ],
+        ),
+        (
+            "a level no table holds",
+            vec![
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "admin"),
+            ],
+        ),
         ("a single read alone", vec![("contents", "read")]),
         ("the writer's first pair alone", vec![("contents", "write")]),
     ];
@@ -1114,7 +1152,11 @@ fn a_bound_outside_the_fixed_table_refuses_before_a_socket_opens() {
             "{what}"
         );
         settled(50);
-        assert_eq!(f.accepts(), 0, "{what}: a bound the table does not name never dials");
+        assert_eq!(
+            f.accepts(),
+            0,
+            "{what}: a bound the table does not name never dials"
+        );
     }
     let (mut up, f) = Loopback::start(vec![answer_bytes(200, &[], "{}")]);
     assert_eq!(
