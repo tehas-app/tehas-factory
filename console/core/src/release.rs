@@ -65,22 +65,13 @@ pub fn moved(repo: &str, holder: Holder) -> Option<String> {
     })
 }
 
-/// owner/name of a remote on GitHub as git writes its URL: https://github.com/o/n.git,
-/// git@github.com:o/n.git, ssh://git@github.com/o/n. None for another host or a path.
+/// owner/name of a remote on a host the release names, as git writes
+/// its URL. The parser of this reading now stands in the hosts file's
+/// reader (tehas-app/tehas-factory#5087): what is left here is the
+/// release's own word for it, and the release's tests of remote
+/// readings keep their run through this wrapper.
 pub fn on_github(url: &str) -> Option<String> {
-    let url = url.trim();
-    let (authority, path) = match url.split_once("://") {
-        Some((_, rest)) => rest.split_once('/')?,
-        None => url.split_once(':')?,
-    };
-    let host = authority.rsplit('@').next()?;
-    let host = host.split(':').next()?;
-    if !host.eq_ignore_ascii_case("github.com") {
-        return None;
-    }
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    repo_ok(path).then(|| path.to_string())
+    crate::plugin::hosts::shipped().project_of(url)
 }
 
 /// The repository releases are read from on this run: TEHAS_RELEASE_REPO, else
