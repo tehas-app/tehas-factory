@@ -178,8 +178,8 @@ GitHub who it is.
 A cycle's container is never given the app's own token, its directory or the
 key. `tehas work` makes the cycle's token with
 `tehasbot adapter-token --cycle` and gives the container
-`~/tehas/state/adapter-cycle` read-only at `/run/tehas/github`, and the token as
-its first `GH_TOKEN` (#1814). What a cycle pushes, opens and comments carries
+`~/tehas/state/adapter-cycle` read-only at `/run/tehas/github` and at
+`/run/tehas/adapter`, and the token as its first `GH_TOKEN` (#1814). What a cycle pushes, opens and comments carries
 the app's `<slug>[bot]` login, the same as the host's. `tehas work` renews the
 cycle's token every 5 minutes while the cycle runs. If it cannot make the
 token, no cycle starts. `GH_CYCLE_TOKEN` and `TEHAS_CYCLE_LOGIN` are refused
@@ -199,7 +199,8 @@ What it posts is masked as the console masks a log, and its `@` mentions
 notify nobody.
 
 A planning turn's and a manual session's container is given
-`~/tehas/state/adapter-session` read-only at `/run/tehas/github`, never the key
+`~/tehas/state/adapter-session` read-only at `/run/tehas/github` and at
+`/run/tehas/adapter`, never the key
 or the app's own token, and that token as its `GH_TOKEN`, minted
 through the upstream when one is named. The
 image's `gh` (`host/sandbox/gh-shim`, before `/usr/bin/gh` on its `PATH`) reads

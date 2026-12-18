@@ -726,6 +726,7 @@ files=(
   # The kit installer the image build runs, and the ask client beside it.
   "sandbox/kit-install|$TEHAS_HOME/sandbox/kit-install|755"
   "sandbox/tehas-ask|$TEHAS_HOME/sandbox/tehas-ask|755"
+  "sandbox/tehas-git-credential|$TEHAS_HOME/sandbox/tehas-git-credential|755"
   "sandbox/npm/playwright/package.json|$TEHAS_HOME/sandbox/npm/playwright/package.json|644"
   "sandbox/npm/playwright/package-lock.json|$TEHAS_HOME/sandbox/npm/playwright/package-lock.json|644"
   # The npm trees the sandbox base installs pi, ctx7 and parallel-cli from.
