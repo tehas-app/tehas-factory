@@ -23,7 +23,7 @@
 
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -65,7 +65,7 @@ struct Row {
 
 /// The published bytes read whole, or the law falls: the word is set, so
 /// the step promises the files, and a missing one is the fault to name.
-fn published(dir: &PathBuf) -> (Vec<Row>, Vec<(String, String)>) {
+fn published(dir: &Path) -> (Vec<Row>, Vec<(String, String)>) {
     let read = |name: &str| -> String {
         std::fs::read_to_string(dir.join(name)).unwrap_or_else(|why| {
             panic!("TEHAS_PINWORLD_DIR is set and {name} does not read: {why}")
@@ -226,9 +226,13 @@ struct Saw {
     class: Credential,
 }
 
+/// One scripted answer of the wire below: its status, its headers and
+/// its body.
+type Script = (u16, Vec<(String, String)>, Vec<u8>);
+
 /// A wire of scripted answers, keeping every request it was handed.
 struct Scripted {
-    answers: Mutex<VecDeque<(u16, Vec<(String, String)>, Vec<u8>)>>,
+    answers: Mutex<VecDeque<Script>>,
     seen: Mutex<Vec<Saw>>,
     up: bool,
 }
@@ -347,7 +351,7 @@ fn hosts_of() -> Vec<(String, String)> {
 
 /// The published table through the production hold, or the fall that
 /// names why the published files do not answer.
-fn published_table(dir: &PathBuf) -> Arc<super::Table> {
+fn published_table(dir: &Path) -> Arc<super::Table> {
     let rt = Runtime::open_held(
         &dir.join("adapter.wasm"),
         "i",
