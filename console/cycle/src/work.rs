@@ -1175,11 +1175,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         &relay_dir,
         &env("TEHAS_REPO"),
         n,
-        relay::Via::from_env(
-            home,
-            relay::writes_of(home, &env("TEHAS_REPO"), g.writes),
-            g.served,
-        ),
+        relay::Via::new(relay::writes_of(home, &env("TEHAS_REPO"), g.writes)),
         RELAY_END_WAIT,
     );
     let given = watch::Given {
@@ -1338,124 +1334,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_relay_outlives_the_first_token() {
-        use std::time::Instant;
-        let d = tehas_core::testdir::TestDir::new("work-relay");
-        // The token command: every ask is a new token, ghs_1, ghs_2 and on.
-        let bot = d.join("tehasbot");
-        let script = format!(
-            "#!/bin/sh\ncd '{}' || exit 1\nn=$(($(cat n 2>/dev/null || echo 0) + 1))\necho $n >n\necho \"$* ghs_$n\" >>asked\necho ghs_$n\n",
-            d.display()
-        );
-        tehas_core::testing::write_exe(&bot, script).unwrap();
-        // gh is the host's own shim, host/shim/gh, in front of a gh that
-        // writes the token it was given: the path a relayed write takes on a
-        // host. The shim asks bin/tehasbot when it is given no token.
-        fs::create_dir(d.join("bin")).unwrap();
-        tehas_core::testing::copy_exe(&bot, d.join("bin/tehasbot")).unwrap();
-        let script = format!(
-            "#!/bin/sh\necho \"$GH_TOKEN\" >'{}'\n",
-            d.join("gh.token").display()
-        );
-        tehas_core::testing::write_exe(d.join("bin/gh"), script).unwrap();
-        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/shim/gh");
-        let gh = tehas_core::testing::stub_gh(
-            &d,
-            format!(
-                "TEHAS_HOME='{}' exec '{}' \"$@\"",
-                d.display(),
-                shim.display()
-            ),
-        )
-        .unwrap();
-        let asked = || fs::read_to_string(d.join("asked")).unwrap_or_default();
-        // The first token, as the start has it.
-        let first = Command::new(&bot).arg("adapter-token").output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&first.stdout), "ghs_1\n");
-        let stop = Arc::new(AtomicBool::new(false));
-        let (cmd, flag) = (bot.clone(), stop.clone());
-        let renewer = std::thread::spawn(move || {
-            let args = ["adapter-token".to_string(), "--cycle".to_string()];
-            crate::renew::renew(&cmd, &args, 1, 1, &flag, crate::renew::epoch_seconds)
-        });
-        let dir = d.join("relay");
-        fs::create_dir(&dir).unwrap();
-        let relay = start_relay(
-            &dir,
-            "acme/widget",
-            3,
-            relay::Via {
-                gh: gh.clone(),
-                token: bot.clone(),
-                token_args: vec!["adapter-token".to_string()],
-                token_wait: 10,
-                served: false,
-                // The handle's write is the gh it is given, run once.
-                writes: Box::new(move |mut gh| {
-                    let _ = gh.run(&["issue", "comment", "3", "--body", "hi"]);
-                    Ok(fake_writes())
-                }),
-            },
-            Duration::from_secs(10),
-        );
-        // Two renewals after the first ask.
-        let until = Instant::now() + Duration::from_secs(20);
-        while asked().matches("--cycle").count() < 3 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(asked().matches("--cycle").count() >= 3, "{}", asked());
-        let req = dir.join("req.77");
-        fs::create_dir(&req).unwrap();
-        fs::write(req.join("op"), "comment").unwrap();
-        fs::write(req.join("no"), "3").unwrap();
-        fs::write(req.join("body"), "hi").unwrap();
-        fs::write(req.join("ready"), "").unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while !dir.join("res.77/done").exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        relay.end();
-        stop.store(true, Ordering::SeqCst);
-        renewer.join().unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.join("res.77/rc")).unwrap_or_default(),
-            "0\n"
-        );
-        let used = fs::read_to_string(d.join("gh.token")).unwrap_or_default();
-        let current = asked()
-            .lines()
-            .rfind(|l| !l.contains("--cycle"))
-            .and_then(|l| l.split(' ').next_back())
-            .map(|t| format!("{t}\n"));
-        assert_eq!(Some(used.clone()), current, "{}", asked());
-        assert_ne!(used, "ghs_1\n");
-        // The start's ask and the relay's: the shim took the relay's token and
-        // asked for none of its own.
-        let asks = asked().lines().filter(|l| !l.contains("--cycle")).count();
-        assert_eq!(asks, 2, "{}", asked());
-    }
-
-    #[test]
     fn a_relay_that_is_held_up_does_not_hold_up_the_end() {
         use std::time::Instant;
         let d = tehas_core::testdir::TestDir::new("work-relay-held");
-        let token = d.join("token");
-        tehas_core::testing::write_exe(&token, "#!/bin/sh\nsleep 6\necho ghs_late\n").unwrap();
-        let gh = tehas_core::testing::stub_gh(&d, "echo posted").unwrap();
         let dir = d.join("relay");
         fs::create_dir(&dir).unwrap();
         let relay = start_relay(
             &dir,
             "acme/widget",
             3,
-            relay::Via {
-                gh,
-                token,
-                token_args: vec![],
-                token_wait: 30,
-                served: false,
-                writes: Box::new(|_| Ok(fake_writes())),
-            },
+            relay::Via::new(Box::new(|_| {
+                // A write that runs long: the end must not wait for it.
+                std::thread::sleep(Duration::from_secs(6));
+                Ok(fake_writes())
+            })),
             Duration::from_secs(1),
         );
         let ask = |pid: &str| {
@@ -1467,7 +1359,7 @@ pub(crate) mod tests {
             fs::write(req.join("ready"), "").unwrap();
         };
         ask("1");
-        // The relay takes the first and waits on its token.
+        // The relay takes the first and its write runs long.
         let until = Instant::now() + Duration::from_secs(5);
         while dir.join("req.1").exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));

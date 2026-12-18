@@ -1086,7 +1086,10 @@ impl World {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TMPDIR", self.t.join("tmp"));
+            .env("TMPDIR", self.t.join("tmp"))
+            // The slice check of every run waits long enough for a slow
+            // machine; the bound has its laws elsewhere.
+            .env("TEHAS_SLICE_WAIT", "120");
         if self.instance_on.get() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }

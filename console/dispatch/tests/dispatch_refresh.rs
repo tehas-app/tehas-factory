@@ -805,6 +805,31 @@ fn the_command_declines_a_pull_request_the_rule_refuses() {
     }
 }
 
+/// The drop the retry rule speaks when a pull request's issue holds
+/// neither mark a refresh starts on: the reason in the rule's own words,
+/// the request gone, and no cycle started. The two mark words come from
+/// the table that owns them, so the law stands on the words as the rule
+/// reads them there.
+#[test]
+fn the_retry_rule_drops_a_refresh_whose_pull_request_holds_neither_mark() {
+    let world = pr(
+        tehas_ports::fake::World::new().ticket(7, |t| t.title("Count").text("Words.")),
+        7,
+        false,
+        |c| c,
+    );
+    let c = host("asked-no-marks", &world, &[]);
+    seed(&c.w, &c.head);
+    let awaiting = table_mark_name(&Mark::State(State::AwaitingMerge));
+    let needs = table_mark_name(&Mark::State(State::NeedsPerson));
+    let r = c.w.poll();
+    refresh_dropped(
+        &c,
+        &r,
+        &format!("it carries neither {awaiting} nor {needs}"),
+    );
+}
+
 /// A read the site refuses ends the ask with 1 and the outcome's own line,
 /// not with the words of an answer that did not come.
 #[test]

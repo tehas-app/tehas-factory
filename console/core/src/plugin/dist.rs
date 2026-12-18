@@ -114,11 +114,6 @@ fn world() -> &'static str {
 /// import map the gate writes (floating 6).
 const VIEW_PACKAGES: [&str; 2] = ["solid-js", "@solidjs/web"];
 
-/// The hosts a vendor library's git upstream may stand on, part 3 :490:
-/// the release names them, and the fetch builds its URL only from the
-/// parsed form of the upstream. Today, one.
-const GIT_HOSTS: [&str; 1] = ["github.com"];
-
 /// Where the gate serves the kit on a plugin's origin (floating 6.3).
 const KIT: &str = "dist/view/_kit/";
 const KIT_FILES: [&str; 2] = ["dist/view/_kit/island.js", "dist/view/_kit/kit.css"];
@@ -516,6 +511,18 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
                         at(r)
                     ));
                 }
+                // A route of the factory's credential on an origin the
+                // table gives no credential stands on an exact row of
+                // its own word alone: the token rides that row and
+                // nothing else (tehas-app/tehas-factory#5515). Left to
+                // the root law it would look loadable and send bare, so
+                // the load refuses it here.
+                routes::Credential::Factory if credentialless(&r.origin) => {
+                    return Some(format!(
+                        "{}: a route of the factory credential on an origin the table gives no credential has no exact row of its own",
+                        at(r)
+                    ));
+                }
                 routes::Credential::Factory
                 | routes::Credential::Person
                 | routes::Credential::None => {}
@@ -541,6 +548,43 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
             "{}: a route of no place: neither the entry's document, a row, nor a root names it",
             at(r)
         ));
+    }
+    // The one way the token rides an origin the table gives no
+    // credential (tehas-app/tehas-factory#5515): its row of the
+    // factory word is a plain GET of no key and no body, and it begins
+    // with a fixed part, or with the project's owner and name filled by
+    // the host, both, in that order. A row that opens with a value of
+    // the plugin, or with the host-filled owner alone, is refused.
+    for row in &reach.exact {
+        if row.credential != tehas_ports::Class::Factory || !credentialless(&row.origin) {
+            continue;
+        }
+        let row_at = format!("{} {} {}", row.origin, row.method, row.path);
+        if row.method != "GET" {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential is a GET alone"
+            ));
+        }
+        if !row.keys.is_empty() || row.body.is_some() {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential takes no query key and carries no body"
+            ));
+        }
+        let segs: Vec<&str> = row.path.split('/').skip(1).collect();
+        let host_word = |i: usize, word: &str| {
+            segs.get(i).copied().and_then(bound) == Some(word)
+                && row
+                    .vars
+                    .get(word)
+                    .is_some_and(|v| v.source == tehas_ports::Source::Instance)
+        };
+        let begins = segs.first().is_some_and(|s| bound(s).is_none())
+            || (host_word(0, "owner") && (host_word(1, "name") || host_word(1, "repo")));
+        if !begins {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential begins with a fixed part, or with the project's owner and name filled by the host"
+            ));
+        }
     }
     None
 }
@@ -874,15 +918,21 @@ enum Side {
 }
 
 /// Vet `files`, each a file of `dist/` by its path in the repository, for
-/// the plugin `m`.
-pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
+/// the plugin `m`. `hosts` names the git hosts a vendor library's upstream
+/// may stand on (the readers module of the release's own file).
+pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)], hosts: &super::hosts::Hosts) -> Vetted {
     let reviewed: Vec<&str> = REVIEWED.iter().map(|(sha, _)| *sha).collect();
-    vet_with(m, files, &reviewed)
+    vet_with(m, files, &reviewed, hosts)
 }
 
 /// [`vet`], with the libraries of the sha256s `reviewed` let through with
 /// `Function` and `constructor`.
-fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vetted {
+fn vet_with(
+    m: &Manifest,
+    files: &[(String, Vec<u8>)],
+    reviewed: &[&str],
+    hosts: &super::hosts::Hosts,
+) -> Vetted {
     let mut out = Vec::new();
     let paths: BTreeSet<&str> = files
         .iter()
@@ -1045,13 +1095,13 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
     // not name would take it where no rule of the request gate reaches.
     for v in &m.vendor {
         if let Some(Upstream::Git { host, .. }) = manifest::upstream(&v.upstream) {
-            if !GIT_HOSTS.contains(&host.as_str()) {
+            if !hosts.names(&host) {
                 out.push(format!(
                     "{}: upstream {} names the host {}, and the release names none but {}",
                     super::shown(&format!("{VENDOR}{}", v.name), true),
                     super::shown(&v.upstream, true),
                     super::shown(&host, true),
-                    GIT_HOSTS.join(" ")
+                    hosts.listed().join(" ")
                 ));
             }
         }
@@ -1576,7 +1626,7 @@ mod tests {
         "import { fs } from \"tehas\";\nexport function run(ctx) { fs.write(\"/out/a\", ctx); }\n";
 
     fn refused(m: &Manifest, got: &[(String, Vec<u8>)]) -> Vec<String> {
-        vet(m, got).refusals
+        vet(m, got, crate::plugin::hosts::shipped()).refusals
     }
 
     /// A wasm module's bytes: a core module's header, padded.
@@ -1614,7 +1664,7 @@ mod tests {
             ),
             ("dist/view/lib/render.js", "export const render = (a) => a / 2;\n"),
         ]);
-        let v = vet(&m, &got);
+        let v = vet(&m, &got, crate::plugin::hosts::shipped());
         assert!(v.refusals.is_empty(), "{:?}", v.refusals);
         assert_eq!(v.sha256, sha256(&got));
     }
@@ -1708,7 +1758,7 @@ mod tests {
         .unwrap();
         let mut got = files(&[("dist/wasm/relay.wasm", ""), ("dist/routes.json", routes)]);
         got.extend(ops.map(|o| ("dist/operations.json".to_string(), o.as_bytes().to_vec())));
-        vet(&m, &got)
+        vet(&m, &got, crate::plugin::hosts::shipped())
             .refusals
             .into_iter()
             .filter(|w| {
@@ -2079,7 +2129,12 @@ mod tests {
             ("dist/vendor/lib/o.js", &other),
         ]);
         let reviewed = crate::sum::sha256_hex(lib.as_bytes());
-        let v = vet_with(&m, &got, &[reviewed.as_str()]);
+        let v = vet_with(
+            &m,
+            &got,
+            &[reviewed.as_str()],
+            crate::plugin::hosts::shipped(),
+        );
         let of = |file: &str| -> Vec<&String> {
             v.refusals
                 .iter()
@@ -2493,6 +2548,47 @@ mod tests {
             [format!(
                 "dist/vendor/lib: upstream \"git:git.example/o/r@{}…\" names the host git.example, and the release names none but github.com",
                 &commit[..27]
+            )]
+        );
+    }
+
+    /// The vetting asks the list it is given, never one it keeps. The
+    /// other laws hand in the shipped list, so a host written back into
+    /// the code would stay unseen there. Here the list is made up: its
+    /// second host stands, and github.com is refused while the list does
+    /// not name it (tehas-app/tehas-factory#5087).
+    #[test]
+    fn the_vetting_asks_the_list_it_is_given_and_not_one_it_keeps() {
+        let small = "export const x = 1;\n";
+        let commit = "a".repeat(40);
+        let at = |host: &str| {
+            manifest(json!({"vendor": {"lib": {
+                "version": "1.0.0",
+                "upstream": format!("git:{host}/o/r@{commit}"),
+                "files": {"x.js": crate::sum::sha256_hex(small.as_bytes())}
+            }}}))
+        };
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/lib/x.js", small),
+        ]);
+        let two = crate::plugin::hosts::parse(
+            br#"{"api":1,"git":[
+                {"host":"example.org","file":"https://raw.example.org/{owner}/{repo}/{commit}/{file}"},
+                {"host":"example.net","file":"https://raw.example.net/{owner}/{repo}/{commit}/{file}"}
+            ]}"#,
+        )
+        .expect("the made up list of two hosts parses");
+        assert!(
+            vet(&at("example.net"), &got, &two).refusals.is_empty(),
+            "{:?}",
+            vet(&at("example.net"), &got, &two).refusals
+        );
+        assert_eq!(
+            vet(&at("github.com"), &got, &two).refusals,
+            [format!(
+                "dist/vendor/lib: upstream \"git:github.com/o/r@{}…\" names the host github.com, and the release names none but example.org example.net",
+                &commit[..28]
             )]
         );
     }

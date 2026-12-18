@@ -522,6 +522,10 @@ impl World {
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
+            // The slice check of every run waits long enough for a slow
+            // machine to answer its stand-ins; the bound itself has its own
+            // laws elsewhere.
+            .env("TEHAS_SLICE_WAIT", "120")
             .env("TEHAS_WORK_DIR", self.home.join("work/widget"))
             .env("TEHAS_WORK_REPO", self.home.join("repos/widget"))
             .envs(SETTINGS.iter().copied())

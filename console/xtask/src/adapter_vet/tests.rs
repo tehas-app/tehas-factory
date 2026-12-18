@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tehas_core::features::AdapterPin;
 use tehas_core::plugin::dist;
-use tehas_core::plugin::vetted::{parse_defaults, DefaultEntry, Defaults, Entry};
+use tehas_core::plugin::vetted::{parse_defaults, DefaultEntry, Defaults, Entry, Origin};
 
 const TAG: &str = "v2.0.0-alpha.9";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -366,6 +366,66 @@ fn a_wider_reach_is_named() {
             .iter()
             .any(|l| l.what == "entry.reach" && l.verdict == "wider"),
         "{lines:?}"
+    );
+}
+
+/// An entry that gains a row saying factory on an origin the table
+/// gives no credential (tehas-app/tehas-factory#5515) is wider: such a
+/// row lets the factory's token onto a host that stands bare today,
+/// and nothing on the closed list covers it.
+#[test]
+fn an_entry_that_gains_a_token_row_on_an_origin_of_none_is_wider() {
+    let d = derived(&fixture());
+    let mut now = d.entry.clone();
+    now.origins.as_mut().unwrap().push(Origin {
+        id: "web".to_string(),
+        host: "pages.example".to_string(),
+        credential: false,
+    });
+    now.reach.as_mut().unwrap().exact.push(tehas_ports::Exact {
+        origin: "web".to_string(),
+        method: "GET".to_string(),
+        path: "/files/{no}/{file}".to_string(),
+        vars: [
+            (
+                "no".to_string(),
+                tehas_ports::Var {
+                    ty: "number".to_string(),
+                    source: tehas_ports::Source::Argument,
+                    after: None,
+                },
+            ),
+            (
+                "file".to_string(),
+                tehas_ports::Var {
+                    ty: "text(255)".to_string(),
+                    source: tehas_ports::Source::Argument,
+                    after: None,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        keys: Default::default(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: vec!["board.file".to_string()],
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    });
+    let base = d.entry;
+    let lines = diff::entry_differences(&base, &now);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what == "entry.reach" && l.verdict == "wider"),
+        "a gained token row is named wider: {lines:?}"
     );
 }
 
@@ -1017,4 +1077,202 @@ fn tempdir(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+// The published entry's own reach, read from the checkout's list beside
+// this tool (tehas-app/tehas-factory#5551): the gateway's side of the
+// root, held against the instance and against the words that could open
+// another shape. These laws read the list the release ships, where the
+// ports' own laws keep to made up words.
+
+/// The instance the laws stand a factory on.
+const SHIPPED_REPO: &str = "acme/widgets";
+
+/// The reach of the adapter entry of the checkout's `api/plugins-default`,
+/// the same list the vet itself reads.
+fn shipped_reach() -> tehas_ports::Reach {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes =
+        std::fs::read(root.join("api/plugins-default")).expect("the checkout's vetted list reads");
+    let defaults = parse_defaults(&bytes).expect("the checkout's vetted list parses");
+    defaults
+        .entries
+        .into_iter()
+        .find(|e| e.plugin == derive::PLUGIN)
+        .expect("the checkout's list names the adapter")
+        .entry
+        .reach
+        .expect("the adapter entry carries its reach")
+}
+
+/// Whether the published root carries a plain factory read of `path`.
+fn published_root_stands(r: &tehas_ports::Reach, path: &str) -> bool {
+    let asked = tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path,
+        query: None,
+    };
+    r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+        .contains(&tehas_ports::Fit::Root)
+}
+
+#[test]
+fn the_published_entry_keeps_every_law() {
+    shipped_reach().check().expect("the published entry");
+}
+
+#[test]
+fn the_published_root_fills_on_the_own_project_alone() {
+    let r = shipped_reach();
+    for path in [
+        "/repos/acme/widgets",
+        "/repos/acme/widgets/",
+        "/repos/acme/widgets/issues",
+        "/repos/acme/widgets/pulls/7",
+        "/repos/acme/widgets/contents/src/repos/x",
+        "/repos/acme/widgets/contents/networks/y",
+        "/repos/acme/widgets/issues/networks",
+    ] {
+        assert!(
+            published_root_stands(&r, path),
+            "the own project stands, a folder may be called repos: {path}"
+        );
+    }
+    for path in [
+        "/repos/evil/widgets",
+        "/repos/evil/widgets/issues",
+        "/repos/acme/others/issues",
+        "/repos/acme/widgets-archive",
+        "/repos/acme/widgets-archive/issues",
+        "/repos/EVIL/others",
+        "/repos/acme/widgets/repos",
+        "/repos/acme/widgets/repos/x",
+        "/repos/acme/widgets/Repos",
+        "/repos/acme/widgets/networks",
+        "/repos/acme/./widgets",
+        "/repos/acme/widgets/../widgets/issues",
+        "/repos//acme/widgets",
+        "/repos/acme//widgets/issues",
+        "/repos/acme/%2e%2e/widgets",
+        "/repos/acme/widgets%2fissues",
+        "/repos/acme/widgets/objects%2Fissues",
+    ] {
+        assert!(
+            !published_root_stands(&r, path),
+            "{path} opens no shape on the own project"
+        );
+    }
+}
+
+/// The bytes a name of a release may hold, read over the published
+/// entry: the wire words the request itself carries, the ones only an
+/// escape may bring, and the query that is told apart at its ampersands
+/// first.
+#[test]
+fn the_published_entry_reads_the_names_a_release_can_hold() {
+    let r = shipped_reach();
+    for path in [
+        "/repos/acme/widgets/contents/my%20file",
+        "/repos/acme/widgets/contents/caf%C3%A9.md",
+        "/repos/acme/widgets/contents/%F0%9F%98%80.md",
+    ] {
+        assert!(
+            published_root_stands(&r, path),
+            "a name the release holds stands: {path}"
+        );
+    }
+    let asked = tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path: "/repos/acme/widgets",
+        query: Some("label=bug%3Ahigh"),
+    };
+    assert!(
+        r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+            .contains(&tehas_ports::Fit::Root),
+        "a label with a colon in the query stands"
+    );
+    for path in [
+        "/repos/acme/widgets/contents/a\\b",
+        "/repos/acme/widgets/contents/a%5cb",
+        "/repos/acme/widgets/contents/a;b",
+        "/repos/acme/widgets/contents/a%3bb",
+        "/repos/acme/widgets/contents/a%252fb",
+        "/repos/acme/widgets/contents/a%09b",
+        "/repos/acme/widgets/contents/a%00b",
+        "/repos/acme/widgets/contents/a%2fb",
+        "/repos/acme/widgets/contents/a b",
+        "/repos/acme/widgets/contents/a\u{1}b",
+        "/repos/acme/widgets/contents/café.md",
+    ] {
+        assert!(!published_root_stands(&r, path), "{path} stands on nothing");
+    }
+}
+
+/// The one refusal the published root still lacked a law for: a query
+/// key that names a project or an account. The whole word `name` beside
+/// the owner and the repository is the label's own and stands.
+#[test]
+fn the_published_root_refuses_a_query_key_that_names_a_project_or_an_account() {
+    let r = shipped_reach();
+    for query in [
+        "owner=evil",
+        "%6fwner=evil",
+        "repo=x",
+        "OWNER=evil",
+        "REPO=x",
+        "accountName=evil",
+        "state=open;owner=evil",
+    ] {
+        let asked = tehas_ports::Asked {
+            origin: "api",
+            method: "GET",
+            path: "/repos/acme/widgets",
+            query: Some(query),
+        };
+        assert!(
+            !r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+                .contains(&tehas_ports::Fit::Root),
+            "{query} names a project or an account and opens no shape"
+        );
+    }
+    let asked = tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path: "/repos/acme/widgets",
+        query: Some("name=anything"),
+    };
+    assert!(
+        r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+            .contains(&tehas_ports::Fit::Root),
+        "the whole word name beside the owner and the repository is the label's"
+    );
+}
+
+/// The host writes release names with an escaped slash inside them.
+#[test]
+fn the_published_entry_reads_a_value_that_names_a_release() {
+    let r = shipped_reach();
+    let cls = tehas_ports::Class::Factory;
+    let ask = |path, query| tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path,
+        query: Some(query),
+    };
+    let api = "/repos/acme/widgets";
+    let root = &tehas_ports::Fit::Root;
+    let document = &tehas_ports::Fit::Persisted;
+    let f = |p, q| r.filled(SHIPPED_REPO, cls, &ask(p, q));
+    for (path, query, want) in [
+        (api, "head=acme%3Afix%2Fx", root),
+        (api, "sha=release%2Fv22", root),
+        ("/graphql", "q=repo%3Aacme%2Fwidgets", document),
+    ] {
+        assert!(
+            f(path, query).contains(want),
+            "{query} is data for the host, read whole"
+        );
+    }
 }

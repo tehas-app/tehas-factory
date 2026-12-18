@@ -87,6 +87,11 @@ t_case "an epic-express- batch branch gets the full run on the speedlane runners
 t_eq "$(gate_call pull_request epic-express-4839-4834)" "ran"
 t_eq "$(gate_runners epic-express-4839-4834)" "speedlane"
 
+t_case "a train pull request gets the changed run that goes on past a red, on the tehas runners"
+t_eq "$(gate_call pull_request train/alpha-13)" "$(printf 'ran\n--changed')"
+t_contains "$step_block" "TEHAS_VERIFY_STOP=0 scripts/verify.sh --changed"
+t_eq "$(gate_runners train/alpha-13)" "tehas"
+
 t_case "a push gets the full run on the tehas runners"
 t_eq "$(gate_call push '')" "ran"
 t_eq "$(gate_runners '')" "tehas"
