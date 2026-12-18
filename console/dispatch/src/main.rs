@@ -451,7 +451,7 @@ fn handles_of() -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
 mod tests {
     use super::{
         adapter_on, ask, assignee_of, board, board_of, dispatch_lender, handles, handles_of,
-        marks_of, poll_site, preflight, usage, Ask, OPERATOR,
+        marks_of, poll_refusal, poll_site, preflight, usage, Ask, OPERATOR,
     };
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -1120,8 +1120,8 @@ mod tests {
         clear();
         let refused = "refused: not supported here";
         for got in [
-            handles(&no_home(), REPO, "", None, BOUND, calls()).map(|_| ()),
-            board(&no_home(), REPO, "", None, BOUND, calls()).map(|_| ()),
+            handles(&no_home(), REPO, BOUND, calls()).map(|_| ()),
+            board(&no_home(), REPO, BOUND, calls()).map(|_| ()),
         ] {
             let Err(o) = got else {
                 panic!("a handle opened with no site kept");

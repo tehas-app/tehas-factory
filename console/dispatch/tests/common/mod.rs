@@ -1710,6 +1710,10 @@ impl World {
                 "T_GITHUB_WRITES",
                 Home::new(&self.home).state(State::GithubWrites),
             )
+            .env(
+                "T_PUSH_FAULT",
+                Home::new(&self.home).state(State::PushFault),
+            )
             .env("T", self.t.path())
             .env("T_ROOT", root())
             .env("CARGO_TARGET_DIR", self.t.join("target"))

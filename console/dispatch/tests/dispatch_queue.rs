@@ -225,7 +225,7 @@ fn a_start_refused_again_renews_the_hold() {
     w.stub(
         "fake-start",
         &format!(
-            "flock -w 5 \"$T_CYCLES/$1.lock\" \"$T/store-bin\" cycle-start \"$1\" >>\"$T/calls/cycle-start\" 2>&1 || exit 0\nprintf '%s\\n' '{}' >\"$TEHAS_HOME/state/push-fault.json\"",
+            "flock -w 5 \"$T_CYCLES/$1.lock\" \"$T/store-bin\" cycle-start \"$1\" >>\"$T/calls/cycle-start\" 2>&1 || exit 0\nprintf '%s\\n' '{}' >\"$T_PUSH_FAULT\"",
             fault(&fresh)
         ),
     );
