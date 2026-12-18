@@ -826,11 +826,10 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     // from its credential folder, as the push check's does
     // (tehas-app/tehas-factory#5087).
     if tehas_core::sandbox::image_holds_helper(&image) == Ok(false) {
-        tehas_core::outln!(
-            "tehas dev: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh, no session",
+        return undone(format!(
+            "tehas dev: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh or, for an image of your own, put the helper into it, no session",
             tehas_core::sandbox::CREDENTIAL_HELPER
-        );
-        return 78;
+        ));
     }
     let mut run = docker();
     let status = run.args(line.words()).env_remove("GH_TOKEN").status();

@@ -609,8 +609,10 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     let images_given = format!("{tree}.images");
     let images_inside = format!("{repo}.images");
 
-    // The tokens of the turn's container, from the one owner; they go by
-    // name to the container and are never an argument.
+    // The tokens of the turn's container, from the one owner: they stay
+    // in the kept folders on the host, which the container's git asks
+    // through its credential helper; no token goes to the container by
+    // name, by argument or by environment.
     github::give_session_tokens("tehas plan")?;
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
@@ -675,7 +677,7 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     // cannot ask is the turn's own question to answer.
     if sandbox::image_holds_helper(&image) == Ok(false) {
         return Err(refuse(format!(
-            "tehas plan: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh, not starting a turn",
+            "tehas plan: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh or, for an image of your own, put the helper into it, not starting a turn",
             sandbox::CREDENTIAL_HELPER
         )));
     }
