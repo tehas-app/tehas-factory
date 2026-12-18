@@ -567,17 +567,14 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
             ));
         }
         let segs: Vec<&str> = row.path.split('/').skip(1).collect();
-        let host_filled = |i: usize| {
-            segs.get(i).is_some_and(|s| {
-                bound(s).is_some_and(|w| {
-                    row.vars
-                        .get(w)
-                        .is_some_and(|v| v.source == tehas_ports::Source::Instance)
-                })
-            })
+        let host_word = |i: usize, word: &str| {
+            segs.get(i).copied().and_then(bound) == Some(word)
+                && row.vars
+                    .get(word)
+                    .is_some_and(|v| v.source == tehas_ports::Source::Instance)
         };
         let begins = segs.first().is_some_and(|s| bound(s).is_none())
-            || (host_filled(0) && host_filled(1));
+            || (host_word(0, "owner") && (host_word(1, "name") || host_word(1, "repo")));
         if !begins {
             return Some(format!(
                 "{row_at}: a row of the factory credential on an origin the table gives no credential begins with a fixed part, or with the project's owner and name filled by the host"

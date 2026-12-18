@@ -4714,6 +4714,60 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
     );
 }
 
+/// A call of a credentials method in flight stands above the token
+/// row: even where the row of an origin of no credential names its
+/// method and says the factory's word, no token rides this arm for it.
+/// Its rows are decided by its own call, above, and the hop that
+/// leaves goes bare of the factory's token.
+#[test]
+fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
+    let mut reach = vetted_reach();
+    reach.exact[0]
+        .methods
+        .push(s("blueprint-writes.edit_comment"));
+    let keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vetted_grant_origins(),
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            reach,
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        keys,
+    );
+    g.begin(
+        Call {
+            method: s("blueprint-writes.edit_comment"),
+            credential: Credential::Factory,
+            routes: vec![thread_route(PAGES, vec![])],
+            writes: 0,
+        },
+        soon(),
+        None,
+    )
+    .expect("the credentials call begins");
+    g.arm_credential(cred_values());
+    g.request(thread(PAGES))
+        .expect("the place has a row that names the call's method");
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "the token row asks no key for a credentials call in flight"
+    );
+    let seen = g.wire().seen.first().expect("the hop left");
+    assert!(
+        seen.credential.is_none(),
+        "the hop went bare of the factory's token: {:?}",
+        seen.credential
+    );
+}
+
 fn vetted_grant_origins() -> Vec<Origin> {
     vec![
         Origin::new("api", "https://api.example.com", true, &["GET", "HEAD"], Body::None)

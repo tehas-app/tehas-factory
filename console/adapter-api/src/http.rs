@@ -1313,11 +1313,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // names this origin, GET, the path template as the
             // component spoke it and the calling method, and says
             // factory (tehas-app/tehas-factory#5515). It answers one
-            // question and takes nothing from the credential call. A
-            // redirect never rides it: the arm is of the first hop,
-            // not of the first origin.
+            // question and takes nothing from the credential call: a
+            // call of its own stands above this arm and its rows are
+            // decided there. A redirect never rides it: the arm is of
+            // the first hop, not of the first origin.
             let vetted = !origin.credential
                 && hops == 0
+                && f.credential.is_none()
                 && method == "GET"
                 && req.query.is_empty()
                 && req.body.is_none()

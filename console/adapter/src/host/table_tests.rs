@@ -3071,6 +3071,37 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
         why.contains("a route of the factory credential on an origin the table gives no credential has no exact row of its own"),
         "{why}"
     );
+
+    // A row at its place of the right word and path that names another
+    // method of the port in its list is no row of the route either: the
+    // load reads the methods, not the path alone, and the route's own
+    // method stands outside it.
+    let mut reach = cred_reach();
+    reach.exact.push(none_row(
+        path,
+        tehas_ports::Class::Factory,
+        &["assets.list"],
+        &[
+            ("owner", "login", "instance"),
+            ("repo", "login", "instance"),
+            ("no", "number", "argument"),
+        ],
+    ));
+    let why = match load_at(
+        &table,
+        None,
+        &all_ops(),
+        &none_origins(),
+        &reach,
+        Some(REPO),
+    ) {
+        Ok(_) => panic!("a row naming another method of the port carries no token for this route"),
+        Err(why) => why,
+    };
+    assert!(
+        why.contains("a port method of the route outside the row"),
+        "{why}"
+    );
 }
 
 /// A row of the factory credential on an origin the table gives no
@@ -3102,6 +3133,14 @@ fn a_token_row_begins_fixed_or_with_the_projects_own_words() {
                 ("no", "number", "argument"),
             ],
         ),
+        (
+            "/{owner}/{name}/assets/{no}",
+            vec![
+                ("owner", "login", "instance"),
+                ("name", "login", "instance"),
+                ("no", "number", "argument"),
+            ],
+        ),
     ] {
         assert_eq!(
             row_of(path, &vars),
@@ -3126,6 +3165,24 @@ fn a_token_row_begins_fixed_or_with_the_projects_own_words() {
         &[("owner", "login", "instance"), ("no", "number", "argument")],
     )
     .expect("a row that opens with the host-filled owner alone is refused");
+    assert!(why.contains(begins_why), "{why}");
+    // The two places stand on their own words: the project's name is
+    // not the owner, in either order, and the owner twice is no pair.
+    let why = row_of(
+        "/{name}/{owner}/assets/{no}",
+        &[
+            ("name", "login", "instance"),
+            ("owner", "login", "instance"),
+            ("no", "number", "argument"),
+        ],
+    )
+    .expect("the owner's place may not be filled by the project's name");
+    assert!(why.contains(begins_why), "{why}");
+    let why = row_of(
+        "/{owner}/{owner}/assets/{no}",
+        &[("owner", "login", "instance"), ("no", "number", "argument")],
+    )
+    .expect("the owner's word spoken twice is no pair");
     assert!(why.contains(begins_why), "{why}");
 }
 
