@@ -150,7 +150,7 @@ t_case "a kit of the image's own gh leaves the image's gh out"
 prep gh ""
 printf '#!/bin/sh\nexit 0\n' >"$T/bin/gh"
 chmod 755 "$T/bin/gh"
-rm -rf "$T/root"
+rm -rf "${T:?}/root"
 # KIT_BIN stands where the image's gh does, so its copies go before the name.
 t_run "export PATH='$T/bin:$T/usrbin' KIT_ROOT='$T/root' KIT_BIN='$T/bin'
 sh '$install_sh' '$T/kit' '$(fsha "$T/kit/kit.json")'"
