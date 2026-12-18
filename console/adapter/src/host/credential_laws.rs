@@ -334,10 +334,10 @@ fn five_rows(group: bool) -> Vec<tehas_ports::Exact> {
     if group {
         rows.push(cred_row(
             "GET",
-            "/users/{group}",
+            "/users/{name}",
             tehas_ports::Class::None,
             &["credentials.is_group"],
-            &[("group", cred_var("login", tehas_ports::Source::Argument))],
+            &[("name", cred_var("login", tehas_ports::Source::Argument))],
             None,
             None,
             None,
