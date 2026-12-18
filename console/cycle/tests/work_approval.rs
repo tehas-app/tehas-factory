@@ -17,10 +17,14 @@ use work::{has, lacks, uid, World, A, PNG};
 
 fn world(name: &str) -> World {
     let w = World::new(name);
+    // The home keeps its own shim of gh, as install.sh leaves it: the judged
+    // read asks GitHub only through it, and a served law answers the read on
+    // the site, so the runner behind the shim never runs. Nothing answers the
+    // code host here: a run that still asks it reaches the denied recorder
+    // and fails the test.
     install_gh_shim(&w.home).unwrap();
-    // What the curl stub hands out. Every law of this suite serves its
-    // world, which takes the stub off the PATH before the run.
-    w.stub_github();
+    // What the curl stub hands out for the files the fetch asks.
+    w.stub_curl();
     w
 }
 

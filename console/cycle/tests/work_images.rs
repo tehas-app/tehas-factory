@@ -14,11 +14,13 @@ use work::{
 
 fn world(name: &str) -> World {
     let w = World::new(name);
+    // The home keeps its own shim of gh, as install.sh leaves it: a law that
+    // asks GitHub goes through it, and the served law answers on the site,
+    // so the runner behind it never runs. Nothing answers the code host: a
+    // run that still asks it reaches the denied recorder and fails the test.
     install_gh_shim(&w.home).unwrap();
-    // What the curl stub hands out for the files the fetch asks. Every law
-    // of this suite reads the issue and writes its notes on the site: the
-    // stub answers nothing a served law asks.
-    w.stub_github();
+    // What the curl stub hands out for the files the fetch asks.
+    w.stub_curl();
     w
 }
 

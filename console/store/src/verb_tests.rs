@@ -411,6 +411,7 @@ fn samples() -> Vec<Verb> {
             started: s("1700000000.5"),
             cpu_ms: s("12"),
             gh: s("3"),
+            adapter: s("2"),
             writes_log: s("/tmp/adapter-writes.jsonl"),
             starts: s("1"),
         },

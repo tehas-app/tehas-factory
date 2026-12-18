@@ -403,6 +403,7 @@ pub enum Verb {
         started: String,
         cpu_ms: String,
         gh: String,
+        adapter: String,
         writes_log: String,
         starts: String,
     },
@@ -958,12 +959,14 @@ impl Verb {
                 started,
                 cpu_ms,
                 gh,
+                adapter,
                 writes_log,
                 starts,
             } => {
                 a.flag("--started", started);
                 a.flag("--cpu-ms", cpu_ms);
                 a.flag("--gh", gh);
+                a.flag("--adapter", adapter);
                 a.flag("--writes-log", writes_log);
                 a.flag("--starts", starts);
             }

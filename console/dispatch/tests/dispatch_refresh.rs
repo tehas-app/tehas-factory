@@ -645,3 +645,194 @@ fn an_issue_that_carries_tehas_awaiting_merge_and_tehas_question_has_both_taken_
     );
     no_pinned_tool_ran(&c.w);
 }
+
+/// The repository the `api/refresh.*.json` samples name, and the world of
+/// their laws is named for.
+const REPO: &str = "acme/widget";
+
+// The command of the swap: `tehas-dispatch refresh --pr N` reads its work
+// item through the code host port and answers through the board port, on
+// the site its wiring holds. These laws run the program itself under the
+// host's environment, as `console run` hands it: the request file, the log
+// and the `--json` object say what the two reads answered, the site takes
+// no write, and no gh runs. The json cases of `test/refresh_test.sh` stand
+// here, on the fake.
+
+/// The request file's text: the laws read it as json where they assert.
+fn request_of(path: &std::path::Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+/// The command reads pull request 50 from the code host and issue 7 from
+/// the board of the served site, and writes the request of #7 with the
+/// fields and order a person and the dispatcher have always seen. Every
+/// other file of the refresh directory is left as it was, and the site
+/// takes no write.
+#[test]
+fn refresh_pr_reads_the_change_and_its_ticket_from_the_site() {
+    let world = pr(base(), 7, false, |c| c);
+    let c = host("pr-site", &world, &[]);
+    let dir = refresh_dir(&c.w);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("9.json"), "{\"pr\":60}").unwrap();
+    fs::write(dir.join("notes.json"), "{}").unwrap();
+    let r = refresh_pr(&c, false);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let path = dir.join("7.json");
+    let text = fs::read_to_string(&path).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["pr"], json!(50));
+    assert_eq!(v["head_sha"], json!(c.head));
+    assert_eq!(v["asked"], json!("pr"));
+    for (field, next) in [
+        ("at", "\"pr\""),
+        ("pr", "\"head_sha\""),
+        ("head_sha", "\"base_sha\""),
+        ("base_sha", "\"asked\""),
+    ] {
+        let at = text.find(&format!("\"{field}\"")).expect("the field");
+        let after = text.find(next).expect("the next field");
+        assert!(at < after, "{field} not before {next}: {text}");
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("9.json")).unwrap(),
+        "{\"pr\":60}"
+    );
+    assert_eq!(fs::read_to_string(dir.join("notes.json")).unwrap(), "{}");
+    has(
+        &refresh_log(&c),
+        "asked for pull request #50: wrote the request of #7",
+    );
+    assert!(
+        c.world.wrote().is_empty(),
+        "the ask writes nothing to the site: {:?}",
+        c.world.wrote()
+    );
+    no_pinned_tool_ran(&c.w);
+}
+
+/// The three objects of `api/refresh.*.json`, printed by `--pr N --json` of
+/// a run that reads the site: asked, declined and failed. The samples name
+/// the repository `acme/widget`, so the world is named for it and the
+/// failed line matches. The head of the fake is its own commit, so `headSha`
+/// stands beside the world's and the rest of the object against the sample.
+#[test]
+fn the_json_of_one_ask_prints_the_objects_of_api_refresh() {
+    for (sample, rc, world) in [
+        ("asked", 0, pr(base().named(REPO), 7, false, |c| c)),
+        (
+            "declined",
+            3,
+            pr(base().named(REPO), 7, false, |c| {
+                c.merge_state(Mergeable::Yes)
+            }),
+        ),
+        ("failed", 1, base().named(REPO)),
+    ] {
+        let c = host(&format!("pr-json-{sample}"), &world, &[]);
+        let r = refresh_pr(&c, true);
+        assert_eq!(r.rc, rc, "{sample}: {}", r.out);
+        let want: Value = serde_json::from_str(
+            &fs::read_to_string(root().join(format!("api/refresh.{sample}.json"))).unwrap(),
+        )
+        .unwrap();
+        let got: Value = serde_json::from_str(r.out.trim()).unwrap();
+        assert_eq!(got["api"], json!(1), "{sample}");
+        assert_eq!(got["pr"], json!(50), "{sample}");
+        assert_eq!(got["asked"], want["asked"], "{sample}");
+        assert_eq!(got["issue"], want["issue"], "{sample}");
+        let head = want["headSha"].as_str().map(|_| c.head.clone());
+        assert_eq!(got["headSha"], json!(head), "{sample}");
+        assert_eq!(got["why"], want["why"], "{sample}");
+        no_pinned_tool_ran(&c.w);
+    }
+}
+
+/// A request for the same pull request at the same head keeps its time; a
+/// head the site has moved gets a new one, and the written head.
+#[test]
+fn a_request_for_the_same_head_keeps_its_time_and_a_moved_head_gets_a_new_one() {
+    let world = pr(base(), 7, false, |c| c);
+    let c = host("pr-time", &world, &[]);
+    let dir = refresh_dir(&c.w);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("7.json");
+    let write = |head: &str| {
+        fs::write(
+            &path,
+            json!({"at": "2026-01-01T00:00:00Z", "pr": 50, "head_sha": head, "base_sha": "x"})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    write(&c.head);
+    assert_eq!(refresh_pr(&c, false).rc, 0);
+    let kept: Value = serde_json::from_str(&request_of(&path)).unwrap();
+    assert_eq!(kept["at"], json!("2026-01-01T00:00:00Z"));
+    write(&"b".repeat(40));
+    assert_eq!(refresh_pr(&c, false).rc, 0);
+    let v: Value = serde_json::from_str(&request_of(&path)).unwrap();
+    assert_eq!(v["head_sha"], json!(c.head));
+    assert_ne!(
+        v["at"],
+        json!("2026-01-01T00:00:00Z"),
+        "the head moved: {v}"
+    );
+    no_pinned_tool_ran(&c.w);
+}
+
+/// The command declines what the rule refuses: 3, nothing written, and the
+/// why in the log. The site says the conflict is gone, and a change of
+/// another author is not the bot's.
+#[test]
+fn the_command_declines_a_pull_request_the_rule_refuses() {
+    for (why, world) in [
+        (
+            "it does not conflict: GitHub says MERGEABLE",
+            pr(base(), 7, false, |c| c.merge_state(Mergeable::Yes)),
+        ),
+        (
+            "it is not the bot's",
+            pr(base(), 7, false, |c| c.author("alice")),
+        ),
+    ] {
+        let c = host("pr-declined", &world, &[]);
+        let r = refresh_pr(&c, false);
+        assert_eq!(r.rc, 3, "{why}: {}", r.out);
+        assert_eq!(requests(&c.w), 0, "{why}");
+        has(&refresh_log(&c), &format!("not refreshed: {why}"));
+        no_pinned_tool_ran(&c.w);
+    }
+}
+
+/// A read the site refuses ends the ask with 1 and the outcome's own line,
+/// not with the words of an answer that did not come.
+#[test]
+fn a_read_the_site_refuses_ends_the_ask_with_1_and_the_outcome_line() {
+    let c = host("pr-refused", &pr(base(), 7, false, |c| c), &[]);
+    let (_served, _site) = serve_faulty(&c.w, &c.world, |f| {
+        f.on(Op::CodeHost(CodeHostOp::Change), Fault::Forbidden)
+    });
+    let r = refresh_pr(&c, false);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&refresh_log(&c), "ERROR: this actor may not do this");
+    lacks(&refresh_log(&c), "did not answer");
+    assert_eq!(requests(&c.w), 0);
+    no_pinned_tool_ran(&c.w);
+}
+
+/// A pull request the site does not hold is the failed answer: 1, nothing
+/// written, and the log says GitHub did not answer for it, naming the
+/// repository the setting carries.
+#[test]
+fn a_pull_request_the_site_does_not_hold_is_the_failed_answer() {
+    let c = host("pr-none", &base().named(REPO), &[]);
+    let r = refresh_pr(&c, false);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &refresh_log(&c),
+        "ERROR: GitHub did not answer for pull request #50 of acme/widget",
+    );
+    assert_eq!(requests(&c.w), 0);
+    no_pinned_tool_ran(&c.w);
+}

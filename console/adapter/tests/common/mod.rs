@@ -121,6 +121,7 @@ pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         repo: None,
         upstream: None,
         settings_row: false,
+        agent: None,
     }
 }
 

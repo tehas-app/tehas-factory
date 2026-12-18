@@ -14,8 +14,10 @@ pub mod github_words;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
@@ -987,12 +989,250 @@ exec '{}' "$@""#,
         self.env(name, &dir.display().to_string());
         self.env(tehas_core::features::GH_STUB_VAR, "");
         fs::create_dir_all(self.home.join("libexec")).unwrap();
-        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        let child = stand_child(faulty.clone(), self.join("child-refused"));
+        write_exe(
+            self.home.join("libexec/tehas-adapter"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" != --child ]; then echo \"fake child: $*\" >&2; exit 64; fi\n\
+                 sock=\nforw=\nprev=\nfor a in \"$@\"; do\n\
+                 \x20 [ \"$prev\" != --socket ] || sock=$a\n\
+                 \x20 [ \"$prev\" != --for ] || forw=$a\n\
+                 \x20 prev=$a\ndone\n\
+                 if [ \"$sock\" != console.sock ]; then echo \"fake child: no console socket asked ($sock)\" >&2; exit 64; fi\n\
+                 owner=${{forw%%/*}}\nname=${{forw#*/}}\n\
+                 if [ -z \"$owner\" ] || [ -z \"$name\" ] || [ \"$owner\" = \"$forw\" ]; then\n\
+                 \x20 echo \"fake child: --for names no owner/name ($forw)\" >&2; exit 64; fi\n\
+                 mkdir -p \"{dir}/$owner/$name\" || {{ echo \"fake child: no directory\" >&2; exit 1; }}\n\
+                 echo \"ready {dir}\"\nexec cat >/dev/null 2>&1 || true\n",
+                dir = child.dir.display()
+            ),
+        )
+        .unwrap();
         Serve {
             world: world.clone(),
             faulty,
             _served: served,
+            _child: child,
         }
+    }
+}
+
+/// How many child hosts a test process has stood: the maker of their
+/// short directories under the temporary one, where a socket path has
+/// room to be a socket path.
+static CHILD_N: AtomicU32 = AtomicU32::new(0);
+
+/// The child host a served case stands: its ready directory, whose one
+/// console socket the test process itself serves, and the word that ends
+/// the accepting thread when the case is over.
+struct ChildHost {
+    dir: PathBuf,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for ChildHost {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // The word alone does not wake a blocking accept: one visit on
+        // the socket lets the loop see it and end.
+        let _ = std::os::unix::net::UnixStream::connect(self.dir.join("acme/widget/console.sock"));
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Stand the fake child host over `world`: the console socket the runs'
+/// records and labels find when they start the adapter program of the
+/// fake home as a child. It answers the identity's login question with the
+/// ids the gh stub gives (the `uid` rule) and the labels' prepare as the
+/// site does, and refuses every other port aloud: the name of each refused
+/// ask lands in `refused`, and `Host::drop` reads it.
+fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
+    let dir = std::env::temp_dir().join(format!(
+        "thc{}-{}",
+        std::process::id(),
+        CHILD_N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let folder = dir.join("acme/widget");
+    fs::create_dir_all(&folder).unwrap();
+    let listener = UnixListener::bind(folder.join("console.sock")).expect("the child socket binds");
+    let stop = Arc::new(AtomicBool::new(false));
+    let site: Arc<dyn tehas_ports::Site + Send + Sync> = Arc::new(ChildSite {
+        inner: faulty,
+        refused,
+    });
+    let accepted = stop.clone();
+    std::thread::spawn(move || {
+        let desk = tehas_adapter_api::lend::Desk::new(std::time::Duration::from_secs(60));
+        while !accepted.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let site = site.clone();
+                    let desk = desk.clone();
+                    std::thread::spawn(move || {
+                        tehas_adapter_api::serve::answer(
+                            stream,
+                            tehas_adapter_api::sockets::Socket::Console,
+                            &*site,
+                            &desk,
+                        );
+                    });
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    ChildHost { dir, stop }
+}
+
+/// The site the fake child serves: the answers the child's console
+/// socket owes the unit, and a spoken refusal for everything else.
+struct ChildSite {
+    inner: Arc<Faulty<FakeSite>>,
+    refused: PathBuf,
+}
+
+/// The ask the fake child refused: recorded for the case, said aloud,
+/// and answered as a site that does not serve this port does.
+fn child_refused(at: &Path, what: &str) -> tehas_ports::Outcome {
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(at) {
+        let _ = f.write_all(format!("{what}\n").as_bytes());
+    }
+    eprintln!("fake child: refused {what}");
+    tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported)
+}
+
+impl ChildSite {
+    /// The ask the child refused.
+    fn refused(&self, what: &str) -> tehas_ports::Outcome {
+        child_refused(&self.refused, what)
+    }
+}
+
+impl tehas_ports::Site for ChildSite {
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        self.inner.realms()
+    }
+    fn tickets(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        Err(self.refused("tickets"))
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        self.inner.ticket_writes(by, caller)
+    }
+    fn blueprints(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        Err(self.refused("blueprints"))
+    }
+    fn blueprint_writes(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        Err(self.refused("blueprint_writes"))
+    }
+    fn code_host(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        Err(self.refused("code_host"))
+    }
+    fn code_host_writes(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        Err(self.refused("code_host_writes"))
+    }
+    fn identity(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        Ok(Box::new(ChildIdentity {
+            refused: self.refused.clone(),
+        }))
+    }
+    fn board(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        Err(self.refused("board"))
+    }
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        self.inner.meter()
+    }
+    fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+    fn until(&self, _: tehas_ports::At) -> Arc<dyn tehas_ports::Site> {
+        Arc::new(ChildSite {
+            inner: self.inner.clone(),
+            refused: self.refused.clone(),
+        })
+    }
+}
+
+/// The identity the fake child answers with: the login question of the
+/// ids record, answered as the gh stub answers it (the `uid` rule), and
+/// a spoken refusal for every other ask of the port.
+struct ChildIdentity {
+    refused: PathBuf,
+}
+
+impl ChildIdentity {
+    /// The ask this handle refused, spoken as the site's is.
+    fn refused(&self, what: &str) -> tehas_ports::Outcome {
+        child_refused(&self.refused, what)
+    }
+}
+
+impl tehas_ports::Identity for ChildIdentity {
+    fn me(&mut self) -> tehas_ports::Got<tehas_ports::Account> {
+        Err(self.refused("identity.me"))
+    }
+    fn standing(&mut self, _: &tehas_ports::AccountId) -> tehas_ports::Got<tehas_ports::Standing> {
+        Err(self.refused("identity.standing"))
+    }
+    fn account_by_login(
+        &mut self,
+        login: &tehas_ports::Login,
+    ) -> tehas_ports::Got<tehas_ports::Account> {
+        let mut account = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            login.clone(),
+            if login.as_str().ends_with("[bot]") {
+                tehas_ports::AccountKind::Bot
+            } else {
+                tehas_ports::AccountKind::Person
+            },
+        );
+        account.id = Some(tehas_ports::AccountId::new(uid(login.as_str()).to_string()));
+        Ok(account)
+    }
+    fn assignable(&mut self, _: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
+        Err(self.refused("identity.assignable"))
+    }
+    fn public(&mut self) -> tehas_ports::Got<bool> {
+        Err(self.refused("identity.public"))
+    }
+}
+
+impl tehas_ports::Reports for ChildIdentity {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        Vec::new()
     }
 }
 
@@ -1002,6 +1242,7 @@ pub struct Serve {
     world: FakeWorld,
     faulty: Arc<Faulty<FakeSite>>,
     _served: Arc<Served>,
+    _child: ChildHost,
 }
 
 impl Serve {
@@ -1046,6 +1287,11 @@ impl Drop for Host {
         }
         let denied = fs::read_to_string(self.t.join("denied")).unwrap_or_default();
         assert!(denied.is_empty(), "no stub stands in for:\n{denied}");
+        let refused = fs::read_to_string(self.t.join("child-refused")).unwrap_or_default();
+        assert!(
+            refused.is_empty(),
+            "the fake child was asked beyond the ids and the labels:\n{refused}"
+        );
     }
 }
 

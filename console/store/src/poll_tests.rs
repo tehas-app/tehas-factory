@@ -11,7 +11,8 @@ use tehas_core::time::iso;
 /// The CPU of every poll these tests record.
 const CPU_MS: i64 = 1500;
 
-/// A poll of `gh` calls and 1.5 s of CPU, and its write log when `log` is given.
+/// A poll of `gh` calls, none of them through the adapter, and 1.5 s of
+/// CPU, and its write log when `log` is given.
 fn files(home: &Path, gh: i64, log: Option<&str>) -> Record {
     let state = Home::new(home).state_dir();
     let writes_log = state.join("adapter-writes.log");
@@ -22,6 +23,7 @@ fn files(home: &Path, gh: i64, log: Option<&str>) -> Record {
         started_ms: 0,
         cpu_ms: CPU_MS,
         gh,
+        adapter: 0,
         writes_log,
         starts: None,
     }
@@ -61,6 +63,7 @@ fn record(
         started_ms,
         cpu_ms: r.cpu_ms,
         gh: r.gh,
+        adapter: r.adapter,
         writes_log: r.writes_log.clone(),
         starts,
     };
@@ -83,6 +86,8 @@ fn record_verb(home: &Path, at: i64, started: &str, starts: &str) -> Value {
             "1500",
             "--gh",
             "2",
+            "--adapter",
+            "1",
             "--writes-log",
             &path("adapter-writes.log"),
             "--starts",
@@ -110,6 +115,18 @@ fn the_arguments_are_strict() {
         "1"
     ])
     .contains("--writes-log is required"));
+    assert!(usage(&[
+        "poll-record",
+        "--started",
+        "1",
+        "--cpu-ms",
+        "1",
+        "--gh",
+        "1",
+        "--writes-log",
+        "/l"
+    ])
+    .contains("--adapter is required"));
     for (cpu, gh, why) in [
         ("0m1.2s", "1", "--cpu-ms is not a number of milliseconds"),
         ("-1", "1", "--cpu-ms is not a number of milliseconds"),
@@ -164,12 +181,28 @@ fn the_arguments_are_strict() {
         "1",
         "--gh",
         "1",
+        "--adapter",
+        "1",
         "--writes-log",
         "/l",
         "--starts",
         "x"
     ])
     .contains("--starts is not a number of cycles"));
+    assert!(usage(&[
+        "poll-record",
+        "--started",
+        "1",
+        "--cpu-ms",
+        "1",
+        "--gh",
+        "1",
+        "--adapter",
+        "1.5",
+        "--writes-log",
+        "/l"
+    ])
+    .contains("--adapter is not a number of calls"));
     assert!(usage(&["poll-idle"]).contains("--since is required"));
     assert!(usage(&["poll-idle", "--since", "-1"]).contains("--since is not a number of seconds"));
     assert!(usage(&["poll-idle", "--since", "3600", "--last"]).contains("unknown flag"));
@@ -247,11 +280,15 @@ fn a_poll_records_wall_cpu_calls_and_writes() {
         line(1_792_000_101, "issue edit"),
     ]
     .concat();
-    let r = files(&home, 12, Some(&log));
+    let mut r = files(&home, 12, Some(&log));
+    r.adapter = 4;
     let v = record(&home, NOW, &r, real - 24_400, real, None);
     assert_eq!(v["wall_ms"], 24_400);
     assert_eq!(v["cpu_ms"], 1500);
-    assert_eq!(v["adapter"], 12);
+    // The two figures are two different counts, so a swap of the two keys
+    // cannot pass: the total under gh, as in 2.1, the part under adapter.
+    assert_eq!(v["gh"], 12);
+    assert_eq!(v["adapter"], 4);
     // The line of 101 is after the end, and one before 075 is not given.
     assert_eq!(v["writes"], 2);
     let s = ok_at(&home, NOW, &["poll-show"]);
@@ -267,9 +304,11 @@ fn a_poll_records_wall_cpu_calls_and_writes() {
 #[test]
 fn no_write_log_is_no_writes_on_record() {
     let home = home("poll-nolog");
-    let r = files(&home, 0, None);
+    let mut r = files(&home, 0, None);
+    r.adapter = 3;
     let v = record(&home, NOW, &r, 1_000, 3_000, None);
-    assert_eq!(v["adapter"].as_i64(), Some(0));
+    assert_eq!(v["gh"].as_i64(), Some(0));
+    assert_eq!(v["adapter"].as_i64(), Some(3));
     assert!(v["writes"].is_null());
     let s = ok_at(&home, NOW, &["poll-show"]);
     assert_eq!(
@@ -338,6 +377,7 @@ fn the_api_shape_names_the_figures_the_api_carries() {
             "wallMs": 24_400,
             "cpuMs": 1500,
             "gh": 12,
+            "adapter": 0,
             "writes": 5,
             "starts": 0,
             "kinds": {"label": 1, "comment": 2, "edit": 1, "other": 1},
@@ -355,6 +395,61 @@ fn the_api_shape_names_the_figures_the_api_carries() {
     assert!(v.get("line").is_none(), "{v}");
     assert!(v["last"].get("wall_ms").is_none(), "{v}");
     assert_eq!(v["verb"], "poll-show");
+}
+
+#[test]
+fn the_api_shape_carries_the_adapter_figure_beside_gh() {
+    let home = home("poll-api-adapter");
+    // The last poll made seven of its twelve site calls through the
+    // adapter. The two figures say them apart: `gh` holds the calls of
+    // both ways, `adapter` the calls of one of them.
+    let (gh, ad) = (12, 7);
+    let mut r = files(&home, gh, None);
+    r.adapter = ad;
+    let real = 1_792_000_000_000;
+    let v = record(&home, NOW - 60, &r, real - 2000, real, Some(0));
+    assert_eq!(
+        (v.pointer("/gh"), v.pointer("/adapter")),
+        (Some(&json!(gh)), Some(&json!(ad))),
+        "{v}"
+    );
+    let v = api(&home, NOW);
+    assert_eq!(v.pointer("/last/gh"), Some(&json!(gh)));
+    assert_eq!(v.pointer("/last/adapter"), Some(&json!(ad)));
+    // The name travels beside gh: on the line as the verb writes it, the
+    // figure sits between the hour sums and the writes, next to the gh it
+    // shares its shape with.
+    let raw = crate::execute(
+        &home,
+        &crate::Verb::Record(
+            crate::verbs::parse(&strings(&["poll-show", "--api", "--now", &NOW.to_string()]))
+                .unwrap()
+                .unwrap(),
+        ),
+        NOW,
+    )
+    .unwrap();
+    assert!(
+        raw.contains(&format!("\"gh\":{gh},\"adapter\":{ad},\"writes\":null")),
+        "{raw}"
+    );
+    // The plain reading keeps its own names: the adapter figure is the
+    // API's, and the status line says the site calls as it always did.
+    let s = ok_at(&home, NOW, &["poll-show"]);
+    assert!(s["last"].get("adapter").is_none(), "{s}");
+    // A row from before the column says no adapter call of its own, which
+    // is 0 and not a null: its site calls stand in the gh figure alone.
+    conn(&home)
+        .execute(
+            "INSERT INTO poll_cost (at, wall_ms, cpu_ms, gh, writes, label,
+                                    comment, edit, other, starts)
+             VALUES (?1, 2000, 1500, 4, NULL, NULL, NULL, NULL, NULL, 0)",
+            [NOW],
+        )
+        .unwrap();
+    let v = api(&home, NOW);
+    assert_eq!(v.pointer("/last/gh"), Some(&json!(4)));
+    assert_eq!(v.pointer("/last/adapter"), Some(&json!(0)));
 }
 
 #[test]

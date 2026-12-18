@@ -23,6 +23,14 @@
 //! confirms the bot's id with --accept-id; the pair stays as it is. This
 //! holds for 1.x lines and realm lines alike.
 //!
+//! On a host that carries the adapter's program in its own libexec the
+//! ids are not asked through gh at all: the record starts the adapter's
+//! child host for `TEHAS_REPO` and asks the identity port for the account
+//! of each login, lending it the factory's token. A login the port answers
+//! without is `Missing`, any other refusal is `Failed`; the child's own
+//! words are its reasons. Where the host carries no such program, and
+//! under the suites' gh stub, the record keeps the gh road above.
+//!
 //! Every line is written `<realm> <login> <id>`, the realm `code-host` for
 //! these logins; a pair of the tickets realm is kept as it is. A file of 1.x
 //! lines, `<login> <id>`, or whose lines only end in spaces or carriage
@@ -52,9 +60,11 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
+use tehas_adapter_api::site::Lender;
 use tehas_core::accounts::{self, account, folded, key};
 use tehas_core::forge::{Bounded, GhRunner};
 use tehas_core::settings::rules::is_login;
+use tehas_ports::{Actor, Caller, Identity, Login, Outcome, RepoName, Scope, Site};
 
 const USAGE: &str = "usage: console ids record [--accept-id <login>]...";
 
@@ -270,7 +280,8 @@ fn give_gh_the_token(
     })
 }
 
-/// A token the record could not give its gh.
+/// A token the record could not give its gh, or its child.
+#[derive(Debug, PartialEq)]
 struct Missed {
     code: u8,
     /// False only when no adapter host was there to ask.
@@ -314,6 +325,256 @@ fn ask_github(gh: &mut dyn GhRunner, login: &str) -> Asked {
         Err(why) if why.contains("404") => Asked::Missing,
         Err(why) => Asked::Failed(why),
     }
+}
+
+/// Whether this record asks the adapter's child host rather than gh: the
+/// adapter's program stands in the home's own libexec, and the run is not
+/// one of the suites under their gh stub. Where the host carries no such
+/// program the record asks gh as ever, and under the suites' stub their
+/// stub answers, as every other caller of the adapter host is asked there.
+fn asks_the_child(home: &Path) -> bool {
+    let get = |name: &str| tehas_core::features::env_lookup(name).unwrap_or_default();
+    !tehas_core::features::gh_stub_in(&get)
+        && tehas_core::features::adapter_installed_in(&tehas_core::features::env_lookup, Some(home))
+}
+
+/// The token the child host lends its calls with, held for the length of
+/// the record: the factory's own word, had the way the record's gh had
+/// its. `pub(crate)` because setup's label make lends the same word.
+pub(crate) struct ChildToken {
+    token: String,
+    until: i64,
+}
+
+impl ChildToken {
+    pub(crate) fn new(token: &str) -> ChildToken {
+        ChildToken {
+            token: token.to_string(),
+            // An hour, as the mint's own answer is: a record asks for a
+            // few logins, every one of them inside its bound.
+            until: tehas_core::time::now() + 3600,
+        }
+    }
+}
+
+impl Lender for ChildToken {
+    fn lend(&self) -> Option<tehas_ports::Token> {
+        Some(tehas_ports::Token::new(
+            tehas_ports::Secret::new(&self.token),
+            tehas_ports::At::new(self.until),
+        ))
+    }
+}
+
+/// The token the child host acts with, on the same two roads the record's
+/// gh was given its: with an upstream named the mint port of the host's
+/// service answers and the App is never entered; on the direct path a
+/// token the person left stands and the App's is made when they left
+/// none, given to the environment as `give_gh_the_app` gives it. The
+/// error is the ending the refusal deserves, of the same shape the gh
+/// road's `Missed` takes.
+fn give_the_child_the_token(
+    upstream: bool,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    app: &mut dyn FnMut() -> Result<(), u8>,
+    look: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, Missed> {
+    let missed = |code, reached, why: &str| Missed {
+        code,
+        reached,
+        why: why.to_string(),
+    };
+    if upstream {
+        return match mint() {
+            Ok(token) => Ok(token),
+            Err(tehas_core::exit::SETTINGS) => Err(missed(
+                tehas_core::exit::SETTINGS,
+                true,
+                "the upstream mint stopped on the settings, so no user id was recorded",
+            )),
+            Err(crate::github::MINT_NO_HOST) => Err(missed(
+                tehas_core::exit::ids::NO_MINT,
+                false,
+                "no token minted through the upstream: no adapter host answers, so no user id was recorded",
+            )),
+            Err(_) => Err(missed(
+                tehas_core::exit::ids::NO_MINT,
+                true,
+                "no token minted through the upstream, so no user id was recorded",
+            )),
+        };
+    }
+    if let Some(token) = look("GH_TOKEN").filter(|t| !t.is_empty()) {
+        return Ok(token);
+    }
+    app().map_err(|_| {
+        missed(
+            tehas_core::exit::SETTINGS,
+            true,
+            "no GitHub token for the app, so no user id was recorded",
+        )
+    })?;
+    look("GH_TOKEN").filter(|t| !t.is_empty()).ok_or_else(|| {
+        missed(
+            tehas_core::exit::SETTINGS,
+            true,
+            "no GitHub token for the app, so no user id was recorded",
+        )
+    })
+}
+
+/// What the child host's identity port said of a login, shaped as the
+/// record's asks: the id it carries, the absence of the answer of
+/// `not-found`, and every other refusal in the answer's own line. A name
+/// GitHub would not give is the absence of an account, as on the gh road,
+/// and reaches no call.
+fn ask_the_child(who: &mut dyn Identity, login: &str) -> Asked {
+    if !login_shaped(login) {
+        return Asked::Missing;
+    }
+    let login = Login::new(login);
+    match who.account_by_login(&login) {
+        Ok(account) => match account
+            .id
+            .as_ref()
+            .and_then(|id| id.as_str().parse::<u64>().ok())
+        {
+            Some(id) => Asked::Id(id),
+            None => Asked::Failed(": its answer held no id".into()),
+        },
+        Err(Outcome::NotFound) => Asked::Missing,
+        Err(why) => Asked::Failed(format!(": {}", why.line())),
+    }
+}
+
+/// The opener of the record's child host: the shape a law hands its own
+/// site over the ports' fake while the real one execs the program, as the
+/// release reads' maker of handles is handed over.
+type ChildOpener<'a> = dyn Fn(
+        &Path,
+        &RepoName,
+        std::sync::Arc<dyn Lender>,
+    ) -> Result<std::sync::Arc<dyn Site + Send + Sync>, String>
+    + 'a;
+
+/// The children this run has started. A child ends when it is dropped,
+/// which would take the socket away beneath a call still open, so the run
+/// holds each until it ends; a command records once.
+static HELD: std::sync::OnceLock<std::sync::Mutex<Vec<tehas_adapter_api::child::Child>>> =
+    std::sync::OnceLock::new();
+
+/// The record's real opener: start the adapter's program as the child of
+/// one repository, bound on the console socket, and hand the site over its
+/// socket with the factory's token to lend.
+fn open_child(
+    program: &Path,
+    repo: &RepoName,
+    keys: std::sync::Arc<dyn Lender>,
+) -> Result<std::sync::Arc<dyn Site + Send + Sync>, String> {
+    let child = tehas_adapter_api::child::Child::start(
+        program,
+        tehas_adapter_api::sockets::Socket::Console,
+        repo,
+        None,
+    )
+    .map_err(|down| down.why)?;
+    let site = child
+        .site(Ok(None), Some(keys), None)
+        .map_err(|down| down.why)?;
+    HELD.get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "the child holds of the run are closed".to_string())?
+        .push(child);
+    Ok(std::sync::Arc::new(site))
+}
+
+/// What a child record carries along: the home whose libexec holds the
+/// adapter's program, the logins to record and the accepts they stand under,
+/// whether the road runs upstream, the environment words read, and the
+/// opener the law hands its own site with.
+struct Carried<'a> {
+    home: &'a Path,
+    logins: &'a [String],
+    accept: &'a [String],
+    upstream: bool,
+    look: &'a dyn Fn(&str) -> Option<String>,
+    open: &'a ChildOpener<'a>,
+}
+
+/// `record` asked of the adapter's child host: the program of the home's
+/// own libexec bound for the instance's repository, the factory's token
+/// lent with each call, and the identity port asked for every login. The
+/// token is had first, as on the gh road; then `first` runs once, and the
+/// child stands only after both. A child that cannot be started, a name
+/// that is no repository, and an answer that carries no id each stop the
+/// record with its own line and nothing written; a mint that cannot be had
+/// ends it as the gh road ends it.
+fn record_over_child(
+    carried: &Carried<'_>,
+    first: &mut dyn FnMut() -> u8,
+    give: &mut dyn FnMut(bool) -> Result<String, Missed>,
+) -> Ended {
+    if carried.upstream {
+        crate::github::give_the_process_the_adapter_socket();
+    }
+    let token = match give(carried.upstream) {
+        Ok(token) => token,
+        Err(missed) => {
+            eprintln!("tehas: ids record: {}", missed.why);
+            return if missed.code == tehas_core::exit::ids::NO_MINT {
+                Ended::NoMint {
+                    reached: missed.reached,
+                }
+            } else {
+                Ended::Status(missed.code)
+            };
+        }
+    };
+    let repo = match (carried.look)("TEHAS_REPO")
+        .filter(|r| !r.is_empty())
+        .and_then(|r| RepoName::new(r).ok())
+    {
+        Some(repo) => repo,
+        None => {
+            eprintln!(
+                "tehas: ids record: the child host asks for one repository; TEHAS_REPO does not name owner/name: no user id was recorded"
+            );
+            return Ended::Status(78);
+        }
+    };
+    let rc = first();
+    if rc != 0 {
+        return Ended::Status(rc);
+    }
+    let program = carried.home.join("libexec").join("tehas-adapter");
+    let keys = std::sync::Arc::new(ChildToken::new(&token));
+    let site = match (carried.open)(&program, &repo, keys) {
+        Ok(site) => site,
+        Err(why) => {
+            eprintln!(
+                "tehas: ids record: no child host answers for {}: {why}: no user id was recorded",
+                repo.as_str()
+            );
+            return Ended::Status(78);
+        }
+    };
+    let mut who = match site.identity(&Actor::Ours(Scope::Read), Caller::new("ids")) {
+        Ok(who) => who,
+        Err(why) => {
+            eprintln!(
+                "tehas: ids record: the child host for {} serves no identity port ({}): no user id was recorded",
+                repo.as_str(),
+                why.line()
+            );
+            return Ended::Status(78);
+        }
+    };
+    Ended::Status(record_in(
+        carried.home,
+        carried.logins,
+        carried.accept,
+        &mut |l| ask_the_child(&mut *who, l),
+    ))
 }
 
 /// The file written whole, in the one form tehas writes: the code host's
@@ -447,6 +708,30 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
         return Ended::Status(code);
     }
     let upstream = crate::github::names_upstream();
+    // On a host that carries the adapter's program the ids ride the child
+    // host the adapter gives; the gh below answers where it does not, and
+    // under the suites' stub.
+    if asks_the_child(Path::new(&home)) {
+        return record_over_child(
+            &Carried {
+                home: Path::new(&home),
+                logins: &logins,
+                accept,
+                upstream,
+                look: &tehas_core::features::env_lookup,
+                open: &open_child,
+            },
+            first,
+            &mut |up| {
+                give_the_child_the_token(
+                    up,
+                    &mut crate::github::token_env,
+                    &mut crate::github::give_gh_the_app,
+                    &tehas_core::features::env_lookup,
+                )
+            },
+        );
+    }
     // The socket directory is the host's word for the login user,
     // written beside the credential file: an update run from a command
     // that did not start from a login shell finds it there, as env.sh
@@ -1188,6 +1473,506 @@ mod tests {
         assert_eq!(
             accounts::text(&ids, &BTreeMap::new()),
             "code-host alice 1001\ncode-host mill[bot] 3001\n"
+        );
+    }
+
+    // ---- The child host's road ------------------------------------------
+
+    use std::sync::{Arc, Mutex};
+    use tehas_ports::{Account, AccountId, AccountKind, Login, Refusal};
+
+    /// What the law's identity answers of one login.
+    #[derive(Clone)]
+    enum Says {
+        Has(u64),
+        Absent,
+        WithoutId,
+        Refused,
+    }
+
+    /// The law's child identity: answers logins from its table, counts
+    /// every login it was asked for, and refuses every other ask. The
+    /// count is shared with every handle the site hands out.
+    struct Answered {
+        table: BTreeMap<String, Says>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Answered {
+        fn of(table: &[(&str, Says)]) -> Arc<Answered> {
+            Arc::new(Answered {
+                table: table
+                    .iter()
+                    .map(|(l, s)| (l.to_string(), s.clone()))
+                    .collect(),
+                asked: Arc::new(Mutex::new(Vec::new())),
+            })
+        }
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    impl Identity for Answered {
+        fn me(&mut self) -> tehas_ports::Got<Account> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn standing(&mut self, _: &AccountId) -> tehas_ports::Got<tehas_ports::Standing> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn account_by_login(&mut self, login: &Login) -> tehas_ports::Got<Account> {
+            self.asked.lock().unwrap().push(login.as_str().to_string());
+            match self.table.get(login.as_str()) {
+                Some(Says::Has(id)) => Ok(account_of(login.as_str(), Some(*id))),
+                Some(Says::WithoutId) => Ok(account_of(login.as_str(), None)),
+                Some(Says::Absent) | None => Err(Outcome::NotFound),
+                Some(Says::Refused) => Err(Outcome::Unavailable {
+                    why: tehas_ports::Passing::Server,
+                    sent: tehas_ports::Sent::Maybe,
+                }),
+            }
+        }
+        fn assignable(&mut self, _: &AccountId) -> tehas_ports::Got<bool> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+    }
+
+    impl tehas_ports::Reports for Answered {
+        fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+            Vec::new()
+        }
+    }
+
+    fn account_of(login: &str, id: Option<u64>) -> Account {
+        let mut account = Account::new(
+            tehas_ports::Realm::CodeHost,
+            Login::new(login),
+            AccountKind::Person,
+        );
+        account.id = id.map(|id| AccountId::new(id.to_string()));
+        account
+    }
+
+    /// The law's child site: the identity of `who`, and no other port.
+    struct ChildOf {
+        who: Arc<Answered>,
+        no_identity: bool,
+    }
+
+    impl ChildOf {
+        fn of(who: &Arc<Answered>) -> Arc<dyn Site + Send + Sync> {
+            Arc::new(ChildOf {
+                who: who.clone(),
+                no_identity: false,
+            })
+        }
+        fn without_identity(who: &Arc<Answered>) -> Arc<dyn Site + Send + Sync> {
+            Arc::new(ChildOf {
+                who: who.clone(),
+                no_identity: true,
+            })
+        }
+    }
+
+    impl Site for ChildOf {
+        fn realms(&self) -> &[tehas_ports::Realm] {
+            &[tehas_ports::Realm::CodeHost]
+        }
+        fn tickets(
+            &self,
+            _: &Actor,
+            _: Caller,
+        ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn ticket_writes(
+            &self,
+            _: &Actor,
+            _: Caller,
+        ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn blueprints(
+            &self,
+            _: &Actor,
+            _: Caller,
+        ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn blueprint_writes(
+            &self,
+            _: &Actor,
+            _: Caller,
+        ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn code_host(
+            &self,
+            _: &Actor,
+            _: Caller,
+        ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn code_host_writes(
+            &self,
+            _: &Actor,
+            _: Caller,
+        ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn identity(&self, _: &Actor, _: Caller) -> tehas_ports::Got<Box<dyn Identity + Send>> {
+            if self.no_identity {
+                return Err(Outcome::Refused(Refusal::Unsupported));
+            }
+            Ok(Box::new(Answered {
+                table: self.who.table.clone(),
+                asked: self.who.asked.clone(),
+            }))
+        }
+        fn board(
+            &self,
+            _: &Actor,
+            _: Caller,
+        ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+            Err(Outcome::Refused(Refusal::Unsupported))
+        }
+        fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+            Vec::new()
+        }
+        fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
+            match mark {
+                tehas_ports::Mark::Project(name) => name.as_str().to_string(),
+                _ => String::new(),
+            }
+        }
+        fn until(&self, _: tehas_ports::At) -> Arc<dyn Site> {
+            Arc::new(ChildOf {
+                who: self.who.clone(),
+                no_identity: self.no_identity,
+            })
+        }
+    }
+
+    /// The record of a law's opener: the order of the road's parts and
+    /// the repository the child was opened for.
+    struct Road {
+        events: Mutex<Vec<String>>,
+        opens: Mutex<Vec<String>>,
+    }
+
+    fn road() -> Arc<Road> {
+        Arc::new(Road {
+            events: Mutex::new(Vec::new()),
+            opens: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// `record_over_child` with the law's site: the program of the home's
+    /// own libexec, the repository `acme/widget`, and a child that hands
+    /// over the law's site.
+    fn over_child(
+        h: &Path,
+        logins: &[&str],
+        site: Arc<dyn Site + Send + Sync>,
+        _who: &Arc<Answered>,
+        r: &Arc<Road>,
+    ) -> Ended {
+        let site_held = site;
+        record_over_child(
+            &Carried {
+                home: h,
+                logins: &logins
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<String>>(),
+                accept: &[],
+                upstream: false,
+                look: &|n| {
+                    if n == "TEHAS_REPO" {
+                        Some("acme/widget".to_string())
+                    } else {
+                        None
+                    }
+                },
+                open: &|program, repo, keys| {
+                    r.events.lock().unwrap().push("child".to_string());
+                    assert_eq!(program.file_name().unwrap(), "tehas-adapter");
+                    assert!(
+                        program.starts_with(h),
+                        "the child is the program of the home's own libexec"
+                    );
+                    assert!(
+                        keys.lend().is_some(),
+                        "the child is lent the factory's token"
+                    );
+                    r.opens.lock().unwrap().push(repo.as_str().to_string());
+                    Ok(site_held.clone())
+                },
+            },
+            &mut || {
+                r.events.lock().unwrap().push("first".to_string());
+                0
+            },
+            &mut |_| {
+                r.events.lock().unwrap().push("token".to_string());
+                Ok("tok".to_string())
+            },
+        )
+    }
+
+    #[test]
+    fn the_ids_of_an_adapter_host_are_asked_of_the_childs_identity() {
+        let h = home("child-road");
+        let who = Answered::of(&[("alice", Says::Has(1001))]);
+        let r = road();
+        let ended = over_child(&h, &["alice"], ChildOf::of(&who), &who, &r);
+        assert_eq!(ended, Ended::Status(0), "the child's answer records the id");
+        assert_eq!(
+            fs::read_to_string(h.join(accounts::FILE)).unwrap(),
+            "code-host alice 1001\n",
+            "the pair is the one the identity port gave"
+        );
+        assert_eq!(who.asked(), vec!["alice".to_string()]);
+        assert_eq!(r.opens.lock().unwrap().as_slice(), ["acme/widget"]);
+        assert_eq!(
+            r.events.lock().unwrap().as_slice(),
+            ["token", "first", "child"],
+            "the token is had first, the owed step runs next, and only then the child stands"
+        );
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn a_child_answer_of_not_found_stops_the_record_and_is_named() {
+        let h = home("child-missing");
+        let who = Answered::of(&[("gone", Says::Absent)]);
+        let r = road();
+        let ended = over_child(&h, &["gone"], ChildOf::of(&who), &who, &r);
+        assert_eq!(
+            ended,
+            Ended::Status(78),
+            "an absent account stops the record"
+        );
+        assert!(!h.join(accounts::FILE).exists(), "nothing was written");
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn a_child_answer_without_an_id_is_said_and_stops_the_record() {
+        let h = home("child-noid");
+        let who = Answered::of(&[("alice", Says::WithoutId)]);
+        let r = road();
+        let ended = over_child(&h, &["alice"], ChildOf::of(&who), &who, &r);
+        assert_eq!(ended, Ended::Status(78));
+        assert!(!h.join(accounts::FILE).exists());
+        // A refusal is the record's `Failed` too: the same stop, in the
+        // answer's own words.
+        let who = Answered::of(&[("alice", Says::Refused)]);
+        let ended = over_child(&h, &["alice"], ChildOf::of(&who), &who, &r);
+        assert_eq!(ended, Ended::Status(78));
+        assert!(!h.join(accounts::FILE).exists());
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn a_child_that_does_not_stand_stops_the_record_with_78() {
+        let h = home("child-down");
+        let who = Answered::of(&[("alice", Says::Has(1001))]);
+        let r = road();
+        let ended = record_over_child(
+            &Carried {
+                home: &h,
+                logins: &logins(&["alice"]),
+                accept: &[],
+                upstream: false,
+                look: &|n| (n == "TEHAS_REPO").then(|| "acme/widget".to_string()),
+                open: &|_, _, _| Err("the child does not start".to_string()),
+            },
+            &mut || 0,
+            &mut |_| {
+                r.events.lock().unwrap().push("token".to_string());
+                Ok("tok".to_string())
+            },
+        );
+        assert_eq!(
+            ended,
+            Ended::Status(78),
+            "a child that cannot stand stops the record"
+        );
+        assert!(!h.join(accounts::FILE).exists(), "nothing was written");
+        assert!(who.asked().is_empty(), "no login was asked of a dead child");
+        assert!(
+            r.events.lock().unwrap().contains(&"token".to_string()),
+            "the token was had before the child was tried"
+        );
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn a_child_serving_no_identity_port_stops_the_record() {
+        let h = home("child-no-port");
+        let who = Answered::of(&[("alice", Says::Has(1001))]);
+        let r = road();
+        let ended = over_child(&h, &["alice"], ChildOf::without_identity(&who), &who, &r);
+        assert_eq!(
+            ended,
+            Ended::Status(78),
+            "a child with no identity port stops the record"
+        );
+        assert!(!h.join(accounts::FILE).exists());
+        assert_eq!(
+            r.opens.lock().unwrap().len(),
+            1,
+            "the child was opened once"
+        );
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn a_child_record_without_a_repository_named_never_opens_a_child() {
+        let h = home("child-norepo");
+        let r = road();
+        let ended = record_over_child(
+            &Carried {
+                home: &h,
+                logins: &logins(&["alice"]),
+                accept: &[],
+                upstream: false,
+                look: &|_| None,
+                open: &|_, _, _| panic!("no child stands for no repository"),
+            },
+            &mut || 0,
+            &mut |_| Ok("tok".to_string()),
+        );
+        assert_eq!(ended, Ended::Status(78));
+        assert!(r.opens.lock().unwrap().is_empty());
+        fs::remove_dir_all(&h).unwrap();
+    }
+
+    #[test]
+    fn an_unshaped_login_reaches_no_call_and_is_named_missing() {
+        let who = Answered::of(&[("alice", Says::Has(1001))]);
+        let mut who = Box::new(Answered {
+            table: who.table.clone(),
+            asked: Arc::new(Mutex::new(Vec::new())),
+        });
+        assert_eq!(ask_the_child(&mut *who, "../x"), Asked::Missing);
+        assert_eq!(ask_the_child(&mut *who, "a?b"), Asked::Missing);
+        assert!(
+            who.asked.lock().unwrap().is_empty(),
+            "a name GitHub would not give asks no call"
+        );
+        assert_eq!(ask_the_child(&mut *who, "alice"), Asked::Id(1001));
+    }
+
+    #[test]
+    fn the_child_token_asks_the_mint_once_and_the_direct_road_the_app() {
+        // Upstream: the mint answers once, the App is never entered, and
+        // its token is the one held for lending.
+        let mut minted = 0;
+        let mut app_asks = 0;
+        let got = give_the_child_the_token(
+            true,
+            &mut || {
+                minted += 1;
+                Ok("ghs_up".to_string())
+            },
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &|_| None,
+        );
+        assert_eq!(got.as_deref(), Ok("ghs_up"), "the minted token is held");
+        assert_eq!((minted, app_asks), (1, 0), "the App was not entered");
+        // Each refusal of the mint ends as the gh road's ends: the owed
+        // settings word is a 78, and any other a 75 that may pass once
+        // the host answers, said apart by whether a host was reached.
+        let Missed { code, .. } = give_the_child_the_token(
+            true,
+            &mut || Err(tehas_core::exit::SETTINGS),
+            &mut || panic!("the App is not entered for a refused setting"),
+            &|_| None,
+        )
+        .unwrap_err();
+        assert_eq!(code, tehas_core::exit::SETTINGS);
+        let Missed { code, reached, .. } = give_the_child_the_token(
+            true,
+            &mut || Err(crate::github::MINT_NO_HOST),
+            &mut || panic!("the App is not entered for a host that is not there"),
+            &|_| None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (code, reached),
+            (tehas_core::exit::ids::NO_MINT, false),
+            "no host to mint through is 75 unreached"
+        );
+        let Missed { code, reached, .. } = give_the_child_the_token(
+            true,
+            &mut || Err(1),
+            &mut || panic!("the App is not entered for a refused mint"),
+            &|_| None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (code, reached),
+            (tehas_core::exit::ids::NO_MINT, true),
+            "a refused mint is 75 reached"
+        );
+        // Direct: a token the person left stands and asks the App
+        // nothing; a bare road asks the App once and keeps what it put
+        // into the environment.
+        let mut app_asks = 0;
+        let got = give_the_child_the_token(
+            false,
+            &mut || panic!("the direct road mints nothing of the upstream's"),
+            &mut || {
+                app_asks += 1;
+                Ok(())
+            },
+            &|n| (n == "GH_TOKEN").then(|| "ghs_person".to_string()),
+        );
+        assert_eq!(
+            got.as_deref(),
+            Ok("ghs_person"),
+            "the person's token stands"
+        );
+        assert_eq!(
+            app_asks, 0,
+            "the App was not entered for a token that is there"
+        );
+        let given = Arc::new(Mutex::new(Option::<String>::None));
+        let held = given.clone();
+        let got = give_the_child_the_token(
+            false,
+            &mut || panic!("the direct road mints nothing of the upstream's"),
+            &mut || {
+                held.lock().unwrap().replace("ghs_app".to_string());
+                Ok(())
+            },
+            &|n| {
+                (n == "GH_TOKEN")
+                    .then(|| given.lock().unwrap().clone())
+                    .flatten()
+            },
+        );
+        assert_eq!(
+            got.as_deref(),
+            Ok("ghs_app"),
+            "the App's token is held for lending"
+        );
+        let Missed { code, .. } = give_the_child_the_token(
+            false,
+            &mut || panic!("the direct road mints nothing of the upstream's"),
+            &mut || Err(78),
+            &|_| None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            code,
+            tehas_core::exit::SETTINGS,
+            "an App that gives no token stays 78"
         );
     }
 

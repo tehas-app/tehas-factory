@@ -6,13 +6,14 @@
 //! read of the label events that names no ids grants nothing.
 //!
 //!   console label allowed <issue> <label>
-//!     asks GitHub for the issue's events and the repository's labels in
-//!     TEHAS_REPO: 0 when <label> is pinned and the account whose pinned
-//!     application of it stands is one of TEHAS_ALLOWED_LABELERS, 1 when
-//!     another account applied it, the label was taken off since, or no event
-//!     applies it, 2 when the events, the repository's labels, the pins or the
-//!     recorded accounts could not be read. A label outside the pinned
-//!     granting labels is one no pinned event can apply, so it is 1.
+//!     asks the site for the issue's events and the repository's marks in
+//!     TEHAS_REPO, both over the tickets port: 0 when <label> is pinned and
+//!     the account whose pinned application of it stands is one of
+//!     TEHAS_ALLOWED_LABELERS, 1 when another account applied it, the label
+//!     was taken off since, or no event applies it, 2 when the events, the
+//!     repository's marks, the pins or the recorded accounts could not be
+//!     read. A label outside the pinned granting labels is one no pinned
+//!     event can apply, so it is 1.
 //!
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.

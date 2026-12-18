@@ -125,6 +125,13 @@ const INSTANCES: usize = 64;
 /// the adapter, and threads with them, without end (10.5, #4346).
 pub const MAX_LIVE: usize = 8;
 
+/// The agent holds at most this many of the [`MAX_LIVE`] places at
+/// once: its socket is one caller among the host's, and no single
+/// account may spend the whole host on it. Past this the agent's next
+/// connection is closed unread, while the other sockets keep their
+/// places.
+pub const MAX_AGENT: usize = 3;
+
 /// What one pass's log may hold before the rest of it is dropped (the
 /// caps of part 1.4, kept small until the settings name it).
 const LOG_LIMIT: u64 = 1 << 20;
@@ -1726,8 +1733,8 @@ struct HostAnswers {
     cred: Option<Arc<dyn CredentialHost>>,
 }
 
-/// One of the [`MAX_LIVE`] places, freed when the connection's thread
-/// ends.
+/// One place of the host's count ([`MAX_LIVE`]), or of the agent's own
+/// ([`MAX_AGENT`]), freed when the connection's thread ends.
 struct Slot(Arc<AtomicUsize>);
 
 impl Drop for Slot {
@@ -1781,13 +1788,41 @@ pub fn bind_and_serve_credentialled(
     for (socket, listener) in sockets::bind(&cfg.sock_dir)?.into_bound() {
         let want = cfg.peer.clone();
         let group = cfg.group_text.clone();
-        let make = make.clone();
-        let answers = answers.clone();
-        let live = live.clone();
+        let ctx = Accept {
+            make: make.clone(),
+            answers: answers.clone(),
+            live: live.clone(),
+            agent: None,
+        };
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
                 match stream {
-                    Ok(stream) => accept(stream, socket, &want, &group, &make, &answers, &live),
+                    Ok(stream) => {
+                        accept(stream, sockets::Serve::Caller(socket), &want, &group, &ctx)
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                }
+            }
+        }));
+    }
+    // The agent's socket stands where the unit named its uid and nowhere
+    // else: its folder is the host's own, its peer is the agent and root
+    // alone, and its places are counted against the host beside every
+    // other caller's.
+    if let Some(agent) = &cfg.agent {
+        let listener = sockets::bind_agent(&agent.dir)?;
+        let want = peer::Peer::Own { uid: agent.uid };
+        let ctx = Accept {
+            make: make.clone(),
+            answers: answers.clone(),
+            live: live.clone(),
+            agent: Some(Arc::new(AtomicUsize::new(0))),
+        };
+        threads.push(std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(stream) => accept(stream, sockets::Serve::Agent, &want, "", &ctx),
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => return,
                 }
@@ -1795,6 +1830,17 @@ pub fn bind_and_serve_credentialled(
         }));
     }
     Ok(threads)
+}
+
+/// What every listener hands each connection it accepts: the maker of
+/// the site, the host's answers, and the counts the connection holds a
+/// place on. `agent` is the agent's own count, carried by the agent's
+/// listener alone.
+struct Accept<F> {
+    make: Arc<F>,
+    answers: Arc<HostAnswers>,
+    live: Arc<AtomicUsize>,
+    agent: Option<Arc<AtomicUsize>>,
 }
 
 /// Bind and serve over the runtime's component: one instance of the
@@ -1861,25 +1907,45 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
 }
 
 /// One connection, seen from the listener: refused on sight if its peer
-/// is not the login user holding the instance's group, or if the host
-/// already holds its instances; answered on a thread of its own else.
+/// is not the account its socket admits (the login user holding the
+/// instance's group, or the agent's uid and root alone on the agent's
+/// socket), or if the host already holds its instances, or if the agent
+/// already holds its own places; answered on a thread of its own else.
 fn accept<F>(
     stream: UnixStream,
-    socket: sockets::Socket,
+    socket: sockets::Serve,
     want: &peer::Peer,
     group: &str,
-    make: &Arc<F>,
-    answers: &Arc<HostAnswers>,
-    live: &Arc<AtomicUsize>,
+    ctx: &Accept<F>,
 ) where
     F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
 {
+    let Accept {
+        make,
+        answers,
+        live,
+        agent,
+    } = ctx;
     if let Err(why) = peer::check(&stream, want, group) {
         eprintln!("adapter: {} closed a connection: {why}", socket.name());
         return;
     }
+    if let Some(held) = agent {
+        if held.fetch_add(1, Ordering::Relaxed) >= MAX_AGENT {
+            held.fetch_sub(1, Ordering::Relaxed);
+            eprintln!(
+                "adapter: {} holds its {} connections; a connection was closed unread",
+                socket.name(),
+                MAX_AGENT
+            );
+            return;
+        }
+    }
     if live.fetch_add(1, Ordering::Relaxed) >= MAX_LIVE {
         live.fetch_sub(1, Ordering::Relaxed);
+        if let Some(held) = agent {
+            held.fetch_sub(1, Ordering::Relaxed);
+        }
         eprintln!(
             "adapter: {} holds its {} instances; a connection was closed unread",
             socket.name(),
@@ -1890,18 +1956,23 @@ fn accept<F>(
     let make = make.clone();
     let live = live.clone();
     let answers = answers.clone();
+    let agent = agent.as_ref().map(Arc::clone);
     std::thread::spawn(move || {
         let _slot = Slot(live);
+        let _agent_slot = agent.map(Slot);
         let desk = Desk::new(limits().renew);
         let site = make(&desk);
-        serve::answer_credentials(
-            stream,
-            socket,
-            site.as_ref(),
-            &desk,
-            Some(answers.mint.as_ref()),
-            answers.cred.as_deref(),
-        );
+        match socket {
+            sockets::Serve::Caller(caller) => serve::answer_credentials(
+                stream,
+                caller,
+                site.as_ref(),
+                &desk,
+                Some(answers.mint.as_ref()),
+                answers.cred.as_deref(),
+            ),
+            sockets::Serve::Agent => serve::answer_agent(stream, site.as_ref(), &desk),
+        }
     });
 }
 

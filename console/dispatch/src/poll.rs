@@ -485,6 +485,8 @@ pub struct End<'a> {
     tidy: bool,
     started: f64,
     gh: u32,
+    /// The calls the poll made through the adapter; `gh` holds them too.
+    adapter: u32,
     starts: u32,
     changed: Changed,
 }
@@ -512,6 +514,7 @@ impl End<'_> {
             tidy: true,
             started: 0.0,
             gh: 0,
+            adapter: 0,
             starts: 0,
             changed: Changed::default(),
         }
@@ -548,6 +551,7 @@ impl End<'_> {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
         let cpu = cpu_ms(&stat, clock_ticks()).to_string();
         let gh = self.gh.to_string();
+        let adapter = self.adapter.to_string();
         // The writes log the cost record counts: the file the setting names,
         // else the home's state file, its 2.1 name answering under the notice.
         let fresh = std::env::var_os("TEHAS_ADAPTER_WRITES_LOG")
@@ -562,6 +566,7 @@ impl End<'_> {
             started,
             cpu_ms: cpu,
             gh,
+            adapter,
             writes_log: writes,
             starts: self.starts.to_string(),
         }) {
@@ -820,6 +825,7 @@ pub fn run_poll(
         tidy: false,
         started,
         gh: 0,
+        adapter: 0,
         starts: 0,
         changed: Changed::default(),
     };
@@ -844,7 +850,11 @@ pub fn run_poll(
     for n in w.calls.retry.taken() {
         failed_read(home, dry, &n);
     }
-    end.gh += w.calls.gh_count + w.port_calls.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let ports = w.port_calls.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    // The gh figure holds the site calls whichever way they went; the adapter
+    // figure says how many of them went through the adapter.
+    end.gh += w.calls.gh_count + ports;
+    end.adapter = ports;
     end.starts = w.starts;
     end.changed.queue = w.changed;
     end.run(&mut w);

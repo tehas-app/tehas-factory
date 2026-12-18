@@ -113,6 +113,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         repo: None,
         upstream: None,
         settings_row: false,
+        agent: None,
     }
 }
 
@@ -323,8 +324,10 @@ fn the_load_never_reads_the_login_users_home() {
     // is where systemd puts the client certificate and its key.
     // `TEHAS_ADAPTER_FOR` names the project this host is the settings
     // row's for, the one word its credential calls take (tehas-app/
-    // tehas-factory#5179); no other host unit sets it, and a host asked
-    // for another word stops at the load.
+    // tehas-factory#5179); `TEHAS_ADAPTER_AGENT_UID` names the agent of
+    // the rows that have one, the uid its socket of its own admits; no
+    // other host unit sets either, and a host asked for another word
+    // stops at the load.
     let allowed = [
         "TEHAS_ADAPTER_FOR",
         SOCK_DIR,
@@ -335,6 +338,7 @@ fn the_load_never_reads_the_login_users_home() {
         "TEHAS_REPO",
         "TEHAS_ADAPTER_UPSTREAM",
         "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "TEHAS_ADAPTER_AGENT_UID",
         "CREDENTIALS_DIRECTORY",
     ];
     let asked = asked.borrow();
@@ -1095,6 +1099,7 @@ fn run_config(run: &Path) -> Config {
         repo: None,
         upstream: None,
         settings_row: false,
+        agent: None,
     }
 }
 

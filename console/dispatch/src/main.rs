@@ -9,8 +9,10 @@
 //!                                       a release's control run asks it by:
 //!                                       the pass runs once and the command
 //!                                       exits on its answer
-//!   tehas-dispatch refresh              one run of tehas refresh: it
-//!                                       writes the refresh requests
+//!   tehas-dispatch refresh              one run of tehas refresh: it reads
+//!                                       the pull request and its issue
+//!                                       through the site this wiring holds
+//!                                       and writes the refresh requests
 //!   tehas-dispatch -h|--help            print this text
 //!
 //! Reads the instance's settings from the environment, as lib/config.sh
@@ -93,7 +95,26 @@ fn main() {
             return;
         }
         Ask::Poll { dry } => dry,
-        Ask::Refresh => std::process::exit(tehas_dispatch::refresh::main(&a[1..])),
+        Ask::Refresh => {
+            // The command reads its own words first: `--help` and a refusal
+            // need no settings and no site. A pull request named by --pr is
+            // read through the site this wiring holds, so the preflight the
+            // poll runs runs here too, and the kept site goes to the command
+            // beside its arguments. A host that keeps none stops it with 78
+            // and its own line.
+            let rest: Vec<&str> = a[1..].to_vec();
+            let site = if tehas_dispatch::refresh::asked_pr(&rest).is_some() {
+                let home = std::env::var("TEHAS_HOME").unwrap_or_default();
+                if let Err(why) = preflight(&tehas_core::features::env_lookup, Path::new(&home)) {
+                    eprintln!("tehas-dispatch: refresh could not reach the adapter: {why}");
+                    std::process::exit(78);
+                }
+                poll_site().ok()
+            } else {
+                None
+            };
+            std::process::exit(tehas_dispatch::refresh::main(&rest, site));
+        }
         Ask::Misuse => {
             eprintln!(
                 "tehas-dispatch: unknown invocation: {}\n\n{}",
@@ -203,9 +224,11 @@ fn main() {
 /// The site the operator's adapter gave at start-up, kept on the adapter
 /// branch. The poll's wiring is a set of plain functions, so this is where
 /// the answer of the one preflight is kept for the process: every handle of
-/// the poll opens on it, and the poll asks the operator no second realm
+/// the poll opens on it, and the refresh command's two reads open on it, and
+/// the poll asks the operator no second realm
 /// question. It is set in `main`'s preflight, as the taken lock and the
-/// token are; a run that kept none opens no handle.
+/// token are; a run that kept none opens no handle, and `refresh` stops on
+/// that with 78.
 static OPERATOR: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
     std::sync::Mutex::new(None);
 

@@ -85,7 +85,8 @@ fn api_sh(w: &World, rest: &str) -> Run {
     ))
 }
 
-/// A poll on the store at `at`, 24 seconds long.
+/// A poll on the store at `at`, 24 seconds long, of 3 site calls of which
+/// 2 went through the adapter.
 fn poll_record(w: &World, at: i64, log: &Path, starts: &str) {
     let started = (at - 24).to_string();
     let log = log.to_string_lossy();
@@ -99,6 +100,8 @@ fn poll_record(w: &World, at: i64, log: &Path, starts: &str) {
             "3100",
             "--gh",
             "3",
+            "--adapter",
+            "2",
             "--writes-log",
             &log,
             "--starts",
@@ -500,6 +503,7 @@ fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
     let o = &r.out;
     assert_eq!(raw(".poll.last.cpuMs", o), "3100");
     assert_eq!(raw(".poll.last.gh", o), "3");
+    assert_eq!(raw(".poll.last.adapter", o), "2");
     assert_eq!(raw(".poll.last.starts", o), "0");
     assert_eq!(raw(".poll.last.wallMs > 0", o), "true");
     assert_eq!(raw(".poll.last.at", o), at.to_string());
@@ -704,6 +708,22 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
             ".poll.hour.polls: -1 is under 0"
         ]
         .join("\n")
+    );
+}
+
+#[test]
+fn schema_takes_the_adapter_figure_of_the_shape_gh_has_and_requires_it_of_no_one() {
+    let sample = read(&api_file("api.sample.json"));
+    assert_eq!(
+        fits(&jq(".poll.last.adapter = -1", &sample)),
+        ".poll.last.adapter: -1 is under 0"
+    );
+    // The polls last answer gained the figure beside its gh: the object is
+    // whole with it and whole without it, gh keeps its required place alone.
+    assert_eq!(fits(&jq("del(.poll.last.adapter)", &sample)), "");
+    assert_eq!(
+        fits(&jq("del(.poll.last.gh)", &sample)),
+        ".poll.last: gh is missing"
     );
 }
 

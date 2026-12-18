@@ -111,6 +111,7 @@ fn step_sql(to: i64) -> &'static str {
         33 => db::STEP_33,
         34 => db::STEP_34,
         35 => db::STEP_35,
+        36 => db::STEP_36,
         _ => unreachable!("no step to {to}"),
     }
 }
@@ -252,13 +253,20 @@ fn columns(c: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn init_writes_schema_35() {
-    assert_eq!(db::SCHEMA_VERSION, 35);
+fn init_writes_schema_36() {
+    assert_eq!(db::SCHEMA_VERSION, 36);
     let home = home("schema-33");
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 36);
     assert_eq!(
         one::<String>(&home, "SELECT value FROM meta WHERE key = 'schema'"),
-        "35"
+        "36"
+    );
+    // Schema 36: the adapter calls of a poll, last of the cost row.
+    assert_eq!(
+        columns(&conn(&home), "poll_cost")
+            .last()
+            .map(String::as_str),
+        Some("adapter")
     );
     // Schema 33: what a question's sum sums.
     assert_eq!(
@@ -1399,8 +1407,8 @@ fn the_step_to_34_adds_the_approvals_form_null_on_every_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
-    assert_eq!(db::SCHEMA_VERSION, 35);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 36);
+    assert_eq!(db::SCHEMA_VERSION, 36);
     assert_eq!(host_rows(&conn(&home)), rows);
     assert_eq!(count(&home, "approvals WHERE body_form IS NULL"), kept);
     assert!(columns(&conn(&home), "approvals").contains(&"body_form".to_string()));
@@ -1452,7 +1460,7 @@ fn the_step_to_35_reads_null_proof_on_every_old_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 36);
     assert_eq!(host_rows(&conn(&home)), rows);
     for column in [
         "event_id",
