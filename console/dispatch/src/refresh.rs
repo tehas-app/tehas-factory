@@ -16,8 +16,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tehas_ports::{
-    Actor, BoardAsk, Caller, ChangeNo, ChangeStates, Depth, Mark, OpenWork, Outcome,
-    Ref, Refusal, Scope, Site, TicketKey, Whole, Window, WorkItem, ALL_MAX,
+    Actor, BoardAsk, Caller, ChangeNo, ChangeStates, Depth, Mark, OpenWork, Outcome, Ref, Refusal,
+    Scope, Site, TicketKey, Whole, Window, WorkItem, ALL_MAX,
 };
 
 fn usage() -> &'static str {
@@ -334,10 +334,8 @@ mod tests {
     use super::*;
     use tehas_core::home::{Home, State};
     use tehas_core::testdir::TestDir;
-    use tehas_ports::fake::{CodeHostOp, Fault, Faulty, FakeSite, Op, TicketSpec, World};
-    use tehas_ports::{
-        ChangeState, CloseReason, Mark, Mergeable, NotMergeable, State as PState,
-    };
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketSpec, World};
+    use tehas_ports::{ChangeState, CloseReason, Mark, Mergeable, NotMergeable, State as PState};
 
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const BASE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -514,7 +512,10 @@ mod tests {
     }
 
     fn request_held(d: &TestDir, n: u64) -> bool {
-        Home::new(&**d).state(State::Refreshes).join(format!("{n}.json")).exists()
+        Home::new(&**d)
+            .state(State::Refreshes)
+            .join(format!("{n}.json"))
+            .exists()
     }
 
     fn log_of(d: &TestDir) -> String {
@@ -627,9 +628,7 @@ mod tests {
                     .marked(Mark::State(PState::AwaitingMerge), "alice")
             })
             .change(50, "work-50", |c| {
-                c.closes(7)
-                    .author("tehas-bot")
-                    .merge_state(Mergeable::Yes)
+                c.closes(7).author("tehas-bot").merge_state(Mergeable::Yes)
             });
         let run = run_in(&d, &world);
         assert_eq!(run.one(50, false), i32::from(tehas_core::exit::NO));
@@ -655,7 +654,10 @@ mod tests {
         // The rule's own words for the running mark, as the host's table
         // spells them: the law pins the line the rule answers, and names
         // the mark by its port word.
-        let running = format!("#7 carries {}", table_mark_name(&Mark::State(PState::Running)));
+        let running = format!(
+            "#7 carries {}",
+            table_mark_name(&Mark::State(PState::Running))
+        );
         let cases: [(String, World); 5] = [
             (
                 "its branch is not in acme/widget".into(),
@@ -667,7 +669,11 @@ mod tests {
                 "it is not the bot's".into(),
                 World::new()
                     .ticket(7, base_issue)
-                    .change(50, "work-50", |c| c.closes(7).author("alice").merge_state(Mergeable::No(NotMergeable::Conflict))),
+                    .change(50, "work-50", |c| {
+                        c.closes(7)
+                            .author("alice")
+                            .merge_state(Mergeable::No(NotMergeable::Conflict))
+                    }),
             ),
             (
                 "it is not the one open pull request that closes #7".into(),
@@ -700,11 +706,7 @@ mod tests {
         for (why, world) in cases {
             let d = scratch("declined");
             let run = run_in(&d, &world);
-            assert_eq!(
-                run.one(50, false),
-                i32::from(tehas_core::exit::NO),
-                "{why}"
-            );
+            assert_eq!(run.one(50, false), i32::from(tehas_core::exit::NO), "{why}");
             assert!(
                 log_of(&d).contains(&format!("not refreshed: {why}")),
                 "{why}: {}",
@@ -771,7 +773,10 @@ mod tests {
 
     #[test]
     fn a_request_keeps_its_time_only_for_the_same_pull_request_at_the_same_head() {
-        let old = request("2026-01-01T00:00:00Z", &ask(&pull(50, 7, Some(false))).unwrap());
+        let old = request(
+            "2026-01-01T00:00:00Z",
+            &ask(&pull(50, 7, Some(false))).unwrap(),
+        );
         assert_eq!(
             kept_at(&old, 50, HEAD).as_deref(),
             Some("2026-01-01T00:00:00Z")
@@ -801,7 +806,7 @@ mod tests {
             dir.join("7.json"),
             json!({"at": "2026-01-01T00:00:00Z", "pr": 50, "head_sha": "b".repeat(40),
                     "base_sha": "x"})
-                .to_string(),
+            .to_string(),
         )
         .unwrap();
         let run = run_in(&d, &world);
@@ -830,7 +835,10 @@ mod tests {
 
     #[test]
     fn a_request_keeps_its_field_order_with_asked_last() {
-        let text = request("2026-01-01T00:00:00Z", &ask(&pull(50, 7, Some(false))).unwrap());
+        let text = request(
+            "2026-01-01T00:00:00Z",
+            &ask(&pull(50, 7, Some(false))).unwrap(),
+        );
         assert_eq!(
             text,
             format!(
@@ -876,7 +884,10 @@ mod tests {
         assert!(ask(&fork).is_err());
         // The old control number is kept like any other issue: a pull that
         // closes it qualifies now.
-        assert!(ask(&pull(50, 1, Some(false))).is_ok(), "the control issue is work");
+        assert!(
+            ask(&pull(50, 1, Some(false))).is_ok(),
+            "the control issue is work"
+        );
         let mut merged = pull(50, 7, Some(false));
         merged["state"] = json!("MERGED");
         assert_eq!(ask(&merged).unwrap_err(), "it is not open");
@@ -886,10 +897,7 @@ mod tests {
         let draft = pull(50, 7, Some(true));
         assert_eq!(ask(&draft).unwrap().issue, 7);
         let nodraft = pull(50, 7, None);
-        assert_eq!(
-            ask(&nodraft).unwrap_err(),
-            "its draft state cannot be read"
-        );
+        assert_eq!(ask(&nodraft).unwrap_err(), "its draft state cannot be read");
         // Two issues closed are not exactly one.
         let mut two = pull(50, 7, Some(false));
         two["closingIssuesReferences"]["totalCount"] = json!(2);

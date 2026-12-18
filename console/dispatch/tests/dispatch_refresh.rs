@@ -694,7 +694,10 @@ fn refresh_pr_reads_the_change_and_its_ticket_from_the_site() {
         let after = text.find(next).expect("the next field");
         assert!(at < after, "{field} not before {next}: {text}");
     }
-    assert_eq!(fs::read_to_string(dir.join("9.json")).unwrap(), "{\"pr\":60}");
+    assert_eq!(
+        fs::read_to_string(dir.join("9.json")).unwrap(),
+        "{\"pr\":60}"
+    );
     assert_eq!(fs::read_to_string(dir.join("notes.json")).unwrap(), "{}");
     has(
         &refresh_log(&c),
@@ -720,7 +723,9 @@ fn the_json_of_one_ask_prints_the_objects_of_api_refresh() {
         (
             "declined",
             3,
-            pr(base().named(REPO), 7, false, |c| c.merge_state(Mergeable::Yes)),
+            pr(base().named(REPO), 7, false, |c| {
+                c.merge_state(Mergeable::Yes)
+            }),
         ),
         ("failed", 1, base().named(REPO)),
     ] {
@@ -768,7 +773,11 @@ fn a_request_for_the_same_head_keeps_its_time_and_a_moved_head_gets_a_new_one() 
     assert_eq!(refresh_pr(&c, false).rc, 0);
     let v: Value = serde_json::from_str(&request_of(&path)).unwrap();
     assert_eq!(v["head_sha"], json!(c.head));
-    assert_ne!(v["at"], json!("2026-01-01T00:00:00Z"), "the head moved: {v}");
+    assert_ne!(
+        v["at"],
+        json!("2026-01-01T00:00:00Z"),
+        "the head moved: {v}"
+    );
     no_pinned_tool_ran(&c.w);
 }
 
@@ -782,7 +791,10 @@ fn the_command_declines_a_pull_request_the_rule_refuses() {
             "it does not conflict: GitHub says MERGEABLE",
             pr(base(), 7, false, |c| c.merge_state(Mergeable::Yes)),
         ),
-        ("it is not the bot's", pr(base(), 7, false, |c| c.author("alice"))),
+        (
+            "it is not the bot's",
+            pr(base(), 7, false, |c| c.author("alice")),
+        ),
     ] {
         let c = host("pr-declined", &world, &[]);
         let r = refresh_pr(&c, false);
