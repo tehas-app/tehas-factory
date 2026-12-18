@@ -5272,12 +5272,11 @@ fn a_hop_that_is_no_sink_takes_no_unlisted_query() {
 
 #[test]
 fn a_hop_where_a_row_of_another_credential_word_stands_is_refused() {
-    for word in [
-        tehas_ports::Class::Factory,
-        tehas_ports::Class::Person,
-        tehas_ports::Class::App,
-        tehas_ports::Class::Taken,
-    ] {
+    // The words whose rows the validator lets stand at this place: the
+    // reach itself refuses a row of `app` or `taken` that holds an
+    // adapter variable (H15), so those two words stand under the
+    // reach's own law a_h15_row_of_taken_credential_is_in_credentials_methods_alone.
+    for word in [tehas_ports::Class::Factory, tehas_ports::Class::Person] {
         let mut g = place_gate(p_row("/github-production-release-asset/{no}/{id}", word));
         g.begin(downloads(), soon(), None).unwrap();
         assert_eq!(
@@ -5399,15 +5398,24 @@ fn a_listed_key_of_the_wrong_type_is_still_refused_on_a_hop() {
 
 #[test]
 fn a_credentials_call_in_flight_takes_no_unlisted_query() {
+    // A credentials call is led by its rows: a place that holds no row
+    // naming the call's method sends nothing, and the gate holds the
+    // first request unsent. The signed address never gets its turn to
+    // be followed: the call is refused before the send, and no byte,
+    // no token and no query leaves.
     let mut g = gate();
     g.begin(downloads(), soon(), None).unwrap();
     g.arm_credential(cred_values());
     assert_eq!(
-        after_send(sink_follow(&mut g, &signed_location(&SIGNED_PAIRS))),
-        Rule::Redirect,
-        "the request of a credentials call in flight carries none of the store's keys"
+        refused(sink_follow(&mut g, &signed_location(&SIGNED_PAIRS))),
+        Rule::Route,
+        "a credentials call of a place that holds no row of its method is refused before the send"
     );
-    assert_eq!(g.wire().seen.len(), 1, "only the read went out");
+    assert!(
+        g.wire().seen.is_empty(),
+        "nothing left the host: no token and no query"
+    );
+    assert_eq!(g.keys_asked(), 0, "no token was even asked");
 }
 
 #[test]
