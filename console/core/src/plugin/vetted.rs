@@ -3810,7 +3810,11 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
         return bad(IdentityField::Issuer, signer.issuer.clone(), &a.issuer);
     }
     if repository != a.repository {
-        return bad(IdentityField::Repository, repository.to_string(), &a.repository);
+        return bad(
+            IdentityField::Repository,
+            repository.to_string(),
+            &a.repository,
+        );
     }
     match &signer.repository_id {
         Some(id) if id == &a.repository_id => {}

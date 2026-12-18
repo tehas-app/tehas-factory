@@ -188,7 +188,10 @@ mod tests {
             bare("https://github.com/tehas-app/tehas-plugins", at),
             "tehas-app/tehas-plugins"
         );
-        assert_eq!(bare("tehas-app/tehas-plugins", at), "tehas-app/tehas-plugins");
+        assert_eq!(
+            bare("tehas-app/tehas-plugins", at),
+            "tehas-app/tehas-plugins"
+        );
         assert_eq!(bare("", at), "");
         // An address that is not the row's own bares nothing: neither the
         // host that has the true host as its prefix, nor its lookalike.
