@@ -39,6 +39,7 @@ macro_rules! words {
 
 // Reachable from the fuzz surface (`crate::fuzz`), which reads a file as
 // vetting does (#3352).
+pub mod documents;
 pub(crate) mod js;
 pub mod kit;
 pub mod operations;

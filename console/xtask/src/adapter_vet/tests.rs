@@ -1,0 +1,802 @@
+//! The laws of the vet itself (tehas-app/tehas-factory#5177): an entry
+//! that is not the asset's own is refused; a difference outside the
+//! closed list is named and wider; a row no route uses, a document that
+//! breaks a corpus law, and a field the tool does not know are each
+//! refused or named; no printed line reads as the tool's own.
+//!
+//! Everything runs over one fixture provider, invented whole and shared
+//! by no word with a real one: its origin `depot.example`, its root
+//! `/v9/yards/{owner}/sheds/{name}`, its documents `Keep`. The plugin
+//! name is the pin's own, `github`, because the derivation reads the
+//! manifest under it. The outside world rides the two handles of
+//! [`Effects`]: no test reaches the network, a git tree or the clock.
+
+use super::{
+    asset, compare, derive, diff, documents_whole, escaped, laws, quoted, vet, Effects, Options,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use tehas_core::features::AdapterPin;
+use tehas_core::plugin::dist;
+use tehas_core::plugin::vetted::{parse_defaults, DefaultEntry, Defaults, Entry};
+
+const TAG: &str = "v2.0.0-alpha.9";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const COMPONENT: &[u8] = b"the depot component";
+const KEEP: &str = "query Keep($owner: String!, $name: String!) {\n shed(owner: $owner, name: $name) {\n shedId\n shedPath\n ledgers {\n nodes {\n yard {\n shedId\n shedPath\n }\n }\n }\n }\n}";
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The pin with the package's own hash filled in: the vet checks the
+/// asset against it before any member is read.
+fn pin_text(asset: &str) -> String {
+    format!(
+        "tag={TAG}\ncommit={COMMIT}\nasset-sha256={asset}\ncomponent-sha256={}\n",
+        sha(COMPONENT)
+    )
+}
+
+fn pin_for(asset: &str) -> AdapterPin {
+    AdapterPin::parse(&pin_text(asset)).expect("the fixture is a pin")
+}
+
+/// The pin of an in-memory fixture, whose bytes are no tarball: the
+/// derivation reads the component hash from it; the asset hash alone
+/// belongs to the whole-command test.
+fn pin() -> AdapterPin {
+    pin_for(&"0".repeat(64))
+}
+
+fn reach() -> Value {
+    json!({
+        "roots": [
+            {"origin": "api", "path": "/v9/yards/{owner}/sheds/{name}", "barred": ["yards"]},
+            {"origin": "api", "path": "/v9/yards/{owner}/sheds/{name}/items", "barred": ["yards"]}
+        ],
+        "locators": [],
+        "exact": [{
+            "origin": "api", "method": "GET", "path": "/v9/wardens/{keeper}",
+            "vars": {"keeper": {"ty": "login", "source": "argument"}},
+            "keys": {}, "body": null, "credential": "factory",
+            "methods": ["account.read"]
+        }],
+        "persisted": {"origin": "api", "path": "/v9/ask"},
+        "search": {
+            "scope": "shed", "plain": ["state"], "dated": [], "refused": ["OR"],
+            "field": "seek", "argument": "text", "key": "q"
+        },
+        "answers": {
+            "data": "data",
+            "roots": {"shed": "own", "seek": "found", "keeper": "self", "stalls": "ids"},
+            "identity": {"at": ["yard"], "number": "shedId", "name": "shedPath"},
+            "references": ["ledgers"],
+            "accounts": ["warden"],
+            "account_keys": ["keeperName"],
+            "self_keys": ["mine"],
+            "stub_keys": ["stub"],
+            "bare_keys": ["bare"],
+            "connection": ["nextPart"],
+            "items": "nodes",
+            "linked": ["beside"]
+        },
+        "headers": {}
+    })
+}
+
+fn manifest(extra: Option<(&str, Value)>) -> Value {
+    let mut adapter = json!({
+        "world": "tehas:adapter@2.0.0",
+        "component": "dist/wasm/adapter.wasm",
+        "realms": ["issues", "tickets"],
+        "ports": ["https"],
+        "credential": "token",
+        "reach": reach(),
+        "docs": "https://depot.example/manual",
+        "git_root": "https://depot.example/",
+        "container_hosts": ["depot.example"],
+        "token_shapes": [{"prefix": "dpt", "rest": "alnum", "least": 20}]
+    });
+    if let Some((field, value)) = extra {
+        adapter
+            .as_object_mut()
+            .unwrap()
+            .insert(field.to_string(), value);
+    }
+    json!({
+        "plugin": 2,
+        "spec": "2.0.0-r8",
+        "name": "github",
+        "label": "Depot",
+        "kind": "adapter",
+        "runtime": "component",
+        "asks": ["http"],
+        "origins": {
+            "api": {
+                "url": "https://depot.example", "credential": true,
+                "methods": ["GET", "POST"], "body": "bounded(1000)"
+            }
+        },
+        "adapter": adapter
+    })
+}
+
+fn m_with_reach(m: &Value, r: Value) -> Value {
+    let mut m = m.clone();
+    m["adapter"]["reach"] = r;
+    m
+}
+
+fn routes(with_items: bool) -> Value {
+    let mut table = json!({
+        "mapping": 1,
+        "origins": [{"id": "api", "host": "depot.example", "credential": "factory"}],
+        "routes": [
+            {
+                "operation": "Account", "kind": "rest", "method": "GET",
+                "path": "/v9/wardens/{keeper}", "origin": "api",
+                "pools": ["calls"], "credential": "factory",
+                "variables": [{"name": "keeper", "ty": "login", "source": "argument"}]
+            },
+            {
+                "operation": "Keep", "kind": "graphql", "type": "query", "method": "POST",
+                "path": "/v9/ask", "origin": "api", "pools": ["calls"], "credential": "factory",
+                "variables": [
+                    {"name": "owner", "ty": "login", "source": "instance"},
+                    {"name": "name", "ty": "label", "source": "instance"}
+                ]
+            }
+        ],
+        "methods": {
+            "board.read": {"credential": "factory", "writes": 0, "operations": ["Keep"]},
+            "account.read": {"credential": "factory", "writes": 0, "operations": ["Account"]}
+        }
+    });
+    if with_items {
+        table["routes"].as_array_mut().unwrap().push(json!({
+            "operation": "Items", "kind": "rest", "method": "GET",
+            "path": "/v9/yards/{owner}/sheds/{name}/items", "origin": "api",
+            "pools": ["calls"], "credential": "factory",
+            "variables": [
+                {"name": "owner", "ty": "login", "source": "instance"},
+                {"name": "name", "ty": "label", "source": "instance"}
+            ]
+        }));
+        table["methods"]["board.read"]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("Items"));
+    }
+    table
+}
+
+fn operations(text: &str) -> Value {
+    json!({
+        "corpus": 2,
+        "operations": [{
+            "name": "Keep", "type": "query", "sha256": sha(text.as_bytes()), "text": text
+        }]
+    })
+}
+
+/// The package as the vet holds it: members by name, no tar involved.
+fn fixture() -> asset::Asset {
+    files(&manifest(None), &routes(true), &operations(KEEP), None)
+}
+
+fn files(manifest: &Value, routes: &Value, ops: &Value, kit: Option<(&str, &str)>) -> asset::Asset {
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    files.insert(
+        "tehas-plugin.json".to_string(),
+        serde_json::to_vec(manifest).unwrap(),
+    );
+    files.insert(
+        "dist/routes.json".to_string(),
+        serde_json::to_vec(routes).unwrap(),
+    );
+    files.insert(
+        "dist/operations.json".to_string(),
+        serde_json::to_vec(ops).unwrap(),
+    );
+    files.insert("dist/wasm/adapter.wasm".to_string(), COMPONENT.to_vec());
+    if let Some((dir, body)) = kit {
+        files.insert(format!("kit/{dir}/file.txt"), body.as_bytes().to_vec());
+    }
+    asset::Asset {
+        bytes: Vec::new(),
+        files,
+    }
+}
+
+fn derived(a: &asset::Asset) -> derive::Derived {
+    derive::entry(a, &pin()).expect("the fixture derives")
+}
+
+/// A list of one entry, whole: the shape `api/plugins-default` holds.
+fn defaults_of(entry: &Entry) -> Vec<u8> {
+    let list = Defaults {
+        api: 1,
+        entries: vec![DefaultEntry {
+            plugin: derive::PLUGIN.to_string(),
+            list_serial: 1,
+            expires: None,
+            entry: entry.clone(),
+        }],
+    };
+    serde_json::to_vec(&list).unwrap()
+}
+
+/// A derived entry with the two words the list itself owns filled, so
+/// the list's reader accepts it as a standing entry.
+fn standing(entry: &Entry) -> Entry {
+    let mut e = entry.clone();
+    e.at = "2026-12-18T12:00:00Z".to_string();
+    e.by = "the fixture".to_string();
+    e
+}
+
+fn effects<'a>(base_defaults: &'a [u8], base_pin: &'a str, fetched: &'a [u8]) -> Effects<'a> {
+    Effects {
+        read_ref: Box::new(move |reference, path| {
+            if reference != "base" && reference != "HEAD" {
+                return None;
+            }
+            match path {
+                "api/plugins-default" => Some(base_defaults.to_vec()),
+                "api/adapter/component.pin" => Some(base_pin.as_bytes().to_vec()),
+                _ => None,
+            }
+        }),
+        fetch: Box::new(move |_| Some(fetched.to_vec())),
+    }
+}
+
+/// The base's adapter: its table and operations read by the host's own
+/// reader, for a difference of the table.
+fn base_adapter(table: &Value, reach: Option<&tehas_ports::Reach>) -> dist::Adapter {
+    dist::read_adapter(
+        &serde_json::to_vec(table).unwrap(),
+        Some(&serde_json::to_vec(&operations(KEEP)).unwrap()),
+        reach,
+    )
+    .expect("the base table reads")
+}
+
+// ------------------------------------------------------------- the laws
+
+#[test]
+fn the_fixture_derives_the_entry_the_asset_gives_and_keeps_every_law() {
+    let a = fixture();
+    let d = derived(&a);
+    assert!(laws::check(&d).is_empty(), "{:?}", laws::check(&d));
+    assert_eq!(d.entry.commit, COMMIT);
+    assert_eq!(d.entry.version, "2.0.0-alpha.9");
+    assert_eq!(d.entry.policy, "tehas:adapter@2.0.0");
+    assert_eq!(d.entry.label.as_deref(), Some("Depot"));
+    assert_eq!(d.entry.grants, ["http"]);
+    assert_eq!(d.entry.operations.as_ref().unwrap().len(), 1);
+    assert_eq!(
+        d.entry.wasm["dist/wasm/adapter.wasm"].sha256,
+        sha(COMPONENT)
+    );
+    assert!(d.entry.wasm["dist/wasm/adapter.wasm"].rebuilt);
+    assert_eq!(d.entry.tests, "passed");
+    // The entry reads as the list's reader holds an entry, once the list
+    // has filled its own two words.
+    let list = parse_defaults(&defaults_of(&standing(&d.entry))).expect("the derived entry stands");
+    assert_eq!(list.entries.len(), 1);
+}
+
+#[test]
+fn an_entry_not_derived_from_the_asset_is_refused() {
+    let d = derived(&fixture());
+    let mut typed = d.entry.clone();
+    typed.grants = vec!["http".to_string(), "feed:advisories".to_string()];
+    let found: Vec<String> = derive::differences(&typed, &d.entry)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect();
+    assert_eq!(found, ["entry.grants"], "a typed grant is seen");
+    // A typed reach, a typed origin host and a dropped label all stand
+    // outside what the asset gives, and each is named.
+    typed
+        .reach
+        .as_mut()
+        .unwrap()
+        .locators
+        .push("extra".to_string());
+    assert!(derive::differences(&typed, &d.entry)
+        .iter()
+        .any(|(n, _, _)| n == "entry.reach"));
+    typed = d.entry.clone();
+    typed.origins.as_mut().unwrap()[0].host = "elsewhere.example".to_string();
+    assert!(derive::differences(&typed, &d.entry)
+        .iter()
+        .any(|(n, _, _)| n == "entry.origins"));
+    typed = d.entry.clone();
+    typed.label = None;
+    assert_eq!(derive::differences(&typed, &d.entry).len(), 1);
+    // The list's own words stand outside the comparison: no asset speaks
+    // them, so they name no difference.
+    let mut kept = d.entry.clone();
+    kept.at = "2026-12-18T12:00:00Z".to_string();
+    kept.by = "a hand".to_string();
+    assert!(derive::differences(&kept, &d.entry).is_empty());
+}
+
+#[test]
+fn a_vendor_library_is_a_field_no_asset_can_fill() {
+    let m = manifest(Some((
+        "vendor",
+        json!({
+            "solid": {
+                "version": "1.8.1", "upstream": "npm:solid@1.8.1",
+                "files": {"lib.js": "0".repeat(64)}
+            }
+        }),
+    )));
+    let a = files(&m, &routes(true), &operations(KEEP), None);
+    let refusals = derive::entry(&a, &pin())
+        .err()
+        .expect("a vendor audit is underived");
+    assert!(
+        refusals.iter().any(|w| w.contains("vendor")),
+        "{refusals:?}"
+    );
+}
+
+#[test]
+fn a_wider_reach_is_named() {
+    let d = derived(&fixture());
+    let mut base = d.entry.clone();
+    base.reach
+        .as_mut()
+        .unwrap()
+        .locators
+        .push("extra".to_string());
+    let lines = diff::entry_differences(&base, &d.entry);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what == "entry.reach" && l.verdict == "wider"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_changed_document_is_printed_whole() {
+    let d = derived(&fixture());
+    let mut base = d.entry.clone();
+    base.operations
+        .as_mut()
+        .unwrap()
+        .insert("Keep".to_string(), "f".repeat(64));
+    let mut lines = diff::entry_differences(&base, &d.entry);
+    let at = lines
+        .iter()
+        .position(|l| l.what == "entry.operations")
+        .expect("a changed document is wider");
+    assert_eq!(lines[at].verdict, "wider");
+    lines[at].whole.extend(documents_whole(&d));
+    assert!(
+        lines[at]
+            .whole
+            .iter()
+            .any(|l| l.starts_with("> query Keep")),
+        "the document stands with its text: {:?}",
+        lines[at].whole
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.what.starts_with("entry.") && l.verdict == "wider")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_exact_row_no_route_uses_is_refused() {
+    let mut r = reach();
+    r["exact"].as_array_mut().unwrap().push(json!({
+        "origin": "api", "method": "GET", "path": "/v9/idle/{thing}",
+        "vars": {"thing": {"ty": "label", "source": "argument"}},
+        "keys": {}, "body": null, "credential": "factory",
+        "methods": ["board.read"]
+    }));
+    let a = files(
+        &m_with_reach(&manifest(None), r),
+        &routes(true),
+        &operations(KEEP),
+        None,
+    );
+    let d = derive::entry(&a, &pin()).expect("it derives");
+    let refusals = laws::check(&d);
+    assert!(
+        refusals
+            .iter()
+            .any(|w| w.contains("/v9/idle") && w.contains("no route")),
+        "{refusals:?}"
+    );
+}
+
+#[test]
+fn a_field_the_tool_does_not_know_is_wider() {
+    let d = derived(&fixture());
+    let mut list = json!({
+        "api": 1,
+        "entries": [{
+            "plugin": "github", "list_serial": 1,
+            "entry": serde_json::to_value(&d.entry).unwrap()
+        }]
+    });
+    list["entries"][0]["entry"]["mystery"] = json!(true);
+    let base = serde_json::to_vec(&list).unwrap();
+    let base_pin = pin_text(&"0".repeat(64));
+    let effects = effects(&base, &base_pin, &[]);
+    let verdict = compare(&effects, &pin(), "base", &d, &base);
+    assert!(!verdict.same, "an unknown field is never within same");
+    assert!(
+        verdict
+            .lines
+            .iter()
+            .any(|l| l.what.contains("does not read")),
+        "{:?}",
+        verdict.lines
+    );
+}
+
+#[test]
+fn a_changed_origin_host_is_wider() {
+    let d = derived(&fixture());
+    let mut base = d.entry.clone();
+    base.origins.as_mut().unwrap()[0].host = "elsewhere.example".to_string();
+    let lines = diff::entry_differences(&base, &d.entry);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what == "entry.origins" && l.verdict == "wider"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_write_variable_that_leaves_the_intent_is_wider() {
+    // The row's variable takes the component's word where the call's
+    // filled it before: the reach says so, and a reach difference lies
+    // outside the closed list whole.
+    let mut r = reach();
+    r["exact"][0]["vars"]["keeper"]["source"] = json!("adapter");
+    let a = files(
+        &m_with_reach(&manifest(None), r),
+        &routes(true),
+        &operations(KEEP),
+        None,
+    );
+    let d = derive::entry(&a, &pin()).expect("it derives");
+    let base = derived(&fixture());
+    let lines = diff::entry_differences(&base.entry, &d.entry);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what == "entry.reach" && l.verdict == "wider"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_method_that_gains_a_write_is_wider() {
+    let d = derived(&fixture());
+    let mut grown = routes(true);
+    grown["methods"]["board.read"]["writes"] = json!(1);
+    let base = base_adapter(&grown, d.entry.reach.as_ref());
+    let lines = diff::table_differences(&base, d.entry.reach.as_ref(), &d);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what.contains("board.read") && l.verdict == "wider"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_read_route_joining_a_method_of_no_writes_is_within_same() {
+    let d = derived(&fixture());
+    // The base carries the table without Items: the pass added the read
+    // route and let a method of no writes name it.
+    let base = base_adapter(&routes(false), d.entry.reach.as_ref());
+    let lines = diff::table_differences(&base, d.entry.reach.as_ref(), &d);
+    assert!(
+        lines.iter().all(|l| l.verdict == "same"),
+        "the closed list covers it: {lines:?}"
+    );
+    assert!(lines.iter().any(|l| l.what.contains("Items")));
+}
+
+#[test]
+fn a_route_named_by_a_writing_method_is_wider() {
+    let mut joined = routes(true);
+    // The very route the closed list admits, and a method that writes
+    // names it: the standing of the ask ends where a write begins.
+    joined["methods"]["board.write"] =
+        json!({"credential": "factory", "writes": 1, "operations": ["Items"]});
+    let a = files(&manifest(None), &joined, &operations(KEEP), None);
+    let now = derive::entry(&a, &pin()).expect("it derives");
+    let base = base_adapter(&routes(false), now.entry.reach.as_ref());
+    let lines = diff::table_differences(&base, now.entry.reach.as_ref(), &now);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what.contains("Items") && l.verdict == "wider"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what.contains("board.write") && l.verdict == "wider"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_removed_route_is_wider() {
+    let base = base_adapter(&routes(true), derived(&fixture()).entry.reach.as_ref());
+    // The asset now carries the table without Items.
+    let a = files(&manifest(None), &routes(false), &operations(KEEP), None);
+    let now = derive::entry(&a, &pin()).expect("it derives");
+    let lines = diff::table_differences(&base, now.entry.reach.as_ref(), &now);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what.contains("Items") && l.verdict == "wider"),
+        "{lines:?}"
+    );
+    // And a base table the host cannot read is wider whole.
+    let broken = json!({"mapping": 1});
+    let refused = dist::read_adapter(
+        &serde_json::to_vec(&broken).unwrap(),
+        Some(&serde_json::to_vec(&operations(KEEP)).unwrap()),
+        now.entry.reach.as_ref(),
+    );
+    assert!(refused.is_err(), "the reader is the one that refuses");
+}
+
+#[test]
+fn a_changed_kit_is_wider() {
+    let d = derived(&fixture());
+    assert!(d.entry.kit_sha256.is_none(), "no kit, no field");
+    let with = files(
+        &manifest(None),
+        &routes(true),
+        &operations(KEEP),
+        Some(("solid", "1.8.1")),
+    );
+    let now = derive::entry(&with, &pin()).expect("a kit derives");
+    assert_eq!(
+        now.entry.kit_names.as_deref(),
+        Some(&["solid".to_string()][..])
+    );
+    let lines = diff::entry_differences(&d.entry, &now.entry);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what == "entry.kit_sha256" && l.verdict == "wider")
+            && lines
+                .iter()
+                .any(|l| l.what == "entry.kit_names" && l.verdict == "wider"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn no_printed_line_reads_as_the_tools_own() {
+    // A document authored to speak as the tool: its text carries the
+    // tool's words, a control character and a bidirectional override.
+    let hostile = "query Keep($owner: String!, $name: String!) {\n shed(owner: $owner, name: $name) {\n shedId\n shedPath\n }\n}\n# same\n# \u{202e}wider \u{200b}all";
+    let a = files(&manifest(None), &routes(true), &operations(hostile), None);
+    let d = derive::entry(&a, &pin()).expect("the comment rides the document");
+    let hash = d.entry.operations.as_ref().unwrap()["Keep"].clone();
+    for line in documents_whole(&d) {
+        assert!(
+            line == format!("document Keep {hash}") || line.starts_with("> "),
+            "a printed plugin line stands prefixed: {line:?}"
+        );
+        assert_ne!(line, "same");
+        assert_ne!(line, "wider");
+        assert!(!line.contains('\u{202e}'), "the override is escaped");
+        assert!(!line.contains('\u{200b}'), "the zero-width is escaped");
+    }
+    // Control, bidirectional and invisible characters cannot ride a
+    // printed line at all.
+    assert_eq!(
+        escaped("a\u{7}b\u{202e}c\u{200b}d"),
+        "a\\u{7}b\\u{202e}c\\u{200b}d"
+    );
+    for line in quoted("same\nwider\n> not the tool") {
+        assert_ne!(line, "same");
+        assert_ne!(line, "wider");
+        assert!(line.starts_with("> "));
+    }
+}
+
+#[test]
+fn a_document_that_breaks_a_corpus_law_is_refused() {
+    let broken: [(&str, &str); 6] = [
+        (
+            "an own root of no anchor",
+            "query Keep { shed { shedId shedPath } }",
+        ),
+        (
+            "a root of no class",
+            "query Keep($owner: String!, $name: String!) { thing(owner: $owner, name: $name) { shedId } }",
+        ),
+        (
+            "an anchored variable of no instance",
+            "query Keep($owner: String!, $name: String!, $other: String!) { shed(owner: $owner, name: $other) { shedId } }",
+        ),
+        (
+            "an alias that forges a proof key",
+            "query Keep($owner: String!, $name: String!) { shed(owner: $owner, name: $name) { shedId shedPath yard: note } }",
+        ),
+        (
+            "a reference of no identity",
+            "query Keep($owner: String!, $name: String!) { shed(owner: $owner, name: $name) { shedId shedPath ledgers { nodes { shedId shedPath } } } }",
+        ),
+        (
+            "an object of no class",
+            "query Keep($owner: String!, $name: String!) { shed(owner: $owner, name: $name) { shedId shedPath odd { shedId } } }",
+        ),
+    ];
+    for (why, text) in broken {
+        let a = files(&manifest(None), &routes(true), &operations(text), None);
+        let d = derive::entry(&a, &pin()).expect("the document still reads");
+        let refusals = laws::check(&d);
+        assert!(
+            !refusals.is_empty(),
+            "{why}: the vet let the document through"
+        );
+    }
+    // And a mutation is no operation of the corpus.
+    let a = files(
+        &manifest(None),
+        &routes(true),
+        &operations(
+            "mutation Keep($owner: String!, $name: String!) { shed(owner: $owner, name: $name) { shedId } }",
+        ),
+        None,
+    );
+    let d = derive::entry(&a, &pin()).expect("it reads");
+    assert!(!laws::check(&d).is_empty());
+    // A document no route of the table names is one the host would
+    // never send.
+    let mut ops = operations(KEEP);
+    ops["operations"].as_array_mut().unwrap().push(json!({
+        "name": "Idle", "type": "query", "sha256": sha(KEEP.as_bytes()), "text": KEEP
+    }));
+    let a = files(&manifest(None), &routes(true), &ops, None);
+    let d = derive::entry(&a, &pin()).expect("both documents read");
+    let refusals = laws::check(&d);
+    assert!(
+        refusals
+            .iter()
+            .any(|w| w.contains("Idle") && w.contains("no route")),
+        "{refusals:?}"
+    );
+}
+
+#[test]
+fn a_component_that_is_not_the_pins_own_is_refused() {
+    let mut swapped = fixture();
+    swapped.files.insert(
+        "dist/wasm/adapter.wasm".to_string(),
+        b"another build".to_vec(),
+    );
+    let refusals = derive::entry(&swapped, &pin())
+        .err()
+        .expect("the pin holds");
+    assert!(
+        refusals.iter().any(|w| w.contains("not the pin's")),
+        "{refusals:?}"
+    );
+}
+
+#[test]
+fn the_vet_over_a_package_answers_its_verdict_and_refuses_a_typed_entry() {
+    let Some(tgz) = package() else {
+        eprintln!("no tar on this host: the whole-command read stands down");
+        return;
+    };
+    let want = sha(&tgz);
+    let dir = tempdir("vet");
+    let root = dir.join("checkout");
+    std::fs::create_dir_all(root.join("api/adapter")).unwrap();
+    std::fs::write(root.join("api/adapter/component.pin"), pin_text(&want)).unwrap();
+    let asset = asset::from_bytes(&tgz, &want).expect("the package reads");
+    let d = derive::entry(&asset, &pin_for(&want)).expect("the asset derives");
+    let list = defaults_of(&standing(&d.entry));
+    std::fs::write(root.join("api/plugins-default"), &list).unwrap();
+    std::fs::write(dir.join("package.tgz"), &tgz).unwrap();
+    let opts = Options {
+        package: dir.join("package.tgz"),
+        write: false,
+        base: "base".to_string(),
+        root: root.clone(),
+    };
+    let base_pin = pin_text(&want);
+    let effects = effects(&list, &base_pin, &tgz);
+    let report = vet(&opts, &effects).expect("the entry is the asset's own");
+    assert_eq!(report.last, "same", "{:?}", report.lines);
+    assert!(report.lines.is_empty(), "nothing changed to print");
+
+    // An entry typed by a hand: the vet refuses it by the field's name.
+    let mut typed = standing(&d.entry);
+    typed.grants = vec!["http".to_string(), "feed:advisories".to_string()];
+    std::fs::write(root.join("api/plugins-default"), defaults_of(&typed)).unwrap();
+    let refused = vet(&opts, &effects)
+        .err()
+        .expect("a typed entry is refused");
+    assert_eq!(refused.0, 2);
+    assert!(
+        refused
+            .1
+            .iter()
+            .any(|w| w.contains("entry not the asset's own") && w.contains("entry.grants")),
+        "{:?}",
+        refused.1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The package as a real `.tar.gz`, built by the system's tar; None when
+/// the host has none.
+fn package() -> Option<Vec<u8>> {
+    let dir = tempdir("pkg");
+    std::fs::create_dir_all(dir.join("dist/wasm")).unwrap();
+    std::fs::write(
+        dir.join("tehas-plugin.json"),
+        serde_json::to_vec(&manifest(None)).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("dist/routes.json"),
+        serde_json::to_vec(&routes(true)).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("dist/operations.json"),
+        serde_json::to_vec(&operations(KEEP)).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("dist/wasm/adapter.wasm"), COMPONENT).unwrap();
+    let out = dir.join("package.tgz");
+    let status = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&out)
+        .arg("tehas-plugin.json")
+        .arg("dist/")
+        .current_dir(&dir)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let bytes = std::fs::read(&out).ok()?;
+    let _ = std::fs::remove_dir_all(&dir);
+    Some(bytes)
+}
+
+fn tempdir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "tehas-adapter-vet-test-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
