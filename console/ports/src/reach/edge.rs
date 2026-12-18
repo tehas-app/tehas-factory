@@ -1962,11 +1962,12 @@ mod tests {
 
     #[test]
     fn a_path_value_holds_no_separator_and_no_percent() {
-        // The five refusals of the path rule, read first on the widest
-        // kind, where no kind check answers for the bytes: the slash
-        // that would make a second part, the question mark and
-        // the hash that would end the path, the percent that would
-        // speak an encoded byte, and the control character.
+        // The five refusals of the path rule, read on the text kind,
+        // the widest of the typed values: the slash that would make a
+        // second part, the question mark and the hash that would end
+        // the path, and the percent that would speak an encoded byte
+        // stand free of the text's own check, and the control character
+        // it refuses too, so the path rule must hold all five itself.
         filled_refused("text(20)", "a/b");
         filled_refused("text(20)", "a?b");
         filled_refused("text(20)", "a#b");
