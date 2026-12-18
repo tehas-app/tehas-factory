@@ -1867,8 +1867,7 @@ mod tests {
 
     #[test]
     fn a_token_directory_is_read_only() {
-        let want =
-            format!("{EIGHT} -v /g:/run/tehas/github:ro -v /g:/run/tehas/adapter:ro");
+        let want = format!("{EIGHT} -v /g:/run/tehas/github:ro -v /g:/run/tehas/adapter:ro");
         assert_eq!(
             mount_options(Kind::Turn, &PATHS, "/a", Some("/g")),
             words(&want)
