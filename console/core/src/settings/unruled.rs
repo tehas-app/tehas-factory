@@ -203,6 +203,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the adapter host's login uid, rendered by the instance's unit",
     ),
     (
+        "TEHAS_ADAPTER_FOR",
+        "the adapter host's word for the project it is the settings row's for, named by that host's unit alone",
+    ),
+    (
         "TEHAS_OPERATOR_LOGIN_UID",
         "the operator door's login uid, rendered by the instance's unit",
     ),
