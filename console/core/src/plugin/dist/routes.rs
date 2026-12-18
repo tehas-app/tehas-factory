@@ -278,6 +278,14 @@ impl Source {
 /// one figure to no locator's name either.
 const LOCATORS: [&str; 7] = ["owner", "name", "repo", "org", "user", "account", "login"];
 
+/// The four credential words: the values the host fills with its own,
+/// the instance's word and the credential ports' client, code and link,
+/// as the plugin's table of its credential routes binds each to one
+/// route. The host fills each whole, so each stands bare alone: never
+/// inside a list, never with a `?`, never as an intent field's ty, and
+/// only on a variable whose source the host fills itself.
+const CREDENTIAL_WORDS: [&str; 4] = ["word", "client", "code", "link"];
+
 /// What serde reads: private, so only [`super::read`] builds the types
 /// above, and named as before so a refusal of the shape reads the same.
 mod wire {
@@ -507,8 +515,13 @@ fn port_method(s: &str) -> bool {
 /// A variable's type, as host/docs/contract.md lists the words: one of
 /// them, or `list(` one of them `)`, each with an optional `?` after it for
 /// a value that may be null. `text(max)` takes a `max` of 1 or more, with
-/// no leading 0.
+/// no leading 0. The four credential words of [`CREDENTIAL_WORDS`] stand
+/// bare alone: the host fills each whole, so none wears `?` and none
+/// stands inside a list.
 fn ty(s: &str) -> bool {
+    if CREDENTIAL_WORDS.contains(&s) {
+        return true;
+    }
     let s = s.strip_suffix('?').unwrap_or(s);
     let s = match s.strip_prefix("list(").and_then(|r| r.strip_suffix(')')) {
         Some(item) => item.strip_suffix('?').unwrap_or(item),
@@ -718,6 +731,23 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         if r.variables.iter().any(|v| !ty(&v.ty)) {
             return say("a variable's ty is a word of host/docs/contract.md");
         }
+        // The four credential words are the host's to fill: their values
+        // are the instance's own word and the credential ports' client,
+        // code and link, which the ports answer and nothing else gives.
+        // A variable of one stands on the instance, the taken figure or
+        // the holder alone. The call's argument, the call's intent and
+        // the component's word each refuse the whole table, fail closed,
+        // with a reason of its own naming route and variable.
+        if let Some(v) = r.variables.iter().find(|v| {
+            CREDENTIAL_WORDS.contains(&v.ty.as_str())
+                && !matches!(v.source, Source::Instance | Source::Taken | Source::Holder)
+        }) {
+            return Err(format!(
+                "{}: {}: a credential word is the host's to fill",
+                super::super::shown(&r.operation, true),
+                super::super::shown(&v.name, true)
+            ));
+        }
         let site_word = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
         if r.variables.iter().any(|v| {
             v.words
@@ -902,6 +932,12 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
             }
             if !ty(ty_word) {
                 return say("an intent field's ty is a word of host/docs/contract.md");
+            }
+            // An intent field is the call's own value: none of the four
+            // credential words, which the host fills alone, stands as
+            // its ty.
+            if CREDENTIAL_WORDS.contains(&ty_word.as_str()) {
+                return say("an intent field's ty names no credential word of the host");
             }
         }
     }
@@ -1379,6 +1415,72 @@ mod tests {
         );
     }
 
+    /// The four credential words are the host's to fill: the instance's
+    /// own word and the credential ports' client, code and link. A
+    /// variable of one stands on the instance, the taken figure or the
+    /// holder alone; the call's argument, the call's intent and the
+    /// component's word each refuse the whole table, with a reason of
+    /// its own naming route and variable.
+    #[test]
+    fn a_credential_word_at_another_source_is_refused() {
+        let sample = api("adapter-routes.sample.json");
+        for word in ["word", "client", "code", "link"] {
+            for source in ["argument", "adapter", "intent"] {
+                let mut t = sample.clone();
+                t["routes"][0]["variables"][0]["ty"] = json!(word);
+                t["routes"][0]["variables"][0]["source"] = json!(source);
+                assert_eq!(
+                    refused(t.to_string().as_bytes()).as_deref(),
+                    Some("issues.get: owner: a credential word is the host's to fill"),
+                    "{word} at {source}"
+                );
+            }
+        }
+    }
+
+    /// The host fills each credential word whole: the bare word is the
+    /// only form a table may give, so none stands inside a list and none
+    /// wears a `?`. Every dressed form reads as no word of the contract's
+    /// list, fail closed.
+    #[test]
+    fn a_credential_word_wears_no_list_and_no_question() {
+        for word in ["word", "client", "code", "link"] {
+            for dressed in [
+                format!("list({word})"),
+                format!("list({word}?)"),
+                format!("{word}?"),
+            ] {
+                let mut t = api("adapter-routes.sample.json");
+                t["routes"][0]["variables"][0]["ty"] = json!(&dressed);
+                assert_eq!(
+                    refused(t.to_string().as_bytes()).as_deref(),
+                    Some(
+                        "a variable's ty is a word of host/docs/contract.md, as api/adapter-routes.schema.json has it"
+                    ),
+                    "{dressed}"
+                );
+            }
+        }
+    }
+
+    /// An intent field is a value of the call, given with the typed
+    /// intent: none of the four credential words, which the host fills
+    /// alone, stands as an intent field's ty.
+    #[test]
+    fn an_intent_field_takes_no_credential_word() {
+        for word in ["word", "client", "code", "link"] {
+            let mut t = api("adapter-routes.sample.json");
+            t["methods"]["code-host-writes.mark_change"]["intent"]["mark"] = json!(&word);
+            assert_eq!(
+                refused(t.to_string().as_bytes()).as_deref(),
+                Some(
+                    "an intent field's ty names no credential word of the host, as api/adapter-routes.schema.json has it"
+                ),
+                "{word}"
+            );
+        }
+    }
+
     /// What the schema leaves to the reader: a variable's ty and an intent
     /// field's are words of the contract's list, and a port method names
     /// only the table's routes.
@@ -1407,6 +1509,10 @@ mod tests {
             "list(label?)",
             "list(id)?",
             "list(text(255)?)?",
+            "word",
+            "client",
+            "code",
+            "link",
         ] {
             let mut t = sample.clone();
             t["routes"][0]["variables"][0]["ty"] = json!(word);
@@ -1431,6 +1537,10 @@ mod tests {
             "list(string)",
             "number ",
             "bool?x",
+            "words",
+            "clients",
+            "codes",
+            "links",
         ] {
             let mut t = sample.clone();
             t["routes"][0]["variables"][0]["ty"] = json!(word);

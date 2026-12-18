@@ -1950,8 +1950,20 @@ above.
   table of no `methods` holds as it did. A variable's `ty` is one of `number`,
   `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `cursor`
   (1 to 256 of `[A-Za-z0-9+/=_-]`), `text(max)`,
-  `bool`, `id` (an opaque ASCII node id) and `list(ty)` of any of them,
-  each with a `?` after it for a value that may be null. A variable's
+  `bool`, `id` (an opaque ASCII node id), `word` (the word of a reach: a
+  letter or underscore, then letters, digits, `_` and `-`, to sixty-four
+  of them, the shape the host holds the instance's owner and name to
+  when it fills a row of that type), `code` (letters, digits, dash and
+  underscore, 1 to 256, the `code` def of `api/plugin-manifest.schema.json`),
+  `link` (an https address of visible characters, body only, its def
+  beside it) and `client` (1 to 255 visible ASCII, body only, its def
+  beside it), and `list(ty)` of any of them, each with a `?` after it
+  for a value that may be null. The four credential words `word`,
+  `client`, `code` and `link` are filled by the host alone: each stands
+  on a variable whose `source` is `instance`, `taken` or `holder`, the
+  rows the credential ports answer, never on `adapter`, `argument` or
+  `intent`, never inside `list()`, never with a `?` after it, and never
+  as the `ty` of an intent field. A variable's
   `source` is `instance`, `argument`, `intent` or `adapter`: `instance`,
   `argument` and `intent` are filled by the host, `intent` being a field
   of the call's typed intent, and `adapter` is given by the component and
