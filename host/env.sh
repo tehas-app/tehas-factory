@@ -38,8 +38,16 @@ if [ -r "$TEHAS_HOME/lib/config.sh" ]; then
 fi
 # The GitHub App: gh and git act as the app, and a user token left in the
 # environment is dropped so nothing acts with it.
-if [ -r "$TEHAS_HOME/lib/github-app.sh" ]; then
-  # shellcheck source=lib/github-app.sh
+if [ -r "$TEHAS_HOME/lib/adapter-app.sh" ]; then
+  # shellcheck source=lib/adapter-app.sh
+  . "$TEHAS_HOME/lib/adapter-app.sh"
+  tehas_github_app_env
+elif [ -r "$TEHAS_HOME/lib/github-app.sh" ]; then
+  # The upgrade window: a home laid down by v2.1 or an earlier alpha holds the
+  # library under its old name while the scripts here are new. The old file is
+  # read with a notice, as the other old words are, until 2.3 takes it away.
+  echo "tehas: lib/github-app.sh: 2.2 renamed it lib/adapter-app.sh, and the old name is read with a notice until 2.3" >&2
+  # shellcheck source=/dev/null
   . "$TEHAS_HOME/lib/github-app.sh"
   tehas_github_app_env
 fi

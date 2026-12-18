@@ -410,7 +410,7 @@ mod tests {
     #[test]
     fn the_key_is_new_and_600() {
         let d = tehas_core::testdir::TestDir::new("manifest-key");
-        let f = d.join("github-app.pem");
+        let f = d.join("adapter-app.pem");
         write_key(&f, "-----BEGIN x\n").unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "-----BEGIN x\n");
         assert_eq!(

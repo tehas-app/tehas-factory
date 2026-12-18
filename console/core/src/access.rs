@@ -76,11 +76,11 @@ pub trait GitHub: Send + Sync {
     fn public(&self) -> Got<bool>;
 }
 
-/// The installation token, as `tehasbot github-token` of `console` prints
+/// The installation token, as `tehasbot adapter-token` of `console` prints
 /// it. `SignedOut` when there is none.
 pub fn installation_token(console: &Path) -> Got<Secret> {
     let out = Command::new(console)
-        .args(["tehasbot", "github-token"])
+        .args(["tehasbot", "adapter-token"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()

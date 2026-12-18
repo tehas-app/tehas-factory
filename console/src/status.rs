@@ -381,10 +381,21 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
             stale.join(" and ")
         ));
     }
-    let g = checks.get("github");
+    // The failed adapter calls answer under `checks.adapter` since 2.2
+    // merged the old `checks.github` into it. A health file of a host that
+    // has not updated yet still carries them under the old name: read with
+    // a notice until 2.3 takes that name away.
+    let g = checks.get("adapter");
+    let carried = g.get("failed").is_null() && checks.get("github").truthy();
+    let g = if carried { checks.get("github") } else { g };
     if g.get("failed").above_zero() {
+        if carried {
+            lines.push(
+                "adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string(),
+            );
+        }
         lines.push(format!(
-            "github    {} failed calls in the last {} min, the last {}: {}",
+            "adapter   {} failed calls in the last {} min, the last {}: {}",
             g.get("failed").text(),
             g.get("windowSeconds").as_f64().unwrap_or(600.0) as i64 / 60,
             age(g.get("lastAt"), now),
@@ -1706,9 +1717,9 @@ mod tests {
     }
 
     #[test]
-    fn stale_lists_and_failed_github_calls_have_their_lines() {
+    fn stale_lists_and_failed_adapter_calls_have_their_lines() {
         let health = h(
-            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue","completed"]},"github":{"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
+            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue","completed"]},"adapter":{"on":true,"installed":true,"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
         );
         let lines = state_lines(&health, NOW, false, "");
         assert_eq!(
@@ -1716,13 +1727,32 @@ mod tests {
             [
                 "queue     0 in line, 0 building, 0 in review, 0 stopped (20 min ago)",
                 "queue     stale: queue and completed kept from an earlier read, GitHub did not answer",
-                "github    3 failed calls in the last 10 min, the last 60 s ago: GitHub failed with a server error",
+                "adapter   3 failed calls in the last 10 min, the last 60 s ago: GitHub failed with a server error",
             ]
         );
         let quiet = h(
-            r#"{"status":"pass","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"github":{"failed":0}}}"#,
+            r#"{"status":"pass","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"adapter":{"failed":0}}}"#,
         );
         assert_eq!(state_lines(&quiet, NOW, false, "").len(), 2);
+    }
+
+    #[test]
+    fn a_health_file_of_the_old_name_reads_the_failed_calls_with_a_notice() {
+        // A host that has not updated yet: 2.1 kept the failed calls in
+        // `checks.github`. The line is the same one, and the notice says the
+        // old name is read until 2.3.
+        let old = h(
+            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"adapter":{"on":true,"installed":true},"github":{"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
+        );
+        let lines = state_lines(&old, NOW, false, "");
+        assert!(
+            lines.contains(&"adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"adapter   3 failed calls in the last 10 min, the last 60 s ago: GitHub failed with a server error".to_string()),
+            "{lines:?}"
+        );
     }
 
     #[test]

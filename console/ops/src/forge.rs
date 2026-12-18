@@ -4,7 +4,7 @@
 //! The repository is `TEHAS_REPO`, `owner/name`, as `lib/config.sh` exports it.
 //! With `TEHAS_HOME` set the program is the instance's `$TEHAS_HOME/shim/gh`
 //! and nothing else, so a write is the shim's write, with the bot's token and
-//! the line in `state/github-writes.log`: a home whose shim cannot be run is a
+//! the line in `state/adapter-writes.log`: a home whose shim cannot be run is a
 //! stop that names the shim, never the unlogged gh of `PATH` (#3694). With no
 //! home set it is gh found on `PATH`, where `host/env.sh` puts that shim first
 //! anyway.

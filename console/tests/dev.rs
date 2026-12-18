@@ -798,7 +798,7 @@ fn no_token_to_be_had_starts_no_container() {
         fs::remove_dir_all(d.w.at().token_dir(dir)).unwrap();
     }
     let key = d.t().join("no-such-key.pem");
-    d.env(&[&format!("TEHAS_GITHUB_APP_KEY={}", key.display())]);
+    d.env(&[&format!("TEHAS_ADAPTER_APP_KEY={}", key.display())]);
     let r = d.dev(&[]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "tehas dev: no GitHub token for the app");

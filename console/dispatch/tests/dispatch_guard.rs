@@ -293,7 +293,7 @@ fn a_missing_checkout_stops_before_any_label_changes_even_with_tehas_branch_set(
 fn an_invalid_instance_makes_no_call_at_all_and_exits_78() {
     let (w, served) = host("guard");
     w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_CONTROL_ISSUE=1",
         "TEHAS_ALLOWED_LABELERS=alice",
     ]);
@@ -480,7 +480,7 @@ fn an_unknown_argument_is_refused_before_the_instance_settings_are_read() {
     let (w, served) = host("guard");
     rm_state_and_logs(&w);
     w.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_CONTROL_ISSUE=1",
         "TEHAS_ALLOWED_LABELERS=alice",
     ]);

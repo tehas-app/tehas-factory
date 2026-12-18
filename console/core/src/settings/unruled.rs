@@ -75,7 +75,7 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_RELAY_WAIT",
         "the sandbox's gh shim: the relay's wait",
     ),
-    ("TEHAS_GITHUB_WRITES_LOG", "the gh shim's log of writes"),
+    ("TEHAS_ADAPTER_WRITES_LOG", "the gh shim's log of writes"),
     ("TEHAS_MCP_MASK", "handed by tehasbot mcp to the MCP server"),
     (
         "TEHAS_PREVIEW_SETTLE",
@@ -167,9 +167,9 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_GH_TOKEN",
         "handed by the poll to the gh of the commands it runs",
     ),
-    ("TEHAS_GITHUB_API", "a test's GitHub API"),
+    ("TEHAS_ADAPTER_API", "a test's GitHub API"),
     (
-        "TEHAS_GITHUB_APP_KEY",
+        "TEHAS_ADAPTER_APP_KEY",
         "handed by tehas setup for a key it has not installed yet",
     ),
     (
@@ -260,6 +260,7 @@ pub fn known(name: &str) -> bool {
         || load::retired(name)
         || load::ignored(name)
         || renamed::rows().iter().any(|r| r.old == name)
+        || crate::carry::rows().iter().any(|r| r.old == name)
         || UNRULED.iter().any(|(n, _)| *n == name)
         || FAMILIES.iter().any(|(f, _)| name.starts_with(f))
 }
@@ -405,8 +406,11 @@ mod tests {
 
     #[test]
     fn every_name_the_load_keeps_is_ruled_or_internal() {
+        // A carry row is a third home: kept and read under the old name until 2.3.
         let internal = |n: &str| {
-            UNRULED.iter().any(|(u, _)| *u == n) || FAMILIES.iter().any(|(f, _)| n.starts_with(f))
+            UNRULED.iter().any(|(u, _)| *u == n)
+                || FAMILIES.iter().any(|(f, _)| n.starts_with(f))
+                || crate::carry::carried(n).is_some()
         };
         for name in load::KEPT {
             assert!(

@@ -784,14 +784,16 @@ mod run_tests {
         let reason = tehas_core::features::ADAPTER_LEFT_OUT;
         assert_eq!(
             s.health()["checks"]["adapter"],
-            serde_json::json!({"on": true, "installed": false, "reason": reason})
+            serde_json::json!({"on": true, "installed": false, "reason": reason,
+                               "failed": 0, "windowSeconds": 600, "lastAt": null, "last": null})
         );
         fs::create_dir_all(s.home.join("libexec")).unwrap();
         fs::write(s.home.join("libexec/tehas-adapter"), "").unwrap();
         assert_eq!(s.run(), 0);
         assert_eq!(
             s.health()["checks"]["adapter"],
-            serde_json::json!({"on": true, "installed": true})
+            serde_json::json!({"on": true, "installed": true,
+                               "failed": 0, "windowSeconds": 600, "lastAt": null, "last": null})
         );
     }
 
@@ -1267,12 +1269,32 @@ fn adapter_installed(home: &Path, on: bool) -> Option<bool> {
     })
 }
 
-/// `checks.adapter`: `{on, installed}`, and why it is not installed.
-fn adapter_check(installed: bool) -> J {
+/// `checks.adapter`: `{on, installed}`, and why it is not installed, with the
+/// failed adapter calls of the last ten minutes: `{failed, windowSeconds,
+/// lastAt, last}` (2.2 merged the `checks.github` of 2.1 into this check).
+fn adapter_check(installed: bool, github: &github_fails::Recent) -> J {
     let mut fields = vec![("on", J::Bool(true)), ("installed", J::Bool(installed))];
     if !installed {
         fields.push(("reason", J::str(tehas_core::features::ADAPTER_LEFT_OUT)));
     }
+    fields.extend(vec![
+        ("failed", J::num(github.count as f64)),
+        ("windowSeconds", J::num(github_fails::WINDOW as f64)),
+        (
+            "lastAt",
+            github
+                .last
+                .as_ref()
+                .map_or(J::Null, |(at, _)| J::Str(time::iso(*at))),
+        ),
+        (
+            "last",
+            github
+                .last
+                .as_ref()
+                .map_or(J::Null, |(_, l)| J::str(l.clone())),
+        ),
+    ]);
     obj(fields)
 }
 
@@ -2201,24 +2223,6 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         }
         obj(q)
     };
-    let github_check = obj(vec![
-        ("failed", J::num(github.count as f64)),
-        ("windowSeconds", J::num(github_fails::WINDOW as f64)),
-        (
-            "lastAt",
-            github
-                .last
-                .as_ref()
-                .map_or(J::Null, |(at, _)| J::Str(time::iso(*at))),
-        ),
-        (
-            "last",
-            github
-                .last
-                .as_ref()
-                .map_or(J::Null, |(_, l)| J::str(l.clone())),
-        ),
-    ]);
     let current = running.items().first().unwrap_or(&NULL).or(&last);
     let cycle = if current.is_null() {
         J::Null
@@ -2300,7 +2304,6 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         ("poll_cost", poll_cost),
         ("epics", epics),
         ("mcp", mcp),
-        ("github", github_check),
         ("hostMessages", host_messages_check),
     ];
     // Only when the host has one, so a health file of any other host is as it was.
@@ -2317,7 +2320,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     }
     // Only while the adapter is on, which is always on this release.
     if let Some(installed) = g.adapter {
-        checks.push(("adapter", adapter_check(installed)));
+        checks.push(("adapter", adapter_check(installed, &github)));
     }
     // TEHAS_READ_ONLY (#608): said only when on, so a health file of any
     // other instance is as it was.
@@ -2707,12 +2710,18 @@ mod tests {
     }
 
     #[test]
-    fn github_calls_failing_in_the_last_ten_minutes_warn_and_are_counted() {
+    fn adapter_calls_failing_in_the_last_ten_minutes_warn_and_are_counted() {
         let h = home("github-fails");
-        let r = h.report(&Given::default());
+        // The failed calls ride `checks.adapter` since 2.2 merged the
+        // separate `checks.github` into it.
+        let given = Given {
+            adapter: Some(true),
+            ..Given::default()
+        };
+        let r = h.report(&given);
         assert_eq!(
-            r.at(&["checks", "github"]).dump(),
-            r#"{"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
+            r.at(&["checks", "adapter"]).dump(),
+            r#"{"on":true,"installed":true,"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
         );
         // The kind comes from the answer, not from a logged line: the
         // record keeps the class the ports gave it.
@@ -2723,15 +2732,15 @@ mod tests {
         github_fails::note_outcome(&h.0, NOW - 700, &server);
         github_fails::note_outcome(&h.0, NOW - 300, &server);
         github_fails::note_outcome(&h.0, NOW - 60, &server);
-        let r = h.report(&Given::default());
+        let r = h.report(&given);
         assert_eq!(
             r.get("status").text(),
             "pass",
             "two are below the threshold"
         );
-        assert_eq!(r.at(&["checks", "github", "failed"]).dump(), "2");
+        assert_eq!(r.at(&["checks", "adapter", "failed"]).dump(), "2");
         github_fails::note_outcome(&h.0, NOW - 20, &server);
-        let r = h.report(&Given::default());
+        let r = h.report(&given);
         assert_eq!(
             said(&r),
             (
@@ -2740,7 +2749,7 @@ mod tests {
             )
         );
         assert_eq!(
-            r.at(&["checks", "github", "lastAt"]).as_str(),
+            r.at(&["checks", "adapter", "lastAt"]).as_str(),
             Some("2026-10-17T14:00:00Z")
         );
     }
@@ -3440,6 +3449,9 @@ mod tests {
                     set: true,
                     features: vec!["work-orders"],
                 }),
+                // A lab host is built from a checkout, which carries no
+                // adapter component: the adapter is on, its host left out.
+                adapter: Some(false),
                 ..Given::default()
             },
             NOW - 40,

@@ -471,8 +471,8 @@ pub const TABLE: &[Setting] = &[
     given("TEHAS_WORK_REPO", Rule::Path),
     given_or("TEHAS_SITE_ANALYTICS_SRC", Rule::ScriptAddress, ""),
     given_or("TEHAS_SITE_ANALYTICS_NAME", Rule::SiteName, ""),
-    given_or("TEHAS_GITHUB_APP_ID", Rule::AppId, ""),
-    given("TEHAS_GITHUB_RENEW_EVERY", Rule::Count),
+    given_or("TEHAS_ADAPTER_APP_ID", Rule::AppId, ""),
+    given("TEHAS_ADAPTER_RENEW_EVERY", Rule::Count),
     given("TEHAS_MILLWRIGHT_APP", Rule::AppLogin),
     given_or("TEHAS_ASSIGNEE", Rule::Person(LOGIN_OWNER), ""),
     given_or("TEHAS_RUKAS_WORKAROUNDS", Rule::Workarounds, ""),
@@ -1118,9 +1118,9 @@ mod tests {
 
     #[test]
     fn an_app_id_is_twelve_digits_at_most() {
-        takes("TEHAS_GITHUB_APP_ID", "123456789012");
+        takes("TEHAS_ADAPTER_APP_ID", "123456789012");
         let why = "expected the ID GitHub shows, a whole number";
-        refuses("TEHAS_GITHUB_APP_ID", "1234567890123", why);
+        refuses("TEHAS_ADAPTER_APP_ID", "1234567890123", why);
     }
 
     #[test]

@@ -54,7 +54,7 @@
 //!    a session open, and this step holds it through the removal; one that is
 //!    a link, a directory or a file no one can open is the same as held, and so
 //!    is a docker that will not say whether the session's container stands.
-//! 8. A caller's token no session holds: `state/github-logins/<login>`, the
+//! 8. A caller's token no session holds: `state/adapter-logins/<login>`, the
 //!    directory of a login whose session lock (`<login>.lock` beside it) no
 //!    one holds, which a session killed before its end left (#3426). It goes
 //!    under that lock, taken, and under the lock of the login's writes.
@@ -496,7 +496,7 @@ pub fn open_session(home: &str, name: &str, wait: u64) -> Result<Held, ()> {
 }
 
 /// The lock a session that acts as `login` holds for its life (#3426):
-/// `state/github-logins/<login>.lock`. A write of the login's token is
+/// `state/adapter-logins/<login>.lock`. A write of the login's token is
 /// taken only while a session holds it.
 pub fn login_session_lock(home: &Home, login: &str) -> PathBuf {
     home.token_dir(TokenDir::Logins)
@@ -536,7 +536,7 @@ pub fn take_login_session_lock(home: &Home, login: &str) -> Result<Option<Held>,
 }
 
 /// The lock of the writes of `login`'s token and of its removal, waited for:
-/// `state/github-logins/<login>.write.lock`. A write asks under it whether a
+/// `state/adapter-logins/<login>.write.lock`. A write asks under it whether a
 /// session of the login runs, and the removal holds it, so no write puts a
 /// token back once the session's end removed it. A link or anything else
 /// that is not a plain file at its name is refused.

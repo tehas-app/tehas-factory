@@ -101,7 +101,7 @@ fn a_poll_on_the_adapter_branch_runs_no_gh_and_asks_no_token() {
         denied(&w),
         r.out
     );
-    lacks(&w.calls("tehasbot"), "github-token");
+    lacks(&w.calls("tehasbot"), "adapter-token");
     lacks(&r.out, "the name of the repository could not be read");
 }
 
@@ -189,7 +189,7 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
         t.title("Done")
             .marked(Mark::State(tehas_ports::State::NeedsPerson), "alice")
     });
-    let rec = serde_json::json!({"issue": 7, "attempt": 1, "step": "push", "github": true,
+    let rec = serde_json::json!({"issue": 7, "attempt": 1, "step": "push", "adapter": true,
         "host": true, "why": "a bad gateway", "at": tehas_core::time::now() - 60, "tries": [],
         "stopped": "", "said": false});
     let file = |w: &World| w.cycles_dir().join("7.end-failed.json");
@@ -209,7 +209,7 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
     assert!(!file(&w).exists(), "the record of a finished cycle is kept");
     lacks(&r.out, "the issue could not be read");
     no_gh_ran(&w);
-    lacks(&w.calls("tehasbot"), "github-token");
+    lacks(&w.calls("tehasbot"), "adapter-token");
 }
 
 /// A push fault past its wait, with an issue to start: the probe would ask
@@ -228,7 +228,7 @@ fn an_aged_push_fault_is_held_and_no_probe_is_run() {
         w.env("PI_ENSEMBLE_IMAGE", "tehas-sandbox:test");
     });
     assert_eq!(r.rc, 0, "{}", r.out);
-    lacks(&w.calls("tehasbot"), "github-token");
+    lacks(&w.calls("tehasbot"), "adapter-token");
     lacks(&w.calls(tehas_core::testing::DOCKER_BIN), "run");
     has(
         &r.out,
@@ -381,7 +381,7 @@ fn the_record_counts_the_new_reads_across_a_reconnect() {
         w.t_ended(9, "alice", "approved", &[]);
         std::fs::create_dir_all(w.cycles_dir()).unwrap();
         let rec = serde_json::json!({"issue": 9, "attempt": 1, "step": "push",
-            "github": true, "host": true, "why": "a bad gateway",
+            "adapter": true, "host": true, "why": "a bad gateway",
             "at": tehas_core::time::now() - 60, "tries": [], "stopped": "", "said": false});
         std::fs::write(w.cycles_dir().join("9.end-failed.json"), format!("{rec}\n")).unwrap();
     });
@@ -404,7 +404,7 @@ fn the_record_counts_the_new_reads_across_a_reconnect() {
 /// nothing is finished or started.
 #[test]
 fn a_due_end_fault_waits_with_no_gh() {
-    let rec = serde_json::json!({"issue": 7, "attempt": 1, "step": "push", "github": true,
+    let rec = serde_json::json!({"issue": 7, "attempt": 1, "step": "push", "adapter": true,
         "host": true, "why": "a bad gateway", "at": tehas_core::time::now() - 60, "tries": [],
         "stopped": "", "said": false});
     let file = |w: &World| w.cycles_dir().join("7.end-failed.json");
@@ -767,7 +767,7 @@ fn the_writes_of_a_served_clear_answer_from_the_fake() {
     has(&r.out, &format!("clear #7: {READY_MARK} off"));
     lacks(&r.out, "failed");
     no_gh_ran(&w);
-    lacks(&w.calls("tehasbot"), "github-token");
+    lacks(&w.calls("tehasbot"), "adapter-token");
     assert_eq!(
         w.notes(7),
         1,
@@ -816,5 +816,5 @@ fn a_write_the_site_refuses_is_said_as_the_refusal_it_is_today() {
     has(&r.out, &format!("clear #7: {READY_MARK} off"));
     has(&r.out, "WARN: comment on #7 failed");
     no_gh_ran(&w);
-    lacks(&w.calls("tehasbot"), "github-token");
+    lacks(&w.calls("tehasbot"), "adapter-token");
 }

@@ -577,7 +577,7 @@ unit, `tehas-plugin-gate.service`, runs `tehasbot plugin-gate` with the
 settings loaded. `install.sh` builds the program and installs the unit only
 while `TEHAS_PLUGIN` is on, and a first install enables it. It listens on
 `TEHAS_PLUGIN_GATE_ADDR`. It reads the GitHub App's client from
-`~/.config/tehas/github-app.client-id` and `github-app.client-secret`, which
+`~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, which
 must be mode 600. Off, it says so and ends 0. A setting or a client file
 missing or malformed ends it with 78, and systemd does not start it again;
 any other end is restarted after 5 seconds. A restart signs everyone out.
@@ -608,7 +608,7 @@ the plugin at the pin.
 
 The client comes from `tehas setup --new-app`, which keeps it beside the
 app's key, or, for an app made before, from `tehas setup --app-client-id <id>
---app-secret-file <file>` ([A GitHub App](/github-app#the-client-for-the-plugins-sign-in)).
+--app-secret-file <file>` ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)).
 
 `tehas update` lists each view in the plugins menu: a ready plugin granted
 `menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters

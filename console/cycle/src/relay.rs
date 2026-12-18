@@ -59,7 +59,7 @@
 //! account changed it in between. Its answer is then status 1 and one line
 //! asking the agent to read the issue again.
 //!
-//! The token is asked of `tehasbot github-token` for every request, bounded
+//! The token is asked of `tehasbot adapter-token` for every request, bounded
 //! to 60 seconds: the one the start had runs out after an hour, and that
 //! command keeps a token with at least ten minutes left. The handle's gh is
 //! given it as GH_TOKEN and TEHAS_GH_TOKEN, so the host's shim (host/shim/gh)
@@ -330,13 +330,13 @@ pub(crate) fn gh_word() -> PathBuf {
 
 impl Via {
     /// gh from PATH (TEHAS_GH_BIN in tests) and `<home>/bin/tehasbot
-    /// github-token`, the command the renewer asks too.
+    /// adapter-token`, the command the renewer asks too.
     pub fn from_env(home: &Path, writes: Writes, served: bool) -> Via {
         let gh = gh_word();
         Via {
             gh,
             token: home.join("bin/tehasbot"),
-            token_args: vec!["github-token".to_string()],
+            token_args: vec!["adapter-token".to_string()],
             token_wait: TOKEN_WAIT,
             writes,
             served,

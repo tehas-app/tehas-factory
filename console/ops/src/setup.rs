@@ -14,7 +14,7 @@
 //! onto the adapter host's unit.
 //! Nothing is written before every check passed, except what --new-app
 //! writes as soon as GitHub made the app (setup/manifest.rs): its key,
-//! TEHAS_GITHUB_APP_ID and the client id and secret of the plugins' sign-in.
+//! TEHAS_ADAPTER_APP_ID and the client id and secret of the plugins' sign-in.
 //! What this half says goes to standard error.
 //!
 //! Then the steps: git's helper and identity, the clone, the install, the
@@ -659,6 +659,7 @@ fn keep_client(config: &Path, id: &str, secret: &str) -> io::Result<()> {
 
 /// The one line of a file of the App's client, or none.
 fn client_in(file: &Path) -> Option<String> {
+    let file = &tehas_core::carry::readable(file).unwrap_or_else(|| file.to_path_buf());
     let text = fs::read_to_string(file).ok()?;
     Some(text.trim_end_matches('\n').to_string())
 }
@@ -673,7 +674,7 @@ fn callback(inst: &Path) -> Result<Option<String>, Fail> {
 
 /// Steps 1 to 6 of "The wizard": the manifest goes to GitHub in the owner's
 /// browser, the code comes back pasted, and GitHub's conversion gives the
-/// app's ID, key and client. The key and TEHAS_GITHUB_APP_ID are written
+/// app's ID, key and client. The key and TEHAS_ADAPTER_APP_ID are written
 /// together, as soon as the app is made: a code works once, and a second run
 /// then finds the app and only checks it. Then waits for the app to be
 /// installed. With a `callback`, the plugins' sign-in returns there.
@@ -744,7 +745,7 @@ fn make_app(
         let _ = fs::remove_file(&page_file);
     }
     say(&format!(
-        "made the GitHub App {slug}: TEHAS_GITHUB_APP_ID={id} written to {}, its key to {}",
+        "made the GitHub App {slug}: TEHAS_ADAPTER_APP_ID={id} written to {}, its key to {}",
         dir.join("instance.env").display(),
         app_key.display()
     ));
@@ -780,7 +781,7 @@ fn make_app(
 }
 
 /// GitHub's answer to the conversion, kept: the key at `app_key` (a new file,
-/// mode 600) and TEHAS_GITHUB_APP_ID in the instance, in one step, then the
+/// mode 600) and TEHAS_ADAPTER_APP_ID in the instance, in one step, then the
 /// client beside the key. The key and the secret are never printed. A client
 /// that is missing or not written is said, not a failure: the app is made.
 /// The app's ID and slug.
@@ -811,7 +812,7 @@ fn keep_new_app(
     if !inst.exists() {
         write_new(&inst, INSTANCE_HEADER)?;
     }
-    put(&inst, "TEHAS_GITHUB_APP_ID", &id, false).map_err(|_| {
+    put(&inst, "TEHAS_ADAPTER_APP_ID", &id, false).map_err(|_| {
         Die(format!(
             "could not write {}; the app's ID is {id}",
             inst.display()
@@ -1018,7 +1019,9 @@ fn files_in(
 
     let config = home.join(".config/tehas");
     let env_file = config.join("env");
-    let app_key = config.join("github-app.pem");
+    // The key a 2.1 host left under the old name answers, with its notice.
+    let app_key = tehas_core::carry::readable(&config.join("adapter-app.pem"))
+        .unwrap_or_else(|| config.join("adapter-app.pem"));
     let inst = dir.join("instance.env");
     let models = dir.join("models.json");
 
@@ -1047,7 +1050,7 @@ fn files_in(
             g.endpoint = base_url(&m, &g.provider);
         }
     }
-    let kept_id = used_in(&inst, "TEHAS_GITHUB_APP_ID")?;
+    let kept_id = used_in(&inst, "TEHAS_ADAPTER_APP_ID")?;
     let configured = !kept_id.is_empty() && app_key.exists();
     let sign_in = callback(&inst)?;
     let client = if given_client {
@@ -1255,7 +1258,7 @@ fn files_in(
         conflicts.differs(&inst, name, &value);
     }
     if let Some(Way::Given { id, key }) = &way {
-        conflicts.differs(&inst, "TEHAS_GITHUB_APP_ID", id);
+        conflicts.differs(&inst, "TEHAS_ADAPTER_APP_ID", id);
         if app_key.exists() && fs::read(&app_key).ok() != fs::read(key).ok() {
             conflicts
                 .list
@@ -1514,7 +1517,7 @@ fn files_in(
         }
     }
     if !app.id.is_empty() {
-        set(&inst, "TEHAS_GITHUB_APP_ID", &app.id, false)?;
+        set(&inst, "TEHAS_ADAPTER_APP_ID", &app.id, false)?;
     }
     // The first poll knows the bot from this file.
     // check_app has asked GitHub for the login already.
@@ -1682,7 +1685,7 @@ fn git_global(vars: &Vars, key: &str) -> String {
     )
 }
 
-/// lib/github-app.sh, tehas_github_app_env, run by bash on `vars`: gh and git
+/// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: gh and git
 /// act as the app, through the shim the install puts in place. Only what it
 /// changes comes back.
 fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
@@ -1977,7 +1980,7 @@ fn give_the_run_the_app_shim(
     if upstream {
         take_the_person_s_credentials_from_the_run(vars)?;
     }
-    act_as_the_app(vars, bash, &libexec.join("../lib/github-app.sh"))?;
+    act_as_the_app(vars, bash, &libexec.join("../lib/adapter-app.sh"))?;
     give_git_the_helper(upstream, vars)?;
     if upstream {
         tell("no App of the factory's: the run drops the person's gh token, and its gh and git ask the factory's shim, on the token minted through the upstream");
@@ -2207,8 +2210,8 @@ fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(
     }
     if runnable(tehasbot) {
         step(
-            "tehas github check",
-            program(vars, tehasbot).args(["github-token", "--check"]),
+            "tehas adapter check",
+            program(vars, tehasbot).args(["adapter-token", "--check"]),
         )?;
     } else {
         tell("bin/tehasbot is not installed, so the app's token was not checked");
@@ -2584,7 +2587,7 @@ mod tests {
     #[test]
     fn conversion_writes_key_600_and_id() {
         let d = scratch("conversion");
-        let key = d.join("github-app.pem");
+        let key = d.join("adapter-app.pem");
         let answer = br#"{"id":9,"slug":"acme-factory","pem":"-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----\n","client_secret":"cs"}"#;
         let (id, slug) = keep_new_app(answer, d.path(), &key, |s| s.to_string())
             .ok()
@@ -2598,7 +2601,7 @@ mod tests {
             0o600
         );
         let inst = d.join("instance.env");
-        assert_eq!(value_in(&inst, "TEHAS_GITHUB_APP_ID"), "9");
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_APP_ID"), "9");
         assert_eq!(
             fs::metadata(&inst).unwrap().permissions().mode() & 0o777,
             0o600
@@ -2608,7 +2611,7 @@ mod tests {
         assert!(!d.join(tehas_core::plugin::CLIENT_SECRET_FILE).exists());
         // A key that is there is never written over, and no ID is written.
         let other = scratch("conversion-again");
-        let there = other.join("github-app.pem");
+        let there = other.join("adapter-app.pem");
         fs::write(&there, "old key").unwrap();
         let again = keep_new_app(answer, other.path(), &there, |s| s.to_string());
         assert!(matches!(again, Err(Die(m)) if !m.contains("BEGIN")));
@@ -2624,7 +2627,7 @@ mod tests {
     #[test]
     fn conversion_keeps_the_client_beside_the_key_600() {
         let d = scratch("conversion-client");
-        let key = d.join("github-app.pem");
+        let key = d.join("adapter-app.pem");
         let answer = br#"{"id":9,"slug":"acme-factory","pem":"-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----\n","client_id":"Iv23li0123","client_secret":"0123abcd","webhook_secret":"ws"}"#;
         keep_new_app(answer, d.path(), &key, |s| s.to_string())
             .ok()
@@ -2825,10 +2828,10 @@ mod tests {
         assert!(!put(&f, "TEHAS_REPO", "a/b", false).unwrap());
         assert!(put(&f, "TEHAS_REPO", "c/d", false).unwrap());
         assert!(put(&f, "TEHAS_ALLOWED_LABELERS", "a b c", true).unwrap());
-        assert!(put(&f, "TEHAS_GITHUB_APP_ID", "42", false).unwrap());
+        assert!(put(&f, "TEHAS_ADAPTER_APP_ID", "42", false).unwrap());
         assert_eq!(
             fs::read_to_string(&f).unwrap(),
-            "TEHAS_REPO=c/d\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"a b c\"\nTEHAS_GITHUB_APP_ID=42\n"
+            "TEHAS_REPO=c/d\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"a b c\"\nTEHAS_ADAPTER_APP_ID=42\n"
         );
     }
 
@@ -2937,7 +2940,7 @@ mod tests {
 
     #[test]
     fn the_app_gets_its_shim_and_helper_and_loses_a_token() {
-        let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/github-app.sh");
+        let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/adapter-app.sh");
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", "/h");
         vars.set("GH_TOKEN", "old");
@@ -3275,7 +3278,7 @@ mod tests {
         // on to ask GitHub for the model list.
         let config = d.join(".config/tehas");
         fs::create_dir_all(&config).unwrap();
-        let planted = config.join("github-app.pem");
+        let planted = config.join("adapter-app.pem");
         fs::write(&planted, "someone else's key").unwrap();
         let args = a(&[
             "--repo",
@@ -3584,7 +3587,7 @@ mod tests {
         let pins = format!("{PIN_A} {PIN_B}");
         let d = scratch("up-conflict");
         let inst = d.join("instance.env");
-        let app_key = d.join("github-app.pem");
+        let app_key = d.join("adapter-app.pem");
         fs::write(&app_key, "k").unwrap();
         fs::write(&inst, "TEHAS_ADAPTER_UPSTREAM=https://old.example.org\n").unwrap();
         let mut args: Vec<&str> = vec![
@@ -3676,7 +3679,7 @@ mod tests {
             _ => panic!("the run must reach the endpoint, past the App step"),
         }
         assert!(
-            !d.join(".config/tehas/github-app.pem").exists(),
+            !d.join(".config/tehas/adapter-app.pem").exists(),
             "the skipped step made no app"
         );
         // --new-app among the options makes no app either.
@@ -3690,7 +3693,7 @@ mod tests {
             _ => panic!("the run must reach the endpoint, past the App step"),
         }
         assert!(
-            !d.join(".config/tehas/github-app.pem").exists(),
+            !d.join(".config/tehas/adapter-app.pem").exists(),
             "--new-app made no app"
         );
         // direct and no upstream keep the step: with no app the run stops
@@ -3749,14 +3752,14 @@ mod tests {
         assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_SPKI"), pins);
         assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_CERT"), UP_CERT);
         assert_eq!(value_in(&inst, "TEHAS_ADAPTER_UPSTREAM_CERT_KEY"), UP_KEY);
-        assert_eq!(value_in(&inst, "TEHAS_GITHUB_APP_ID"), "", "no App line");
+        assert_eq!(value_in(&inst, "TEHAS_ADAPTER_APP_ID"), "", "no App line");
         assert_eq!(
             value_in(&inst, "TEHAS_BOT_LOGIN"),
             "",
             "the bot login is the manager's line, not setup's"
         );
         assert!(
-            !d.join(".config/tehas/github-app.pem").exists(),
+            !d.join(".config/tehas/adapter-app.pem").exists(),
             "no app was made"
         );
         assert!(
@@ -3860,7 +3863,7 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let pins = format!("{PIN_A} {PIN_B}");
         let d = scratch("up-app-opts-said");
-        let app_key = d.join("github-app.pem");
+        let app_key = d.join("adapter-app.pem");
         fs::write(&app_key, "k").unwrap();
         let endpoint = models_endpoint();
         let mut args: Vec<&str> = vec![
@@ -3898,7 +3901,7 @@ mod tests {
             "the run says the given App options are not used: {said:?}"
         );
         assert!(
-            !d.join(".config/tehas/github-app.pem").exists(),
+            !d.join(".config/tehas/adapter-app.pem").exists(),
             "the given key is not installed"
         );
         let given = |id: &str, key: &str, new: bool, client: &str| Given {
@@ -4179,7 +4182,7 @@ mod tests {
         // config, an ambient helper as a pair and a pair beyond the
         // count.
         vars.set("GH_TOKEN", "personal-token");
-        vars.set("GITHUB_TOKEN", "personal-github-token");
+        vars.set("GITHUB_TOKEN", "personal-adapter-token");
         vars.set("GH_ENTERPRISE_TOKEN", "personal-enterprise-token");
         vars.set("GITHUB_ENTERPRISE_TOKEN", "personal-enterprise-token");
         vars.set("TEHAS_GH_TOKEN", "personal-tehas-token");
@@ -4773,10 +4776,10 @@ mod tests {
     /// under each token dir the App filled, the dirs an upstream sweep
     /// meets; returns the tehas home.
     fn kept_app(d: &tehas_core::testdir::TestDir) -> PathBuf {
-        fs::write(d.join("instance.env"), "TEHAS_GITHUB_APP_ID=7\n").unwrap();
+        fs::write(d.join("instance.env"), "TEHAS_ADAPTER_APP_ID=7\n").unwrap();
         let config = d.join(".config/tehas");
         fs::create_dir_all(&config).unwrap();
-        fs::write(config.join("github-app.pem"), "k").unwrap();
+        fs::write(config.join("adapter-app.pem"), "k").unwrap();
         let tehas = d.join("tehas");
         for dir in [
             TokenDir::App,
@@ -5091,7 +5094,7 @@ mod tests {
     fn the_certificate_and_its_key_are_taken_as_paths_never_opened() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let d = scratch("up-paths");
-        let app_key = d.join("github-app.pem");
+        let app_key = d.join("adapter-app.pem");
         fs::write(&app_key, "k").unwrap();
         // Root's files on the host; here a directory that is not even there.
         let cert = d.join("root-only/adapter.crt");

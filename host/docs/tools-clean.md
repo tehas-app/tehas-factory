@@ -142,7 +142,7 @@ starting cycles:
    is not low, <n> bytes`, or `its target was written within <N> hours, <n>
    bytes`, and a taken one
    `removed <path>: the build output of clone <name>, <n> bytes`.
-8. **A caller's token no session holds.** `~/tehas/state/github-logins/<login>`,
+8. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
    the token a caller gave a session that acts as its login
    ([A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)),
    when no one holds that session's lock, `<login>.lock` beside it: what a

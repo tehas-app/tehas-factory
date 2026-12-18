@@ -478,10 +478,10 @@ fn limits() -> Option<Vec<String>> {
     Some(words)
 }
 
-/// A token `tehasbot github-token` prints, with at least 10 minutes left.
+/// A token `tehasbot adapter-token` prints, with at least 10 minutes left.
 fn app_token(console: &str, words: &[&str]) -> Option<String> {
     let out = Command::new(console)
-        .args(["tehasbot", "github-token"])
+        .args(["tehasbot", "adapter-token"])
         .args(words)
         .stderr(Stdio::inherit())
         .output()
@@ -533,13 +533,13 @@ fn mint_path() -> &'static str {
 /// ends it with a TERM, and it ends on its own when this process is gone. A renewer that cannot start is the line the cycle is
 /// refused with: without it the app's token ages out during a long run.
 fn renewer(home: &Path) -> Result<Child, String> {
-    let every = renew::every(&env("TEHAS_GITHUB_RENEW_EVERY")).to_string();
+    let every = renew::every(&env("TEHAS_ADAPTER_RENEW_EVERY")).to_string();
     let retry = renew::RETRY.to_string();
     let child = Command::new(home.join("libexec/tehas-cycle"))
         .arg("renew")
         .arg("--cmd")
         .arg(home.join("bin/tehasbot"))
-        .args(["--arg", "github-token", "--arg", "--cycle"])
+        .args(["--arg", "adapter-token", "--arg", "--cycle"])
         .args(["--every", &every, "--retry", &retry])
         .args(["--parent", &std::process::id().to_string()])
         .stdin(Stdio::null())
@@ -1370,12 +1370,12 @@ pub(crate) mod tests {
         .unwrap();
         let asked = || fs::read_to_string(d.join("asked")).unwrap_or_default();
         // The first token, as the start has it.
-        let first = Command::new(&bot).arg("github-token").output().unwrap();
+        let first = Command::new(&bot).arg("adapter-token").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&first.stdout), "ghs_1\n");
         let stop = Arc::new(AtomicBool::new(false));
         let (cmd, flag) = (bot.clone(), stop.clone());
         let renewer = std::thread::spawn(move || {
-            let args = ["github-token".to_string(), "--cycle".to_string()];
+            let args = ["adapter-token".to_string(), "--cycle".to_string()];
             crate::renew::renew(&cmd, &args, 1, 1, &flag, crate::renew::epoch_seconds)
         });
         let dir = d.join("relay");
@@ -1387,7 +1387,7 @@ pub(crate) mod tests {
             relay::Via {
                 gh: gh.clone(),
                 token: bot.clone(),
-                token_args: vec!["github-token".to_string()],
+                token_args: vec!["adapter-token".to_string()],
                 token_wait: 10,
                 served: false,
                 // The handle's write is the gh it is given, run once.
@@ -1613,7 +1613,7 @@ pub(crate) mod tests {
         );
         let asks = fs::read_to_string(&asked).unwrap();
         assert!(
-            !asks.lines().any(|l| l == "tehasbot github-token"),
+            !asks.lines().any(|l| l == "tehasbot adapter-token"),
             "{asks}"
         );
         let bodies: Vec<_> = w
@@ -1650,7 +1650,7 @@ pub(crate) mod tests {
         assert_eq!(var(sandbox::CYCLE_TOKEN).as_deref(), Some("ghs_cycle"));
         assert_eq!(var("GH_TOKEN"), None);
         let asks = fs::read_to_string(&asked).unwrap();
-        assert_eq!(asks, "tehasbot github-token --cycle\n");
+        assert_eq!(asks, "tehasbot adapter-token --cycle\n");
         std::env::remove_var("GH_TOKEN");
         std::env::remove_var(sandbox::CYCLE_TOKEN);
     }
@@ -1808,7 +1808,7 @@ pub(crate) mod tests {
         assert_eq!(said, "token=ghs_up");
         let asks = fs::read_to_string(&asked).unwrap();
         assert!(
-            !asks.lines().any(|l| l == "tehasbot github-token"),
+            !asks.lines().any(|l| l == "tehasbot adapter-token"),
             "the served start made the host's own ask: {asks}"
         );
         // Held off, the line names the path the token was asked along.
@@ -1885,7 +1885,7 @@ pub(crate) mod tests {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while fs::read_to_string(&asked)
             .unwrap_or_default()
-            .matches("github-token --cycle")
+            .matches("adapter-token --cycle")
             .count()
             < 2
             && std::time::Instant::now() < until
@@ -1900,11 +1900,11 @@ pub(crate) mod tests {
         // ran that very ask: the start made it once, the chain once
         // more, both along the upstream.
         assert!(
-            asked.contains("github-token") && asked.contains("--cycle"),
+            asked.contains("adapter-token") && asked.contains("--cycle"),
             "the renewer asked another way: {asked}"
         );
         assert!(
-            asked.matches("github-token --cycle").count() >= 2,
+            asked.matches("adapter-token --cycle").count() >= 2,
             "the chain did not renew by the start's ask: {asked}"
         );
         // Held off, the same path names itself in the start's refusal.

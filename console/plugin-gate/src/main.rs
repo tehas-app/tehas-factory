@@ -8,7 +8,7 @@
 //! TEHAS_PLUGINS_MAX, TEHAS_PLUGINS_OFF, each TEHAS_PLUGIN_GRANTS_<NAME>,
 //! TEHAS_PLUGIN_ACCESS and TEHAS_PLUGIN_GATE_ADDR. The GitHub App's client
 //! id, and on the direct path its secret too, are read from
-//! ~/.config/tehas/github-app.client-id and github-app.client-secret,
+//! ~/.config/tehas/adapter-app.client-id and adapter-app.client-secret,
 //! which no one but the host's user may read. It is off unless the feature
 //! `plugins` is on: off, it says so and ends 0, and no port is opened.
 //! The access questions and the sign-in go to the operator's adapter over

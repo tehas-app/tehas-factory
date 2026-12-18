@@ -8,7 +8,7 @@
 //!   instance.env that sets a token is refused: it is in a repository.
 //! - PI_RUKAS_FOLLOW may be set in instance.env, over the line of versions.env.
 //! - Loading runs no git command, makes no network call and writes nothing.
-//! - TEHAS_GITHUB_APP_ID names the GitHub App the factory acts as, and is the
+//! - TEHAS_ADAPTER_APP_ID names the GitHub App the factory acts as, and is the
 //!   only setting that does; the load refuses without it, unless
 //!   TEHAS_ADAPTER_UPSTREAM names an upstream: the factory's tokens come
 //!   through the adapter host then, and no App is needed. The app's login is
@@ -84,9 +84,15 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_ANALYTICS_WAIT",
     "TEHAS_FROM_POLL",
     "TEHAS_GH_TOKEN",
-    "TEHAS_GITHUB_API",
-    "TEHAS_GITHUB_APP_KEY",
+    "TEHAS_ADAPTER_API",
+    "TEHAS_ADAPTER_APP_KEY",
+    "TEHAS_ADAPTER_RENEW_EVERY",
+    // The 2.1 names of the five adapter settings, kept for carried_settings.
+    "TEHAS_GITHUB_APP_ID",
     "TEHAS_GITHUB_RENEW_EVERY",
+    "TEHAS_GITHUB_APP_KEY",
+    "TEHAS_GITHUB_API",
+    "TEHAS_GITHUB_WRITES_LOG",
     "TEHAS_MANAGER_NAME",
     "TEHAS_MANAGER_VERSION",
     "TEHAS_MCP",
@@ -341,11 +347,17 @@ impl Vars {
         self.map.contains_key(name.as_bytes())
     }
     /// The value as text, empty when it is unset. A byte that is no text in a
-    /// value breaks every rule that could read it.
+    /// value breaks every rule that could read it. A renamed name of the
+    /// carry table also answers under its old one (carry.rs): the new name
+    /// wins when both stand, and the load is where the old one is said of.
     pub fn text(&self, name: &str) -> String {
-        self.map
-            .get(name.as_bytes())
-            .map_or(String::new(), |v| String::from_utf8_lossy(v).into_owned())
+        let got = |n: &str| {
+            self.map
+                .get(n.as_bytes())
+                .map(|v| String::from_utf8_lossy(v).into_owned())
+        };
+        let back = || crate::carry::carried_new(name).and_then(|row| got(row.old));
+        got(name).or_else(back).unwrap_or_default()
     }
     pub fn set(&mut self, name: &str, value: impl Into<Vec<u8>>) {
         self.put(name.as_bytes().to_vec(), value.into());
@@ -735,6 +747,27 @@ fn ignored_names(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str, &str
             host.warn(&format!("{name} is no longer read: {why}; {removal}"));
         }
         vars.unset(name.as_bytes());
+    }
+}
+
+/// 2.2 renamed the five adapter settings. A 2.1 instance that still names
+/// them the old way is read under the old name with the row's notice, the
+/// new name winning when both stand; the old name is retired after the read.
+fn carried_settings(vars: &mut Vars, host: &mut dyn Host) {
+    for row in crate::carry::rows() {
+        if row.kind != "setting" || !vars.is_set(row.old) {
+            continue;
+        }
+        host.warn(&row.notice());
+        if !vars.is_set(row.new) {
+            let value = vars
+                .map
+                .get(row.old.as_bytes())
+                .cloned()
+                .unwrap_or_default();
+            vars.put(row.new.as_bytes().to_vec(), value);
+        }
+        vars.unset(row.old.as_bytes());
     }
 }
 
@@ -1141,9 +1174,9 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
     workarounds(vars, file)?;
     // With an upstream named the factory's tokens come through the adapter
     // host: no GitHub App is needed, and none is asked for.
-    if !some("TEHAS_GITHUB_APP_ID") && !upstream_named(vars) {
+    if !some("TEHAS_ADAPTER_APP_ID") && !upstream_named(vars) {
         return Err(format!(
-            "TEHAS_GITHUB_APP_ID is not set: run tehas setup --new-app, or give --app-id and --app-key-file (see {file})"
+            "TEHAS_ADAPTER_APP_ID is not set: run tehas setup --new-app, or give --app-id and --app-key-file (see {file})"
         ));
     }
     if some("TEHAS_SITE_ANALYTICS_SRC") && !some("TEHAS_SITE_ANALYTICS_NAME") {
@@ -1288,6 +1321,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     if !sourced.ok {
         return Err(format!("{file} could not be read as shell"));
     }
+    carried_settings(vars, host);
     role_models(vars, &file)?;
     tokens(vars, host, &text)?;
     retired_names(vars, &file)?;
@@ -1431,7 +1465,7 @@ mod tests {
 
     const FILE: &str = "/i/instance.env";
     const MINIMAL: [&str; 5] = [
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_REPO=acme/widget",
         "TEHAS_ALLOWED_LABELERS=alice",
         "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
@@ -2584,15 +2618,15 @@ mod tests {
 
     #[test]
     fn a_renewal_period_is_whole_seconds_or_left_out() {
-        assert_eq!(loads(&[]).text("TEHAS_GITHUB_RENEW_EVERY"), "");
+        assert_eq!(loads(&[]).text("TEHAS_ADAPTER_RENEW_EVERY"), "");
         assert_eq!(
-            loads(&["TEHAS_GITHUB_RENEW_EVERY=600"]).text("TEHAS_GITHUB_RENEW_EVERY"),
+            loads(&["TEHAS_ADAPTER_RENEW_EVERY=600"]).text("TEHAS_ADAPTER_RENEW_EVERY"),
             "600"
         );
         for typo in ["5m", "0", "300s"] {
             assert_eq!(
-                refused(&[&format!("TEHAS_GITHUB_RENEW_EVERY={typo}")]),
-                format!("TEHAS_GITHUB_RENEW_EVERY is not valid: expected a positive whole number (see {FILE})")
+                refused(&[&format!("TEHAS_ADAPTER_RENEW_EVERY={typo}")]),
+                format!("TEHAS_ADAPTER_RENEW_EVERY is not valid: expected a positive whole number (see {FILE})")
             );
         }
     }
@@ -3178,7 +3212,7 @@ mod tests {
         let mut host = Fake::new(&MINIMAL[1..]);
         let got = run(&mut host).1.unwrap_err();
         assert!(
-            got.starts_with("TEHAS_GITHUB_APP_ID is not set: run tehas setup"),
+            got.starts_with("TEHAS_ADAPTER_APP_ID is not set: run tehas setup"),
             "{got}"
         );
         assert!(got.ends_with(&format!("(see {FILE})")), "{got}");
@@ -3210,7 +3244,7 @@ mod tests {
     }
 
     /// With an upstream named the factory's tokens come through the
-    /// adapter host: the load needs no TEHAS_GITHUB_APP_ID. Without one it
+    /// adapter host: the load needs no TEHAS_ADAPTER_APP_ID. Without one it
     /// still does, `direct` and an empty line naming no upstream.
     #[test]
     fn an_upstream_named_loads_without_the_app_id() {
@@ -3227,7 +3261,7 @@ mod tests {
             base.push(line);
             let got = run(&mut Fake::new(&refs(&base))).1.unwrap_err();
             assert!(
-                got.starts_with("TEHAS_GITHUB_APP_ID is not set: run tehas setup"),
+                got.starts_with("TEHAS_ADAPTER_APP_ID is not set: run tehas setup"),
                 "{got}"
             );
             assert!(got.ends_with(&format!("(see {FILE})")), "{got}");
@@ -3242,7 +3276,7 @@ mod tests {
         let lines = upstream_instance(&[], false);
         let (vars, got) = run(&mut Fake::new(&refs(&lines)));
         assert_eq!(got, Ok(()));
-        assert_eq!(vars.text("TEHAS_GITHUB_APP_ID"), "1");
+        assert_eq!(vars.text("TEHAS_ADAPTER_APP_ID"), "1");
     }
 
     /// With an upstream named the line the factory's manager writes gives
@@ -3484,10 +3518,10 @@ mod tests {
     fn a_refused_load_keeps_its_defaults_and_not_what_comes_last() {
         let (vars, got) = run(&mut Fake::with(&[
             "TEHAS_PREVIEWS=1",
-            "TEHAS_GITHUB_APP_ID=7",
+            "TEHAS_ADAPTER_APP_ID=7",
         ]));
         assert!(got.is_err());
-        assert_eq!(vars.text("TEHAS_GITHUB_APP_ID"), "7");
+        assert_eq!(vars.text("TEHAS_ADAPTER_APP_ID"), "7");
         assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "0");
         assert!(!vars.is_set("TEHAS_CYCLE_MIN_FREE_MB"));
     }
@@ -3876,11 +3910,11 @@ mod tests {
                 }
             };
             if !table.iter().any(|s| s.name == name) {
-                assert!(
-                    ignored(name),
-                    "{name} loaded on v1.4.0 and is neither in its table nor IGNORED"
-                );
-                dropped.push(name);
+                // A carry row is a third home: read under the old name until 2.3.
+                let carried = crate::carry::carried(name).is_some();
+                assert!(carried || ignored(name), "{name} not in any home");
+                assert!(!carried || KEPT.contains(&name), "{name} unswept");
+                dropped.extend((!carried).then_some(name));
             }
             assert!(!retired(name), "{name} loaded on v1.4.0 and is refused now");
             assert!(

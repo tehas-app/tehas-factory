@@ -6,7 +6,7 @@
 #   scripts/seen-tree.sh <owner/repo> <commit> <branch>
 #
 # It reads GitHub's API at GITHUB_API_URL, as Actions sets it, with GH_TOKEN
-# (TEHAS_GITHUB_API names another root, for the tests). The commit counts as
+# (TEHAS_ADAPTER_API names another root, for the tests). The commit counts as
 # seen when all of these hold:
 #
 #   - it is the merge commit of a merged pull request into <branch> whose head
@@ -38,7 +38,7 @@ set -uo pipefail
   exit 64
 }
 repo=$1 sha=$2 branch=$3
-api=${TEHAS_GITHUB_API:-${GITHUB_API_URL:-}}
+api=${TEHAS_ADAPTER_API:-${GITHUB_API_URL:-}}
 [ -n "$api" ] || {
   echo "passed=false"
   echo "the gate runs: no API root (GITHUB_API_URL) to ask"

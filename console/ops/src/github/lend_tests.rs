@@ -242,7 +242,7 @@ fn no_lender_is_made_without_the_settings_to_mint() {
     let no_app = |name: &str| match name {
         "TEHAS_REPO" => Some("acme/widget".to_string()),
         "TEHAS_HOME" => Some("/srv/tehas".to_string()),
-        "TEHAS_GITHUB_APP_ID" => Some(String::new()),
+        "TEHAS_ADAPTER_APP_ID" => Some(String::new()),
         _ => None,
     };
     assert!(super::lender_with(&no_app, tehas_ports::Scope::Read).is_none());

@@ -27,7 +27,11 @@ use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
 /// The baselines of 2.x in order: surface-2.0.txt is closed, and a name 2.1
 /// adds goes at the end of surface-2.1.txt.
-const BASELINES: [&str; 2] = ["api/surface-2.0.txt", "api/surface-2.1.txt"];
+const BASELINES: [&str; 3] = [
+    "api/surface-2.0.txt",
+    "api/surface-2.1.txt",
+    "api/surface-2.2.txt",
+];
 
 /// The lines of the closed api/surface-2.0.txt, its comments included.
 const CLOSED_LINES: usize = 1331;
@@ -797,9 +801,9 @@ fn each_public_command_has_an_exit_table() {
 #[test]
 fn a_heading_names_each_command_it_joins() {
     let doc = "# x\n\n## Exit statuses\n\n### tehas freeze and tehas thaw\n\n\
-               ### tehas github check and tehas github writes\n\n## After\n\n### tehas nope\n";
+               ### tehas adapter check and tehas adapter writes\n\n## After\n\n### tehas nope\n";
     let names: Vec<String> = exit_tables(doc).into_iter().collect();
-    assert_eq!(names, ["freeze", "github", "thaw"]);
+    assert_eq!(names, ["adapter", "freeze", "thaw"]);
 }
 
 fn feature(name: &'static str, stage: Stage) -> Feature {

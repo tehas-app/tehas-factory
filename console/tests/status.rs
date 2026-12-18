@@ -1085,7 +1085,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
         .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
         .collect();
     assert_eq!(failures.join("\n"), "GitHub failed with a server error");
-    assert_eq!(hr(&w, ".checks.github.failed"), "1");
+    assert_eq!(hr(&w, ".checks.adapter.failed"), "1");
 }
 
 #[test]
@@ -1200,7 +1200,7 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     assert_eq!(lists(&w), lists_before);
     assert_eq!(sc(&w, ".stale"), r#"["queue","completed"]"#);
     assert_eq!(hr(&w, ".status"), "warn");
-    let failed = hr(&w, ".checks.github.failed");
+    let failed = hr(&w, ".checks.adapter.failed");
     has(
         &hr(&w, ".output"),
         &format!(
@@ -1213,7 +1213,7 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     );
     has(
         &r.out,
-        &format!("github    {failed} failed calls in the last 10 min"),
+        &format!("adapter   {failed} failed calls in the last 10 min"),
     );
     assert!(!failed.is_empty());
 }
@@ -1246,9 +1246,9 @@ fn a_list_of_issues_the_site_rate_limited_records_the_limit_it_named() {
         .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
         .collect();
     assert_eq!(failures.join("\n"), "GitHub's rate limit was reached");
-    assert_eq!(hr(&w, ".checks.github.failed"), "1");
+    assert_eq!(hr(&w, ".checks.adapter.failed"), "1");
     assert_eq!(
-        hr(&w, ".checks.github.last"),
+        hr(&w, ".checks.adapter.last"),
         "GitHub's rate limit was reached"
     );
     has(

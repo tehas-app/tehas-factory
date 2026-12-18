@@ -208,7 +208,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     h.env("GIT_SSH", "/opt/personal/ssh");
     h.env("GIT_SSH_COMMAND", "ssh -o ProxyJump=person@example");
     // The factory's helper, as host/env.sh exports it for the login shell
-    // (lib/github-app.sh): the pairs that give git the shim's own
+    // (lib/adapter-app.sh): the pairs that give git the shim's own
     // credential helper. They are environment pairs too, and the ask of a
     // private repository authenticates through them.
     h.env("GIT_CONFIG_COUNT", "2");

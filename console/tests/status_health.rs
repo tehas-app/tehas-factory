@@ -1152,7 +1152,8 @@ fn adapter_install_health_and_status_say_the_one_reason_byte_for_byte() {
     );
     assert_eq!(
         health_file(&w)["checks"]["adapter"],
-        json!({"on": true, "installed": false, "reason": reason})
+        json!({"on": true, "installed": false, "reason": reason,
+               "failed": 0, "windowSeconds": 600, "lastAt": null, "last": null})
     );
     // Installed, the site stands and both say it is on.
     w.home_file("libexec/tehas-adapter", "");
@@ -1161,6 +1162,7 @@ fn adapter_install_health_and_status_say_the_one_reason_byte_for_byte() {
     assert!(r.out.lines().any(|l| l == "adapter   on"), "{}", r.out);
     assert_eq!(
         health_file(&w)["checks"]["adapter"],
-        json!({"on": true, "installed": true})
+        json!({"on": true, "installed": true,
+               "failed": 0, "windowSeconds": 600, "lastAt": null, "last": null})
     );
 }

@@ -6,8 +6,8 @@
 //!
 //! The token and its expiry are kept by console/ops/src/github.rs, which
 //! hands out the kept token while it has [`LEFT`] seconds left and makes a new
-//! one otherwise. The bash loop this replaced, once in `lib/github-app.sh`,
-//! asked every `TEHAS_GITHUB_RENEW_EVERY` seconds and threw away what the
+//! one otherwise. The bash loop this replaced, once in `lib/adapter-app.sh`,
+//! asked every `TEHAS_ADAPTER_RENEW_EVERY` seconds and threw away what the
 //! token command said, so two failed asks in a row let the token expire and
 //! nothing was logged. Here a failed ask is one line on standard error, which the cycle's
 //! work log keeps, and the next ask comes after `--retry` seconds instead of
@@ -32,13 +32,13 @@ pub fn epoch_seconds() -> u64 {
     tehas_core::time::now().max(0) as u64
 }
 
-/// The seconds a kept token must still have for `tehasbot github-token` to
+/// The seconds a kept token must still have for `tehasbot adapter-token` to
 /// hand it out instead of making a new one (console/ops/src/github.rs). A
 /// renewer that waits longer than this between two asks lets the token run
 /// out.
 pub const LEFT: u64 = 600;
 
-/// The wait after a successful ask when `TEHAS_GITHUB_RENEW_EVERY` is unset.
+/// The wait after a successful ask when `TEHAS_ADAPTER_RENEW_EVERY` is unset.
 pub const EVERY: u64 = 300;
 
 /// The wait after a failed ask.
@@ -51,7 +51,7 @@ pub const MOST: u64 = LEFT - 2 * RETRY;
 
 const _: () = assert!(EVERY <= MOST && MOST + RETRY < LEFT);
 
-/// The wait after a successful ask that `TEHAS_GITHUB_RENEW_EVERY` sets:
+/// The wait after a successful ask that `TEHAS_ADAPTER_RENEW_EVERY` sets:
 /// [`EVERY`] when it is empty, not a whole number or 0, and at most [`MOST`].
 pub fn every(setting: &str) -> u64 {
     match setting.trim().parse::<u64>() {
@@ -603,11 +603,11 @@ mod tests {
         .unwrap();
         assert!(ask(
             &path,
-            &["github-token".to_string()],
+            &["adapter-token".to_string()],
             ASK_BOUND,
             &AtomicBool::new(false)
         ));
-        assert_eq!(fs::read_to_string(&said).unwrap(), "github-token\n");
+        assert_eq!(fs::read_to_string(&said).unwrap(), "adapter-token\n");
     }
 
     /// A command that counts its ask, starts a child of its own that sleeps

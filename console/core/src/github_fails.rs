@@ -1,5 +1,5 @@
 //! The GitHub calls that failed lately, kept on the host so health can name an
-//! outage: `state/github-failures`, one line `<unix second>\t<line>` for each
+//! outage: `state/adapter-failures`, one line `<unix second>\t<line>` for each
 //! read the poll, `tehasbot status` or `tehas tidy` could not make. The line is
 //! a fixed one in our words for the kind of failure ([`line`]), never gh's
 //! text: the program's own log keeps that.
@@ -128,11 +128,13 @@ impl Recent {
     }
 }
 
-/// What the file holds of the last `WINDOW` seconds before `now`. A line of the
-/// future, from a clock set back, is not counted.
+/// What the file holds of the last `WINDOW` seconds before `now`. A line of
+/// the future, from a clock set back, is not counted. The 2.1 name answers.
 pub fn recent(home: &Path, now: i64) -> Recent {
     let mut r = Recent::default();
-    for (at, line) in lines(&path(home)) {
+    let fresh = path(home);
+    let file = crate::carry::readable(&fresh).unwrap_or(fresh);
+    for (at, line) in lines(&file) {
         if at > now || now - at >= WINDOW {
             continue;
         }

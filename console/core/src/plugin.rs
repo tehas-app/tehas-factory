@@ -264,8 +264,8 @@ pub const NAME_MAX: usize = 12;
 pub const ACTION_MAX: usize = 16;
 /// The files of the GitHub App's client beside its key in ~/.config/tehas,
 /// mode 600: `tehas setup` writes them, the gate's sign-in reads them.
-pub const CLIENT_ID_FILE: &str = "github-app.client-id";
-pub const CLIENT_SECRET_FILE: &str = "github-app.client-secret";
+pub const CLIENT_ID_FILE: &str = "adapter-app.client-id";
+pub const CLIENT_SECRET_FILE: &str = "adapter-app.client-secret";
 
 /// The words tehas-industry refuses as a part of a variable's name, since it
 /// takes such a variable for a secret when it pushes an instance. A plugin's

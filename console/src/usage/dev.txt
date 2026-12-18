@@ -121,7 +121,7 @@ keeps it only while a session of the login runs (3 otherwise), checks
 with one question to GitHub that the token is the login's (64 when it is
 another's, of another kind or GitHub does not take it, 1 when GitHub
 cannot be asked) and keeps it in
-$TEHAS_HOME/state/github-logins/<login>/token, mode 600, written in one
+$TEHAS_HOME/state/adapter-logins/<login>/token, mode 600, written in one
 rename, in directories only the factory's user reads. The login is folded
 to lower case and names the directory; nothing else does. The factory
 never renews the token: the caller writes it again the same way before it

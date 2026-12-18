@@ -56,7 +56,7 @@ reset() {
 }
 # written: the files a run left on the host, not the app's kept token and login
 # or the ids the case recorded.
-written() { find "$T/home/tehas" -type f ! -path '*/state/github*' ! -name account-ids 2>/dev/null | wc -l; }
+written() { find "$T/home/tehas" -type f ! -path '*/state/github*' ! -path '*/state/adapter*' ! -name account-ids 2>/dev/null | wc -l; }
 
 t_case "with no --pr N it is refused with 64 and calls and writes nothing"
 reset
@@ -65,6 +65,14 @@ t_eq "$t_rc" 64
 t_contains "$t_out" "tehas refresh: --pr takes the number of one pull request"
 t_eq "$(t_calls gh)" ""
 t_eq "$(written)" 0
+
+t_case "a home laid down under the old library name loads it with a notice"
+reset
+mkdir -p "$T/home/tehas/lib"
+printf 'tehas_github_app_env() { TEHAS_OLD_APP_LIB=kept; }\n' >"$T/home/tehas/lib/github-app.sh"
+t_run '. "$T_ROOT/host/env.sh"; echo "lib=${TEHAS_OLD_APP_LIB:-gone}"'
+t_contains "$t_out" "lib=kept"
+t_contains "$t_out" "lib/github-app.sh: 2.2 renamed it lib/adapter-app.sh, and the old name is read with a notice until 2.3"
 
 for kind in "a fork|.isCrossRepository = true" \
   "a branch of another repository|.headRepository.nameWithOwner = \"else/widget\"" \

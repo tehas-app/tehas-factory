@@ -1,5 +1,5 @@
 //! The laws of the upstream mint path (#4421 G2b): with
-//! `TEHAS_ADAPTER_UPSTREAM` naming an upstream, `github-token --cycle`
+//! `TEHAS_ADAPTER_UPSTREAM` naming an upstream, `adapter-token --cycle`
 //! and `--session` mint through the mint port the host serves, the no
 //! flag ask answers with the cycle's mint through the same port and
 //! never more than its table, the App is asked nothing and reads no
@@ -71,13 +71,13 @@ fn env_names() -> [&'static str; 13] {
     [
         "TEHAS_HOME",
         "TEHAS_REPO",
-        "TEHAS_GITHUB_APP_ID",
-        "TEHAS_GITHUB_APP_KEY",
+        "TEHAS_ADAPTER_APP_ID",
+        "TEHAS_ADAPTER_APP_KEY",
         "TEHAS_ADAPTER_UPSTREAM",
         "TEHAS_ADAPTER_SOCK_DIR",
         "TEHAS_READ_ONLY",
         "TEHAS_RELEASE_REPO",
-        "TEHAS_GITHUB_RENEW_EVERY",
+        "TEHAS_ADAPTER_RENEW_EVERY",
         "TEHAS_TEST_FEATURES",
         "GH_TOKEN",
         "TEHAS_GH_TOKEN",
@@ -94,7 +94,7 @@ impl Env {
     fn upstream(home: &TestDir, sock: &std::path::Path) -> Env {
         Env::base(home);
         let app = app_of(home);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
         std::env::set_var("TEHAS_ADAPTER_UPSTREAM", UPSTREAM);
         std::env::set_var("TEHAS_ADAPTER_SOCK_DIR", sock);
         set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
@@ -111,8 +111,8 @@ impl Env {
         clear_env();
         std::env::set_var("TEHAS_HOME", home.path());
         std::env::set_var("TEHAS_REPO", "acme/widget");
-        std::env::set_var("TEHAS_GITHUB_APP_ID", "77");
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", home.join("no-such-key.pem"));
+        std::env::set_var("TEHAS_ADAPTER_APP_ID", "77");
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", home.join("no-such-key.pem"));
     }
 }
 
@@ -257,7 +257,7 @@ fn rig_with(replies: Vec<Reply>) -> (Arc<Rig>, SockDir) {
 fn law<T>(routes: &[(&str, u16, &str)], run: impl FnOnce(&Fake) -> T) -> T {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
     let f = fake(routes);
-    std::env::set_var("TEHAS_GITHUB_API", &f.url);
+    std::env::set_var("TEHAS_ADAPTER_API", &f.url);
     run(&f)
 }
 
@@ -672,7 +672,7 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
 
 /// The refusal line of an ask with no route names the thing asked under
 /// the shared `tehas:` prefix, never the asking command: a command
-/// other than `github-token` prints its own words beside it. Each ask
+/// other than `adapter-token` prints its own words beside it. Each ask
 /// is worded for what it does: a mint says the App mints it alone, the
 /// check asks the App alone, for it mints nothing, and the login, which
 /// reads the App's own name and mints nothing, says the App answers it
@@ -691,7 +691,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             "{err}"
         );
         assert!(err.contains("the GitHub App mints it alone"), "{err}");
-        assert!(!err.contains("github-token"), "{err}");
+        assert!(!err.contains("adapter-token"), "{err}");
         assert!(f.hits.lock().unwrap().is_empty());
     });
     let d = law_dir("no-route-check");
@@ -800,8 +800,8 @@ fn session_token_env_mints_through_the_rig_without_the_app_id() {
     )]);
     law(&[SLUG, INSTALLED, MINTED], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        std::env::remove_var("TEHAS_GITHUB_APP_ID");
-        std::env::remove_var("TEHAS_GITHUB_APP_KEY");
+        std::env::remove_var("TEHAS_ADAPTER_APP_ID");
+        std::env::remove_var("TEHAS_ADAPTER_APP_KEY");
         assert_eq!(session_token_env(), Ok("ghs_session_mint".to_string()));
         assert_eq!(rig.ask().len(), 1, "the session mint was asked twice");
         assert_eq!(f.count(MINTED.0), 0);
@@ -818,7 +818,7 @@ fn session_token_env_mints_through_the_rig_without_the_app_id() {
     let app = app_of(&d);
     law(&[SLUG, INSTALLED, MINTED], |f| {
         let _env = Env::direct(&d);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
         assert_eq!(session_token_env(), Ok("ghs_new".to_string()));
         assert_eq!(f.count(MINTED.0), 1);
     });
@@ -851,7 +851,7 @@ fn release_token_gives_nothing_and_asks_github_nothing_with_an_upstream() {
         ],
         |f| {
             let _env = Env::direct(&d);
-            std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+            std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
             std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
             assert_eq!(release_token(), Some("ghs_new".to_string()));
             assert_eq!(f.count(MINTED.0), 1);
@@ -977,7 +977,7 @@ fn give_session_tokens_on_a_host_that_keeps_the_adapter_mints_through_the_port()
         // its program is in the home's libexec, beside the socket
         // directory the upstream law already gave.
         std::env::set_var(tehas_core::features::TEST_VAR, "adapter");
-        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
+        std::env::set_var("TEHAS_ADAPTER_RENEW_EVERY", "3600");
         fs::create_dir_all(d.join("libexec")).unwrap();
         fs::write(d.join("libexec/tehas-adapter"), "").unwrap();
         std::env::set_var("GH_TOKEN", "ghs_stale_app");
@@ -1062,8 +1062,8 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
     let (rig, _sock) = rig_with(vec![yes()]);
     law(&[SLUG, INSTALLED, MINTED], |f| {
         let _env = Env::direct(&d);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
-        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
+        std::env::set_var("TEHAS_ADAPTER_RENEW_EVERY", "3600");
         assert_eq!(give_session_tokens("tehas plan"), Ok(()));
         assert_eq!(
             std::env::var("GH_TOKEN").ok().as_deref(),
@@ -1184,7 +1184,7 @@ fn the_direct_path_answers_every_ask_as_it_did() {
         ],
         |f| {
             let _env = Env::direct(&d);
-            std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+            std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
             std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
             assert_eq!(main(&words(&[])), 0, "the no flag ask");
             assert_eq!(main(&words(&["--cycle"])), 0, "--cycle");
@@ -1225,15 +1225,15 @@ fn the_upstream_ask_needs_no_app_and_the_direct_ask_still_does() {
     let (rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        std::env::remove_var("TEHAS_GITHUB_APP_ID");
-        std::env::remove_var("TEHAS_GITHUB_APP_KEY");
+        std::env::remove_var("TEHAS_ADAPTER_APP_ID");
+        std::env::remove_var("TEHAS_ADAPTER_APP_KEY");
         assert_eq!(main(&words(&["--cycle"])), 0);
         assert_eq!(rig.ask().len(), 1);
     });
     let d = law_dir("direct-noapp");
     law(&[], |_| {
         let _env = Env::direct(&d);
-        std::env::remove_var("TEHAS_GITHUB_APP_ID");
+        std::env::remove_var("TEHAS_ADAPTER_APP_ID");
         assert_eq!(main(&words(&["--cycle"])), 78);
     });
 }
@@ -2166,8 +2166,8 @@ impl SetupRun {
         fs::create_dir_all(d.join("lib")).unwrap();
         // The run's act_as_the_app sources the platform's own script.
         fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/github-app.sh"),
-            d.join("lib/github-app.sh"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/adapter-app.sh"),
+            d.join("lib/adapter-app.sh"),
         )
         .unwrap();
         let stubs = d.join("stubs");
@@ -2233,7 +2233,7 @@ impl SetupRun {
                  PI_ENSEMBLE_SUBAGENT_PROVIDER=main\n\
                  TEHAS_HOME={home_s}\n\
                  TEHAS_WORK_REPO={home_s}/work\n\
-                 TEHAS_GITHUB_API={}\n\
+                 TEHAS_ADAPTER_API={}\n\
                  TEHAS_ADAPTER_UPSTREAM={UPSTREAM}\n\
                  TEHAS_ADAPTER_UPSTREAM_SPKI=\"{SETUP_PINS}\"\n\
                  TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt\n\
@@ -2303,8 +2303,8 @@ impl SetupRun {
         )
         .env_remove("TEHAS_HOME")
         .env_remove("TEHAS_REPO")
-        .env_remove("TEHAS_GITHUB_APP_ID")
-        .env_remove("TEHAS_GITHUB_APP_KEY")
+        .env_remove("TEHAS_ADAPTER_APP_ID")
+        .env_remove("TEHAS_ADAPTER_APP_KEY")
         .env_remove("TEHAS_ADAPTER_UPSTREAM")
         .env_remove("TEHAS_ADAPTER_SOCK_DIR")
         .env_remove("TEHAS_READ_ONLY")
@@ -2312,7 +2312,7 @@ impl SetupRun {
         // The fake keeps the URL of GitHub for the child: were the
         // run to enter the App, the ask would reach the fake and be
         // counted, not leave for the real API.
-        .env("TEHAS_GITHUB_API", &self.fake.url)
+        .env("TEHAS_ADAPTER_API", &self.fake.url)
         .env_remove("TEHAS_BOT_LOGIN")
         .env_remove("GH_TOKEN")
         .env_remove("TEHAS_GH_TOKEN")
@@ -2375,8 +2375,8 @@ fn the_setup_run_with_an_upstream_named_mints_the_pin_through_the_port() {
     let (rc, all, _) = run.child(&[
         ("TEHAS_HOME", run.d.join("tehas").display().to_string()),
         ("TEHAS_REPO", "acme/widget".to_string()),
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
     ]);
     assert_eq!(rc, 0, "the upstream setup run does not end 78: {all:?}");
     assert_eq!(
@@ -2403,7 +2403,7 @@ fn the_setup_run_with_an_upstream_named_mints_the_pin_through_the_port() {
         "the run recorded the answered id: {all:?}"
     );
     for line in &all {
-        for asked in ["TEHAS_HOME is not set", "TEHAS_GITHUB_APP_ID is not set"] {
+        for asked in ["TEHAS_HOME is not set", "TEHAS_ADAPTER_APP_ID is not set"] {
             assert!(!line.contains(asked), "the run asked the App path: {line}");
         }
     }
@@ -2423,8 +2423,8 @@ fn the_setup_run_never_mints_the_pin_through_a_kept_app() {
     let (rc, all, _) = run.child(&[
         ("TEHAS_HOME", run.d.join("tehas").display().to_string()),
         ("TEHAS_REPO", "acme/widget".to_string()),
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
     ]);
     assert_eq!(rc, 0, "the kept App does not stop the run: {all:?}");
     assert_eq!(
@@ -2461,8 +2461,8 @@ fn the_setup_run_defers_the_pin_to_the_first_update_when_no_adapter_host_answers
     let run = SetupRun::hostless("setup-pin-deferred");
     let app = app_of(&run.d);
     let (rc, all, _) = run.child(&[
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
     ]);
     assert_eq!(rc, 0, "no adapter host does not stop the setup: {all:?}");
     assert_eq!(
@@ -2504,8 +2504,8 @@ fn the_setup_run_stops_at_78_when_the_socket_directory_is_set_but_empty() {
     let run = SetupRun::hostless("setup-sock-empty");
     let app = app_of(&run.d);
     let (rc, all, _) = run.child(&[
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
         ("TEHAS_ADAPTER_SOCK_DIR", String::new()),
     ]);
     assert_eq!(
@@ -2547,13 +2547,13 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
     // credential file: `--upstream direct` is the App path.
     let inst = run.d.join("instance.env");
     let before = format!(
-        "{}\nTEHAS_GITHUB_APP_ID=5\n",
+        "{}\nTEHAS_ADAPTER_APP_ID=5\n",
         fs::read_to_string(&inst).unwrap()
     );
     fs::write(&inst, &before).unwrap();
     let conf = run.d.join(".config/tehas");
     fs::create_dir_all(&conf).unwrap();
-    fs::copy(&app.key, conf.join("github-app.pem")).unwrap();
+    fs::copy(&app.key, conf.join("adapter-app.pem")).unwrap();
     // The direct steps' commands, as install.sh leaves them: the labels
     // and the token check stand, the product clone is there already.
     // check_app asks gh for the bot's id: the stub answers it.
@@ -3045,9 +3045,9 @@ impl IdsRun {
             .env("TEHAS_HOME", &self.home)
             .env("TEHAS_REPO", "acme/widget")
             .env("TEHAS_ALLOWED_LABELERS", "alice bob")
-            .env("TEHAS_GITHUB_API", &self.fake.url)
-            .env("TEHAS_GITHUB_APP_ID", "77")
-            .env("TEHAS_GITHUB_APP_KEY", &self.app_key)
+            .env("TEHAS_ADAPTER_API", &self.fake.url)
+            .env("TEHAS_ADAPTER_APP_ID", "77")
+            .env("TEHAS_ADAPTER_APP_KEY", &self.app_key)
             .env("TEHAS_ADAPTER_UPSTREAM", UPSTREAM)
             .env("TEHAS_ADAPTER_UPSTREAM_SPKI", SETUP_PINS)
             .env(
@@ -3069,7 +3069,7 @@ impl IdsRun {
             .env("HOME", self.d.path())
             .env("TEHAS_IDS_GH_ENV", &self.gh_env)
             .env("GH_TOKEN", "personal-gh-token")
-            .env("GITHUB_TOKEN", "personal-github-token")
+            .env("GITHUB_TOKEN", "personal-adapter-token")
             .env("GH_ENTERPRISE_TOKEN", "personal-enterprise-token")
             .env("GITHUB_ENTERPRISE_TOKEN", "personal-enterprise-token")
             .env("TEHAS_GH_TOKEN", "personal-shim-token")
@@ -3216,7 +3216,7 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
 /// record ran still saw the run's own HOME. The socket directory the
 /// host wrote in the person's file is no credential: it stands in the
 /// process when it came only from the file, so the finisher's
-/// `tehasbot github-token --cycle` finds the mint port as it did before
+/// `tehasbot adapter-token --cycle` finds the mint port as it did before
 /// the guard.
 #[test]
 fn the_update_gate_leaves_the_process_the_person_environment() {

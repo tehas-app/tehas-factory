@@ -9,7 +9,7 @@ use tehas_ports::{Branch, CodeHost, Outcome, Overall};
 /// Where the factory's setup page says what the code host's account needs to
 /// read the checks: the page and the anchor of its heading, which a test
 /// pins.
-pub const PERMISSION_DOC: &str = "host/docs/github-app.md#the-permission-to-read-the-checks";
+pub const PERMISSION_DOC: &str = "host/docs/adapter-app.md#the-permission-to-read-the-checks";
 
 /// The line the poll says once for `branch` when the code host refuses to
 /// say its checks (`Forbidden`), in tehas's words: the factory's account may
@@ -184,7 +184,7 @@ mod tests {
         }
         assert_eq!(
             refused("main"),
-            "the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/github-app.md#the-permission-to-read-the-checks)"
+            "the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/adapter-app.md#the-permission-to-read-the-checks)"
         );
     }
 

@@ -1114,7 +1114,7 @@ fn no_token_to_be_had_starts_no_container() {
     let _ = fs::remove_dir_all(Home::new(&w.home).token_dir(TokenDir::App));
     let _ = fs::remove_dir_all(Home::new(&w.home).token_dir(TokenDir::Cycle));
     let key = w.path("no-such-key.pem").to_string_lossy().into_owned();
-    w.env("TEHAS_GITHUB_APP_KEY", &key);
+    w.env("TEHAS_ADAPTER_APP_KEY", &key);
     let r = w.work7();
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
@@ -1155,7 +1155,7 @@ fn with_a_github_app_the_container_is_given_the_apps_narrowed_cycle_token_never_
     lacks(&run_args, &format!("{}:", TokenDir::App.relative()));
     lacks(&run_args, "ghs_app");
     lacks(&run_args, "user-token");
-    lacks(&run_args, "github-app.pem");
+    lacks(&run_args, "adapter-app.pem");
     lacks(&cat_calls(&w, "docker."), "user-token");
 }
 
@@ -1169,9 +1169,9 @@ fn with_a_github_app_and_no_cycle_token_to_be_had_no_cycle_starts() {
             .token_dir(TokenDir::Cycle)
             .join("token.expires"),
     );
-    // No key to make one with: tehasbot github-token --cycle fails.
+    // No key to make one with: tehasbot adapter-token --cycle fails.
     let key = w.path("no-such-key.pem").to_string_lossy().into_owned();
-    w.env("TEHAS_GITHUB_APP_KEY", &key);
+    w.env("TEHAS_ADAPTER_APP_KEY", &key);
     let r = w.work7();
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
@@ -1562,7 +1562,7 @@ fn the_cycle_starts_the_token_renewer_and_one_that_cannot_start_refuses_the_cycl
     has(
         &w.read("renew.calls"),
         &format!(
-            "renew --cmd {}/bin/tehasbot --arg github-token --arg --cycle --every 300 --retry 30",
+            "renew --cmd {}/bin/tehasbot --arg adapter-token --arg --cycle --every 300 --retry 30",
             w.home.display()
         ),
     );

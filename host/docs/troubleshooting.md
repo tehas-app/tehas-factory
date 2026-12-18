@@ -74,15 +74,15 @@ cd ~/tehas/platform && ./install.sh --check
   `GH_CYCLE_TOKEN` and `TEHAS_CYCLE_LOGIN`): take the line out of
   `~/.config/tehas/env` or `instance.env`, then run `tehas setup --new-app`
   or give `--app-id` and `--app-key-file`. See [A GitHub App for a
-  factory](/github-app).
-- `TEHAS_GITHUB_APP_ID is not set`: the instance names no app. Run
+  factory](/adapter-app).
+- `TEHAS_ADAPTER_APP_ID is not set`: the instance names no app. Run
   `tehas setup --new-app`, or give `--app-id` and `--app-key-file`.
 - A command says the app is not installed on `TEHAS_REPO`: open the install
   link it prints and choose the repository.
 - `tehas work: no cycle token from the app, not starting a cycle`: with a
   GitHub App, the app could not make the cycle's token for `TEHAS_REPO`. The
   line before it says why. Check the app with
-  `tehasbot github-token --cycle --check`: the app must be installed on the
+  `tehasbot adapter-token --cycle --check`: the app must be installed on the
   product repository with Contents, Pull requests and Issues write.
 
 The dispatcher fails the same way under systemd; the line is then in
@@ -485,14 +485,14 @@ does: `. ~/tehas/env.sh; gh api repos/<owner>/<name> --jq .full_name`.
 - `Sorry. Your account was suspended` (403): GitHub suspended the bot's user
   account. Everything it wrote is hidden until it is reinstated, and its token
   does nothing. Pause the factory (`tehas pause`), move it to [a GitHub
-  App](/github-app), and take the old account off the repository. Cycles that
+  App](/adapter-app), and take the old account off the repository. Cycles that
   were running keep their commits in `~/tehas/work/<name>-<n>` but could not
   push: apply `tehas:ready` to them again once the factory runs.
 - `Bad credentials` (401): the token in `~/.config/tehas/env` expired or was
-  revoked. With an app, run `tehas github check`: it says whether
+  revoked. With an app, run `tehas adapter check`: it says whether
   the key, the installation and the repository are right.
 - With an app, `the GitHub App's key is not readable`: the key is not at
-  `~/.config/tehas/github-app.pem`, or not readable by the tehas user.
+  `~/.config/tehas/adapter-app.pem`, or not readable by the tehas user.
 
 ## The dispatcher holds on the slice
 
@@ -608,7 +608,7 @@ case it is:
   the bot's comment, or take `tehas:question` off and apply `tehas:ready` to
   start afresh. The last is what a factory does when the account that posted
   the question is gone: see
-  [a GitHub App for a factory](/github-app#things-seen-on-the-first-app).
+  [a GitHub App for a factory](/adapter-app#things-seen-on-the-first-app).
 - `WARN: could not record the park question of #N, a reply to it will not count`
   in the cycle's log: the question was posted while the store did not take
   it. Apply `tehas:ready`.
@@ -1193,7 +1193,7 @@ answers the same way, and the same steps mend it.
 ## tehas update says the cycle token cannot push
 
 A cycle's container pushes with the GitHub App's cycle token, which
-`tehasbot github-token --cycle` makes: the app's token narrowed to
+`tehasbot adapter-token --cycle` makes: the app's token narrowed to
 `TEHAS_REPO`, with Contents and Pull requests write and Issues read. A real
 `tehas update` and `install.sh --check` push with it once, as a dry run, from
 the product checkout to its `origin`. When that is refused, every cycle would
@@ -1214,7 +1214,7 @@ The token is the app's to fix, not the update's:
 
 - The app is installed on the repository, by the account that owns it: an
   installation on a personal account does not reach an organisation's
-  repository, and the other way round. `tehasbot github-token --cycle --check`
+  repository, and the other way round. `tehasbot adapter-token --cycle --check`
   says which repositories the token reaches.
 - The installation has Contents and Pull requests read and write and Issues
   read. When the app asks for new permissions, the owner of the installation

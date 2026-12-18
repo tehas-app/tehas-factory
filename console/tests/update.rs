@@ -1011,7 +1011,7 @@ fn a_failed_carry_leaves_the_installed_programs_byte_for_byte_untouched() {
     // The case names the control issue itself: the carry must be set to
     // read, whatever the shared fixture holds.
     h.instance_with(&[
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_REPO=acme/widget",
         "TEHAS_CONTROL_ISSUE=1",
         "TEHAS_ALLOWED_LABELERS=alice",

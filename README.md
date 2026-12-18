@@ -62,7 +62,7 @@ request are the bot's. One step as root lets an account in:
   The example instance uses it. Any other OpenAI-compatible endpoint works too.
 - A GitHub App for the factory, installed on the product repository.
   `tehas setup --new-app` makes it from a link in your browser
-  ([how](host/docs/github-app.md)).
+  ([how](host/docs/adapter-app.md)).
 - In the product repository: `AGENTS.md` and `.pi/verify-cmd`. A
   `.pi/settings.json` is optional: `tehas check-product` checks the model it
   names only when the product has one. The ones in this repository are a
@@ -224,7 +224,7 @@ host.
 | `lib/config.sh` | Loads and checks the instance settings |
 | `lib/polyfill-<feature>.sh` | What tehas does itself for a pi-rukas feature no release has yet, until one has it. Each names the upstream issue and pull request. None today |
 | `lib/paths.sh` | The home of each tool a host installs, and the `PATH` that finds them |
-| `lib/github-app.sh` | A login shell as the factory's GitHub App |
+| `lib/adapter-app.sh` | A login shell as the factory's GitHub App |
 | `api/` | The JSON Schemas and the samples of the factory API's JSON objects: `tehas status --json`, `tehas state copy`, `tehas state load`, the industry alerts and the rest, each made from the code by the tests; a program that reads an object copies its sample into its own tests |
 | `host/` | Everything else that is installed: units, the docs server, the sandbox image, the manual |
 | `preview/` | What `tehasbot preview` builds for a pull request of this repository |

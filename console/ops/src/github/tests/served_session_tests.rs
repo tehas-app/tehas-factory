@@ -44,13 +44,13 @@ fn env_names() -> [&'static str; 13] {
     [
         "TEHAS_HOME",
         "TEHAS_REPO",
-        "TEHAS_GITHUB_APP_ID",
-        "TEHAS_GITHUB_APP_KEY",
+        "TEHAS_ADAPTER_APP_ID",
+        "TEHAS_ADAPTER_APP_KEY",
         "TEHAS_ADAPTER_UPSTREAM",
         "TEHAS_ADAPTER_SOCK_DIR",
         "TEHAS_READ_ONLY",
         "TEHAS_RELEASE_REPO",
-        "TEHAS_GITHUB_RENEW_EVERY",
+        "TEHAS_ADAPTER_RENEW_EVERY",
         "TEHAS_TEST_FEATURES",
         "TEHAS_TEST_GH_STUB",
         "GH_TOKEN",
@@ -70,9 +70,9 @@ impl Env {
     /// must be able to answer. The renewer keeps still for the law's life.
     fn served(home: &TestDir, key: &std::path::Path) -> Env {
         Env::base(home);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", key);
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", key);
         std::env::set_var(tehas_core::features::TEST_VAR, "adapter");
-        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
+        std::env::set_var("TEHAS_ADAPTER_RENEW_EVERY", "3600");
         fs::create_dir_all(home.join("libexec")).expect("the libexec directory is made");
         fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
         fs::create_dir_all(home.join("sock")).expect("the socket directory is made");
@@ -85,8 +85,8 @@ impl Env {
     /// and its renewer keeps still for the law's life.
     fn plain(home: &TestDir, key: &std::path::Path) -> Env {
         Env::base(home);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", key);
-        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", key);
+        std::env::set_var("TEHAS_ADAPTER_RENEW_EVERY", "3600");
         Env
     }
 
@@ -94,8 +94,8 @@ impl Env {
         clear_env();
         std::env::set_var("TEHAS_HOME", home.path());
         std::env::set_var("TEHAS_REPO", "acme/widget");
-        std::env::set_var("TEHAS_GITHUB_APP_ID", "77");
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", home.join("no-such-key.pem"));
+        std::env::set_var("TEHAS_ADAPTER_APP_ID", "77");
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", home.join("no-such-key.pem"));
     }
 }
 
@@ -171,7 +171,7 @@ fn child_out(out: &[u8]) -> Vec<String> {
 fn law<T>(routes: &[(&str, u16, &str)], run: impl FnOnce(&Fake) -> T) -> T {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
     let f = fake(routes);
-    std::env::set_var("TEHAS_GITHUB_API", &f.url);
+    std::env::set_var("TEHAS_ADAPTER_API", &f.url);
     run(&f)
 }
 
