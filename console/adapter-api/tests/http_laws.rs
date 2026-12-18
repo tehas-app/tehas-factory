@@ -4301,7 +4301,7 @@ fn no_record_no_told_line_and_no_outcome_carries_a_credential_byte() {
     )
     .expect("the sign-in begins");
     let mut person_values = cred_values();
-    person_values.back = Some("http://127.0.0.1:41111/callback".to_string());
+    person_values.back = Some("https://tehas.app/callback".to_string());
     person_values.client = Some(tehas_ports::reach::edge::Client {
         id: CLIENT_ID.to_string(),
         secret: Secret::new(CLIENT_SECRET),
@@ -4603,7 +4603,7 @@ fn the_sign_in_entry_call_sends_the_requests_of_its_rows() {
     )
     .expect("the sign-in of the entry begins");
     let mut values = cred_values();
-    values.back = Some("http://127.0.0.1:41111/callback".to_string());
+    values.back = Some("https://tehas.app/callback".to_string());
     values.client = Some(tehas_ports::reach::edge::Client {
         id: "cli-9f8e7d".to_string(),
         secret: Secret::new("cl13nt-s3cr3t"),
@@ -4669,7 +4669,7 @@ fn an_exchange_that_answers_an_error_with_no_token_ends_forbidden() {
     )
     .expect("the sign-in of the entry begins");
     let mut values = cred_values();
-    values.back = Some("http://127.0.0.1:41111/callback".to_string());
+    values.back = Some("https://tehas.app/callback".to_string());
     values.client = Some(tehas_ports::reach::edge::Client {
         id: "cli-9f8e7d".to_string(),
         secret: Secret::new("cl13nt-s3cr3t"),
