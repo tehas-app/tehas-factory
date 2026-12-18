@@ -983,17 +983,16 @@ and the poll holds every start while the file stands. The log has one line,
 `holding: the sandbox cannot push: <git's line> (<login>)`, and `tehas status`
 prints `push      the sandbox cannot push: <git's line> (<login>)` while the
 file stands. Nothing is parked and no issue loses `tehas:ready`. Once the file
-is ten minutes old the poll asks the sandbox itself, with no cycle spent on it:
-it runs the same dry-run push a start runs, with the App's cycle token, in a
-fresh copy of the product checkout as a start's workspace is, and with the
-sandbox image already on the host. It asks only when the poll could start a
-cycle: not while the factory is paused or nothing is ready. A check
-that passes takes the file off and the queue starts as usual; one that is
-refused writes the fault fresh and the hold begins again from that moment.
-When the poll cannot ask at all (no sandbox image, no cycle token, no docker or
-no daemon), it records nothing, logs `WARN: the sandbox could not be asked
-whether it can push: ...`, and lets the next start's own check decide. Planning
-turns and refreshes run through the hold.
+is ten minutes old, and only when the poll could start a cycle — not while the
+factory is paused or nothing is ready — the poll lets one start go and holds
+the rest: the poll itself asks the sandbox nothing, and the freed start asks
+again with its own push check, the same dry-run push every start runs. The
+poll's log says `starting #<issue> alone: the sandbox could not push at <the
+fault's time>, and this start asks again`. A check that passes takes the file
+off and the queue starts as usual; one that is refused writes the fault fresh
+and the hold begins again from that moment. A start refused before it begins
+uses up itself and nothing more: the next poll frees one start again when the
+file is ten minutes old. Planning turns and refreshes run through the hold.
 
 The fix is nearly always the App's install rather than the host's git: the
 install whose token the sandbox is given needs **Contents: Read and write** on

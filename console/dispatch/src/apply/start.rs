@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
-use tehas_core::home::{Home, State};
+use tehas_core::home::Home;
 use tehas_core::issue_pull::names_change;
 use tehas_core::time::from_iso;
 use tehas_core::units;
@@ -92,16 +92,6 @@ pub struct Host {
     pub index_start_cmd: Option<String>,
     /// TEHAS_FETCH_WAIT: the bound of the checkout's fetch.
     pub fetch_wait: Duration,
-    /// TEHAS_PUSH_PROBE_CMD, a test's stand-in for the container that asks
-    /// whether the sandbox can push; none on a host, which runs the words
-    /// `tehas_core::sandbox::push_check` makes. Run when a push fault has aged
-    /// out, before any start.
-    pub push_probe_cmd: Option<String>,
-    /// TEHAS_PREFLIGHT_WAIT, the bound of a cycle's own push check, which
-    /// bounds the probe too [300].
-    pub push_probe_wait: Duration,
-    /// PI_ENSEMBLE_HOST_ALIASES: the probe's container has the cycle's network.
-    pub aliases: String,
     /// TEHAS_PLAN_CMD, or `bin/tehas plan`: what a turn's unit runs.
     pub plan_cmd: Vec<String>,
     /// TEHAS_PLAN_START_CMD, which a test sets in place of systemd-run.
@@ -375,125 +365,6 @@ fn bounded(items: Vec<Value>) -> (Vec<Value>, usize) {
 }
 
 impl Writer {
-    /// Ask the sandbox whether it can push, when the fault of
-    /// `state/push-fault.json` has aged out: the dry-run container a cycle's
-    /// start runs (`tehas_core::sandbox::push_check`), with the cycle's own
-    /// token, network and git configuration, in a fresh copy of the checkout
-    /// as the cycle's workspace is (`tehas_core::sandbox::clone`), so no
-    /// container is given the host's checkout. The caller reads the file back
-    /// and the rules decide on it.
-    ///
-    /// A pass takes the file off. A refusal writes it fresh with git's line, so
-    /// the hold starts again. A probe the host could not run records nothing,
-    /// and the poll starts as it did before there was a probe: the start's own
-    /// check decides. `TEHAS_PUSH_PROBE_CMD` stands in for the token and the
-    /// container in a test. A dry run asks nothing and keeps the hold, and
-    /// so does a poll whose site is the operator's, with a line.
-    ///
-    /// The lines it says, and whether the record on file still holds the poll.
-    pub fn push_probe(&mut self, dry: bool) -> (Vec<String>, bool) {
-        if dry {
-            return (Vec::new(), true);
-        }
-        // The probe hands the App's cycle token to a container: none is
-        // asked where the site is the operator's.
-        if !self.gh_on_host {
-            let line = "push probe: not run where the site is the operator's: the fault holds";
-            return (vec![line.into()], true);
-        }
-        let tree = Home::new(&self.home).state(State::PushProbe);
-        let said = self.push_probe_in(&tree);
-        let _ = std::fs::remove_dir_all(&tree);
-        said
-    }
-
-    fn push_probe_in(&mut self, tree: &std::path::Path) -> (Vec<String>, bool) {
-        let not_asked = |why: &str| {
-            format!("WARN: the sandbox could not be asked whether it can push: {why}: no fault recorded")
-        };
-        let (words, token) = match self.push_probe_words(tree) {
-            Ok(w) => w,
-            Err(why) => return (vec![not_asked(&why)], false),
-        };
-        // Beside the poll's other check's log, `logs/dispatch-index.log`; not
-        // `<log>.preflight`, which names a session's transcript.
-        let log = self.home.join("logs/dispatch-preflight.log");
-        if std::fs::create_dir_all(self.home.join("logs")).is_err() {
-            return (vec![not_asked("no place to write the check's log")], false);
-        }
-        let wait = self.host.push_probe_wait;
-        let said = tehas_core::sandbox::probe_push(&words, token.as_deref(), wait, &log);
-        let _ = std::fs::remove_file(&log);
-        if !said.ran {
-            return (vec![not_asked(&said.line)], false);
-        }
-        let login = tehas_core::settings::bot_login(&self.home).unwrap_or_default();
-        if said.ok {
-            tehas_core::sandbox::write_push_fault(&self.home, "", 0, &login);
-            return (
-                vec!["push probe: the sandbox can push: the fault is off".into()],
-                true,
-            );
-        }
-        let now = tehas_core::time::now();
-        tehas_core::sandbox::write_push_fault(&self.home, &said.line, now, &login);
-        let line = format!("push probe: the sandbox cannot push: {}", said.line);
-        (vec![line], true)
-    }
-
-    /// The probe's command and the token it is given as GH_TOKEN, or why the
-    /// host cannot ask. Every reason is a fault of the host, not an answer of
-    /// the sandbox. `tree` is where the copy of the checkout is made.
-    fn push_probe_words(
-        &self,
-        tree: &std::path::Path,
-    ) -> Result<(Vec<String>, Option<String>), String> {
-        if let Some(cmd) = &self.host.push_probe_cmd {
-            return Ok((vec![cmd.clone()], None));
-        }
-        if self.host.image.is_empty() {
-            return Err("no sandbox image to ask".into());
-        }
-        let Some(security) = tehas_core::sandbox::security(self.host.container_mb) else {
-            return Err("tehas.slice gives a container less than the 10m it needs".into());
-        };
-        let network = tehas_core::sandbox::network(&self.host.aliases)?;
-        let Some(token) = crate::read::run::read_cycle_token(&self.home, self.bound) else {
-            return Err("no cycle token from the app".into());
-        };
-        // A dry run of the default branch's tip, which GitHub already holds,
-        // needs no history behind it.
-        let tree_s = tree.to_string_lossy().into_owned();
-        let _ = std::fs::remove_dir_all(tree);
-        let copied = tree
-            .parent()
-            .is_some_and(|p| std::fs::create_dir_all(p).is_ok())
-            && tehas_core::sandbox::clone(&self.host.checkout, &tree_s, &self.host.branch, 1);
-        if !copied {
-            return Err("the checkout could not be copied for the check".into());
-        }
-        let who = tehas_core::sandbox::Identity {
-            tree: &tree_s,
-            name: "",
-            email: "",
-        };
-        let env =
-            tehas_core::sandbox::env_options(tehas_core::sandbox::Kind::Cycle, &who, &[], &[]);
-        let mut words = tehas_core::sandbox::push_check(
-            &security,
-            &tehas_core::sandbox::user(),
-            &env,
-            &network,
-            &tree_s,
-            &tree_s,
-            &self.host.image,
-        );
-        // The poll's own docker in place of the bare name. The check never
-        // pulls, so the image is the host's own.
-        words[0] = self.docker.clone();
-        Ok((words, Some(token)))
-    }
-
     /// start_cycles: a run of start actions. The poll's exit status when it
     /// ends there, None when every start was done or skipped.
     pub(super) fn starts(
@@ -511,7 +382,14 @@ impl Writer {
         }
         let mut failed = false;
         let mut marked = false;
+        let mut one_start = self.one_start.take();
         for a in starts {
+            if let Some(at) = one_start.as_deref() {
+                let n = a.get("start").and_then(Value::as_u64).unwrap_or(0);
+                log.push(format!(
+                    "starting #{n} alone: the sandbox could not push at {at}, and this start asks again"
+                ));
+            }
             match self.start(a, &mut marked, log) {
                 Then::Started => self.read_only_record(a, log),
                 Then::Skipped => {}
@@ -523,6 +401,13 @@ impl Writer {
                     failed = true;
                     break;
                 }
+            }
+            if one_start.take().is_some() {
+                // The released one is spent: begun or refused before it
+                // began, it used up itself and nothing more. The rest of the
+                // poll's starts stand held by the file that still stands,
+                // and the next poll frees again as its age says.
+                break;
             }
         }
         self.status(printed, log);

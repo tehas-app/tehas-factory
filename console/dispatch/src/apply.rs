@@ -79,6 +79,11 @@ pub struct Writer {
     pub port_calls: Arc<AtomicU64>,
     /// The issues marked running this poll, for the poll's cost.
     pub starts: u32,
+    /// Set by the poll when a push fault has aged out and the poll may start:
+    /// the fault on record is not taken off, and `starts` lets the first
+    /// start of the poll through alone, asking again with its own push check.
+    /// None for every other poll.
+    pub one_start: Option<String>,
     /// The checkout was refreshed this poll by the index's gate, so the
     /// starts do not refresh it again.
     pub fetched: bool,

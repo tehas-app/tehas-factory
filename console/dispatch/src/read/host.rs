@@ -95,8 +95,8 @@ pub fn pause(home: &Path) -> Value {
     ))
 }
 
-/// How long a push fault stands before the poll asks the sandbox again
-/// (`Writer::push_probe`).
+/// How long a push fault stands before one start of a poll may go free and
+/// ask again with its own push check.
 pub const PUSH_FAULT_HOLD: i64 = 600;
 
 /// The record of a sandbox that cannot push: `state/pause.json`'s neighbour,
@@ -124,8 +124,9 @@ pub fn push_fault(home: &Path) -> Value {
 
 pub use crate::snapshot::{push_fault_holds, push_fault_line};
 
-/// Whether the poll asks the sandbox again: a fault on record, dated, and at
-/// least [`PUSH_FAULT_HOLD`] old.
+/// Whether a fault has aged enough for the poll to free one start, which asks
+/// again with its own push check: a fault on record, dated, and at least
+/// [`PUSH_FAULT_HOLD`] old.
 pub fn push_fault_aged_out(fault: &Value, now: i64) -> bool {
     matches!(fault, Value::Object(_))
         && fault

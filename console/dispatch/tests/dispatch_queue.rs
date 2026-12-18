@@ -1,7 +1,7 @@
 //! tehas:blocked, the demand and the fault of a sandbox that cannot push,
 //! where the poll's process says more than its decision: what gh is asked,
-//! the store's record of a start, the files the poll writes, the console
-//! that reads them and the push probe.
+//! the store's record of a start, the files the poll writes, and the console
+//! that reads them.
 
 mod common;
 

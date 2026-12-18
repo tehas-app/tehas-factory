@@ -21,7 +21,7 @@ use crate::apply::Writer;
 use crate::clock::iso_now;
 use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
-use crate::read::host::{hostname, push_fault, push_fault_aged_out};
+use crate::read::host::{hostname, push_fault_aged_out};
 use crate::read::run::{Calls, RetryPolicy};
 use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
@@ -427,9 +427,6 @@ fn writer(
                 Ok(n) => Duration::from_secs(n),
                 Err(_) => Duration::from_secs(120),
             },
-            push_probe_cmd: opt("TEHAS_PUSH_PROBE_CMD"),
-            push_probe_wait: secs("TEHAS_PREFLIGHT_WAIT", 300),
-            aliases: env("PI_ENSEMBLE_HOST_ALIASES"),
         },
         ended: None,
         spend: None,
@@ -438,6 +435,7 @@ fn writer(
         port_calls: Default::default(),
         unposted: 0,
         starts: 0,
+        one_start: None,
         fetched: false,
         looked: HashMap::new(),
         say_now: Some(say),
@@ -943,22 +941,20 @@ fn body(
     for l in refresh_warn(&snap) {
         say(l);
     }
-    // A push fault that has aged out is asked about before the rules read it:
-    // the record left behind is what holds the starts. A probe the host could
-    // not run holds nothing, so the start's own check decides, as before. A
-    // poll that could start nothing asks nothing: the record holds no start.
+    // A push fault that has aged out frees one start of this poll, which asks
+    // again with its own push check: the rules decide as with no fault, and
+    // `starts` lets exactly one through. The record on disk is not touched
+    // here: the start whose check passes takes it off, and its refusal writes
+    // it fresh, so the next poll holds or frees as the file says. A poll that
+    // could start nothing frees nothing, and a dry poll keeps the hold as it
+    // stands.
     if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
         && may_start(&snap)
+        && !dry
     {
-        let slice = crate::snapshot::reading(snap.get("slice").unwrap_or(&Value::Null));
-        w.host.container_mb = slice
-            .usable(&settings.reserve, &settings.slice_containers)
-            .map_or(0, |u| u.ceiling_mb);
-        let (lines, holds) = w.push_probe(dry);
-        for l in &lines {
-            say(l);
-        }
-        snap["push_fault"] = if holds { push_fault(home) } else { Value::Null };
+        let at = snap["push_fault"]["at"].as_str().unwrap_or("").to_string();
+        snap["push_fault"] = Value::Null;
+        w.one_start = Some(at);
     }
     let (said, refused, pins) = crate::pins::settle(home, &snap);
     for l in &said {

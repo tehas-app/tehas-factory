@@ -212,11 +212,12 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
     lacks(&w.calls("tehasbot"), "adapter-token");
 }
 
-/// A push fault past its wait, with an issue to start: the probe would ask
-/// the App for a cycle token, so on the adapter branch it is not run and
-/// the fault holds as it is.
+/// A push fault past its wait, with an issue to start: the poll frees that
+/// one start, which asks again with its own push check. Nothing is asked of
+/// the App or the sandbox by the poll itself, and the record on disk stands
+/// untouched for that start's check to end or renew.
 #[test]
-fn an_aged_push_fault_is_held_and_no_probe_is_run() {
+fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
     let world = tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Count").marked(Mark::Act(Act::Approve), "alice")
     });
@@ -225,16 +226,17 @@ fn an_aged_push_fault_is_held_and_no_probe_is_run() {
     let file = |w: &World| Home::new(&w.home).state(State::PushFault);
     let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
         std::fs::write(file(w), format!("{fault}\n")).unwrap();
-        w.env("PI_ENSEMBLE_IMAGE", "tehas-sandbox:test");
     });
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&w.calls("tehasbot"), "adapter-token");
     lacks(&w.calls(tehas_core::testing::DOCKER_BIN), "run");
     has(
         &r.out,
-        "push probe: not run where the site is the operator's",
+        &format!(
+            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
+        ),
     );
-    assert_eq!(w.started(), "");
+    assert_eq!(w.started(), "7");
     let kept = std::fs::read_to_string(file(&w)).unwrap();
     assert_eq!(kept.trim(), fault);
 }
