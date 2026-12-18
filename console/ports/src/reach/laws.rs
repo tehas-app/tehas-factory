@@ -1703,7 +1703,7 @@ fn a_barred_word_or_the_roots_first_literal_stands_past_the_first_segment() {
     for path in [
         "/v9/yards/acme/sheds/widgets/marks",
         "/v9/yards/acme/sheds/widgets/issues/7/comments",
-        "/v9/yards/acme/sheds/widgets/yards/x",
+        "/v9/yards/acme/sheds/widgets/marks/yards/x",
         "/v9/yards/acme/sheds/widgets/issues/yards/7/v9",
     ] {
         let asked = Asked {
@@ -1719,6 +1719,7 @@ fn a_barred_word_or_the_roots_first_literal_stands_past_the_first_segment() {
     }
     for path in [
         "/v9/yards/acme/sheds/widgets/yards",
+        "/v9/yards/acme/sheds/widgets/yards/x",
         "/v9/yards/acme/sheds/widgets/V9",
         "/v9/yards/acme/sheds/yards",
         "/v9/yards/acme/sheds/widgets/./yards",
