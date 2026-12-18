@@ -2258,26 +2258,17 @@ impl Snapshot {
                 {
                     // A word, or an open issue's word with when the
                     // question mark came off it.
-                    let (word, off, marks) = match w.as_str() {
-                        Some(word) => (Some(word), None, Vec::new()),
+                    let (word, off) = match w.as_str() {
+                        Some(word) => (Some(word), None),
                         None => (
                             w.get("state").and_then(Value::as_str),
                             w.get("question_off").and_then(Value::as_str),
-                            w.get("marks")
-                                .and_then(Value::as_array)
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(Value::as_str)
-                                        .map(str::to_string)
-                                        .collect()
-                                })
-                                .unwrap_or_default(),
                         ),
                     };
                     if let Some((n, r)) = k
                         .parse()
                         .ok()
-                        .and_then(|n| Some((n, read_known(n, word?, off, &marks)?)))
+                        .and_then(|n| Some((n, read_known(n, word?, off)?)))
                     {
                         known.insert(n, r);
                     }

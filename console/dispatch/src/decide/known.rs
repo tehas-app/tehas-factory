@@ -15,9 +15,6 @@ pub struct ReadOpen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadClosed {
     issue: u64,
-    /// The marks the one read saw on it. The clear of a parked issue rests
-    /// on these alone: the poll asks the site no second read for them.
-    marks: Vec<String>,
 }
 
 impl ReadOpen {
@@ -35,11 +32,6 @@ impl ReadOpen {
 impl ReadClosed {
     pub fn issue(&self) -> u64 {
         self.issue
-    }
-
-    /// True when the named mark stood on the issue at that one read.
-    pub fn has_mark(&self, name: &str) -> bool {
-        self.marks.iter().any(|m| m == name)
     }
 }
 
@@ -145,38 +137,18 @@ impl Reason {
 /// known of issue `n`. Any other word is no answer.
 #[cfg(test)]
 pub(crate) fn read(n: u64, word: &str) -> Option<Known> {
-    read_entry(n, word, None, &[])
-}
-
-/// `read`, for a closed issue: the marks its one read saw on it.
-#[cfg(test)]
-pub(crate) fn read_closed(n: u64, marks: &[&str]) -> Option<Known> {
-    read_entry(
-        n,
-        "closed",
-        None,
-        &marks.iter().map(|m| m.to_string()).collect::<Vec<String>>(),
-    )
+    read_entry(n, word, None)
 }
 
 /// `read`, with when the question mark came off an open issue, as its
-/// history read this poll says, and the marks its read saw on a closed one.
-/// A time on any other word is no answer.
-pub(crate) fn read_entry(
-    n: u64,
-    word: &str,
-    question_off: Option<&str>,
-    marks: &[String],
-) -> Option<Known> {
+/// history read this poll says. A time on any other word is no answer.
+pub(crate) fn read_entry(n: u64, word: &str, question_off: Option<&str>) -> Option<Known> {
     match (word, question_off) {
         ("open", off) => Some(Known::Open(ReadOpen {
             issue: n,
             question_off: off.map(str::to_string),
         })),
-        ("closed", None) => Some(Known::Closed(ReadClosed {
-            issue: n,
-            marks: marks.to_vec(),
-        })),
+        ("closed", None) => Some(Known::Closed(ReadClosed { issue: n })),
         _ => None,
     }
 }
@@ -184,18 +156,6 @@ pub(crate) fn read_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_closed_read_carries_the_marks_it_saw() {
-        let k = read_closed(9, &["tehas:running"]).unwrap();
-        match k {
-            Known::Closed(r) => {
-                assert!(r.has_mark("tehas:running"));
-                assert!(!r.has_mark("tehas:ready"));
-            }
-            other => panic!("not the closed word: {other:?}"),
-        }
-    }
 
     #[test]
     fn only_the_two_words_of_a_read_are_an_answer() {
@@ -208,10 +168,7 @@ mod tests {
         );
         assert_eq!(
             read(4, "closed"),
-            Some(Known::Closed(ReadClosed {
-                issue: 4,
-                marks: vec![],
-            }))
+            Some(Known::Closed(ReadClosed { issue: 4 }))
         );
         assert_eq!(read(4, "CLOSED"), None);
         assert_eq!(read(4, ""), None);
