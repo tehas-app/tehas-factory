@@ -466,7 +466,10 @@ impl CredentialHost for CredentialDesk {
             // it left, or on a hop after it, so no row of that
             // request ever answered.
             let gate_refused = d.gate.records().iter().any(|r| {
-                matches!(r.decision, Decision::Refused(_) | Decision::RefusedAfterSend(_))
+                matches!(
+                    r.decision,
+                    Decision::Refused(_) | Decision::RefusedAfterSend(_)
+                )
             });
             // The same evidence, told in words for the laws panic, the
             // rule of a refused request and the taken words among them
@@ -620,8 +623,12 @@ fn credential_item(
             };
             let row = taken.ok_or_else(unread)?;
             // The App account is the bots: `account-login` and the id,
-            // both, or the answer is unread (tehas-app/tehas-factory#5533).
-            let account = account_of(row, p::AccountKind::Bot, true)?;
+            // both, or the answer is unread — where the App stands
+            // installed and the bot row is answered. Where the
+            // component says the App is installed nowhere, no install
+            // has answered and the bot's login alone is the account of
+            // the call, the here of none telling the rest (tehas-app/tehas-factory#5533).
+            let account = account_of(row, p::AccountKind::Bot, facts.2)?;
             let on = facts.1.into_iter().map(p::Login::new).collect();
             let mut made = p::AppFacts::new(account, facts.0, on);
             made.here = facts.2;

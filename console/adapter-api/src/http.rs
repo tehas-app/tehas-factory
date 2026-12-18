@@ -153,6 +153,15 @@ struct InFlight {
     /// no end of the call says that nothing was sent
     /// (tehas-app/tehas-factory#5533).
     out: bool,
+    /// The holder's assertion of the credential call in flight: asked
+    /// of the holder once a call and held for the rows that follow it,
+    /// the way the armed call itself is held. Outside a credential
+    /// call no assertion is asked and none is kept
+    /// (tehas-app/tehas-factory#5533).
+    app: Option<Token>,
+    /// Whether the assertion of the call has been asked already: the
+    /// holder answers its assertion once a call.
+    app_asked: bool,
 }
 
 /// The credential call in flight: the values of one project's call,
@@ -1009,6 +1018,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             unread: false,
             refused: false,
             out: false,
+            app: None,
+            app_asked: false,
         });
         Ok(())
     }
@@ -1405,7 +1416,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .min(started + cap);
             if end <= now {
                 let e = Error::Timeout(after(
-                    if f.out { Sent::Maybe } else { Sent::No },
+                    if f.credential.is_some() && f.out {
+                        Sent::Maybe
+                    } else {
+                        Sent::No
+                    },
                     hops,
                 ));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
@@ -1514,15 +1529,33 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // The row of the credential ports that asks for the App's
             // own credential is answered by the holder's assertion,
             // asked over the caller's own connection inside this call
-            // alone: a holder with no key leaves the row unsent.
+            // alone: a holder with no key leaves the row unsent. Of a
+            // credential call the holder answers its assertion once,
+            // and the rows that follow ride the one assertion held
+            // with the armed call; outside a credential call every
+            // ask goes to the keys, and none is kept.
             let app_token = (kind == Credential::App && !upstream)
-                .then(|| self.keys.app(end))
+                .then(|| {
+                    if f.credential.is_some() {
+                        if !f.app_asked {
+                            f.app = self.keys.app(end);
+                            f.app_asked = true;
+                        }
+                        f.app.clone()
+                    } else {
+                        self.keys.app(end)
+                    }
+                })
                 .flatten();
             // The keys may have waited on the caller for a renewal: the
             // request leaves only while its time is still left.
             if end <= Instant::now() {
                 let e = Error::Timeout(after(
-                    if f.out { Sent::Maybe } else { Sent::No },
+                    if f.credential.is_some() && f.out {
+                        Sent::Maybe
+                    } else {
+                        Sent::No
+                    },
                     hops,
                 ));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
@@ -1557,7 +1590,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             };
             if needs && credential.is_none() {
                 let e = Error::Unavailable(after(
-                    if f.out { Sent::Maybe } else { Sent::No },
+                    if f.credential.is_some() && f.out {
+                        Sent::Maybe
+                    } else {
+                        Sent::No
+                    },
                     hops,
                 ));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
@@ -1585,7 +1622,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             };
             if let Some(c) = missing {
                 let e = Error::Unavailable(after(
-                    if f.out { Sent::Maybe } else { Sent::No },
+                    if f.credential.is_some() && f.out {
+                        Sent::Maybe
+                    } else {
+                        Sent::No
+                    },
                     hops,
                 ));
                 let decision = Decision::Failed(Fault::Upstream(Sent::No, c));
@@ -1647,10 +1688,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // (tehas-app/tehas-factory#5533).
             if f.credential.is_some() {
                 if let Some(r) = &row {
-                    let again = f
-                        .credential
-                        .as_ref()
-                        .is_some_and(|c| c.taken.row_left(r));
+                    let again = f.credential.as_ref().is_some_and(|c| c.taken.row_left(r));
                     if again {
                         let e = Error::Refused(Rule::Route);
                         return Err(if hops > 0 {
@@ -2511,6 +2549,8 @@ mod tests {
             unread: false,
             refused: false,
             out: false,
+            app: None,
+            app_asked: false,
             stamp: Stamp::default(),
             edit: None,
         }

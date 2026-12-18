@@ -753,64 +753,67 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     // gate follows the location and refuses it, no word is taken, and
     // the export tells.
     {
-    let mut script = Script::whole();
-    script.redirect.push((format!("GET /repos/{REPO}/installation"), NOWHERE.to_string()));
-    let rig = rig(&dir, script);
-    let ended = rig.call(Method::Mint, Some(p::Scope::Files), None, None, None);
-    assert!(
+        let mut script = Script::whole();
+        script.redirect.push((
+            format!("GET /repos/{REPO}/installation"),
+            NOWHERE.to_string(),
+        ));
+        let rig = rig(&dir, script);
+        let ended = rig.call(Method::Mint, Some(p::Scope::Files), None, None, None);
+        assert!(
         matches!(ended, Err(Outcome::Unavailable { .. })),
         "a mint whose row the gate refused ends as the clear word the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
-    assert!(
-        rig.witness().contains("Refused"),
-        "the gate record names the refusal the redirect drew: {}",
-        rig.witness(),
-    );
-    drop(rig.d);
-    drop(rig.desk);
-    let _ = rig.caller.join();
+        assert!(
+            rig.witness().contains("Refused"),
+            "the gate record names the refusal the redirect drew: {}",
+            rig.witness(),
+        );
+        drop(rig.d);
+        drop(rig.desk);
+        let _ = rig.caller.join();
     }
     // (2) The sign-in: the code host redirects the exchange.
     {
-    let mut script = Script::whole();
-    script.redirect.push((
-        "POST /login/oauth/access_token".to_string(),
-        NOWHERE.to_string(),
-    ));
-    let rig = rig(&dir, script);
-    let ended = rig.call(Method::SignedIn, None, None, code(), back());
-    assert!(
+        let mut script = Script::whole();
+        script.redirect.push((
+            "POST /login/oauth/access_token".to_string(),
+            NOWHERE.to_string(),
+        ));
+        let rig = rig(&dir, script);
+        let ended = rig.call(Method::SignedIn, None, None, code(), back());
+        assert!(
         matches!(ended, Err(Outcome::Unavailable { .. })),
         "a sign-in whose exchange the gate refused ends as the clear word the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
-    assert!(
-        rig.witness().contains("Refused"),
-        "the gate record names the refusal the redirect drew: {}",
-        rig.witness(),
-    );
-    drop(rig.d);
-    drop(rig.desk);
-    let _ = rig.caller.join();
+        assert!(
+            rig.witness().contains("Refused"),
+            "the gate record names the refusal the redirect drew: {}",
+            rig.witness(),
+        );
+        drop(rig.d);
+        drop(rig.desk);
+        let _ = rig.caller.join();
     }
     // (3) The made App: the code host redirects the conversions row.
     {
-    let mut script = Script::whole();
-    script.redirect.push((
-        format!("POST /app-manifests/{CODE}/conversions"),
-        NOWHERE.to_string(),
-    ));
-    let rig = rig(&dir, script);
-    let ended = rig.call(Method::AppMade, None, None, code(), None);
-    assert!(
+        let mut script = Script::whole();
+        script.redirect.push((
+            format!("POST /app-manifests/{CODE}/conversions"),
+            NOWHERE.to_string(),
+        ));
+        let rig = rig(&dir, script);
+        let ended = rig.call(Method::AppMade, None, None, code(), None);
+        assert!(
         matches!(ended, Err(Outcome::Unavailable { .. })),
         "a made App whose row the gate refused ends as the clear word the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
-    drop(rig.d);
-    drop(rig.desk);
-    let _ = rig.caller.join();
+        drop(rig.d);
+        drop(rig.desk);
+        let _ = rig.caller.join();
     }
 }
 

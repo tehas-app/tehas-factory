@@ -580,12 +580,15 @@ impl Exact {
         }
         record(t, true, (!answer_def.equal.is_empty()).then_some(held));
         if !held {
-            // An equal that refused took nothing: the row answered,
-            // but not with the answer its row proves. The call reads
-            // the proof and makes of it what the row's end allows; the
-            // answer's words go to the component only as shown, and
-            // what the row would have taken was never proved.
-            return Ok(shown(&answer));
+            // An equal that refused takes the answer whole: the row
+            // answered, but not with the answer its row proves, so
+            // nothing is taken and the answer is refused as a fault of
+            // the proof, the way the fence of the minting row refuses
+            // a token that might ride every project. The proof stands
+            // recorded: the call's reader tells the equal that refused
+            // from the answers that never came and the faults that
+            // never recorded one (tehas-app/tehas-factory#5533).
+            return Err(Unproved::Shape);
         }
         // Whether the token the row takes is simply not in the answer:
         // read of the row as a whole, before the walk of the several
@@ -2656,24 +2659,6 @@ mod tests {
         filled_ok("client", "a.b");
     }
 
-    /// The installation answer with its equal member saying another
-    /// word than the row proves: the row answered, but the equal did
-    /// not hold.
-    fn unequal_installation_body(granted: &[(&str, &str)]) -> Vec<u8> {
-        json::write(&obj(vec![
-            ("repository_selection", Word::Text("all".to_string())),
-            ("permissions", perms(granted)),
-            ("id", Word::Number(Number::Pos(12345))),
-            (
-                "account",
-                obj(vec![
-                    ("id", Word::Number(Number::Pos(7))),
-                    ("login", Word::Text("acme".to_string())),
-                ]),
-            ),
-        ]))
-    }
-
     const INSTALLATION: &str = "/v9/yards/{owner}/sheds/{name}/installation";
     const LISTINGS: &str = "/v9/installations";
 
@@ -2760,36 +2745,61 @@ mod tests {
         // object: this law holds the three apart (tehas-app/tehas-factory#5533).
         let r = reach();
         let v = values();
-        // Held: the row answers, the equal stands, the takes come.
+        // The equal of the minted read is recorded held on the row that
+        // carries one: the grant's own row names no equal at all, so its
+        // record says none, and the equal is proved at the mint.
         let mut held = Taken::default();
         read_grant(&v, &mut held);
         assert_eq!(
             held.proof("GET", INSTALLATION),
             Some(RowProof {
                 answered: true,
-                equal: Some(true)
+                equal: None
             }),
-            "the equal of the read grant is recorded held"
+            "the row that names no equal records none"
         );
         assert_eq!(held.number("grant"), Some(12345));
-        // Refused: the row answers, the equal does not hold, nothing
-        // is taken, and the call is not cut at the row.
+        let rendered = token_row().render(&r, &v, &held).expect("the mint renders");
+        token_row()
+            .take(
+                &r,
+                &v,
+                &mut held,
+                now(),
+                &Proof::of(&rendered, 200, &token_body(&full_grant())),
+            )
+            .expect("the mint of the selected token is proved");
+        assert_eq!(
+            held.proof("POST", &token_row().path),
+            Some(RowProof {
+                answered: true,
+                equal: Some(true)
+            }),
+            "the equal of the mint is recorded held"
+        );
+        // Refused: the row answers, the equal does not hold, nothing is
+        // taken, and the call reads the proof instead of an unread.
         let mut refused = Taken::default();
-        installation_row()
+        read_grant(&v, &mut refused);
+        let rendered = token_row()
+            .render(&r, &v, &refused)
+            .expect("the mint renders");
+        token_row()
             .take(
                 &r,
                 &v,
                 &mut refused,
                 now(),
-                &Proof {
-                    status: 200,
-                    body: &unequal_installation_body(&full_grant()),
-                    sent: &[],
-                },
+                &Proof::of(
+                    &rendered,
+                    200,
+                    &token_body_of(&full_grant(), Some("all"), 1),
+                ),
             )
-            .expect("an equal that refused is an answer told, not a fault");
+            .map(|_| ())
+            .expect_err("an equal that refused takes the answer whole");
         assert_eq!(
-            refused.proof("GET", INSTALLATION),
+            refused.proof("POST", &token_row().path),
             Some(RowProof {
                 answered: true,
                 equal: Some(false)
@@ -2797,13 +2807,13 @@ mod tests {
             "the refusal of the equal is told whole"
         );
         assert!(
-            refused.number("grant").is_none(),
+            refused.secret("token").is_none(),
             "an answer whose equal refused takes nothing"
         );
         // Not there: no 2xx, so the row answered nothing; the equal is
         // never asked of an answer that did not come.
         let mut absent = Taken::default();
-        installation_row()
+        token_row()
             .take(
                 &r,
                 &v,
@@ -2811,13 +2821,13 @@ mod tests {
                 now(),
                 &Proof {
                     status: 404,
-                    body: &installation_body(&full_grant()),
+                    body: &token_body(&full_grant()),
                     sent: &[],
                 },
             )
             .expect("a 404 is an answer of nothing, shown and taken none");
         assert_eq!(
-            absent.proof("GET", INSTALLATION),
+            absent.proof("POST", &token_row().path),
             Some(RowProof {
                 answered: false,
                 equal: None
@@ -2923,24 +2933,29 @@ mod tests {
             let rendered = token_row()
                 .render(&r, &v, &t)
                 .unwrap_or_else(|why| panic!("{scope:?} mints on its own table: {why}"));
-            let sent: Vec<String> = rendered.perms.iter().map(|(n, _)| n.clone()).collect();
+            // The order of the sent list is no promise: the words and
+            // their levels are what the row's table binds.
+            let sent: std::collections::BTreeSet<String> =
+                rendered.perms.iter().map(|(n, _)| n.clone()).collect();
+            let want_set: std::collections::BTreeSet<String> =
+                want.iter().map(|w| w.to_string()).collect();
             assert_eq!(
-                sent,
-                want.iter().map(|w| w.to_string()).collect::<Vec<String>>(),
+                sent, want_set,
                 "the {scope:?} scope sent other words than its table holds: {sent:?}"
             );
         }
     }
 
     #[test]
-    fn the_last_of_a_year_stands_and_the_over_a_year_is_refused() {
+    fn the_last_of_a_day_stands_and_the_over_a_day_is_refused() {
         // A row that keeps a count of seconds in place of a calendar
-        // end: none, zero, and more than a year are refused, a year
-        // and less is taken (tehas-app/tehas-factory#5533).
+        // end: none, zero, and more than a day are refused, a day and
+        // less is taken (tehas-app/tehas-factory#5533).
         let r = reach();
         let v = values();
         let mut tok = token_row();
         if let Some(answer) = tok.answer.as_mut() {
+            answer.take.remove("until");
             answer.take.insert(
                 "lasts".to_string(),
                 vec![Member::Word("expires_in".to_string())],
@@ -2950,6 +2965,18 @@ mod tests {
             json::write(&obj(vec![
                 ("token", Word::Text("ghs_ABCdef123".to_string())),
                 ("expires_in", Word::Number(Number::Pos(secs))),
+                ("repository_selection", Word::Text("selected".to_string())),
+                (
+                    "permissions",
+                    obj(vec![("metadata", Word::Text("read".to_string()))]),
+                ),
+                (
+                    "repositories",
+                    Word::Array(vec![obj(vec![
+                        ("full_name", Word::Text("acme/widgets".to_string())),
+                        ("id", Word::Number(Number::Pos(9))),
+                    ])]),
+                ),
             ]))
         };
         for secs in [1_u64, 3600, 86_400] {
@@ -2992,12 +3019,25 @@ mod tests {
                 "the refused count stands in no taken table"
             );
         }
-        // None: a row that took no answer at all leaves no end behind.
+        // None: a row that keeps a count reads it or the answer is no
+        // answer: every other word of the row stands proved, only the
+        // count is missing.
         let mut t = Taken::default();
-        let b = json::write(&obj(vec![(
-            "token",
-            Word::Text("ghs_ABCdef123".to_string()),
-        )]));
+        let b = json::write(&obj(vec![
+            ("token", Word::Text("ghs_ABCdef123".to_string())),
+            ("repository_selection", Word::Text("selected".to_string())),
+            (
+                "permissions",
+                obj(vec![("metadata", Word::Text("read".to_string()))]),
+            ),
+            (
+                "repositories",
+                Word::Array(vec![obj(vec![
+                    ("full_name", Word::Text("acme/widgets".to_string())),
+                    ("id", Word::Number(Number::Pos(9))),
+                ])]),
+            ),
+        ]));
         assert_eq!(
             tok.take(
                 &r,

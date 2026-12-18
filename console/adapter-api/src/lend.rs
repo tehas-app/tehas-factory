@@ -237,15 +237,11 @@ struct Line {
     /// A renewal whose answer had not begun in its time: the call it was
     /// asked in, and when its answer is due at the latest.
     owed: Option<(u64, Instant)>,
-    /// What the caller answered the App's assertion and its client this
-    /// connection: each holder question is asked once, and its answer
-    /// is held for the rest of the call, so a call of two rows asking
-    /// by the App's credential rides the one assertion (None held means
-    /// asked and refused or missed; the holder is never asked twice).
-    /// The answer is the line's alone, dropped when the line is, and
-    /// written nowhere (#5179, tehas-app/tehas-factory#5533).
-    held_app: Option<Option<Item>>,
-    held_client: Option<Option<Item>>,
+    /// Whether the caller has been asked for the App's assertion and for
+    /// its client this connection: each holder question is asked once
+    /// (#5179).
+    asked_app: bool,
+    asked_client: bool,
 }
 
 /// Why no whole frame came in its time.
@@ -494,58 +490,43 @@ impl Line {
 
     /// The caller's answer to the holder question `why` of call `call`,
     /// asked on this connection and in whole by `by`: None where the
-    /// caller refuses. Each holder question is asked once a call,
-    /// inside a credential call alone, and its answer is then held for
-    /// every later row of that call, so the desk asks the holder its
-    /// assertion once even where two rows go by the App's credential
-    /// (tehas-app/tehas-factory#5179, tehas-app/tehas-factory#5533);
+    /// caller refuses, and where this connection has asked the same
+    /// question once already. Each holder question is asked once a call,
+    /// inside a credential call alone (tehas-app/tehas-factory#5179);
     /// an answer not begun by its time is owed, and put aside as the
     /// call ends. Part of one, or one that is not the call's own
     /// callback, leaves the connection out of step.
     fn holder(&mut self, call: u64, why: &str, by: Instant) -> Option<Item> {
         let asked = if why == "app" {
-            &self.held_app
+            &mut self.asked_app
         } else {
-            &self.held_client
+            &mut self.asked_client
         };
-        if let Some(answer) = asked {
-            // Asked once already this call: the answer it gave rides
-            // the rest of the call's rows, and the holder is asked no
-            // second time.
-            return answer.clone();
+        if std::mem::replace(asked, true) {
+            return None;
         }
         let ask = Body::map(vec![("why".to_string(), Item::Text(why.to_string()))]);
-        let answer = if self.send(Kind::Callback, call, ask).is_none() {
+        if self.send(Kind::Callback, call, ask).is_none() {
             self.broken = true;
-            None
-        } else {
-            let due = Instant::now() + ANSWER_WAIT;
-            match self.recv_by(by.min(due)) {
-                Ok(f) if f.kind == Kind::Callback && f.call == call => {
-                    if crate::credential::is_refused(&f.body) {
-                        None
-                    } else {
-                        Some(f.body.item_of())
-                    }
-                }
-                Err(Missed::Nothing) => {
-                    self.owed = Some((call, due));
-                    None
-                }
-                _ => {
-                    self.broken = true;
-                    None
-                }
-            }
-        };
-        // The answer is this call's: it is held for the rows that
-        // follow and goes when the line goes, written nowhere.
-        if why == "app" {
-            self.held_app = Some(answer.clone());
-        } else {
-            self.held_client = Some(answer.clone());
+            return None;
         }
-        answer
+        let due = Instant::now() + ANSWER_WAIT;
+        match self.recv_by(by.min(due)) {
+            Ok(f) if f.kind == Kind::Callback && f.call == call => {
+                if crate::credential::is_refused(&f.body) {
+                    return None;
+                }
+                Some(f.body.item_of())
+            }
+            Err(Missed::Nothing) => {
+                self.owed = Some((call, due));
+                None
+            }
+            _ => {
+                self.broken = true;
+                None
+            }
+        }
     }
 
     /// The answer of a renewal owed, read and put aside by the time it
@@ -597,8 +578,8 @@ impl Desk {
             calls: Calls::new(),
             broken: false,
             owed: None,
-            held_app: None,
-            held_client: None,
+            asked_app: false,
+            asked_client: false,
         });
     }
 

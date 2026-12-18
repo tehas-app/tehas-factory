@@ -291,16 +291,7 @@ fn a_plugin_that_asked_nothing_and_spoke_nothing_ends_readonly() {
 
 #[test]
 fn the_export_answers_for_the_app_call_and_no_reading_overthrows_it() {
-    let end = credential_end(
-        Method::App,
-        lost(),
-        None,
-        false,
-        false,
-        true,
-        true,
-        false,
-    );
+    let end = credential_end(Method::App, lost(), None, false, false, true, true, false);
     assert_eq!(
         end,
         lost(),
