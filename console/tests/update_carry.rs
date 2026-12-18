@@ -390,7 +390,6 @@ fn a_hold_from_before_the_owner_key_stands_until_resume() {
     fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
     fs::write(flag(&h), held).unwrap();
     fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
-    h.gh("");
     let r = carry(&h);
     assert_eq!(r.rc, 0, "{}", r.out);
     // Neither read nor lift: a flag the update does not own stands whole,
@@ -437,7 +436,6 @@ fn an_instance_without_the_line_reads_nothing_and_is_marked() {
         .collect();
     h.instance_with(&lines);
     h.platform(1, &h.ask_all());
-    h.gh("");
     let r = h.sh(&format!(
         "export TEHAS_REPO=acme/widget; exec '{}' update carry",
         h.console().display()
@@ -456,7 +454,6 @@ fn a_host_that_names_no_repository_fails_closed_like_a_read_which_failed() {
     // closed like a read which cannot be answered: the hold is written,
     // no marker, 69.
     let h = host("no-repo");
-    h.gh("");
     let r = h.sh(&format!(
         "export TEHAS_CONTROL_ISSUE=7 TEHAS_ALLOWED_LABELERS=alice; \
          exec '{}' update carry",
@@ -476,7 +473,6 @@ fn a_flag_already_there_holds_every_start_and_is_not_read_again() {
     fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
     fs::write(flag(&h), held).unwrap();
     fs::set_permissions(flag(&h), fs::Permissions::from_mode(0o600)).unwrap();
-    h.gh("");
     let r = carry(&h);
     assert_eq!(r.rc, 0, "{}", r.out);
     // Neither read nor write: the person's flag stands as it was. The
@@ -545,7 +541,6 @@ fn a_setting_of_no_number_is_marked_and_passed_over() {
         "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
     ]);
     h.platform(1, &h.ask_all());
-    h.gh("");
     let r = h.sh(&format!(
         "export TEHAS_CONTROL_ISSUE=7x TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice; \
          exec '{}' update carry",

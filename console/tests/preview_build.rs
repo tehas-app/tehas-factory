@@ -36,7 +36,7 @@ fn an_instance_without_previews_exit_78_nothing_asked_nothing_written() {
 
 #[test]
 fn the_console_without_the_settings_exit_78_nothing_asked_nothing_written() {
-    let w = host("no-settings");
+    let w = served("no-settings");
     let c = console(&w);
     let c = c.display();
     let r = sh(
@@ -45,13 +45,14 @@ fn the_console_without_the_settings_exit_78_nothing_asked_nothing_written() {
     );
     has(&r.out, "run=78");
     has(&r.out, "sweep=78");
-    assert_eq!(format!("{}{}", gh_calls(&w), docker(&w)), "");
+    assert_eq!(s_list_calls(&w), 0);
+    assert_eq!(docker(&w), "");
     assert_eq!(count(&w.home.join("preview"), "*"), 0);
 }
 
 #[test]
 fn the_console_without_a_usable_domain_exit_78_nothing_asked_nothing_written() {
-    let w = host("no-domain");
+    let w = served("no-domain");
     let c = console(&w);
     let c = c.display();
     let settings = format!(
@@ -76,7 +77,8 @@ fn the_console_without_a_usable_domain_exit_78_nothing_asked_nothing_written() {
         has(&r.out, "sweep=78");
         has(&r.out, "TEHAS_DOMAIN");
     }
-    assert_eq!(format!("{}{}", gh_calls(&w), docker(&w)), "");
+    assert_eq!(s_list_calls(&w), 0);
+    assert_eq!(docker(&w), "");
     assert_eq!(count(&w.home.join("preview"), "*"), 0);
     // The same call with a domain gets past the check, so the 78 above is the domain's.
     let r = sh(
@@ -89,7 +91,7 @@ fn the_console_without_a_usable_domain_exit_78_nothing_asked_nothing_written() {
 
 #[test]
 fn an_argument_it_does_not_know_exit_64() {
-    let w = host("unknown-arg");
+    let w = served("unknown-arg");
     let r = preview(&w, "--everything");
     rc(&r, 64);
 }

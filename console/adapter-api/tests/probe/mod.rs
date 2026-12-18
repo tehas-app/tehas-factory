@@ -37,7 +37,7 @@ use wasmtime::{
     Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
 };
 use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldItem};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId, WorldItem};
 
 fn dir(path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -253,9 +253,41 @@ fn aliased_tags(
     )
 }
 
+/// The credential interface `world` exports, each function a trap: these
+/// laws ask no component for a credential, but a component of the world
+/// carries the interface whole. Nothing where the world does not name it.
+fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
+    let mut funcs = String::new();
+    for item in resolve.worlds[world].exports.values() {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        if resolve.interfaces[*id].name.as_deref() != Some("credential") {
+            continue;
+        }
+        let name = resolve.id_of(*id).expect("the credential's name");
+        for f in resolve.interfaces[*id].functions.values() {
+            let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
+            assert_eq!(
+                (sig.params.as_slice(), sig.results.as_slice()),
+                (&[][..], &[WasmType::Pointer][..]),
+                "{} takes nothing and answers by one address",
+                f.name
+            );
+            writeln!(
+                funcs,
+                "(func (export \"{name}#{}\") (result i32) unreachable)",
+                f.name
+            )
+            .unwrap();
+        }
+    }
+    funcs
+}
+
 /// The probe's core module of `kind`, as WAT, from the site interface of
 /// `resolve`.
-fn module(resolve: &Resolve, kind: &Kind) -> String {
+fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
     // A foreign world's extra imports (Kind::Foreign): instance and
     // function name, each a `func(n: u32) -> u32`. Every one is asked in
     // the dtors below, so the encoder keeps it in the component.
@@ -369,9 +401,10 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             continue;
         }
         let import_params: Vec<&str> = import.params.iter().map(|t| wasm(*t)).collect();
+        let ret = if import.retptr { "" } else { " (result i32)" };
         writeln!(
             imports,
-            "(import \"{site_name}\" \"{}\" (func $f{n} (param {})))",
+            "(import \"{site_name}\" \"{}\" (func $f{n} (param {}){ret}))",
             f.name,
             import_params.join(" "),
         )
@@ -384,7 +417,9 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             FunctionKind::Static(r) | FunctionKind::Method(r) => resolve.types[*r].name.clone(),
             _ => None,
         };
-        assert!(import.retptr, "{} answers through memory", f.name);
+        let flat = matches!(answer, Some(Type::Bool));
+        let said = if flat { "directly" } else { "through memory" };
+        assert_eq!(import.retptr, !flat, "{} must answer {}", f.name, said);
         if matches!(kind, Kind::Stub) {
             if f.name == "realms" {
                 // The empty list, as the answer's memory: the ok tag and a
@@ -451,11 +486,16 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                 .unwrap();
             }
         }
+        let (pre, post) = if flat {
+            ("(local.set $r ", ")")
+        } else {
+            ("", " (local.get $r)")
+        };
         writeln!(
             funcs,
             "(func (export \"{site_name}#{}\") (param {}) (result i32) (local $r i32)\n\
              \x20 (local.set $r (call $alloc (i32.const {size})))\n\
-             \x20 (call $f{n} {args} (local.get $r))\n\
+             \x20 {pre}(call $f{n} {args}{post})\n\
              \x20 {fix}\n\
              \x20 (local.get $r))",
             f.name,
@@ -463,6 +503,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         )
         .unwrap();
     }
+    funcs.push_str(&credential_traps(resolve, world));
     format!(
         "(module\n{imports}\
          (memory (export \"memory\") 1)\n\
@@ -541,7 +582,7 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         .map(|(id, _)| id)
         .expect("the world has a site");
     let site = resolve.id_of(site).expect("the site's name");
-    let wat = module(&resolve, &kind);
+    let wat = module(&resolve, world, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,
@@ -658,6 +699,18 @@ pub(crate) fn ours(author: &mut Option<w::Account>) {
         id: Some(tehas_ports::fake::FACTORY_ID.to_string()),
     });
     a.kind = w::AccountKind::Ours;
+}
+
+/// The world's `named`, from the port's.
+fn w_named(n: &tehas_ports::Named) -> w::Named {
+    w::Named {
+        project: n.project.as_str().to_string(),
+        here: n.here,
+        item: cross::to::item(&n.item),
+        link: n.link.as_str().to_string(),
+        at: n.at,
+        len: n.len,
+    }
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -992,6 +1045,25 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             .map(|r| cross::to::realm(*r))
             .collect();
         Ok((realms,))
+    })?;
+    i.func_wrap("names-in", |s: Ctx<'_>, (text,): (String,)| {
+        let named: Vec<w::Named> = s.data().site.names_in(&text).iter().map(w_named).collect();
+        Ok((named,))
+    })?;
+    i.func_wrap("project-of", |s: Ctx<'_>, (remote,): (String,)| {
+        let remote = arg(cross::from::git_remote(remote))?;
+        let name = s.data().site.project_of(&remote);
+        Ok((name.map(|p| p.as_str().to_string()),))
+    })?;
+    i.func_wrap("page", |s: Ctx<'_>, (page,): (w::SitePage,)| {
+        let page = arg(cross::from::site_page(page))?;
+        Ok((s.data().site.page(&page).map(|l| l.as_str().to_string()),))
+    })?;
+    i.func_wrap("holds-marker", |s: Ctx<'_>, (text,): (String,)| {
+        Ok((s.data().site.holds_marker(&text),))
+    })?;
+    i.func_wrap("commit-email", |s: Ctx<'_>, (who,): (w::Account,)| {
+        Ok((s.data().site.commit_email(&arg(cross::from::account(who))?),))
     })?;
     i.func_wrap("meter", |s: Ctx<'_>, (): ()| {
         let rows: Vec<w::MeterRow> = s

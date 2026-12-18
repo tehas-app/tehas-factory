@@ -19,6 +19,7 @@ tehas-core = { path = "../core" }
 tehas-ops = { path = "../ops" }
 tehas-plugin = { path = "../plugin" }
 tehas-ports = { path = "../ports" }
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
 # This crate's law of its socket reads the shared port-opening check

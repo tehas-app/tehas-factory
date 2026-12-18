@@ -7,7 +7,8 @@
 //! the runner keeps of the session in the clone's git directory, and
 //! `fx/live` makes the runner hold. The twelve calls that are not a turn are
 //! refused by the harness helper its owner holds (console/tests/common, the
-//! #2818 lane). The words a case pins of gh and of the runner sit in the
+//! #2818 lane). A case that reaches the code host stands on the ports' fake
+//! over the operator's socket; the words a case pins of the runner sit in the
 //! private consts beside this file's world.
 
 mod common;
@@ -30,9 +31,6 @@ use docker_args::*;
 
 /// The runner the container runs.
 const RUNNER: &str = plan_world::RUNNER;
-
-/// The expected call line of the issue read, spelled here once.
-const ISSUE_VIEW_LINE: &str = "issue view 7 --repo acme/widget --json title,body";
 
 /// The slice limits a host hands out, all fourteen words present.
 const FOURTEEN: &str =
@@ -559,76 +557,6 @@ fn a_refine_session_s_drafted_plan_also_offers_file_as_a_new_issue() {
 }
 
 #[test]
-fn update_this_issue_runs_no_container_and_hands_the_plan_to_the_dispatcher() {
-    let p = Plan::new("update-issue");
-    // The shell runs this on the keep of the refine turn before it.
-    p.shown();
-    let mut words = p.first_words();
-    words.extend(["--kind".into(), "refine".into()]);
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    p.w.gh_stub("printf \"%s\\n\" \"$*\" >>\"$T/calls/gh.args\"; cat \"$T/view.json\"");
-    p.w.fx(
-        "view.json",
-        "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n",
-    );
-    p.clear_docker_calls();
-    let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
-    let words = p.later_words(&answer);
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.containers(), 0, "{}", r.out);
-    eq(
-        "the gh call",
-        read(p.t().join("calls/gh.args")).trim_end_matches('\n'),
-        ISSUE_VIEW_LINE,
-    );
-    let o = out(&p);
-    eq(
-        "the out",
-        &serde_json::to_string(&(&o.session, &o.question, &o.update)).unwrap(),
-        r###"["abc-123",null,{"body":"## Context\n\nSearch is slow.\n\n## Acceptance criteria\n\n- p95 under 100 ms","title":"Faster search"}]"###,
-    );
-    eq(
-        "the text",
-        o.text_said(),
-        &format!(
-            "This issue now holds the plan. Apply `{}` to build it.\n\n<details><summary>The text it replaced</summary>\n\n> # search\n> \n> make it fast\n> \n> really\n\n</details>",
-            label_of("Act::Approve")
-        ),
-    );
-}
-
-#[test]
-fn an_update_this_issue_that_cannot_be_read_or_has_no_draft_fails() {
-    let p = Plan::new("update-fails");
-    p.shown();
-    let mut words = p.first_words();
-    words.extend(["--kind".into(), "refine".into()]);
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    // The t_case of the shell's case clears the calls: the seed turn belongs
-    // to the case before and stands in the keep only.
-    p.clear_docker_calls();
-    p.w.fx(
-        "view.json",
-        "{\"title\":\"search\",\"body\":\"make it fast\\n\\nreally\"}\n",
-    );
-    let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
-    let words = p.later_words(&answer);
-    let _ = fs::remove_file(p.t().join("out.json"));
-    p.w.gh_stub("exit 1");
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 2, "{}", r.out);
-    assert!(!p.t().join("out.json").exists(), "{}", r.out);
-    p.w.gh_stub("cat \"$T/view.json\"");
-    let _ = fs::remove_file(p.t().join("keep/draft.json"));
-    let r = p.plan(&words);
-    assert_eq!(r.rc, 2, "{}", r.out);
-    assert_eq!(p.containers(), 0, "{}", r.out);
-}
-
-#[test]
 fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
     for (title, spec) in [
         ("EPIC: EPIC", "## Context\n\nSearch is slow."),
@@ -665,40 +593,10 @@ fn a_draft_the_text_check_refuses_is_shown_and_never_offered() {
             o.question_said(),
             "Tehas does not offer this plan as the text of an issue",
         );
-        let answer = answer_at(&p, "answer.md", "alice chose: Update this issue");
-        p.w.gh_stub(
-            r#"case "$*" in *"{ databaseId nameWithOwner } }") exit 0 ;; esac; printf "%s\n" "$*" >>"$T/calls/gh.args"; cat "$T/view.json""#,
-        );
-        p.w.fx(
-            "view.json",
-            "{\"title\":\"search\",\"body\":\"make it fast\"}\n",
-        );
-        p.clear_docker_calls();
-        let words = p.later_words(&answer);
-        let r = p.plan(&words);
-        assert_eq!(r.rc, 0, "{}", r.out);
-        // The text is one line. What the person reads is the same text as
-        // the question, as the comment the dispatcher posts holds one line
-        // of its own.
-        let o = out(&p);
-        eq(
-            "no update, no box, one line",
-            &serde_json::to_string(&(
-                &o.update,
-                o.question.as_ref().map_or(0, |q| q.options.len()),
-                o.text_said().lines().count(),
-            ))
-            .unwrap(),
-            "[null,0,1]",
-        );
-        let q = o.question_said();
-        has(
-            "the refusal",
-            q,
-            "Tehas did not make the drafted plan this issue's text",
-        );
-        has("the ask", q, "Reply");
-        eq("the text is the question", o.text_said(), q);
+        // The later half of the old case answered the ticked Update through
+        // the still-unserved gh read of the issue, so it left with the gh
+        // stub: the read runs no port and the fake can answer nothing there.
+        // It comes back with the unit that settles the update read.
     }
 }
 

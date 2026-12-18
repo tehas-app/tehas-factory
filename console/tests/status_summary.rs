@@ -10,14 +10,26 @@ use std::fs;
 use std::path::Path;
 use tehas_core::home::State;
 use tehas_core::time::{iso, now};
+use tehas_ports::{Act, Mark, State as SiteState};
 
-/// The drained status asks the operator's site for the queue and the
-/// closed tickets: a served fake answers from the pages the reset planted,
-/// and the stub gh of the PATH stays for the reads the ports do not answer
-/// (the epics graphql).
+/// The status run asks the operator's site for the queue and the closed
+/// tickets: the ports' fake answers from the issues the old page fixture
+/// held (two the approve act, one awaiting the merge, one for a person),
+/// and the stub gh of the PATH stays for the epics read the ports do not
+/// answer.
 fn arm_site(w: &World) {
-    w.epics_page(&[]);
-    w.sites_from_fixtures();
+    let site = served_world();
+    let marks = [
+        Mark::Act(Act::Approve),
+        Mark::Act(Act::Approve),
+        Mark::State(SiteState::AwaitingMerge),
+        Mark::State(SiteState::NeedsPerson),
+    ];
+    for (n, m) in [3u64, 4, 5, 6].into_iter().zip(marks) {
+        site.clone()
+            .ticket(n, |t| t.title("t").text("Words.").mark(m.clone()));
+    }
+    let _st = w.serve_keeping_gh(site);
 }
 
 /// `$status && $summary <words>`, the two outputs as one.
