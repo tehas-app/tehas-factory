@@ -878,7 +878,7 @@ fn the_pids_limit_the_container_reached_goes_on_the_second_line_of_the_count() {
     w.fs("clock.check", "stalled\n");
     w.container(&format!(
         r#""$nap" 120 >/dev/null 2>&1 & echo $! >"$T/sleeper.pid"; wait; rm -rf '{}'"#,
-        scope(w, &w.cid).display()
+        scope(&w, &w.cid).display()
     ));
     w.work7();
     assert_eq!(read(&w.forks_file), "21\n2048");
