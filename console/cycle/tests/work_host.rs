@@ -871,7 +871,15 @@ fn the_pids_limit_the_container_reached_goes_on_the_second_line_of_the_count() {
     w.slice_child(&w.cid, 1000, 0, "max", 0);
     fs::write(scope(&w, &w.cid).join("pids.events"), "max 21\n").unwrap();
     fs::write(scope(&w, &w.cid).join("pids.max"), "2048\n").unwrap();
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    // The container stands until the watch has read: the clock says stalled,
+    // the watch reads the counts while the container still stands and stops
+    // it, and the scope goes with it then. No half-second stand waits for a
+    // loaded machine to run it out before the first look.
+    w.fs("clock.check", "stalled\n");
+    w.container(&format!(
+        r#""$nap" 120 >/dev/null 2>&1 & echo $! >"$T/sleeper.pid"; wait; rm -rf '{}'"#,
+        scope(w, &w.cid).display()
+    ));
     w.work7();
     assert_eq!(read(&w.forks_file), "21\n2048");
 }
@@ -886,7 +894,11 @@ fn a_container_that_stayed_under_the_pids_limit_leaves_no_count_and_one_left_by_
     fs::write(&w.forks_file, "9\n").unwrap();
     w.slice_child(&w.cid, 1000, 0, "max", 0);
     fs::write(scope(&w, &w.cid).join("pids.events"), "max 0\n").unwrap();
-    w.container(r#""$nap" 0.5"#);
+    // The container stays under the limit until the watch has read it: the
+    // stalled word makes the watch look at the counts and stop the container
+    // itself, so no half-second stand waits for a loaded host to run it out.
+    w.fs("clock.check", "stalled\n");
+    w.container(r#""$nap" 120 >/dev/null 2>&1 & echo $! >"$T/sleeper.pid"; wait"#);
     let r = w.work7();
     lacks(&r.out, "limit of processes");
     assert!(!w.forks_file.exists());
