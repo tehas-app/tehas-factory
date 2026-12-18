@@ -715,6 +715,91 @@ fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
     }
 }
 
+/// A request the gate refused ends as the refusal the plugin reports,
+/// never as an unread answer (tehas-app/tehas-factory#5533). The mint
+/// and the sign-in walk the world where one row of the call stands out
+/// of the reach: the other row of the call still plans, the rows
+/// answered go to the wire and take their words, and the row that
+/// stands out is refused by the gate before one byte of it leaves, so
+/// the record names a refusal while the export answers with its own
+/// word. The made App walks the world where the reach holds no row of
+/// its call at all: the end is the clear word of the host, never an
+/// unread. What none of the three may ever be is the unread that sends
+/// the reader to rows that never answered.
+#[test]
+fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
+    let Some(dir) = staged() else { return };
+    let code = || Some(Secret::new(CODE.to_string()));
+    let back = || Some("https://tehas.app/back".to_string());
+    // (1) The mint without its token row: the installation row answers
+    // and takes, the POST of the token is refused, the export tells.
+    let mut reach = tree_reach();
+    let before = reach.exact.len();
+    reach.exact.retain(|r| {
+        !(r.origin == "api"
+            && r.method == "POST"
+            && r.path == "/app/installations/{grant}/access_tokens")
+    });
+    assert!(reach.exact.len() == before - 1, "the token row stood");
+    let rig = rig_at(&dir, Script::whole(), reach, REPO);
+    let ended = rig.call(Method::Mint, Some(p::Scope::Files), None, None, None);
+    assert!(
+        matches!(ended, Err(Outcome::Refused(_))),
+        "a mint whose token row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
+        rig.witness(),
+    );
+    assert!(
+        rig.witness().contains("Refused(Rule::Route)"),
+        "the gate record names the refusal of the row that stands out: {}",
+        rig.witness(),
+    );
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+    // (2) The sign-in without its account row: the exchange answers
+    // and takes its token, the GET of the account is refused.
+    let mut reach = tree_reach();
+    let before = reach.exact.len();
+    reach.exact.retain(|r| !(r.origin == "api" && r.method == "GET" && r.path == "/user"));
+    assert!(reach.exact.len() == before - 1, "the account row stood");
+    let rig = rig_at(&dir, Script::whole(), reach, REPO);
+    let ended = rig.call(Method::SignedIn, None, None, code(), back());
+    assert!(
+        matches!(ended, Err(Outcome::Refused(_))),
+        "a sign-in whose account row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
+        rig.witness(),
+    );
+    assert!(
+        rig.witness().contains("Refused(Rule::Route)"),
+        "the gate record names the refusal of the row that stands out: {}",
+        rig.witness(),
+    );
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+    // (3) The made App with no row of its call in the reach: the end
+    // is the hosts clear word, never the unread of a row that never
+    // answered.
+    let mut reach = tree_reach();
+    let before = reach.exact.len();
+    reach.exact.retain(|r| {
+        !(r.origin == "api"
+            && r.method == "POST"
+            && r.path == "/app-manifests/{code}/conversions")
+    });
+    assert!(reach.exact.len() == before - 1, "the conversions row stood");
+    let rig = rig_at(&dir, Script::whole(), reach, REPO);
+    let ended = rig.call(Method::AppMade, None, None, code(), None);
+    assert!(
+        matches!(ended, Err(Outcome::Refused(_))),
+        "a made App no row answers ends with the clear word the host gives, never unread: gave {ended:?}; {}",
+        rig.witness(),
+    );
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
 /// Where the code host knows no installation of this instance's
 /// repository the call ends installed nowhere: the component saw the
 /// 404 of the whole answer and says so, and the end is not a fault.
