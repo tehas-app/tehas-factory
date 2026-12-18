@@ -335,6 +335,12 @@ pub struct Adapter {
     pub git_root: Option<String>,
     /// The hosts a container may reach, each a lowercase domain.
     pub container_hosts: Option<Vec<String>>,
+    /// The kit file's hash and the kit's names: together or not at all,
+    /// held to the shapes the kit reader holds and the vetted entry
+    /// carries, one rule on all three sides.
+    pub kit_sha256: Option<String>,
+    /// The names of the kit's programs and tools, no more and no fewer.
+    pub kit_names: Option<Vec<String>>,
     /// The shapes of the adapter's tokens.
     pub token_shapes: Option<Vec<crate::plugin::vetted::TokenShape>>,
 }
@@ -2112,6 +2118,8 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
             "docs",
             "git_root",
             "container_hosts",
+            "kit_sha256",
+            "kit_names",
             "token_shapes",
         ],
         "adapter.",
@@ -2223,6 +2231,63 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
             None
         }
     };
+    let kit_sha256 = match o.get("kit_sha256") {
+        None => None,
+        Some(v) => line(v, "adapter.kit_sha256", 64, out).filter(|s| {
+            let ok = is_sha256(s);
+            if !ok {
+                out.say("adapter.kit_sha256: expected the kit file's hash, 64 hex digits");
+            }
+            ok
+        }),
+    };
+    let kit_names = match o.get("kit_names") {
+        None => None,
+        Some(Value::Array(list)) => {
+            let mut got: Vec<String> = Vec::new();
+            let mut whole = true;
+            if list.is_empty() {
+                out.say("adapter.kit_names: names at least one");
+                whole = false;
+            }
+            if list.len() > 8 {
+                out.say("adapter.kit_names: at most 8");
+                whole = false;
+            }
+            for v in list {
+                match v.as_str() {
+                    Some(s) if crate::plugin::vetted::is_kit_name(s) => got.push(s.to_string()),
+                    _ => {
+                        out.say("adapter.kit_names: expected a kit name");
+                        whole = false;
+                    }
+                }
+            }
+            for (i, n) in got.iter().enumerate() {
+                if got[i + 1..].contains(n) {
+                    out.say(format!(
+                        "adapter.kit_names: {} is named twice",
+                        shown(n, true)
+                    ));
+                    whole = false;
+                }
+            }
+            if whole {
+                Some(got)
+            } else {
+                None
+            }
+        }
+        Some(_) => {
+            out.say("adapter.kit_names: expected a list of names");
+            None
+        }
+    };
+    // The pair stands together or not at all: a manifest that ships one
+    // half of the kit declaration says something it cannot mean.
+    if kit_sha256.is_some() != kit_names.is_some() {
+        out.say("adapter: kit_sha256 and kit_names stand together or neither stands");
+    }
     let token_shapes = match o.get("token_shapes") {
         None => None,
         Some(v) => {
@@ -2258,6 +2323,8 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
         docs,
         git_root,
         container_hosts,
+        kit_sha256,
+        kit_names,
         token_shapes,
     })
 }
@@ -2482,6 +2549,38 @@ mod tests {
             "adapter": serde_json::from_str::<Value>(&adapter_block()).unwrap()
         }))
         .to_string()
+    }
+
+    /// The adapter manifest with the kit fields stood as the pair asks:
+    /// hash and names together, or one of them alone.
+    fn kit(had_hash: bool, had_names: bool) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        if had_hash {
+            m["adapter"]["kit_sha256"] = json!(sha());
+        }
+        if had_names {
+            m["adapter"]["kit_names"] = json!(["build", "lint"]);
+        }
+        Value::Object(m).to_string()
+    }
+
+    /// The kit pair with the hash text given as stated.
+    fn kit_hash(bad: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_sha256"] = json!(bad);
+        Value::Object(m).to_string()
+    }
+
+    /// The kit pair with the names list given as stated.
+    fn kit_names(list: Value) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_names"] = list;
+        Value::Object(m).to_string()
+    }
+
+    /// Nine names, one past the kit list's bound.
+    fn nine_names() -> Value {
+        json!((0..9).map(|i| format!("n{i}")).collect::<Vec<String>>())
     }
 
     /// The sixteen names the standard's §5 gives plain, filled to a count
@@ -3498,6 +3597,27 @@ mod tests {
                 ),
                 true,
             ),
+            (
+                "an adapter with its kit stood together",
+                kit(true, true),
+                true,
+            ),
+            ("a kit hash with no names", kit(true, false), false),
+            ("kit names with no hash", kit(false, true), false),
+            ("a kit hash of capitals", kit_hash(&"A".repeat(64)), false),
+            (
+                "a kit hash short of its length",
+                kit_hash(&"a".repeat(63)),
+                false,
+            ),
+            ("no kit names", kit_names(json!([])), false),
+            ("a ninth kit name", kit_names(nine_names()), false),
+            ("a kit name of capitals", kit_names(json!(["Build"])), false),
+            (
+                "a kit name named twice",
+                kit_names(json!(["build", "build"])),
+                false,
+            ),
         ];
         for (what, m, accepts) in cases {
             let m: Value = serde_json::from_str(&m).unwrap();
@@ -4107,8 +4227,37 @@ mod tests {
                 docs: None,
                 git_root: None,
                 container_hosts: None,
+                kit_sha256: None,
+                kit_names: None,
                 token_shapes: None,
             })
+        );
+    }
+
+    /// The kit fields as the reader holds them: together or not at all,
+    /// the hash sixty-four hex digits, one to eight names of the kit
+    /// shape, no name named twice. The schema agrees case for case in
+    /// the agree law above.
+    #[test]
+    fn an_adapters_kit_fields_stand_together_in_their_shapes() {
+        let a = reads(&kit(true, true)).adapter.expect("the kit pair");
+        assert_eq!(a.kit_sha256.as_deref(), Some(sha().as_str()));
+        assert_eq!(a.kit_names.as_deref().expect("names"), ["build", "lint"]);
+        refuses(&kit(true, false), "kit_sha256 and kit_names stand together");
+        refuses(&kit(false, true), "kit_sha256 and kit_names stand together");
+        refuses(&kit_hash(&"a".repeat(63)), "adapter.kit_sha256: expected");
+        refuses(
+            &kit_names(json!([])),
+            "adapter.kit_names: names at least one",
+        );
+        refuses(&kit_names(nine_names()), "adapter.kit_names: at most 8");
+        refuses(
+            &kit_names(json!(["Build"])),
+            "adapter.kit_names: expected a kit name",
+        );
+        refuses(
+            &kit_names(json!(["build", "build"])),
+            "adapter.kit_names: build is named twice",
         );
     }
 

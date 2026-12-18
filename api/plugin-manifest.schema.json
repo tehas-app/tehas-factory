@@ -570,6 +570,18 @@
         "credential"
       ],
       "additionalProperties": false,
+      "dependentSchemas": {
+        "kit_sha256": {
+          "required": [
+            "kit_names"
+          ]
+        },
+        "kit_names": {
+          "required": [
+            "kit_sha256"
+          ]
+        }
+      },
       "properties": {
         "world": {
           "type": "string",
