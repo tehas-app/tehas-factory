@@ -6843,7 +6843,7 @@ fn the_default_adapter_is_the_pins_entry_and_one() {
 #[test]
 fn an_ordinary_plugins_entry_has_no_reach() {
     let reach_json =
-        r#""reach":{"roots":[{"origin":"depot","path":"/v9/yards/{repo}","barred":[]}]}"#;
+        r#""reach":{"roots":[{"origin":"depot","path":"/v9/yards/{owner}/{repo}","barred":[]}]}"#;
     for extra in [
         reach_json.to_string(),
         r#""label":"Fixture""#.to_string(),
