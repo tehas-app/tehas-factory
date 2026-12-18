@@ -193,12 +193,15 @@ impl tehas_ports::Identity for ServedIdentity {
         login: &tehas_ports::Login,
     ) -> tehas_ports::Got<tehas_ports::Account> {
         match self.accounts.get(login.as_str()) {
-            Some(Some(id)) => Ok(tehas_ports::Account {
-                realm: tehas_ports::Realm::CodeHost,
-                login: login.clone(),
-                id: Some(tehas_ports::AccountId::new(id.to_string())),
-                kind: tehas_ports::AccountKind::Person,
-            }),
+            Some(Some(id)) => {
+                let mut account = tehas_ports::Account::new(
+                    tehas_ports::Realm::CodeHost,
+                    login.clone(),
+                    tehas_ports::AccountKind::Person,
+                );
+                account.id = Some(tehas_ports::AccountId::new(id.to_string()));
+                Ok(account)
+            }
             Some(None) => Err(tehas_ports::Outcome::NotFound),
             None => self.inner.account_by_login(login),
         }
