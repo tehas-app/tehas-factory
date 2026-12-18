@@ -14,12 +14,13 @@
 //                                   and writes.json into dir and stop
 //
 // The world file seeds the fake with the pieces a shell test asks for:
-// "tickets" (numbered items with a title, a text and, for a closed one,
-// the reason), "changes" (numbered items with a title, which the items'
-// question answers as changes) and "faults" (each one a method of the
-// tickets port, "what_is" or "ticket", answered with "server",
-// "timed_out" or "unreachable"). A number it names nowhere is no item,
-// as a site answers a missing issue.
+// "tickets" (numbered items with a title, a text, the marks they carry
+// as the port names them, and, for a closed one, the reason), "changes"
+// (numbered items with a title, which the items' question answers as
+// changes) and "faults" (each one a method of the tickets port, "what_is",
+// "ticket", "marks" or "ensure_mark", answered with "server", "timed_out"
+// or "unreachable"). A number it names nowhere is no item, as a site
+// answers a missing issue.
 //
 // The evidence: asked.json holds one line per call the fake was handed,
 // its method named, the item it named where it named one, the actor it
@@ -43,7 +44,7 @@ use serde_json::{json, Value};
 
 use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
-use tehas_ports::CloseReason;
+use tehas_ports::{CloseReason, Mark};
 
 /// A ticket as the world file seeds it.
 #[derive(Deserialize)]
@@ -55,6 +56,10 @@ struct Ticket {
     /// Why it is closed: "done". Absent means open.
     #[serde(default)]
     closed: Option<String>,
+    /// The marks it carries, each as the port names it: {"type":"Act",
+    /// "value":"Pause"}. Absent means the ticket carries none.
+    #[serde(default)]
+    marks: Vec<Mark>,
 }
 
 /// A change as the world file seeds it.
@@ -106,12 +111,16 @@ fn build(given: &Given) -> Result<World, String> {
             Some("done") => Some(()),
             Some(other) => return Err(format!("no such close reason: {other}")),
         };
+        let marks = ticket.marks.clone();
         world = world.ticket(*n, move |spec| {
-            let spec = spec.title(&title).text(&text);
-            match reason {
-                None => spec,
-                Some(()) => spec.closed(CloseReason::Done),
+            let mut spec = spec.title(&title).text(&text);
+            if let Some(()) = reason {
+                spec = spec.closed(CloseReason::Done);
             }
+            for mark in &marks {
+                spec = spec.mark(mark.clone());
+            }
+            spec
         });
     }
     for (n, change) in &given.changes {
@@ -128,6 +137,8 @@ fn site(given: &Given, world: &World) -> Result<Arc<Faulty<FakeSite>>, String> {
         let op = match spec.op.as_str() {
             "what_is" => TicketsOp::WhatIs,
             "ticket" => TicketsOp::Ticket,
+            "marks" => TicketsOp::Marks,
+            "ensure_mark" => TicketsOp::EnsureMark,
             other => return Err(format!("no such method: {other}")),
         };
         let fault = match spec.fault.as_str() {
