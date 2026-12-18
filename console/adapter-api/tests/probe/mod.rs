@@ -270,8 +270,8 @@ fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
             let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
             assert_eq!(
                 (sig.params.as_slice(), sig.results.as_slice()),
-                (&[][..], &[WasmType::I32][..]),
-                "{} takes nothing and answers by one number",
+                (&[][..], &[WasmType::Pointer][..]),
+                "{} takes nothing and answers by one address",
                 f.name
             );
             writeln!(

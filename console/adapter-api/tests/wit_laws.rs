@@ -67,7 +67,8 @@ fn the_world_is_tehas_adapter_3_0_0() {
 }
 
 #[test]
-fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_exports_the_site() {
+fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_exports_both_interfaces()
+{
     let (resolve, package, world) = world();
     let w = &resolve.worlds[world];
     assert_eq!(
@@ -76,7 +77,7 @@ fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_export
     );
     assert_eq!(
         names(&resolve, package, w.exports.keys().cloned()),
-        ["site"]
+        ["credential", "site"]
     );
     // Each import's functions: the type owner holds none, `http` its one
     // request, `log` its one line and `blobs` its one read.
@@ -1223,19 +1224,18 @@ fn the_credential_interface_adds_one_record_and_uses_the_type_owner() {
     );
 }
 
-/// The credential interface stands in the package while its socket is
-/// still being built: the world exports the site alone, and the
-/// credential functions cross once the host and the component both
-/// answer them.
+/// The credential interface is the package's own, and the world exports
+/// it beside the site: every adapter carries its five functions, whether
+/// it answers them yet or refuses each.
 #[test]
-fn the_credential_interface_stands_in_the_package_until_the_socket_lands() {
+fn the_credential_interface_is_the_packages_own_and_the_world_exports_it() {
     let (resolve, package, world) = world();
     let exports = names(
         &resolve,
         package,
         resolve.worlds[world].exports.keys().cloned(),
     );
-    assert_eq!(exports, ["site"]);
+    assert_eq!(exports, ["credential", "site"]);
     assert_eq!(
         credential(&resolve).package,
         Some(package),
