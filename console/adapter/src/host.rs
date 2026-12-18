@@ -462,13 +462,12 @@ impl CredentialHost for CredentialDesk {
             // sent alike: with none of them the component asked
             // nothing of the wire.
             let asked = !d.gate.records().is_empty();
-            // Whether the gate refused a request of this call before
-            // it left: no row of that request ever answered.
-            let gate_refused = d
-                .gate
-                .records()
-                .iter()
-                .any(|r| matches!(r.decision, Decision::Refused(_)));
+            // Whether the gate refused a request of this call: before
+            // it left, or on a hop after it, so no row of that
+            // request ever answered.
+            let gate_refused = d.gate.records().iter().any(|r| {
+                matches!(r.decision, Decision::Refused(_) | Decision::RefusedAfterSend(_))
+            });
             // The same evidence, told in words for the laws panic, the
             // rule of a refused request and the taken words among them
             // (tehas-app/tehas-factory#5533).
