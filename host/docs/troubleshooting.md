@@ -997,8 +997,8 @@ and the poll holds every start while the file stands. The log has one line,
 `holding: the sandbox cannot push: <git's line> (<login>)`, and `tehas status`
 prints `push      the sandbox cannot push: <git's line> (<login>)` while the
 file stands. Nothing is parked and no issue loses `tehas:ready`. Once the file
-is ten minutes old, and only when the poll could start a cycle — not while the
-factory is paused or nothing is ready — the poll lets one start go and holds
+is ten minutes old, and only when the poll could start a cycle (not while the
+factory is paused or nothing is ready), the poll lets one start go and holds
 the rest: the poll itself asks the sandbox nothing, and the freed start asks
 again with its own push check, the same dry-run push every start runs. The
 poll's log says `starting #<issue> alone: the sandbox could not push at <the
