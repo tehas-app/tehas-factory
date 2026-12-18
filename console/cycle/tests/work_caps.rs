@@ -958,7 +958,7 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@1.0.0",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.0.0",
     ]);
     let r = w.work7();
     caps_refused(&w, &r);
@@ -968,14 +968,14 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     );
     has(
         &r.out,
-        "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 1.0.0, and the image's pi-rukas is 1.0.0",
+        "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 2.0.0, and the image's pi-rukas is 2.0.0",
     );
     has(&r.out, "Remove the setting and its entry from");
     caps_fresh(&w);
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@1.0.1",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.0.1",
     ]);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -989,7 +989,7 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     // of the answer are read.
     has(
         &r.out,
-        "a pi-rukas version that cannot be read, not known to be 1.0.0 or later",
+        "a pi-rukas version that cannot be read, not known to be 2.0.0 or later",
     );
 }
 
