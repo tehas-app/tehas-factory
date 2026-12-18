@@ -24,6 +24,12 @@ pub const GRANTING: [&str; 7] = [
     "tehas:classic",
 ];
 
+/// The label of the finisher, as the pinned [`GRANTING`] list spells it,
+/// its order held by the law that reads the list against the tables: the
+/// record's sentences name the mark through here, so the bare word stands
+/// only where the pins spell it.
+pub const FINISH: &str = GRANTING[3];
+
 /// The prefix of the labels of plugin phases. No core label takes it, and
 /// none of them grants: core neither pins nor acts on one.
 pub const PLUGIN_PHASE: &str = "tehas:p-";
@@ -440,7 +446,7 @@ mod tests {
     /// state dir of `d` made so. Permission denied is left out when the
     /// tests can read a file of mode 000 (root).
     fn unreadable_cases() -> Vec<Case> {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let mut cases: Vec<Case> = vec![
             (
                 "a dangling link",

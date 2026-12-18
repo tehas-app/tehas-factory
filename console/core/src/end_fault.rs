@@ -248,15 +248,16 @@ impl EndFault {
         // Whether the host saw the step fail is asked first: a step it did
         // not see tells nothing of whose fault the failure was.
         if !self.host {
-            return Due::Never(
-                "the host did not see the step fail, so only tehas:finish finishes it".into(),
-            );
+            return Due::Never(format!(
+                "the host did not see the step fail, so only {} finishes it",
+                crate::label_pins::FINISH
+            ));
         }
         if !self.github {
-            return Due::Never(
-                "the failure was the request's own, not the code host's, so only tehas:finish finishes it"
-                    .into(),
-            );
+            return Due::Never(format!(
+                "the failure was the request's own, not the code host's, so only {} finishes it",
+                crate::label_pins::FINISH
+            ));
         }
         if self.step == "handoff" {
             return Due::Never("a handoff comment that failed leaves nothing to finish".into());
@@ -268,11 +269,7 @@ impl EndFault {
         if next > self.at + WITHIN || now > self.at + WITHIN {
             return Due::Never("the hour after the failure is over".into());
         }
-        if now >= next {
-            Due::Now
-        } else {
-            Due::At(next)
-        }
+        if now >= next { Due::Now } else { Due::At(next) }
     }
 }
 
@@ -337,7 +334,7 @@ pub fn remove(home: &Path, issue: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn rec(step: &str, err: &str) -> EndFault {
         EndFault::new(7, 2, step, err, 1000)
