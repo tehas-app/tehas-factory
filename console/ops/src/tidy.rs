@@ -608,7 +608,11 @@ mod tests {
         let mut w = World::new();
         for (n, open, marks) in items {
             w = w.ticket(*n, |t| {
-                let mut t = if *open { t } else { t.closed(CloseReason::Done) };
+                let mut t = if *open {
+                    t
+                } else {
+                    t.closed(CloseReason::Done)
+                };
                 for m in *marks {
                     t = t.mark(m.clone());
                 }
@@ -616,9 +620,7 @@ mod tests {
             });
         }
         let site = FakeSite::new(&w);
-        let mut read = site
-            .tickets(&Actor::Operator, Caller::new("tidy"))
-            .unwrap();
+        let mut read = site.tickets(&Actor::Operator, Caller::new("tidy")).unwrap();
         let got = read
             .recent(&Filter::default(), NonZeroU32::new(1000).unwrap())
             .unwrap();
@@ -795,7 +797,10 @@ mod tests {
 
     #[test]
     fn a_closed_issue_loses_its_state_label_and_keeps_everything_else() {
-        let rows = rows(&[(194, false, &[AWAITING, NEEDS_PERSON, shipped::MARK])], 100);
+        let rows = rows(
+            &[(194, false, &[AWAITING, NEEDS_PERSON, shipped::MARK])],
+            100,
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].number, 194);
         assert_eq!(rows[0].marks, [AWAITING]);
@@ -826,10 +831,7 @@ mod tests {
 
     #[test]
     fn an_issue_that_is_not_closed_is_never_on_the_plan() {
-        let items = [
-            (8, true, &[AWAITING][..]),
-            (10, true, &[QUESTION][..]),
-        ];
+        let items = [(8, true, &[AWAITING][..]), (10, true, &[QUESTION][..])];
         assert_eq!(rows(&items, 100), Vec::new());
     }
 
@@ -867,8 +869,14 @@ mod tests {
         assert_eq!(
             writes_of(&st, 55),
             [
-                Write::Unmark { ticket: key(55), mark: RUNNING },
-                Write::Mark { ticket: key(55), mark: shipped::MARK },
+                Write::Unmark {
+                    ticket: key(55),
+                    mark: RUNNING
+                },
+                Write::Mark {
+                    ticket: key(55),
+                    mark: shipped::MARK
+                },
             ]
         );
         assert!(log.iter().all(|l| !l.contains("fake")), "{log:?}");
@@ -884,11 +892,14 @@ mod tests {
         let state_word = label(&STATES[0]).unwrap();
         let shipped = shipped();
         assert!(states().iter().all(|s| !s.starts_with(PLUGIN_PHASE)));
-        assert!(search(&labels())
-            .carrying_any
-            .iter()
-            .all(|m| *m != phase));
-        let rows = rows(&[(60, false, &[state.clone(), phase.clone()][..]), (61, false, &[phase.clone()][..])], 100);
+        assert!(search(&labels()).carrying_any.iter().all(|m| *m != phase));
+        let rows = rows(
+            &[
+                (60, false, &[state.clone(), phase.clone()][..]),
+                (61, false, &[phase.clone()][..]),
+            ],
+            100,
+        );
         assert_eq!(numbers(&rows), [60]);
         assert_eq!(rows[0].off, [state_word.as_str()]);
         let st = closed(
@@ -900,12 +911,21 @@ mod tests {
         assert_eq!(
             writes_of(&st, 60),
             [
-                Write::Unmark { ticket: key(60), mark: state.clone() },
-                Write::Mark { ticket: key(60), mark: shipped::MARK },
+                Write::Unmark {
+                    ticket: key(60),
+                    mark: state.clone()
+                },
+                Write::Mark {
+                    ticket: key(60),
+                    mark: shipped::MARK
+                },
             ]
         );
         assert_eq!(writes_of(&st, 61), Vec::new());
-        assert!(log.contains(&format!("tidy #60: added {shipped}")), "{log:?}");
+        assert!(
+            log.contains(&format!("tidy #60: added {shipped}")),
+            "{log:?}"
+        );
         assert!(log.iter().all(|l| !l.contains(PLUGIN_PHASE)), "{log:?}");
     }
 
@@ -1108,8 +1128,14 @@ mod tests {
         assert_eq!(
             writes_of(&st, 12),
             [
-                Write::Unmark { ticket: key(12), mark: RUNNING },
-                Write::Mark { ticket: key(12), mark: shipped::MARK },
+                Write::Unmark {
+                    ticket: key(12),
+                    mark: RUNNING
+                },
+                Write::Mark {
+                    ticket: key(12),
+                    mark: shipped::MARK
+                },
             ]
         );
         assert_eq!(
@@ -1137,14 +1163,26 @@ mod tests {
         assert_eq!(
             writes_of(&st, 30),
             [
-                Write::Unmark { ticket: key(30), mark: RUNNING },
-                Write::Unmark { ticket: key(30), mark: READY },
-                Write::Mark { ticket: key(30), mark: shipped::MARK },
+                Write::Unmark {
+                    ticket: key(30),
+                    mark: RUNNING
+                },
+                Write::Unmark {
+                    ticket: key(30),
+                    mark: READY
+                },
+                Write::Mark {
+                    ticket: key(30),
+                    mark: shipped::MARK
+                },
             ]
         );
         assert_eq!(
             writes_of(&st, 31),
-            [Write::Unmark { ticket: key(31), mark: PLAN }]
+            [Write::Unmark {
+                ticket: key(31),
+                mark: PLAN
+            }]
         );
         assert_eq!(
             logged(log),
@@ -1171,7 +1209,9 @@ mod tests {
         let commit = Closer::Commit(CommitId::new("abc1234").unwrap());
         let state = STATES[1].clone();
         let w = w
-            .ticket(50, |t| t.mark(state.clone()).closed_by(CloseReason::Done, commit))
+            .ticket(50, |t| {
+                t.mark(state.clone()).closed_by(CloseReason::Done, commit)
+            })
             .change(change_of(50), "work/50", |c| c.closes(50).state(merged));
         let site = Faulty::new(FakeSite::new(&w));
         let state_word = label(&STATES[1]).unwrap();
@@ -1181,8 +1221,14 @@ mod tests {
         assert_eq!(
             writes_of(&site, 50),
             [
-                Write::Unmark { ticket: key(50), mark: state },
-                Write::Mark { ticket: key(50), mark: shipped::MARK },
+                Write::Unmark {
+                    ticket: key(50),
+                    mark: state
+                },
+                Write::Mark {
+                    ticket: key(50),
+                    mark: shipped::MARK
+                },
             ]
         );
         assert_eq!(
@@ -1223,7 +1269,10 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(
             writes_of(&site, 51),
-            [Write::Unmark { ticket: key(51), mark: state }]
+            [Write::Unmark {
+                ticket: key(51),
+                mark: state
+            }]
         );
         assert_eq!(
             log,
@@ -1251,8 +1300,10 @@ mod tests {
 
     #[test]
     fn a_read_that_failed_is_one_line_and_the_labels_still_come_off() {
-        let failing =
-            |fault| closed(&[(40, &[QUESTION])], &[(41, &[PLAN])]).on(Op::Tickets(TicketsOp::SeveralWithClosers), fault);
+        let failing = |fault| {
+            closed(&[(40, &[QUESTION])], &[(41, &[PLAN])])
+                .on(Op::Tickets(TicketsOp::SeveralWithClosers), fault)
+        };
         for (site, why) in [
             (
                 failing(Fault::Unreachable),
@@ -1279,11 +1330,17 @@ mod tests {
             assert_eq!(rc, 0);
             assert_eq!(
                 writes_of(&site, 40),
-                [Write::Unmark { ticket: key(40), mark: QUESTION }]
+                [Write::Unmark {
+                    ticket: key(40),
+                    mark: QUESTION
+                }]
             );
             assert_eq!(
                 writes_of(&site, 41),
-                [Write::Unmark { ticket: key(41), mark: PLAN }]
+                [Write::Unmark {
+                    ticket: key(41),
+                    mark: PLAN
+                }]
             );
             assert_eq!(
                 logged(log),
@@ -1305,14 +1362,18 @@ mod tests {
         settings.home = home.to_string_lossy().into_owned();
         let lines = RefCell::new(Vec::new());
         for fault_site in [
-            closed(&[(40, std::slice::from_ref(&STATES[2]))], &[])
-                .on(Op::Tickets(TicketsOp::SeveralWithClosers), Fault::Unreachable),
+            closed(&[(40, std::slice::from_ref(&STATES[2]))], &[]).on(
+                Op::Tickets(TicketsOp::SeveralWithClosers),
+                Fault::Unreachable,
+            ),
             // The search is a served read too: its failure is of the same
             // kind on the record.
             closed(&[(40, std::slice::from_ref(&STATES[2]))], &[])
                 .on(Op::Tickets(TicketsOp::Recent), Fault::Unreachable),
         ] {
-            let mut tickets = fault_site.tickets(&Actor::Operator, Caller::new("tidy")).unwrap();
+            let mut tickets = fault_site
+                .tickets(&Actor::Operator, Caller::new("tidy"))
+                .unwrap();
             let mut writes = fault_site
                 .ticket_writes(&Actor::Operator, Caller::new("tidy"))
                 .unwrap();
@@ -1335,7 +1396,8 @@ mod tests {
     fn a_search_that_failed_is_one_line_and_stops_the_poll() {
         // The poll asks the site once and settles by its answer: the retry
         // of a bad minute is the site's adapter's, not this file's.
-        let st = closed(&[(40, &[QUESTION])], &[]).on(Op::Tickets(TicketsOp::Recent), Fault::Unreachable);
+        let st = closed(&[(40, &[QUESTION])], &[])
+            .on(Op::Tickets(TicketsOp::Recent), Fault::Unreachable);
         let (rc, log) = poll(&st, false, &[]);
         assert_eq!(rc, 1);
         assert_eq!(
@@ -1355,7 +1417,10 @@ mod tests {
         assert_eq!(st.calls(Op::Tickets(TicketsOp::SeveralWithClosers)), 0);
         assert_eq!(
             writes_of(&st, 44),
-            [Write::Unmark { ticket: key(44), mark: PLAN }]
+            [Write::Unmark {
+                ticket: key(44),
+                mark: PLAN
+            }]
         );
     }
 
@@ -1370,8 +1435,14 @@ mod tests {
         assert_eq!(
             writes_of(&st, 12),
             [
-                Write::Unmark { ticket: key(12), mark: RUNNING },
-                Write::Mark { ticket: key(12), mark: shipped::MARK },
+                Write::Unmark {
+                    ticket: key(12),
+                    mark: RUNNING
+                },
+                Write::Mark {
+                    ticket: key(12),
+                    mark: shipped::MARK
+                },
             ]
         );
         assert!(!log.iter().any(|l| l.contains("#11")), "{log:?}");
@@ -1391,8 +1462,14 @@ mod tests {
             assert_eq!(
                 writes_of(&st, n),
                 [
-                    Write::Unmark { ticket: key(n), mark: RUNNING },
-                    Write::Mark { ticket: key(n), mark: shipped::MARK },
+                    Write::Unmark {
+                        ticket: key(n),
+                        mark: RUNNING
+                    },
+                    Write::Mark {
+                        ticket: key(n),
+                        mark: shipped::MARK
+                    },
                 ],
                 "#{n}"
             );
@@ -1433,11 +1510,17 @@ mod tests {
         // is left as it stands, and the label of a merge is not given after it.
         assert_eq!(
             writes_of(&st, 20),
-            [Write::Unmark { ticket: key(20), mark: QUESTION }]
+            [Write::Unmark {
+                ticket: key(20),
+                mark: QUESTION
+            }]
         );
         assert_eq!(
             writes_of(&st, 21),
-            [Write::Unmark { ticket: key(21), mark: READY }]
+            [Write::Unmark {
+                ticket: key(21),
+                mark: READY
+            }]
         );
     }
 
@@ -1463,7 +1546,13 @@ mod tests {
             .map(|rec| rec.what)
             .filter(|what| matches!(what, Write::Unmark { .. } | Write::Mark { .. }))
             .collect();
-        assert_eq!(applied, [Write::Unmark { ticket: key(30), mark: RUNNING }]);
+        assert_eq!(
+            applied,
+            [Write::Unmark {
+                ticket: key(30),
+                mark: RUNNING
+            }]
+        );
     }
 
     #[test]
