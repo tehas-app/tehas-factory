@@ -1947,7 +1947,7 @@ fn a_row_that_names_the_pair_fills_from_the_instance() {
     let asked = Asked {
         origin: "depot",
         method: "GET",
-        path: "/v9/yards/acme/sheds/marks",
+        path: "/v9/yards/acme/widgets/marks",
         query: Some("state=open"),
     };
     assert!(
