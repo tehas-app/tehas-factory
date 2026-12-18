@@ -4760,3 +4760,226 @@ fn the_app_made_entry_call_sends_the_request_of_its_row() {
     );
     g.end();
 }
+
+/// A row of the credential call leaves once: the mark stands as the
+/// request leaves, not when the answer is read, and a second ask of the
+/// same row, a read as well as a write, meets the refusal before the
+/// first byte of the second request. A hostile plugin that asks the
+/// token row in a loop sends one token, never a hundred (the managers
+/// reader, tehas-app/tehas-factory#5533).
+fn a_second_ask_leaves_no_request(
+    mut g: Gate<FakeWire, CredKeys>,
+    method: &str,
+    routes: Vec<Route>,
+    values: tehas_ports::reach::edge::Values,
+    asks: Vec<(Outbound, Vec<u8>)>,
+    again: Outbound,
+) {
+    g.begin_entry(cred_call_under(method, routes), soon())
+        .expect("the call of the entry begins");
+    g.arm_credential(values);
+    for (ask, body) in asks {
+        g.wire_mut().script.push_back(Ok(ok(&body)));
+        g.request(ask).expect("the row of the call leaves");
+    }
+    let before = g.wire().seen.len();
+    assert!(
+        matches!(g.request(again), Err(Error::Refused(Rule::Route))),
+        "the second ask of a row of the call is refused before it leaves"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        before,
+        "the wire stands with the requests of the call, never one of the second ask"
+    );
+    g.end();
+}
+
+/// The App read asked twice: the row of the call leaves once.
+#[test]
+fn a_second_ask_of_the_app_row_leaves_no_request() {
+    a_second_ask_leaves_no_request(
+        entry_gate(Some(APP_ASSERTION)),
+        "credentials.app",
+        vec![entry_route("api", "GET", "/app", None)],
+        cred_values(),
+        vec![(
+            get("/app", &[]),
+            br#"{"id":99,"slug":"tehas-factory"}"#.to_vec(),
+        )],
+        get("/app", &[]),
+    );
+}
+
+/// The mint: the read of the grant and the write of the token leave,
+/// and the loop that asks the token row again sends no second token.
+#[test]
+fn a_second_ask_of_the_mint_token_row_leaves_no_request() {
+    let mut write = get("/app/installations/{grant}/access_tokens", &[]);
+    write.method = s("POST");
+    a_second_ask_leaves_no_request(
+        entry_gate(Some(APP_ASSERTION)),
+        "credentials.mint",
+        vec![
+            entry_route("api", "GET", "/repos/{owner}/{name}/installation", None),
+            entry_route(
+                "api",
+                "POST",
+                "/app/installations/{grant}/access_tokens",
+                Some(4096),
+            ),
+        ],
+        cred_values_under(Some(tehas_ports::Scope::Files)),
+        vec![
+            (
+                get("/repos/{owner}/{name}/installation", &[]),
+                br#"{"id":7,"permissions":{"contents":"read","metadata":"read"}}"#.to_vec(),
+            ),
+            (
+                write.clone(),
+                format!(
+                    "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\"}}",
+                    expires_in_an_hour()
+                )
+                .into_bytes(),
+            ),
+        ],
+        write,
+    );
+}
+
+/// The group question asked twice: its one row goes out once.
+#[test]
+fn a_second_ask_of_the_group_row_leaves_no_request() {
+    let mut values = cred_values();
+    values.name = Some("octo-cat".to_string());
+    a_second_ask_leaves_no_request(
+        entry_gate(None),
+        "credentials.is_group",
+        vec![entry_route("api", "GET", "/users/{group}", None)],
+        values,
+        vec![(
+            get("/users/{group}", &[]),
+            br#"{"login":"octo-cat","type":"Organization"}"#.to_vec(),
+        )],
+        get("/users/{group}", &[]),
+    );
+}
+
+/// The sign-in: exchange and person read leave, and the loop that asks
+/// the exchange again buys no second token with a second posting of the
+/// code and the client secret.
+#[test]
+fn a_second_ask_of_the_exchange_row_leaves_no_request() {
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
+    exchange.method = s("POST");
+    let mut values = cred_values();
+    values.back = Some("https://tehas.app/callback".to_string());
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    a_second_ask_leaves_no_request(
+        entry_gate(Some(APP_ASSERTION)),
+        "credentials.signed_in",
+        vec![
+            entry_route("web", "POST", "/login/oauth/access_token", Some(4096)),
+            entry_route("api", "GET", "/user", None),
+        ],
+        values,
+        vec![
+            (
+                exchange.clone(),
+                format!(
+                    "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_in\":3600,\"token_type\":\"bearer\"}}"
+                )
+                .into_bytes(),
+            ),
+            (
+                get("/user", &[]),
+                br#"{"id":77,"login":"tehas-person","type":"User"}"#.to_vec(),
+            ),
+        ],
+        exchange,
+    );
+}
+
+/// The made conversion asked twice: one conversion, one request, and
+/// the setup code rides the wire once.
+#[test]
+fn a_second_ask_of_the_made_row_leaves_no_request() {
+    let mut ask = get("/app-manifests/{code}/conversions", &[]);
+    ask.method = s("POST");
+    let mut values = cred_values();
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    a_second_ask_leaves_no_request(
+        entry_gate(None),
+        "credentials.app_made",
+        vec![entry_route(
+            "api",
+            "POST",
+            "/app-manifests/{code}/conversions",
+            None,
+        )],
+        values,
+        vec![(
+            ask.clone(),
+            br#"{"id":500,"slug":"tehas-new","pem":"-----BEGIN RSA PRIVATE KEY-----\nbWFrZXNoaWZ0\n-----END RSA PRIVATE KEY-----\n","client_id":"cli-9f8e7d","client_secret":"cl13nt-s3cr3t"}"#.to_vec(),
+        )],
+        ask,
+    );
+}
+
+/// Once a request of the call has left, no end of it says that nothing
+/// was sent: the exchange left with its miss and took no token, and the
+/// person read that cannot go under a token nothing took says so under
+/// a maybe, the one request that left standing on the wire
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn a_request_after_one_has_left_never_says_nothing_was_sent() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.signed_in",
+            vec![
+                entry_route("web", "POST", "/login/oauth/access_token", Some(4096)),
+                entry_route("api", "GET", "/user", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the sign-in of the entry begins");
+    let mut values = cred_values();
+    values.back = Some("https://tehas.app/callback".to_string());
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(answer(
+        404,
+        &[("Content-Type", "application/json")],
+        b"{}",
+    )));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
+    exchange.method = s("POST");
+    g.request(exchange)
+        .expect("the exchange leaves with its miss, taking no token");
+    assert_eq!(g.wire().seen.len(), 1, "the miss is the one request so far");
+    assert_eq!(
+        g.request(get("/user", &[])),
+        Err(Error::Unavailable(WSent::Maybe)),
+        "a call whose request left never ends saying nothing was sent"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the person read that rides no token never went out"
+    );
+    g.end();
+}
