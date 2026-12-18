@@ -9,7 +9,7 @@
 //! when it is loaded, never at a call.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tehas_adapter_api::http::grant::{Body, Call, Grant, Kind, Operation, Type, Var};
@@ -2969,12 +2969,30 @@ fn none_row(
 /// The empty table of the laws' origin loaded against `reach`: why it
 /// is refused, or None where the rows stand.
 fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
+    // The schema takes one or more routes, so one plain read of no word
+    // stands beside the rows under test, with its own row to carry it:
+    // it speaks for none of the laws and only lets the table load.
+    let mut held = reach.clone();
+    held.exact.push(none_row(
+        "/files/plain",
+        tehas_ports::Class::None,
+        &["assets.read"],
+        &[],
+    ));
     load_at(
-        &none_table(&[], &[]),
+        &none_table(
+            &[
+                "{\"operation\": \"assets.read\", \"kind\": \"rest\", \"method\": \"GET\", \
+                \"path\": \"/files/plain\", \"origin\": \"api\", \"keys\": [], \
+                \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}"
+                    .to_string(),
+            ],
+            &[("assets.read", "none", 0, &["assets.read"])],
+        ),
         None,
         &all_ops(),
         &none_origins(),
-        reach,
+        &held,
         Some(REPO),
     )
     .err()
@@ -2989,8 +3007,46 @@ fn none_rest(operation: &str, path: &str, credential: &str) -> String {
          \"credential\": \"{credential}\", \"variables\": [{{\"name\": \"owner\", \"ty\": \
          \"login\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"login\", \
          \"source\": \"instance\"}}, {{\"name\": \"no\", \"ty\": \"number\", \"source\": \
-         \"argument\"}}]}}"
+         \"adapter\"}}]}}"
     )
+}
+
+/// The place of the token row of the laws, and the table and reach that
+/// carry it: the setup the load law and the stranger law share.
+const TOKEN_ROW_PATH: &str = "/repos/{owner}/{repo}/assets/{no}";
+
+/// The token row of the laws at its place, of the word `word`, naming
+/// the port methods `methods`: the host fills the project's two words,
+/// the plugin's own number is the adapter's.
+fn token_row(word: tehas_ports::Class, methods: &[&str]) -> tehas_ports::Exact {
+    none_row(
+        TOKEN_ROW_PATH,
+        word,
+        methods,
+        &[
+            ("owner", "login", "instance"),
+            ("repo", "login", "instance"),
+            ("no", "number", "adapter"),
+        ],
+    )
+}
+
+/// The laws' token-row table and the reach that carries its row.
+fn token_row_laws() -> (String, tehas_ports::Reach) {
+    let table = none_table(
+        &[none_rest("assets.read", TOKEN_ROW_PATH, "factory")],
+        &[("assets.read", "factory", 0, &["assets.read"])],
+    );
+    let mut reach = cred_reach();
+    reach
+        .exact
+        .push(token_row(tehas_ports::Class::Factory, &["assets.read"]));
+    (table, reach)
+}
+
+/// The laws' table loaded on the laws' documents, origins and repository.
+fn none_load(table: &str, reach: &tehas_ports::Reach) -> Result<Table, String> {
+    load_at(table, None, &all_ops(), &none_origins(), reach, Some(REPO))
 }
 
 /// A route of the factory credential on the origin of no credential
@@ -2998,43 +3054,14 @@ fn none_rest(operation: &str, path: &str, credential: &str) -> String {
 /// refuses the table: the root law never carries that credential there.
 #[test]
 fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
-    let path = "/repos/{owner}/{repo}/assets/{no}";
-    let table = none_table(
-        &[none_rest("assets.read", path, "factory")],
-        &[("assets.read", "factory", 0, &["assets.read"])],
-    );
+    let (table, reach) = token_row_laws();
     // The row of its own word: the table loads.
-    let mut reach = cred_reach();
-    reach.exact.push(none_row(
-        path,
-        tehas_ports::Class::Factory,
-        &["assets.read"],
-        &[
-            ("owner", "login", "instance"),
-            ("repo", "login", "instance"),
-            ("no", "number", "argument"),
-        ],
-    ));
-    load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
-    )
-    .unwrap_or_else(|why| panic!("the row of its own word carries the route: {why}"));
+    none_load(&table, &reach)
+        .unwrap_or_else(|why| panic!("the row of its own word carries the route: {why}"));
 
     // No row at all at its place: refused.
     let reach = cred_reach();
-    let why = match load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
-    ) {
+    let why = match none_load(&table, &reach) {
         Ok(_) => panic!("the root law must not carry the route"),
         Err(why) => why,
     };
@@ -3046,24 +3073,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // A row of another word at its place is no row of the route: refused
     // the same, beside its neighbour on the same origin.
     let mut reach = cred_reach();
-    reach.exact.push(none_row(
-        path,
-        tehas_ports::Class::None,
-        &["assets.read"],
-        &[
-            ("owner", "login", "instance"),
-            ("repo", "login", "instance"),
-            ("no", "number", "argument"),
-        ],
-    ));
-    let why = match load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
-    ) {
+    reach
+        .exact
+        .push(token_row(tehas_ports::Class::None, &["assets.read"]));
+    let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row of the neighbour's word carries no token"),
         Err(why) => why,
     };
@@ -3077,31 +3090,17 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // load reads the methods, not the path alone, and the route's own
     // method stands outside it.
     let mut reach = cred_reach();
-    reach.exact.push(none_row(
-        path,
-        tehas_ports::Class::Factory,
-        &["assets.list"],
-        &[
-            ("owner", "login", "instance"),
-            ("repo", "login", "instance"),
-            ("no", "number", "argument"),
-        ],
-    ));
-    let why = match load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
-    ) {
+    reach
+        .exact
+        .push(token_row(tehas_ports::Class::Factory, &["assets.list"]));
+    let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row naming another method of the port carries no token for this route"),
         Err(why) => why,
     };
-    assert!(
-        why.contains("a port method of the route outside the row"),
-        "{why}"
-    );
+    // The refusal is the naming of the route, which predates this unit:
+    // no row of the place names the method the route is read by, so the
+    // load refuses the table before any word of the token is asked.
+    assert!(why.contains("gives no row to assets.read"), "{why}");
 }
 
 /// A row of the factory credential on an origin the table gives no
@@ -3142,20 +3141,14 @@ fn a_token_row_begins_fixed_or_with_the_projects_own_words() {
             ],
         ),
     ] {
-        assert_eq!(
-            row_of(path, &vars),
-            None,
-            "{path} begins as the law allows"
-        );
+        assert_eq!(row_of(path, &vars), None, "{path} begins as the law allows");
     }
-    let begins_why = "begins with a fixed part, or with the project's owner and name filled by the host";
+    let begins_why =
+        "begins with a fixed part, or with the project's owner and name filled by the host";
     // A value of the plugin opens the row: refused.
     let why = row_of(
         "/{who}/assets/{no}",
-        &[
-            ("who", "login", "argument"),
-            ("no", "number", "argument"),
-        ],
+        &[("who", "login", "argument"), ("no", "number", "argument")],
     )
     .expect("a row that opens with a value of the plugin is refused");
     assert!(why.contains(begins_why), "{why}");
@@ -3212,9 +3205,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
         &["assets.read"],
         &[("no", "number", "argument")],
     );
-    keyed
-        .keys
-        .insert("page".to_string(), "number".to_string());
+    keyed.keys.insert("page".to_string(), "number".to_string());
     reach.exact.push(keyed);
     let why = rows_load(&reach).expect("the row is refused with the table");
     assert!(
@@ -3235,6 +3226,74 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     assert!(
         why.contains("takes no query key and carries no body"),
         "{why}"
+    );
+}
+
+#[derive(Clone, Default)]
+struct Rode(Arc<std::sync::Mutex<Vec<(bool, tehas_adapter_api::http::grant::Credential)>>>);
+impl Wire for Rode {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.0
+            .lock()
+            .expect("one lock")
+            .push((out.credential.is_some(), out.class));
+        Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The host bares a stranger's call before the gate sees it, and the
+/// gate sends every hop of a bared call bare: driven through the host,
+/// the stranger's read that fits the token row leaves bare
+/// (tehas-app/tehas-factory#5515).
+#[test]
+fn a_strangers_read_of_the_token_row_leaves_the_host_bare() {
+    use super::{now_secs, Data};
+    use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    use tehas_adapter_api::http::grant::Credential as Class;
+    let (table, reach) = token_row_laws();
+    let table = none_load(&table, &reach).expect("the table loads");
+    let rode = Rode::default();
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(table)),
+        Box::new(rode.clone()),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    d.stranger(true);
+    let no = given(&[]);
+    d.enter(
+        Some(("assets.read", &no as &dyn Fn(&str) -> Option<Vec<String>>)),
+        tehas_ports::At::new(now_secs() + 30),
+    );
+    let got = wh::Host::request(
+        &mut d,
+        wh::Outbound {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: TOKEN_ROW_PATH.to_string(),
+            args: vec![("no".to_string(), "7".to_string())],
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        },
+    );
+    assert!(got.is_ok(), "the stranger's read of the row sends: {got:?}");
+    assert_eq!(
+        rode.0.lock().expect("one lock").clone(),
+        vec![(false, Class::None)],
+        "the read left the host once, with no token and no factory class"
     );
 }
 
@@ -3610,4 +3669,163 @@ fn a_bound_taken_route_is_passed_over_to_a_credentials_method() {
         ),
         "{why}"
     );
+}
+
+/// The laws' reach beside a row of a tag: the corpus's, with one exact
+/// read of a release by its tag word, the component giving the value.
+fn tag_reach() -> tehas_ports::Reach {
+    let mut reach = corpus_reach();
+    reach.exact.push(tehas_ports::Exact {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/yards/{mark}".to_string(),
+        vars: [(
+            "mark".to_string(),
+            tehas_ports::Var {
+                ty: "tag".to_string(),
+                source: tehas_ports::Source::Adapter,
+                after: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        keys: Default::default(),
+        body: None,
+        credential: tehas_ports::Class::None,
+        search: None,
+        methods: vec!["code-host.mark".to_string()],
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    });
+    reach
+}
+
+/// The rest read of the laws' release, its variable named of `ty`.
+fn tag_route(ty: &str) -> String {
+    format!(
+        r#"{{"operation": "yards.one", "kind": "rest", "method": "GET", "path": "/v9/yards/{{mark}}", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{{"name": "mark", "ty": "{ty}", "source": "adapter"}}]}}"#
+    )
+}
+
+/// As [`tag_route`], with the literal `seg` standing at the row's place.
+fn tag_literal_route(seg: &str) -> String {
+    format!(
+        r#"{{"operation": "yards.one", "kind": "rest", "method": "GET", "path": "/v9/yards/{seg}", "origin": "api", "pools": ["calls"], "credential": "none", "variables": []}}"#
+    )
+}
+
+/// A table of one route and the method that names it.
+fn release_table(route: &str) -> String {
+    table_file(&[route.to_string()], &[("code-host.mark", &["yards.one"])])
+}
+
+/// A row may name `tag` beside the nine words, and its route must name
+/// it for word: the pair loads and the call carries the row's variable
+/// as the gate's own type of it, while a route of another kind at the
+/// row's place is apart from the row and refused at the load.
+#[test]
+fn a_row_and_its_route_agree_on_the_tag_word_for_word() {
+    let reach = tag_reach();
+    let t = load(&release_table(&tag_route("tag")), None, &reach, Some(REPO))
+        .expect("the row and its route agree on the word");
+    let call = t
+        .call("code-host.mark", &given(&[]))
+        .expect("the method is routed");
+    assert_eq!(call.routes.len(), 1);
+    assert_eq!(
+        call.routes[0].vars,
+        vec![("mark".to_string(), Var::Adapter(Type::Tag))],
+        "the row's word is the gate's type of it"
+    );
+    match load(&release_table(&tag_route("sha")), None, &reach, Some(REPO)) {
+        Ok(_) => panic!("a route of another kind loads at the tag row"),
+        Err(why) => assert!(why.contains("apart on its kind"), "{why}"),
+    }
+}
+
+/// The row's place of a tag takes a literal only as a whole tag word: a
+/// dot word, a space, a byte no word holds or a segment over the tag's
+/// length stands at no row, so its route is refused. A tag word stands
+/// as the row it answers.
+#[test]
+fn a_literal_stands_at_a_tag_place_only_as_a_tag_word() {
+    let reach = tag_reach();
+    let at = |seg: &str| {
+        load(
+            &release_table(&tag_literal_route(seg)),
+            None,
+            &reach,
+            Some(REPO),
+        )
+    };
+    assert!(at("v1.2.3").is_ok(), "a whole tag word stands at its row");
+    let long = "t".repeat(256);
+    for (what, seg) in [
+        ("two dots", "v1..2"),
+        ("a space", "v1 2"),
+        ("a control byte", "v1\\u00012"),
+        ("over the length", long.as_str()),
+    ] {
+        assert!(
+            at(seg).is_err(),
+            "{what}: a literal that is no tag word stands at the row"
+        );
+    }
+}
+
+/// The host types the row's word before the call: the gate holds the
+/// value the component gives for a tag to the type, and a value with a
+/// slash, with two dots or none of itself is refused as a path before
+/// the request is built, with nothing sent.
+#[test]
+fn the_gate_refuses_an_unfit_tag_value_before_the_request() {
+    use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbound, Rule};
+    let reach = tag_reach();
+    let t = load(&release_table(&tag_route("tag")), None, &reach, Some(REPO))
+        .expect("the row and its route agree on the word");
+    let call = t
+        .call("code-host.mark", &given(&[]))
+        .expect("the method is routed");
+    let grant = Grant::with_reach(
+        t.origins.clone(),
+        &[],
+        &[],
+        t.reach.clone().expect("the reach"),
+    )
+    .expect("the grant is made");
+    let mut gate = Gate::new(
+        "p",
+        "i",
+        t.repository.as_deref(),
+        grant,
+        limits(),
+        Unasked,
+        Desk::new(limits().renew),
+    );
+    gate.begin(call, Instant::now() + Duration::from_secs(30), None)
+        .expect("the call begins");
+    for bad in ["v1/0", "v1..2", ""] {
+        let got = gate
+            .request(Outbound {
+                origin: "api".to_string(),
+                method: "GET".to_string(),
+                path: "/v9/yards/{mark}".to_string(),
+                args: vec![("mark".to_string(), bad.to_string())],
+                query: Vec::new(),
+                headers: Vec::new(),
+                body: None,
+            })
+            .map(|_| ());
+        assert_eq!(
+            got,
+            Err(Error::Refused(Rule::Path)),
+            "{bad:?}: refused before the request is built"
+        );
+    }
+    gate.end();
 }

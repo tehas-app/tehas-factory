@@ -2357,6 +2357,46 @@ mod tests {
         assert_eq!(wrote(&w), vec![], "nothing was written");
     }
 
+    /// The same refusal on the adapter branch: it stands above the choice of
+    /// the runner, so a read-only instance reaches no write there either.
+    /// Empty out, the one read-only line in err, status 0, no write taken
+    /// through the port, and the cycle's write count unmoved.
+    #[test]
+    fn a_read_only_served_relay_writes_nothing_through_the_port() {
+        let d = TestDir::new("relay-read-only-served");
+        let gh = stub_gh(&d);
+        let w = world();
+        let site = FakeSite::new(&w);
+        let via = Via {
+            gh,
+            // No token program: the served branch asks none.
+            token: d.join("no-token"),
+            token_args: vec![],
+            token_wait: 5,
+            writes: Box::new(move |mut gh| {
+                assert!(gh.run(&["probe"]).is_err(), "the served relay ran gh");
+                site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
+                    .map(|w| w as Box<dyn BlueprintWrites>)
+            }),
+            served: true,
+        };
+        let mut scope = Scope::new(3);
+        std::env::set_var("TEHAS_READ_ONLY", "1");
+        let got = answer_request(
+            &fields("comment", Some("3"), None, Some("x")),
+            REPO,
+            &via,
+            &mut scope,
+        );
+        std::env::remove_var("TEHAS_READ_ONLY");
+        let (out, err, rc) = got.unwrap();
+        assert_eq!((out.as_str(), rc), ("", 0));
+        assert!(err.contains("read-only: nothing was written"), "{err}");
+        assert_eq!(scope.run, 0, "the write was not counted");
+        assert_eq!(wrote(&w), vec![], "nothing went through the port");
+        assert!(!d.join("gh.log").exists(), "{}", read(d.join("gh.log")));
+    }
+
     #[test]
     fn an_answer_no_one_read_is_removed_once_stale() {
         let d = TestDir::new("relay-stale");

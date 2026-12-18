@@ -1324,6 +1324,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let vetted = !origin.credential
                 && hops == 0
                 && f.credential.is_none()
+                // The call itself signs for its class: the host bares a
+                // stranger's call to none before the gate sees it, and
+                // a person's call rides their own token alone. The
+                // factory's token answers the factory's call only.
+                && f.call.credential == Credential::Factory
                 && method == "GET"
                 && req.query.is_empty()
                 && req.body.is_none()

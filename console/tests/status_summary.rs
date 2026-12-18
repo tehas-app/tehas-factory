@@ -12,11 +12,8 @@ use tehas_core::home::State;
 use tehas_core::time::{iso, now};
 use tehas_ports::{Act, Mark, State as SiteState};
 
-/// The status run asks the operator's site for the queue and the closed
-/// tickets: the ports' fake answers from the issues the old page fixture
-/// held (two the approve act, one awaiting the merge, one for a person),
-/// and the stub gh of the PATH stays for the epics read the ports do not
-/// answer.
+/// The drained status asks the operator's site for every read: a served
+/// fake answers from the pages the reset planted.
 fn arm_site(w: &World) {
     let site = served_world();
     let marks = [
@@ -29,7 +26,7 @@ fn arm_site(w: &World) {
         site.clone()
             .ticket(n, |t| t.title("t").text("Words.").mark(m.clone()));
     }
-    let _st = w.serve_keeping_gh(site);
+    let _st = w.serve(site);
 }
 
 /// `$status && $summary <words>`, the two outputs as one.

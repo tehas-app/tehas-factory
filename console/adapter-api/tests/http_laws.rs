@@ -3879,7 +3879,7 @@ fn cred_reach() -> tehas_ports::Reach {
         "POST",
         "/apps/{code}/token",
         tehas_ports::Class::App,
-        vec![("code", "code"), ("repo", "repo")],
+        vec![("code", "code"), ("repo", "text(100)")],
         Some(Shape::Map(
             [
                 ("repository".to_string(), Shape::Text("{repo}".to_string())),
@@ -3919,7 +3919,7 @@ fn cred_reach() -> tehas_ports::Reach {
     made_row.vars.insert(
         "repo".to_string(),
         tehas_ports::Var {
-            ty: "repo".to_string(),
+            ty: "text(100)".to_string(),
             source: tehas_ports::Source::Instance,
             after: None,
         },
@@ -4122,6 +4122,10 @@ fn a_holder_with_no_assertion_sends_no_row_that_signs() {
 
 #[test]
 fn a_taken_row_goes_under_the_token_an_earlier_row_took() {
+    // The clock is read once: the calendar text of the answer and the
+    // end the law asserts are made from one and the same second, or a
+    // second passing between two reads fails the law of its own accord.
+    let at = now();
     let mut g = cred_gate(None);
     g.begin(
         cred_call(vec![
@@ -4135,7 +4139,7 @@ fn a_taken_row_goes_under_the_token_an_earlier_row_took() {
     g.arm_credential(cred_values());
     let exchange_answer = format!(
         "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
-        expires_in_an_hour()
+        tehas_ports::events::rfc3339::text(At::new(at + 3600)).expect("the calendar text")
     );
     g.wire_mut()
         .script
@@ -4158,7 +4162,7 @@ fn a_taken_row_goes_under_the_token_an_earlier_row_took() {
     );
     assert_eq!(
         tehas_adapter_api::credential::row::until(taken),
-        Some(At::new(now() + 3600)),
+        Some(At::new(at + 3600)),
         "the row proved its end as the calendar text, the reader reads the seconds back"
     );
     g.wire_mut()
@@ -4221,7 +4225,8 @@ fn v_row(
         source: tehas_ports::Source::Adapter,
         after: None,
     };
-    let mut vars: std::collections::BTreeMap<String, tehas_ports::Var> = std::collections::BTreeMap::new();
+    let mut vars: std::collections::BTreeMap<String, tehas_ports::Var> =
+        std::collections::BTreeMap::new();
     if board {
         vars.insert(s("board"), var("login"));
     }
@@ -4252,11 +4257,29 @@ fn v_row(
 fn vetted_reach() -> tehas_ports::Reach {
     use tehas_ports::Class;
     tehas_ports::Reach {
-        roots: vec![],
+        // The grant names between one and four roots: the laws' rows
+        // ride the origin of no credential, so the one root stands on
+        // the credentialed origin, where no request of these laws
+        // travels and no row of theirs can hide under it.
+        roots: vec![tehas_ports::Root {
+            origin: s("api"),
+            path: s("/boards/{owner}/{repo}"),
+            barred: vec![],
+        }],
         locators: vec![],
         exact: vec![
-            v_row("/boards/{board}/threads/{id}", Class::Factory, &["files.read"], true),
-            v_row("/boards/{board}/plain/{id}", Class::None, &["files.read"], true),
+            v_row(
+                "/boards/{board}/threads/{id}",
+                Class::Factory,
+                &["files.read"],
+                true,
+            ),
+            v_row(
+                "/boards/{board}/plain/{id}",
+                Class::None,
+                &["files.read"],
+                true,
+            ),
             v_row(
                 "/boards/threads/{id}",
                 Class::Factory,
@@ -4264,7 +4287,14 @@ fn vetted_reach() -> tehas_ports::Reach {
                 false,
             ),
         ],
-        chosen: vec![],
+        // The edit of the authored thread is a chosen write: the one
+        // place of these laws whose path the adapter's word fills, and
+        // the reach names it as such.
+        chosen: vec![tehas_ports::Chosen {
+            method: s("PATCH"),
+            path: s("/boards/threads/{id}"),
+            carried: None,
+        }],
         persisted: None,
         search: None,
         authored: Some(tehas_ports::Authored {
@@ -4285,8 +4315,14 @@ fn vetted_reach() -> tehas_ports::Reach {
 fn vetted_grant() -> Grant {
     Grant::with_reach(
         vec![
-            Origin::new("api", "https://api.example.com", true, &["GET", "HEAD"], Body::None)
-                .expect("the origin is exact"),
+            Origin::new(
+                "api",
+                "https://api.example.com",
+                true,
+                &["GET", "HEAD"],
+                Body::None,
+            )
+            .expect("the origin is exact"),
             Origin::new(
                 PAGES,
                 PAGES_URL,
@@ -4400,6 +4436,30 @@ fn thread_patch_route() -> Route {
     }
 }
 
+/// The GET of the authored one-place path: the read the author rule
+/// reads its answer by, and the row of the arm that carries the token.
+fn thread_get_route() -> Route {
+    Route {
+        path: s("/boards/threads/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::BigId))],
+        ..thread_route(PAGES, vec![])
+    }
+}
+
+/// A GET of the authored one-place thread path on `origin`, the id `9`:
+/// the read whose answer names the author.
+fn thread_one(origin: &str) -> Outbound {
+    Outbound {
+        origin: s(origin),
+        method: s("GET"),
+        path: s("/boards/threads/{id}"),
+        args: vec![(s("id"), s("9"))],
+        query: vec![],
+        headers: vec![],
+        body: None,
+    }
+}
+
 /// A GET of the laws' thread path on `origin`: board `other`, id `9`.
 fn thread(origin: &str) -> Outbound {
     Outbound {
@@ -4426,10 +4486,7 @@ fn an_exact_factory_row_sends_the_token_on_an_origin_of_no_credential() {
     g.request(thread(PAGES)).expect("the row's request goes");
     let seen = &g.wire().seen;
     assert_eq!(seen.len(), 1);
-    assert_eq!(
-        seen[0].url,
-        format!("{PAGES_URL}/boards/other/threads/9")
-    );
+    assert_eq!(seen[0].url, format!("{PAGES_URL}/boards/other/threads/9"));
     assert_eq!(
         seen[0].credential.as_deref(),
         Some(FACTORY),
@@ -4508,9 +4565,10 @@ fn a_redirect_from_a_credentialed_origin_onto_the_row_hops_bare() {
         None,
     )
     .expect("the call begins");
-    g.wire_mut()
-        .script
-        .extend([redirect_to(&format!("{PAGES_URL}/boards/other/threads/9")), Ok(ok(b"page"))]);
+    g.wire_mut().script.extend([
+        redirect_to(&format!("{PAGES_URL}/boards/other/threads/9")),
+        Ok(ok(b"page")),
+    ]);
     g.request(thread("api")).unwrap();
     let seen = &g.wire().seen;
     assert_eq!(seen.len(), 2);
@@ -4536,14 +4594,41 @@ fn a_plain_path_of_the_rows_shape_built_by_no_template_goes_bare() {
     assert_eq!(g.keys_asked(), 0);
 }
 
+/// The token of the factory answers the factory's own call alone: the
+/// same row sends no token to a call the host bared for a stranger,
+/// and none to a person's call, which rides their own token alone.
+#[test]
+fn a_bared_call_and_a_persons_call_ride_the_vetted_row_bare() {
+    for (word, class, person) in [
+        ("stranger's", Credential::None, None),
+        ("person's", Credential::Person, Some(token(PERSON, 3600))),
+    ] {
+        let mut g = vetted_gate();
+        let call = Call {
+            credential: class,
+            ..v_call(vec![thread_route(PAGES, vec![])])
+        };
+        g.begin(call, soon(), person)
+            .unwrap_or_else(|e| panic!("the {word} call begins: {e:?}"));
+        g.request(thread(PAGES))
+            .unwrap_or_else(|e| panic!("the {word} read sends: {e:?}"));
+        let seen = &g.wire().seen;
+        assert_eq!(seen.len(), 1, "the {word} read leaves the gate");
+        assert_eq!(
+            seen[0].class,
+            Credential::None,
+            "the {word} hop is no factory hop"
+        );
+        assert_eq!(seen[0].credential, None, "no token rides a {word} call");
+        assert_eq!(g.keys_asked(), 0, "no key is asked for a {word} call");
+    }
+}
+
 #[test]
 fn a_query_added_by_the_component_carries_no_token() {
     let mut g = vetted_gate();
     g.begin(
-        v_call(vec![thread_route(
-            PAGES,
-            vec![(s("page"), Type::Number)],
-        )]),
+        v_call(vec![thread_route(PAGES, vec![(s("page"), Type::Number)])]),
         soon(),
         None,
     )
@@ -4599,7 +4684,7 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
             Call {
                 method: s("blueprint-writes.edit_comment"),
                 credential: Credential::Factory,
-                routes: vec![thread_route(PAGES, vec![]), thread_patch_route()],
+                routes: vec![thread_get_route(), thread_patch_route()],
                 writes: 1,
             },
             soon(),
@@ -4615,8 +4700,8 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
     let edit_ask = || Outbound {
         origin: s(PAGES),
         method: s("PATCH"),
-        path: s("/boards/{board}/threads/{id}"),
-        args: vec![(s("board"), s("other")), (s("id"), s(thread_id()))],
+        path: s("/boards/threads/{id}"),
+        args: vec![(s("id"), s(thread_id()))],
         query: vec![],
         headers: vec![(s("Content-Type"), s("application/json"))],
         body: Some(b"{}".to_vec()),
@@ -4625,7 +4710,8 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
     // other credentialed hops count, and the write of the authored
     // thread goes.
     let mut g = run(tehas_ports::Class::Factory);
-    g.request(thread(PAGES)).expect("the row's read goes under the token");
+    g.request(thread_one(PAGES))
+        .expect("the row's read goes under the token");
     assert_eq!(g.wire().seen[0].credential.as_deref(), Some(FACTORY));
     g.request(edit_ask())
         .expect("the credentialed read counts among the credentialed hops");
@@ -4638,7 +4724,7 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
     // author line finds no credentialed hop, and the write is refused
     // with nothing but the read sent.
     let mut g = run(tehas_ports::Class::None);
-    g.request(thread(PAGES)).expect("the bare read goes");
+    g.request(thread_one(PAGES)).expect("the bare read goes");
     assert_eq!(g.wire().seen[0].credential, None);
     assert_eq!(refused(g.request(edit_ask())), Rule::Route);
     assert_eq!(g.wire().seen.len(), 1, "only the read left the host");
@@ -4697,7 +4783,10 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
     .expect("the call begins");
     g.request(thread(PAGES)).unwrap();
     for (path, args) in [
-        ("/boards/{board}/plain/{id}", vec![(s("board"), s("other")), (s("id"), s("9"))]),
+        (
+            "/boards/{board}/plain/{id}",
+            vec![(s("board"), s("other")), (s("id"), s("9"))],
+        ),
         ("/sheets/{sheet}", vec![(s("sheet"), s("first"))]),
         ("/boards/other/threads/9", vec![]),
     ] {
@@ -4714,6 +4803,33 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
     );
 }
 
+/// The arm reads the row's list of port methods as a word of its own:
+/// the row of the path speaks for the calls it names and for no other,
+/// so a call of the very same shape of path whose port method the row
+/// leaves unnamed — of the same origin, GET, no keys, no body — still
+/// rides bare. The check for the naming is the gate's, not the
+/// component's: the component could spell any call under the path.
+#[test]
+fn the_row_carries_only_the_port_method_it_names() {
+    let mut g = vetted_gate();
+    let mut call = v_call(vec![thread_route(PAGES, vec![])]);
+    call.method = s("files.list");
+    g.begin(call, soon(), None).expect("the call begins");
+    g.request(thread(PAGES))
+        .expect("the un-named call's request goes");
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(
+        g.wire().seen[0].credential,
+        None,
+        "the row names files.read alone: a call it leaves unnamed rides bare"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint goes out for a call outside the row's naming"
+    );
+}
+
 /// A call of a credentials method in flight stands above the token
 /// row: even where the row of an origin of no credential names its
 /// method and says the factory's word, no token rides this arm for it.
@@ -4722,9 +4838,59 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
 #[test]
 fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
     let mut reach = vetted_reach();
-    reach.exact[0]
-        .methods
-        .push(s("blueprint-writes.edit_comment"));
+    // The place of this law is one plain path of the origin of no
+    // credential, of no variable. Two rows stand at it: the standing
+    // row of the credential ports, the call's own row decided by its
+    // call above, and the token row of the arm, naming the call's
+    // method and saying the factory's word. A credentials call sends
+    // its rows by that call alone, so the standing row is the door
+    // this hop leaves by, and the arm may only be asked the question
+    // the line below answers: a call of its own in flight is above it.
+    let plain = |methods: &[&str], answer: Option<tehas_ports::reach::Answer>| tehas_ports::Exact {
+        origin: s(PAGES),
+        method: s("GET"),
+        path: s("/boards/standing"),
+        vars: std::collections::BTreeMap::new(),
+        keys: std::collections::BTreeMap::new(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: methods.iter().map(|m| s(m)).collect(),
+        at: None,
+        answer,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    };
+    reach.exact.push(plain(
+        &["identity.standing"],
+        Some(tehas_ports::reach::Answer {
+            take: [
+                ("login", vec!["login"]),
+                ("level", vec!["level"]),
+                ("account-id", vec!["id"]),
+                ("account-login", vec!["login"]),
+            ]
+            .into_iter()
+            .map(|(w, p)| {
+                (
+                    w.to_string(),
+                    p.into_iter()
+                        .map(|m| tehas_ports::reach::Member::Word(m.to_string()))
+                        .collect(),
+                )
+            })
+            .collect(),
+            equal: Default::default(),
+            standings: Default::default(),
+            show: None,
+        }),
+    ));
+    reach
+        .exact
+        .push(plain(&["blueprint-writes.edit_comment"], None));
     let keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
     let mut g = Gate::new(
         "adapter",
@@ -4745,7 +4911,17 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
         Call {
             method: s("blueprint-writes.edit_comment"),
             credential: Credential::Factory,
-            routes: vec![thread_route(PAGES, vec![])],
+            routes: vec![Route {
+                origin: s(PAGES),
+                method: s("GET"),
+                path: s("/boards/standing"),
+                vars: vec![],
+                query: vec![],
+                body: None,
+                write: false,
+                idempotent: true,
+                persisted: None,
+            }],
             writes: 0,
         },
         soon(),
@@ -4753,8 +4929,16 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
     )
     .expect("the credentials call begins");
     g.arm_credential(cred_values());
-    g.request(thread(PAGES))
-        .expect("the place has a row that names the call's method");
+    g.request(Outbound {
+        origin: s(PAGES),
+        method: s("GET"),
+        path: s("/boards/standing"),
+        args: vec![],
+        query: vec![],
+        headers: vec![],
+        body: None,
+    })
+    .expect("the place has a row that names the call's method");
     assert_eq!(
         g.keys_asked(),
         0,
@@ -4770,8 +4954,14 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
 
 fn vetted_grant_origins() -> Vec<Origin> {
     vec![
-        Origin::new("api", "https://api.example.com", true, &["GET", "HEAD"], Body::None)
-            .expect("the origin is exact"),
+        Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "HEAD"],
+            Body::None,
+        )
+        .expect("the origin is exact"),
         Origin::new(
             PAGES,
             PAGES_URL,

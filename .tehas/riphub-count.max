@@ -11,10 +11,10 @@
   "console/attach": 197,
   "console/core": 1225,
   "console/cycle": 1922,
-  "console/dispatch": 3564,
+  "console/dispatch": 2814,
   "console/github": 7737,
   "console/host-feed": 1,
-  "console/items": 48,
+  "console/items": 46,
   "console/mcp": 162,
   "console/ops": 1421,
   "console/plugin": 63,
@@ -45,14 +45,14 @@
   "tools": 1
  },
  "total": {
-  "api_path": 1457,
-  "gh_call": 5736,
-  "gh_ident": 1792,
-  "graphql": 4594,
-  "host": 3059,
-  "name": 9021,
-  "path": 1034,
-  "token": 879,
-  "total": 22563
+  "api_path": 846,
+  "gh_call": 2324,
+  "gh_ident": 1395,
+  "graphql": 3790,
+  "host": 2556,
+  "name": 6308,
+  "path": 25,
+  "token": 766,
+  "total": 14086
  }
 }

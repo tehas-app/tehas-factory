@@ -22,7 +22,7 @@ use crate::clock::iso_now;
 use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault, push_fault_aged_out};
-use crate::read::run::{read_gh_token, Calls, RetryPolicy};
+use crate::read::run::{Calls, RetryPolicy};
 use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 use tehas_core::home::{Home, Live, State};
 use tehas_core::verb::Verb;
@@ -316,17 +316,6 @@ fn caps_wait_of_env() -> Result<u64, String> {
     tehas_core::sandbox::caps_wait().map_err(|shape| format!("TEHAS_CAPS_WAIT must be {shape}"))
 }
 
-/// The calls of one poll, its reads' or its writes': with a gh side only
-/// where gh is on the host.
-fn poll_calls(home: &Path, retry: &RetryPolicy, gh_on_host: bool) -> Calls {
-    Calls::for_poll(
-        secs("tehas_store_bound", 20),
-        home.join("libexec/store").to_string_lossy().into_owned(),
-        retry,
-        gh_on_host.then(|| "gh".into()),
-    )
-}
-
 fn writer(
     home: &Path,
     settings: &Settings,
@@ -351,16 +340,16 @@ fn writer(
     Writer {
         repo: settings.repo.clone(),
         home: home.to_path_buf(),
-        // Where the site is the operator's the Writer carries no gh: the
-        // wiring opens the poll's handles on the operator's site and reads
-        // the word of the program on the built-in branch alone.
-        gh: if gh_on_host {
-            "gh".to_string()
-        } else {
-            String::new()
-        },
+        // The poll has no gh side: the Writer carries none, and its calls
+        // run none. GitHub is reached through the ports alone.
+        gh: String::new(),
         docker: "docker".into(),
-        calls: poll_calls(home, retry, gh_on_host),
+        calls: Calls::for_poll(
+            secs("tehas_store_bound", 20),
+            home.join("libexec/store").to_string_lossy().into_owned(),
+            retry,
+            None,
+        ),
         gh_on_host,
         poll_at,
         // The poll asked for its row, and said nothing of it: both are the
@@ -590,43 +579,6 @@ impl End<'_> {
     }
 }
 
-/// The poll's GitHub token, taken by the first gh call of the poll and kept in
-/// memory for the rest of it. One `Arc` and one `Mutex` of its own, as the
-/// poll's two sets of calls - its reads and its writes - are two `Calls` and
-/// both ask this for the token before they start one.
-/// None where the poll has no gh side: it then asks for no token at all.
-struct PollToken(Option<Arc<Mutex<Option<String>>>>);
-
-/// How long the poll waits for its one run of the token program, as its other
-/// gh calls wait for their bound.
-const TOKEN_BOUND: Duration = Duration::from_secs(30);
-
-impl PollToken {
-    /// The token of the host's GitHub App: the one already taken, or the first
-    /// run of `$TEHAS_HOME/bin/tehasbot adapter-token`, which answers the token and
-    /// nothing else. A run that
-    /// could not be had leaves nothing taken, so the poll's gh calls go on as
-    /// they did before and each pays for a token of its own. The token is held
-    /// here and nowhere else: never logged, never written, never recorded.
-    fn get(&self, home: &Path) -> Option<String> {
-        let kept = self.0.as_ref()?;
-        {
-            let held = kept.lock().unwrap_or_else(|e| e.into_inner());
-            if held.is_some() {
-                return held.clone();
-            }
-        }
-        let token = read_gh_token(home, TOKEN_BOUND);
-        let mut held = kept.lock().unwrap_or_else(|e| e.into_inner());
-        // Another call of the poll asked while this one ran: its token is the
-        // poll's, and no second one is kept.
-        if held.is_none() {
-            *held = token.clone();
-        }
-        held.clone()
-    }
-}
-
 /// The settings with the app's login in them when the poll started without
 /// one: a mint of this poll wrote state/github/login after the load. The
 /// bot and the millwright are that login, in the environment too, for what the
@@ -760,10 +712,6 @@ pub fn run_poll(
     // status reads that go through them are one poll and spend one budget, and
     // `body` is handed the same value rather than copying a field afterwards.
     let retry = RetryPolicy::default();
-    // The token is taken before anything reads the bot: a first mint writes
-    // state/github/login, and this poll acts as that login.
-    let token = PollToken(wiring.gh_on_host.then(Default::default));
-    let first_token = token.get(home);
     let adopted = adopt_login(home, settings);
     let settings = adopted.as_ref().unwrap_or(settings);
     let mut w = writer(
@@ -785,20 +733,10 @@ pub fn run_poll(
         }
         None => None,
     };
-    // The poll's GitHub token, kept in memory from before its first call: the
-    // first gh of the poll asks the host's token program once, and every gh
-    // process after it is given the token as TEHAS_GH_TOKEN, so the shim of a
-    // call runs no `tehasbot adapter-token` of its own: its reads, its writes, and
-    // the commands it starts at its end - tidy, the status and health, all
-    // through status_of - carry it in their environment too. With no app named
-    // nothing is asked and nothing is given, and a token that could not be had
-    // leaves the calls as they were: each pays for one. The token is never
-    // logged, never written to a file and never put in the arguments of
-    // anything.
-    w.calls.gh_token = first_token;
-    // The ports' handles carry the same token, so the adapter's gh asks for
-    // none either. A wiring that cannot make them leaves the rows of the
-    // ports open: the settle says so of each.
+    // The poll has no gh side and takes no token of its own: the calls hold
+    // none, and the ports' handles are opened without one. A wiring that
+    // cannot make them leaves the rows of the ports open: the settle says so
+    // of each.
     w.ports = (wiring.handles)(
         home,
         &w.repo,
@@ -835,7 +773,6 @@ pub fn run_poll(
         home,
         settings,
         dry,
-        &token,
         &mut w,
         &mut end,
         &retry,
@@ -885,7 +822,6 @@ fn body(
     home: &Path,
     settings: &Settings,
     dry: bool,
-    token: &PollToken,
     w: &mut Writer,
     end: &mut End,
     retry: &RetryPolicy,
@@ -921,7 +857,12 @@ fn body(
     let now = w.before;
     let mut src = Sources {
         home,
-        calls: poll_calls(home, retry, w.gh_on_host),
+        calls: Calls::for_poll(
+            secs("tehas_store_bound", 20),
+            home.join("libexec/store").to_string_lossy().into_owned(),
+            retry,
+            None,
+        ),
         gh_on_host: w.gh_on_host,
         systemctl: "systemctl".into(),
         now,
@@ -937,9 +878,6 @@ fn body(
         credit: None,
         faults: Vec::new(),
     };
-    // The same token for the poll's reads as for its writes: what the shim of
-    // every gh call would ask for anyway, asked once by the poll.
-    src.calls.gh_token = w.calls.gh_token.clone().or_else(|| token.get(home));
     // The queue read goes through the ports: the board's open work, the
     // tickets' marks, types and closed running issues, and the code host's
     // open pull requests, which the branch's check also reads. The bodies'
@@ -1515,16 +1453,11 @@ fn auto_finish_step(
         };
         if wants(&c, now) && read < PER_POLL {
             read += 1;
-            c.issue = if src.gh_on_host {
-                let path = format!("repos/{}/issues/{n}", settings.repo);
-                src.calls.gh(&["api", &path]).ok()
-            } else {
-                auto_finish_issue(src, n).map(|f| {
-                    let state = if f.closed { "closed" } else { "open" };
-                    let labels: Vec<Value> = f.marks.iter().map(|w| json!({"name": w})).collect();
-                    json!({"state": state, "labels": labels})
-                })
-            };
+            c.issue = auto_finish_issue(src, n).map(|f| {
+                let state = if f.closed { "closed" } else { "open" };
+                let labels: Vec<Value> = f.marks.iter().map(|w| json!({"name": w})).collect();
+                json!({"state": state, "labels": labels})
+            });
             c.approval = match src.calls.store(&Verb::ApprovalCurrent { issue: n }) {
                 Ok(v) => match crate::read::store::approval_shape(&v) {
                     Some(Value::Null) => Ok(None),
@@ -1540,18 +1473,17 @@ fn auto_finish_step(
     step(cases, now, &mut hands, settings);
 }
 
-/// What the auto finish needs to know of one issue where the site is the
-/// operator's: whether it is closed, and its marks spelled as label words.
+/// What the auto finish needs to know of one issue: whether it is closed,
+/// and its marks spelled as label words.
 struct IssueFacts {
     closed: bool,
     marks: Vec<String>,
 }
 
-/// The auto finish's read of one issue where the site is the operator's, on
-/// the tickets port as the start reads its approval (console/src/start.rs).
-/// None where the number names no ticket, the site does not answer, or the
-/// poll holds no handle: the step then says the issue could not be read, as
-/// a failed read of the other branch did.
+/// The auto finish's read of one issue, on the tickets port as the start
+/// reads its approval (console/src/start.rs). None where the number names no
+/// ticket, the site does not answer, or the poll holds no handle: the step
+/// then says the issue could not be read, as a failed read did before.
 fn auto_finish_issue(src: &mut Sources, n: u64) -> Option<IssueFacts> {
     let mark_name = src.mark_name;
     let number = std::num::NonZeroU64::new(n)?;
@@ -1763,6 +1695,7 @@ mod tests {
     }
 
     use super::*;
+    use std::sync::Mutex;
 
     #[test]
     fn a_planning_bound_is_read_by_the_rule_the_load_reads_it_with() {
@@ -2186,5 +2119,109 @@ mod tests {
             s.join().unwrap();
         }
         assert_eq!(refused, 0, "a dropped poll lock was still held");
+    }
+
+    /// The poll's own `Writer`, whichever side the site is on.
+    fn writer_of(home: &Path, gh_on_host: bool) -> Writer {
+        super::writer(
+            home,
+            &Settings::parse(&json!({})),
+            gh_on_host,
+            0,
+            tehas_core::time::now(),
+            &RetryPolicy::default(),
+            crate::events::wiring(),
+        )
+    }
+
+    /// The poll has no gh side: whichever side the site is on, the `Writer`
+    /// it builds carries no gh program, its calls hold none, and no token is
+    /// asked of the host's token program. The GitHub reads and writes go
+    /// through the ports alone.
+    #[test]
+    fn the_poll_carries_no_gh_and_asks_no_token_whichever_side_the_site_is_on() {
+        let home = poll_home("no-gh");
+        for gh_on_host in [true, false] {
+            let w = writer_of(&home, gh_on_host);
+            assert!(w.gh.is_empty(), "the Writer carries a gh: {}", w.gh);
+            assert!(w.calls.gh.is_none(), "the poll's calls hold a gh");
+            assert!(w.calls.gh_token.is_none(), "the poll took a token");
+        }
+    }
+
+    /// Set when a case's gh is run: the laws below fail on it.
+    static GH_RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// A case's gh: it records that it ran and answers nothing. No law of
+    /// the poll may reach it.
+    fn refused_gh(
+        _gh: &str,
+        _args: &[String],
+        _bound: Duration,
+        _extra: &[(&str, &str)],
+    ) -> tehas_core::call::Ran {
+        GH_RAN.store(true, std::sync::atomic::Ordering::Relaxed);
+        tehas_core::call::Ran {
+            status: None,
+            out: String::new(),
+            err: "no gh may run here".into(),
+            truncated: false,
+            unread: false,
+        }
+    }
+
+    /// The auto finish reads the issue on the tickets port and runs no gh,
+    /// even where the host still has one: the built-in arm is gone, so the
+    /// read is the port's or the record waits, and the gh the case gives its
+    /// calls is never run.
+    #[test]
+    fn the_auto_finish_reads_its_issue_on_the_ports_and_runs_no_gh() {
+        let home = poll_home("auto-finish-no-gh");
+        // A GitHub-side failure the host saw, untried and inside its hour:
+        // the step wants this issue.
+        let at = tehas_core::time::now() - 60;
+        let rec = tehas_core::end_fault::EndFault {
+            host: true,
+            ..tehas_core::end_fault::EndFault::new(7, 1, "push", "connection reset", at)
+        };
+        tehas_core::end_fault::write(&home, &rec).unwrap();
+        let settings = Settings::parse(&json!({}));
+        let mut w = writer_of(&home, true);
+        let mut calls = Calls::idle(
+            Duration::from_secs(1),
+            home.join("libexec/store").to_string_lossy().into_owned(),
+        );
+        calls.gh = Some("gh".into());
+        calls.run_gh = refused_gh;
+        w.calls.gh = Some("gh".into());
+        w.calls.run_gh = refused_gh;
+        let mut src = Sources {
+            home: &home,
+            calls,
+            systemctl: "true".into(),
+            now: tehas_core::time::now(),
+            models: crate::read::models::Models::read(),
+            endpoint: (String::new(), String::new()),
+            code_host: None,
+            blueprints: None,
+            board: None,
+            tickets: None,
+            mark_name: |_| String::new(),
+            marker_text: |_| String::new(),
+            said: Vec::new(),
+            credit: None,
+            faults: Vec::new(),
+            gh_on_host: true,
+        };
+        let pins = tehas_core::credit::PinState::of(&Ok(tehas_core::label_pins::Record::Absent));
+        let approvers = crate::read::credit::approvers(&home, &settings);
+        let credits = crate::read::credit::nothing(&pins, &approvers);
+        let snap = json!({});
+        let d = crate::Decision::default();
+        super::auto_finish_step(&home, &settings, &credits, &mut src, &mut w, &snap, &d);
+        assert!(
+            !GH_RAN.load(std::sync::atomic::Ordering::Relaxed),
+            "the auto finish ran gh"
+        );
     }
 }

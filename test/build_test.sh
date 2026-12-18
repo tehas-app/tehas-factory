@@ -573,7 +573,8 @@ install_host_toolchain
 t_run "\"$home/build.sh\" >/dev/null"
 t_eq "$t_rc" 0
 while read -r arg; do
-  case $arg in PI_RUKAS_IMAGE | PI_RUKAS_COMMIT | TEHAS_UID | TEHAS_RUKAS_IMAGES) continue ;; esac
+  # KIT_SHA256 is a figure of the installed release, named by no versions.env line.
+  case $arg in PI_RUKAS_IMAGE | PI_RUKAS_COMMIT | TEHAS_UID | TEHAS_RUKAS_IMAGES | KIT_SHA256) continue ;; esac
   grep -q "^$arg=" "$T_ROOT/host/versions.env" || t_bad "$arg is not in versions.env"
   grep -qF -- "--build-arg $arg=\"\$$arg\"" "$build" || t_bad "build.sh does not pass $arg"
 done < <(sed -n 's/^ARG \([A-Z0-9_]*\).*/\1/p' "$dockerfile")

@@ -1176,7 +1176,7 @@ fn a_stamped_call_leaves_through_the_upstream_client() {
     };
     assert_eq!(saw.len(), 1, "one request crossed: {saw:?}");
     let saw = &saw[0];
-    assert!(saw.starts_with("get /v1/none/upstream.test/items"), "{saw}");
+    assert!(saw.starts_with("get /v2/none/upstream.test/items"), "{saw}");
     assert!(saw.contains("tehas-request-id:"), "{saw}");
     assert!(saw.contains("tehas-deadline:"), "{saw}");
     assert!(saw.contains("tehas-port-method: tickets.open"), "{saw}");

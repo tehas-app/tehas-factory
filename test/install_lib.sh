@@ -140,8 +140,11 @@ files="./.bashrc
 ./tehas/sandbox/base.Dockerfile
 ./tehas/sandbox/build.sh
 ./tehas/sandbox/gh-shim
+./tehas/sandbox/kit-install
 ./tehas/sandbox/npm/playwright/package-lock.json
 ./tehas/sandbox/npm/playwright/package.json
+./tehas/sandbox/tehas-ask
+./tehas/sandbox/tehas-git-credential
 ./tehas/shim/gh
 ./tehas/versions.env"
 # Checked on their own: the manual, the front page, whole directories, state/

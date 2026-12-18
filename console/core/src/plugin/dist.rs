@@ -243,6 +243,15 @@ fn literal_of(ty: &str, s: &str) -> bool {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         }
+        // A tag is one whole word: no path crossing, no space, no byte no
+        // word holds, no two dots, and no longer than the route's own cap.
+        "tag" => {
+            plain(s)
+                && s.len() <= 255
+                && !s.contains(['/', ' '])
+                && !s.contains("..")
+                && s.bytes().all(|b| !b.is_ascii_control())
+        }
         _ => plain(s),
     }
 }
@@ -569,7 +578,8 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
         let segs: Vec<&str> = row.path.split('/').skip(1).collect();
         let host_word = |i: usize, word: &str| {
             segs.get(i).copied().and_then(bound) == Some(word)
-                && row.vars
+                && row
+                    .vars
                     .get(word)
                     .is_some_and(|v| v.source == tehas_ports::Source::Instance)
         };

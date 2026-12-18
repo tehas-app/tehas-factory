@@ -723,6 +723,10 @@ files=(
   "sandbox/base.Dockerfile|$TEHAS_HOME/sandbox/base.Dockerfile|644"
   "sandbox/build.sh|$TEHAS_HOME/sandbox/build.sh|755"
   "sandbox/gh-shim|$TEHAS_HOME/sandbox/gh-shim|755"
+  # The kit installer the image build runs, and the ask client beside it.
+  "sandbox/kit-install|$TEHAS_HOME/sandbox/kit-install|755"
+  "sandbox/tehas-ask|$TEHAS_HOME/sandbox/tehas-ask|755"
+  "sandbox/tehas-git-credential|$TEHAS_HOME/sandbox/tehas-git-credential|755"
   "sandbox/npm/playwright/package.json|$TEHAS_HOME/sandbox/npm/playwright/package.json|644"
   "sandbox/npm/playwright/package-lock.json|$TEHAS_HOME/sandbox/npm/playwright/package-lock.json|644"
   # The npm trees the sandbox base installs pi, ctx7 and parallel-cli from.
@@ -804,16 +808,17 @@ for f in vipune oo; do
 done
 
 # Whether this run owes the sandbox build, asked once before any copy is made
-# (console/ops/src/update/sandbox.rs): the pins of versions.env the image reads, by
-# the host's copy against this checkout's, and the instance's own sandbox file
-# against what the last install saw. Asked before the record of follow-ups
+# (console/ops/src/update/sandbox.rs): the pins of versions.env the image reads,
+# the kit it fetches, and the instance's own sandbox file, each on the host
+# against what this checkout offers. Asked before the record of follow-ups
 # below, so a host that changed either is not called current. A sandbox file
 # that cannot be read stops the run: recording it as seen would owe the build
 # once and then never again for a file nobody has read.
 sandbox_drift=0
 sandbox_at_file=$TEHAS_HOME/state/sandbox.Dockerfile.sha256
 owed=$("$loaded_console" update sandbox "$TEHAS_HOME/versions.env" "$host/versions.env" \
-  "$instance/sandbox.Dockerfile" "$sandbox_at_file") ||
+  "$instance/sandbox.Dockerfile" "$sandbox_at_file" \
+  "$TEHAS_HOME/libexec/adapter/kit/kit.json" "$root/libexec/adapter/kit/kit.json") ||
   { echo "tehas: the console at $loaded_console could not tell whether the sandbox build is owed; nothing was installed" >&2; exit 1; }
 read -r versions_owed sandbox_changed sandbox_unread <<<"$owed"
 if [ "$sandbox_unread" = 1 ] && [ "$check" != 1 ]; then
