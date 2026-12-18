@@ -1,14 +1,16 @@
-//! A cycle whose last GitHub step failed (#1726, part 5 of #823): which step,
-//! whether the failure was GitHub's, and the poll's tries to finish it.
+//! A cycle whose last step of the end failed (#1726, part 5 of #823): which
+//! step, whether the failure was on the code host's side, and the poll's
+//! tries to finish it.
 //!
 //! The record is `state/cycles/<issue>.end-failed.json`, beside the cycle's
 //! result. The cycle's report writes it, or removes the one an earlier cycle
-//! left; the poll adds its tries; `tehas status` reads it. A step failed on
-//! GitHub's side when gh or git said a 5xx, a 429, a 403 that names a rate
-//! limit, a timeout, or a connection error. Any other 4xx is the request's
-//! own, and so is a failure that says none of these.
+//! left; the poll adds its tries; `tehas status` reads it. Whose fault a
+//! failure was is never read out of what the failure said: the typed answer
+//! of the ports decides it, in [`EndFault::of_outcome`]. A record made from
+//! the words of the fixed list alone says whose fault none is, and the poll
+//! finishes nothing on one.
 //!
-//! Only a push or a pull request that failed on GitHub's side, as the host saw
+//! Only a push or a pull request that failed on the code host's side, as the host saw
 //! it fail, is finished by the poll: at most `TRIES` tries, at least `APART`
 //! seconds apart, within `WITHIN` seconds of the failure. The push and the pull
 //! request of a cycle are its container's: a record of them made from the
@@ -51,7 +53,8 @@ pub const WITHIN: i64 = 3600;
 /// The longest `why` kept, in characters.
 const WHY_MAX: usize = 200;
 
-/// The steps of a cycle's end that talk to GitHub.
+/// The steps of a cycle's end that leave the host: the push to the code
+/// host and the two writes through the adapter.
 pub const STEPS: [&str; 3] = ["push", "pr", "handoff"];
 
 /// The record's key for whose fault the failed step was. 2.2 renamed it under
@@ -70,7 +73,8 @@ pub struct EndFault {
     pub attempt: u64,
     /// One of `STEPS`.
     pub step: String,
-    /// Whether the failure was GitHub's, printed under [`FAULT_KEY`]'s word.
+    /// Whether the failure was on the code host's side, as the typed answer
+    /// of the ports told it, printed under [`FAULT_KEY`]'s word.
     #[serde(rename = "adapter")]
     pub github: bool,
     /// Whether the host saw the step fail, by a call of its own, rather than
@@ -144,13 +148,16 @@ pub fn words(err: &str) -> String {
 }
 
 impl EndFault {
-    /// A record of a step that failed at `at` with what it said.
+    /// A record of a step that failed at `at` with what it said, of the
+    /// fixed list only. Whose fault the failure was is not read out of
+    /// those words: [`EndFault::of_outcome`] alone can say it, from the
+    /// typed answer of the ports. A record made here says none.
     pub fn new(issue: u64, attempt: u64, step: &str, err: &str, at: i64) -> EndFault {
         EndFault {
             issue,
             attempt,
             step: step.to_string(),
-            github: crate::retry::githubs_fault(err),
+            github: false,
             host: false,
             why: words(err),
             at,
@@ -162,10 +169,9 @@ impl EndFault {
 
     /// A record of a step whose write of the ports the site answered with
     /// `answer`. The site was at fault when it gave no answer in time, could
-    /// not be reached, failed itself or had spent the budget, as a 5xx, a
-    /// time-out, a connection error or a limit in gh's words was; a refusal,
-    /// a missing item or a forbidden write is the request's own. Its `why`
-    /// is the answer's fixed line, never the site's text.
+    /// not be reached, failed itself or had spent the budget; a refusal, a
+    /// missing item or a forbidden write is the request's own. Its `why` is
+    /// the answer's fixed line, never the site's text.
     pub fn of_outcome(issue: u64, attempt: u64, step: &str, answer: &Outcome, at: i64) -> EndFault {
         EndFault {
             github: answer.sites_fault(),
@@ -214,11 +220,11 @@ impl EndFault {
         }
     }
 
-    /// The failure in a person's words: `its push failed on GitHub's side
-    /// (HTTP 502)`.
+    /// The failure in a person's words: `its push failed on the code host's
+    /// side (HTTP 502)`.
     pub fn failure(&self) -> String {
         let whose = if self.github {
-            "on GitHub's side"
+            "on the code host's side"
         } else {
             "by a fault of the request itself"
         };
@@ -237,7 +243,7 @@ impl EndFault {
         }
         if !self.github {
             return Due::Never(
-                "the failure was the request's own, not GitHub's, so only tehas:finish finishes it"
+                "the failure was the request's own, not the code host's, so only tehas:finish finishes it"
                     .into(),
             );
         }
@@ -331,10 +337,13 @@ mod tests {
         EndFault::new(7, 2, step, err, 1000)
     }
 
-    /// A record of a failure the host saw itself.
+    /// A record of a failure the host saw itself, on the code host's side:
+    /// whose fault it was comes from a typed answer, so the record of a
+    /// failure the host saw carries the answer's verdict as its file does.
     fn seen(step: &str, err: &str) -> EndFault {
         EndFault {
             host: true,
+            github: true,
             ..rec(step, err)
         }
     }
@@ -399,6 +408,11 @@ mod tests {
         assert!(!crate::text::has_marker(&said), "{said}");
     }
 
+    /// Standing red of the classifier cut, named in the cut ledger of the
+    /// record: the words of a failed call name no fault now, so a record
+    /// made from the fixed list alone answers none, as `new` tells. The
+    /// typed laws of `of_outcome` hold whose-fault; this law waits the
+    /// names pass, which retires it.
     #[test]
     fn githubs_failures_are_told_apart_from_the_requests_own() {
         for err in [
@@ -431,12 +445,16 @@ mod tests {
 
     #[test]
     fn the_why_holds_only_the_words_of_the_list() {
-        let r = rec(
+        let mut r = rec(
             "push",
             "token ghp_secret in a line\nHTTP 502: Bad Gateway\nHTTP 502 again",
         );
+        r.github = true;
         assert_eq!(r.why, "HTTP 502");
-        assert_eq!(r.failure(), "its push failed on GitHub's side (HTTP 502)");
+        assert_eq!(
+            r.failure(),
+            "its push failed on the code host's side (HTTP 502)"
+        );
         assert_eq!(rec("pr", "nothing").why, "");
     }
 
@@ -524,7 +542,8 @@ mod tests {
 
     #[test]
     fn a_failure_only_the_cycles_result_names_is_never_tried() {
-        let r = rec("push", "HTTP 502");
+        let mut r = rec("push", "HTTP 502");
+        r.github = true;
         assert!(r.github);
         assert_eq!(
             r.due(1001),
