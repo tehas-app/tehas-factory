@@ -238,6 +238,7 @@ t_app_world() {
   until=$(($(date +%s) + 86400))
   for dir in github adapter-cycle adapter-session; do
     mkdir -p "$home/state/$dir"
+    printf '%s\n' "${1:-tehas-bot}[bot]" >"$home/state/$dir/user"
     printf 'ghs_%s\n' "$([ "$dir" = github ] && echo app || echo "${dir#adapter-}")" >"$home/state/$dir/token"
     printf '%s\n' "$until" >"$home/state/$dir/token.expires"
   done

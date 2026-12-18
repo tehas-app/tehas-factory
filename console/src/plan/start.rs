@@ -609,8 +609,10 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     let images_given = format!("{tree}.images");
     let images_inside = format!("{repo}.images");
 
-    // The tokens of the turn's container, from the one owner; they go by
-    // name to the container and are never an argument.
+    // The tokens of the turn's container, from the one owner: they stay
+    // in the kept folders on the host, which the container's git asks
+    // through its credential helper; no token goes to the container by
+    // name, by argument or by environment.
     github::give_session_tokens("tehas plan")?;
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
@@ -656,7 +658,8 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
         &who,
         &sandbox::ensemble(Kind::Turn),
         &sandbox::tokens(),
-    );
+    )
+    .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
     let hosts = sandbox::network(&var("PI_ENSEMBLE_HOST_ALIASES"))
         .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
 
@@ -666,6 +669,17 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     let lib = Path::new(libexec).join("../lib");
     if tehas_cycle::caps::mode(&caps, "planTurns", Some(&lib)).0 != "native" {
         return Err(refuse(format!("tehas plan: {image} runs no planning turns (its --capabilities has no features.planTurns), not starting a turn")));
+    }
+    // And the turn's git signs from the helper the image must carry: an
+    // image of an older release lacks the file, and the agent would
+    // begin only to find git mute (tehas-app/tehas-factory#5087). Ask
+    // before the agent begins, as the cycle's start does; a docker that
+    // cannot ask is the turn's own question to answer.
+    if sandbox::image_holds_helper(&image) == Ok(false) {
+        return Err(refuse(format!(
+            "tehas plan: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh or, for an image of your own, put the helper into it, not starting a turn",
+            sandbox::CREDENTIAL_HELPER
+        )));
     }
 
     // A fresh workspace for this turn, as a cycle gets one. Only a directory
@@ -998,6 +1012,7 @@ mod tests {
     fn plant(home: &Path, which: tehas_core::home::TokenDir, token: &str, upstream: bool) {
         let dir = tehas_core::home::Home::new(home.to_path_buf()).token_dir(which);
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "tehas-bot[bot]\n").unwrap();
         fs::write(dir.join("token"), format!("{token}\n")).unwrap();
         let until = tehas_core::time::now() + 3600;
         fs::write(dir.join("token.expires"), until.to_string()).unwrap();

@@ -55,7 +55,12 @@ n=0
 n=$((n + 1))
 printf "%s\n" "$n" >"$T/docker.n"
 printf "%s\n" "$@" >"$T/calls/docker.args.$n"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token.$n""#;
+printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
+case " $* " in
+  *"-x /usr/local/bin/tehas-git-credential "*)
+    [ ! -e "$T/fx/helper.absent" ] || exit 1
+    exit 0 ;;
+esac"#;
     format!("{DOCKER_HEAD}{body}")
 }
 
@@ -80,7 +85,13 @@ n=0
 [ -e "$T/docker.n" ] && n=$(<"$T/docker.n")
 n=$((n + 1))
 printf "%s\n" "$n" >"$T/docker.n"
-printf "%s\n" "$@" >"$T/calls/docker.args.$n""#;
+printf "%s\n" "$@" >"$T/calls/docker.args.$n"
+printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
+case " $* " in
+  *"-x /usr/local/bin/tehas-git-credential "*)
+    [ ! -e "$T/fx/helper.absent" ] || exit 1
+    exit 0 ;;
+esac"#;
     format!("{DOCKER_HEAD}{body}")
 }
 
@@ -89,7 +100,6 @@ printf "%s\n" "$@" >"$T/calls/docker.args.$n""#;
 const WANT_ENV: &[&str] = &[
     "CARGO_TARGET_DIR",
     "COLORTERM",
-    "GH_TOKEN",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
     "GIT_CONFIG_KEY_1",
@@ -466,17 +476,49 @@ exit $?"#,
     }
 
     /// The arguments of the docker calls that started a session, in order.
+    /// The start's question to the image about its credential helper is no
+    /// session and is left out (tehas-app/tehas-factory#5087).
     fn session_args(&self) -> Vec<String> {
         (1..)
             .map(|n| self.t().join(format!("calls/docker.args.{n}")))
             .take_while(|p| p.exists())
+            .filter(|p| !self.is_helper_ask(p))
             .flat_map(|p| read(p).lines().map(String::from).collect::<Vec<_>>())
             .collect()
     }
 
-    /// How many containers were started.
+    /// Whether this recorded docker call is the start's `test -x` question
+    /// to the image about its credential helper: no mounts, no variables,
+    /// the helper path asked as one word (tehas-app/tehas-factory#5087).
+    fn is_helper_ask(&self, path: &std::path::Path) -> bool {
+        let text = read(path);
+        let lines: Vec<&str> = text.lines().collect();
+        lines.iter().any(|l| *l == "-x")
+            && lines
+                .iter()
+                .any(|l| *l == tehas_core::sandbox::CREDENTIAL_HELPER)
+    }
+
+    /// The words of the docker calls that asked the image about its
+    /// credential helper, in order: normally one, empty when the start
+    /// never reached the question.
+    fn helper_ask_words(&self) -> Vec<Vec<String>> {
+        (1..)
+            .map(|n| self.t().join(format!("calls/docker.args.{n}")))
+            .take_while(|p| p.exists())
+            .filter(|p| self.is_helper_ask(p))
+            .map(|p| read(p).lines().map(String::from).collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// How many containers were started: the session's own runs, the image
+    /// question of the start not among them.
     fn containers(&self) -> usize {
-        names(&self.t().join("calls"), |n| n.starts_with("docker.args.")).len()
+        (1..)
+            .map(|n| self.t().join(format!("calls/docker.args.{n}")))
+            .take_while(|p| p.exists())
+            .filter(|p| !self.is_helper_ask(p))
+            .count()
     }
 
     /// The values that follow a flag, e.g. every -v or every -e.
@@ -949,10 +991,22 @@ fn exactly_a_cycles_mounts_with_the_clone_and_its_own_target() {
     assert_eq!(count_of(&d.session_args(), "-v"), want.len());
 }
 
+/// No session is given a token by name: the variable that once carried one
+/// stands in no `-e` option, no token value of the host is in the arguments,
+/// and the container's git signs from the session's own credential folder,
+/// mounted read-only at the adapter place.
 #[test]
-fn the_sessions_container_is_given_the_narrowed_token_never_the_apps() {
+fn the_sessions_container_signs_from_its_own_credential_folder_and_no_token_name() {
     let (d, _) = Dev::first("narrowed");
-    assert_eq!(read(d.t().join("calls/docker.token.1")), "ghs_session\n");
+    assert_eq!(d.passed_count("GH_TOKEN"), 0);
+    let args = d.session_args().join("\n");
+    lacks(&args, "test-token");
+    lacks(&args, "ghs_app");
+    let session = d.w.at().token_dir(TokenDir::Session);
+    assert_eq!(
+        d.exactly(&format!("{}:/run/tehas/adapter:ro", session.display())),
+        1
+    );
 }
 
 impl Dev {
@@ -970,6 +1024,7 @@ impl Dev {
         ]);
         let dir = self.w.at().token_dir(TokenDir::Session);
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "tehas-bot[bot]\n").unwrap();
         fs::write(dir.join("token"), format!("{UPSTREAM_SESSION}\n")).unwrap();
         let until = tehas_core::time::now() + 3600;
         fs::write(dir.join("token.expires"), format!("{until}\n")).unwrap();
@@ -989,10 +1044,6 @@ fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "GH_TOKEN is not set");
     assert_eq!(d.containers(), 1);
-    assert_eq!(
-        read(d.t().join("calls/docker.token.1")),
-        format!("{UPSTREAM_SESSION}\n")
-    );
     // The session's own kept directory is the mount: the path comes from
     // `Home::token_dir` alone, never a name the law repeats.
     let session = d.w.at().token_dir(TokenDir::Session);
@@ -1881,6 +1932,41 @@ fn a_disposable_session_passes_on_its_status_and_is_removed_all_the_same() {
     assert_eq!(r.rc, 7, "{}", r.out);
     assert_eq!(read(d.t().join("calls/docker.seen")), "clone\nmarked\n");
     assert_eq!(d.devs_with("p-bob"), Vec::<String>::new());
+}
+
+/// An image of an older release carries no credential helper: the session
+/// is refused before the agent begins, the line names the command that
+/// builds the image, no container starts, and a disposable session takes
+/// back its clone, its state and its marker (tehas-app/tehas-factory#5087).
+#[test]
+fn a_session_is_refused_when_the_image_lacks_the_helper_and_its_disposable_clone_leaves() {
+    let d = Dev::new("old-image");
+    d.w.fx("fx/helper.absent", "");
+    let r = d.dev(&["p-old", "--disposable"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is older than this host");
+    has(&r.out, "/usr/local/bin/tehas-git-credential");
+    has(&r.out, "sandbox/build.sh");
+    assert_eq!(d.containers(), 0, "no session container starts");
+    assert_eq!(d.helper_ask_words().len(), 1, "the start asked the image");
+    assert_eq!(d.devs_with("p-old"), Vec::<String>::new());
+}
+
+/// The host's own token stands in no docker client the session starts:
+/// neither the image's helper question nor the session's container is
+/// given a GH_TOKEN (tehas-app/tehas-factory#5087).
+#[test]
+fn no_docker_client_of_the_session_is_given_the_hosts_token() {
+    let d = Dev::new("no-host-token");
+    d.w.env("GH_TOKEN", "host-secret");
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+    let env = read(d.t().join("calls/docker.env"));
+    assert!(!env.is_empty(), "the clients recorded their environment");
+    for line in env.lines() {
+        assert_eq!(line, "GH_TOKEN=none", "a client was given the host token");
+    }
 }
 
 #[test]
