@@ -899,7 +899,7 @@ mod tests {
 
     use super::super::laws::{
         conversion_row, exchange_row, installation_row, mint_grants, person_row, reach, shape_map,
-        takes, token_row, word_member,
+        takes, text, token_row, var, word_member, words,
     };
     use super::*;
 
@@ -1719,5 +1719,172 @@ mod tests {
         let said = format!("{t:?}");
         assert!(!said.contains("ghs_ABCdef123"), "a token is no debug word");
         assert!(said.contains("token"), "the debug names what was taken");
+    }
+
+    // The laws of the fill (the manager's refusal rule, msg 8529): a
+    // value the host puts into a row must pass the check of the kind
+    // the row declared, an unknown kind is refused, and a value that
+    // goes into a path holds no slash, no question mark, no hash sign,
+    // no percent sign and no control character. Nothing is encoded on
+    // the way: the route check sees the very bytes that are sent.
+
+    /// One row with one taken variable of kind `ty` in its one path
+    /// part, for the laws of the fill.
+    fn typed_row(name: &str, ty: &str) -> Exact {
+        let mut vars = BTreeMap::new();
+        vars.insert(name.to_string(), var(ty, super::super::Source::Taken));
+        Exact {
+            origin: "depot".to_string(),
+            method: "GET".to_string(),
+            path: format!("/v9/things/{name}"),
+            vars,
+            keys: text(&[]),
+            body: None,
+            credential: super::super::Class::None,
+            search: None,
+            methods: words(&["identity.me"]),
+            at: None,
+            answer: None,
+            app: None,
+            grants: None,
+            needs: None,
+            pages: None,
+            form: None,
+        }
+    }
+
+    fn taken(word: &str, value: &str) -> Taken {
+        let mut t = Taken::default();
+        t.set(word, Val::Text(value.to_string()));
+        t
+    }
+
+    fn filled_ok(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        typed_row("x", ty)
+            .render(&r, &v, &taken("x", value))
+            .expect("a value of the kind its row declared fills its part");
+    }
+
+    fn filled_refused(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        assert!(
+            typed_row("x", ty)
+                .render(&r, &v, &taken("x", value))
+                .is_err(),
+            "a {ty} of {value:?} is refused, not sent"
+        );
+    }
+
+    #[test]
+    fn a_number_is_digits_alone() {
+        filled_ok("number", "42");
+        filled_refused("number", "4a");
+        filled_refused("number", "-1");
+        filled_refused("number", "");
+    }
+
+    #[test]
+    fn a_bigid_is_digits_alone() {
+        filled_ok("bigid", "1234567890123");
+        filled_refused("bigid", "1_2");
+        filled_refused("bigid", "");
+    }
+
+    #[test]
+    fn a_sha_is_forty_or_sixty_four_hex() {
+        filled_ok("sha", &"a".repeat(40));
+        filled_ok(
+            "sha",
+            &"0123456789abcdef0123456789ABCDEF01234567".to_string(),
+        );
+        filled_refused("sha", &"z".repeat(40));
+        filled_refused("sha", &"a".repeat(39));
+    }
+
+    #[test]
+    fn a_ref_holds_refname_bytes() {
+        filled_ok("ref", "v22_riphub-rc.1");
+        filled_refused("ref", "bad ref");
+        filled_refused("ref", "");
+    }
+
+    #[test]
+    fn a_tag_holds_tag_bytes() {
+        filled_ok("tag", "v1.0.0");
+        filled_refused("tag", "v1 0");
+        filled_refused("tag", "");
+    }
+
+    #[test]
+    fn a_label_is_a_short_printable_word() {
+        filled_ok("label", "bug-fix");
+        filled_refused("label", "a\nb");
+        filled_refused("label", &"l".repeat(51));
+    }
+
+    #[test]
+    fn a_login_is_an_account_word() {
+        filled_ok("login", "janit");
+        filled_refused("login", "-lead");
+        filled_refused("login", &"a".repeat(40));
+    }
+
+    #[test]
+    fn a_datetime_is_the_site_word() {
+        filled_ok("datetime", "2027-01-01T00:00:00Z");
+        filled_refused("datetime", "yesterday");
+    }
+
+    #[test]
+    fn a_bool_is_a_truth() {
+        filled_ok("bool", "true");
+        filled_ok("bool", "false");
+        filled_refused("bool", "yes");
+    }
+
+    #[test]
+    fn a_cursor_is_a_base64_word() {
+        filled_ok("cursor", "abc-123_X=");
+        filled_refused("cursor", "a b");
+        filled_refused("cursor", "");
+    }
+
+    #[test]
+    fn an_id_is_a_node_word() {
+        filled_ok("id", "MDQ6VXNlcjE");
+        filled_refused("id", "a b");
+        filled_refused("id", "");
+    }
+
+    #[test]
+    fn a_text_runs_to_its_max_alone() {
+        filled_ok("text(5)", "hello");
+        filled_refused("text(5)", "toolong");
+        filled_refused("text(5)", "a\nb");
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused() {
+        // The closed list of the reader has no fifth word for the fill
+        // to trust: a kind outside it says false, never true.
+        filled_refused("shard", "anything");
+        filled_refused("text", "without its bound");
+    }
+
+    #[test]
+    fn a_path_value_holds_no_separator_and_no_percent() {
+        // The five refusals the manager named, on the widest kind: the
+        // slash that would make a second part, the question mark and
+        // the hash that would end the path, the percent that would
+        // speak an encoded byte, and the control character.
+        filled_refused("text(20)", "a/b");
+        filled_refused("text(20)", "a?b");
+        filled_refused("text(20)", "a#b");
+        filled_refused("text(20)", "a%2Fb");
+        filled_refused("text(20)", "a\u{0}b");
+        filled_ok("text(20)", "a-b_x.1");
     }
 }
