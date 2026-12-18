@@ -7,6 +7,9 @@
 //! and refuses one the type does not take. An argument that narrows a
 //! read where no word carries the narrowing holds the call (`None`): its
 //! routes would otherwise send a null, and answer more than was asked.
+//! Where a variable carries words rows, the host's fill turns each word
+//! of the call by them: a history's kinds are asked in the caller's own
+//! words, and the site's item type names stand in the table's rows.
 
 use tehas_ports::{
     BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, Mark, TagName,
@@ -21,46 +24,64 @@ const USED: [&str; 10] = [
     "use0", "use1", "use2", "use3", "use4", "use5", "use6", "use7", "use8", "use9",
 ];
 
-/// The item types of a history's `types`, each with the kind of
-/// happening it gives, in the order the adapter lists them.
-const HISTORY_TYPES: [(HappenedKind, &str); 14] = [
-    (HappenedKind::Marked, "LABELED_EVENT"),
-    (HappenedKind::Unmarked, "UNLABELED_EVENT"),
-    (HappenedKind::Assigned, "ASSIGNED_EVENT"),
-    (HappenedKind::Unassigned, "UNASSIGNED_EVENT"),
-    (HappenedKind::Targeted, "MILESTONED_EVENT"),
-    (HappenedKind::Targeted, "DEMILESTONED_EVENT"),
-    (HappenedKind::Retitled, "RENAMED_TITLE_EVENT"),
-    (HappenedKind::Closed, "CLOSED_EVENT"),
-    (HappenedKind::Reopened, "REOPENED_EVENT"),
-    (HappenedKind::Kind, "ISSUE_TYPE_ADDED_EVENT"),
-    (HappenedKind::Kind, "ISSUE_TYPE_CHANGED_EVENT"),
-    (HappenedKind::Kind, "ISSUE_TYPE_REMOVED_EVENT"),
-    (HappenedKind::BlockerAdded, "BLOCKED_BY_ADDED_EVENT"),
-    (HappenedKind::BlockerRemoved, "BLOCKED_BY_REMOVED_EVENT"),
+/// The kinds of a whole history: every kind the caller's rule makes that
+/// a history's item types give, in the order the caller's rule lists
+/// them. The priority and the unknown give none: no table names a row
+/// for them, and a call that asks them leaves the route out, fail closed.
+const HISTORY_KINDS: [HappenedKind; 11] = [
+    HappenedKind::Marked,
+    HappenedKind::Unmarked,
+    HappenedKind::Assigned,
+    HappenedKind::Unassigned,
+    HappenedKind::Targeted,
+    HappenedKind::Retitled,
+    HappenedKind::Closed,
+    HappenedKind::Reopened,
+    HappenedKind::Kind,
+    HappenedKind::BlockerAdded,
+    HappenedKind::BlockerRemoved,
 ];
 
-/// A history's `types`: every item type for no `only`, else the types of
-/// the kinds named. None where the types cannot ask what `only` names: a
-/// kind no item type gives (the priority, the unknown), or no kind, which
-/// the types cannot tell apart from every type; the history's routes then
-/// take no `types`, and are refused.
+/// The kind word of the caller's rule: the word of `happened-kind` in
+/// `api/adapter/adapter.wit`. A kind of a newer ports spells no word
+/// here: it names no row of any table, so its call leaves the route out.
+fn kind_word(kind: &HappenedKind) -> &'static str {
+    match kind {
+        HappenedKind::Marked => "marked",
+        HappenedKind::Unmarked => "unmarked",
+        HappenedKind::Kind => "kind",
+        HappenedKind::Priority => "priority",
+        HappenedKind::BlockerAdded => "blocker-added",
+        HappenedKind::BlockerRemoved => "blocker-removed",
+        HappenedKind::Assigned => "assigned",
+        HappenedKind::Unassigned => "unassigned",
+        HappenedKind::Targeted => "targeted",
+        HappenedKind::Retitled => "retitled",
+        HappenedKind::Closed => "closed",
+        HappenedKind::Reopened => "reopened",
+        HappenedKind::Unknown => "unknown",
+        _ => "unknown",
+    }
+}
+
+/// A history's `types`: the kinds of a whole history for no `only`, else
+/// the kinds asked. None where no kind is named, which the types cannot
+/// tell apart from every type; the history's routes then take no
+/// `types`, and are refused. The words are the caller's own: the route's
+/// words rows turn each into the item type names the site holds, at the
+/// host's fill and in the table's order. A kind no row names, the
+/// priority and the unknown among them, leaves the route out of the
+/// call, fail closed as the held reads already do.
 pub(super) fn history_types(only: Option<&[HappenedKind]>) -> Words {
     let types: Option<Vec<String>> = match only {
-        None => Some(HISTORY_TYPES.iter().map(|(_, t)| t.to_string()).collect()),
-        Some(only)
-            if !only.is_empty()
-                && only
-                    .iter()
-                    .all(|k| HISTORY_TYPES.iter().any(|(kind, _)| kind == k)) =>
-        {
-            Some(
-                HISTORY_TYPES
-                    .iter()
-                    .filter(|(kind, _)| only.contains(kind))
-                    .map(|(_, t)| t.to_string())
-                    .collect(),
-            )
+        None => Some(
+            HISTORY_KINDS
+                .iter()
+                .map(|k| kind_word(k).to_string())
+                .collect(),
+        ),
+        Some(only) if !only.is_empty() => {
+            Some(only.iter().map(|k| kind_word(k).to_string()).collect())
         }
         Some(_) => None,
     };
@@ -208,9 +229,10 @@ fn states_and_head(f: &ChangeFilter) -> Words {
     words
 }
 
-/// A history's `types` for the kinds `only` names: each kind's item types,
-/// in the adapter's order and not the order asked, written out here so a
-/// change of the table fails the law.
+/// The `types` the shim gives for the kinds `only` names: the kinds in
+/// the caller's own words, in the order asked. The table's rows, not the
+/// shim, hold the site's item type names and their order; the host's
+/// fill laws and the replay hold the turn.
 #[cfg(test)]
 mod laws {
     use super::{history_types, list_filter};
@@ -328,35 +350,35 @@ mod laws {
     }
 
     #[test]
-    fn a_history_of_kinds_asks_each_kinds_item_types() {
+    fn a_history_of_kinds_asks_each_kind_in_the_caller_s_words() {
         assert_eq!(
             types(&[HappenedKind::Kind, HappenedKind::Targeted]),
-            Some(
-                [
-                    "MILESTONED_EVENT",
-                    "DEMILESTONED_EVENT",
-                    "ISSUE_TYPE_ADDED_EVENT",
-                    "ISSUE_TYPE_CHANGED_EVENT",
-                    "ISSUE_TYPE_REMOVED_EVENT",
-                ]
-                .map(String::from)
-                .to_vec()
-            )
+            Some(["kind", "targeted"].map(String::from).to_vec()),
+            "the kinds asked, in the order asked: the rows give the site's order"
         );
         assert_eq!(
             types(&[HappenedKind::Closed, HappenedKind::Marked]),
-            Some(["LABELED_EVENT", "CLOSED_EVENT"].map(String::from).to_vec())
+            Some(["closed", "marked"].map(String::from).to_vec())
         );
         assert_eq!(
             types(&[HappenedKind::BlockerRemoved]),
-            Some(vec!["BLOCKED_BY_REMOVED_EVENT".to_string()])
+            Some(vec!["blocker-removed".to_string()])
         );
-        assert_eq!(types(&[]), None, "no kind is held");
+        assert_eq!(types(&[]), None, "no kind is wordless: no types, no route");
         assert_eq!(
             types(&[HappenedKind::Closed, HappenedKind::Priority]),
-            None,
-            "a kind no item type gives is held"
+            Some(["closed", "priority"].map(String::from).to_vec()),
+            "the priority is asked as it spells: no row names it, so the fill holds"
         );
-        assert_eq!(history_types(None)[0].1.len(), 14, "every item type");
+        assert_eq!(
+            types(&[HappenedKind::Unknown]),
+            Some(vec!["unknown".to_string()]),
+            "the unknown asks as it spells too"
+        );
+        assert_eq!(
+            history_types(None)[0].1.len(),
+            11,
+            "every kind with item types"
+        );
     }
 }

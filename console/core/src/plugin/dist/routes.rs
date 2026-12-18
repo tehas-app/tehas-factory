@@ -12,8 +12,11 @@
 //! the two files to each other. Beyond the schema, vetting refuses a route
 //! of kind GraphQL that declares a query key, a path that climbs above
 //! its root, and a write whose variables the component gives: the source
-//! word `adapter` stands on a read alone. Which path a route may take is
-//! no word of this file: it is the reach's, and the fit of a table inside
+//! word `adapter` stands on a read alone. A variable may carry words
+//! rows: pairs of a kind the caller's rule makes and the site's word it
+//! stands for, held to the kinds the rule allows and refused on a
+//! variable the call does not fill. Which path a route may take is no
+//! word of this file: it is the reach's, and the fit of a table inside
 //! its reach runs beside this read, in [`super::read_adapter`].
 //!
 //! `read`, private to core, runs every check vetting runs on the file and
@@ -184,8 +187,8 @@ pub(crate) struct When {
     pub(crate) status: u16,
 }
 
-/// A variable of a route, by its name, with its ty and where its value
-/// comes from.
+/// A variable of a route, by its name, with its ty, where its value
+/// comes from, and the rows that turn the caller's words into the site's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Variable {
@@ -196,6 +199,21 @@ pub struct Variable {
     pub ty: String,
     /// Where the variable's value comes from.
     pub source: Source,
+    /// The rows that turn each word of the call into the site's word, in
+    /// the table's order. None where the variable fills verbatim.
+    pub words: Vec<Word>,
+}
+
+/// One words row of a variable: the caller's kind word and the site's
+/// word it stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Word {
+    /// The kind the caller's rule makes, in the word the call gives it:
+    /// a word of the happened kinds of `api/adapter/adapter.wit`.
+    pub kind: String,
+    /// The site's word the row stands for.
+    pub word: String,
 }
 
 words! {
@@ -338,6 +356,15 @@ mod wire {
         name: String,
         ty: String,
         source: SourceWord,
+        #[serde(default)]
+        words: Vec<Word>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Word {
+        kind: String,
+        word: String,
     }
 
     pub(super) fn table(bytes: &[u8]) -> serde_json::Result<super::RouteTable> {
@@ -373,6 +400,14 @@ mod wire {
             name: v.name,
             ty: v.ty,
             source: v.source.into(),
+            words: v
+                .words
+                .into_iter()
+                .map(|w| super::Word {
+                    kind: w.kind,
+                    word: w.word,
+                })
+                .collect(),
         });
         super::Route {
             operation: r.operation,
@@ -496,6 +531,29 @@ fn ty(s: &str) -> bool {
             | "bool"
             | "cursor"
             | "id"
+    )
+}
+
+/// The kinds a words row may name: the words of the happened kinds of
+/// `api/adapter/adapter.wit`, which the caller's rule makes. The list is
+/// closed and fails closed, as the route kind's is: a row of a kind the
+/// rule does not name needs a newer factory.
+fn row_kind(s: &str) -> bool {
+    matches!(
+        s,
+        "marked"
+            | "unmarked"
+            | "kind"
+            | "priority"
+            | "blocker-added"
+            | "blocker-removed"
+            | "assigned"
+            | "unassigned"
+            | "targeted"
+            | "retitled"
+            | "closed"
+            | "reopened"
+            | "unknown"
     )
 }
 
@@ -660,6 +718,47 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         if r.variables.iter().any(|v| !ty(&v.ty)) {
             return say("a variable's ty is a word of host/docs/contract.md");
         }
+        let site_word = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        if r.variables.iter().any(|v| {
+            v.words
+                .iter()
+                .any(|w| !word(&w.word, |b| b.is_ascii_uppercase(), site_word))
+        }) {
+            return say("a word row's word is A-Z, then A-Z, 0-9 and _");
+        }
+        if r.variables
+            .iter()
+            .any(|v| v.words.iter().any(|w| !row_kind(&w.kind)))
+        {
+            return say("a word row's kind is a happened kind of api/adapter/adapter.wit");
+        }
+        for v in &r.variables {
+            // Rows turn the words of the call: a variable the component
+            // or the instance fills, or one the component carries for
+            // the write, is turned by no table. The two credential
+            // sources are refused by their own read, so the list here
+            // holds every source word.
+            if !v.words.is_empty()
+                && matches!(
+                    v.source,
+                    Source::Instance | Source::Adapter | Source::Carried
+                )
+            {
+                return Err(format!(
+                    "{}: words rows stand on a variable the call fills",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            let mut rows = std::collections::BTreeSet::new();
+            if let Some(w) = v.words.iter().find(|w| !rows.insert((&w.kind, &w.word))) {
+                return Err(format!(
+                    "the variable {} gives the row {} of {} twice",
+                    super::super::shown(&v.name, true),
+                    super::super::shown(&w.kind, true),
+                    super::super::shown(&w.word, true)
+                ));
+            }
+        }
         let mut declared = std::collections::BTreeSet::new();
         if let Some(v) = r.variables.iter().find(|v| !declared.insert(&v.name)) {
             return Err(format!(
@@ -811,7 +910,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read, Credential, Method, OperationType, Pool, RouteKind, Source};
+    use super::{read, Credential, Method, OperationType, Pool, RouteKind, Source, Word};
     use crate::plugin::schema::{api, closed, fits};
     use serde_json::{json, Value};
 
@@ -902,9 +1001,26 @@ mod tests {
         let vars: Vec<_> = extras
             .variables
             .iter()
-            .map(|v| (v.name.as_str(), v.ty.as_str(), v.source))
+            .map(|v| (v.name.as_str(), v.ty.as_str(), v.source, v.words.clone()))
             .collect();
-        assert_eq!(vars, [("number", "number?", Source::Argument)]);
+        assert_eq!(
+            vars,
+            [(
+                "number",
+                "number?",
+                Source::Argument,
+                vec![
+                    Word {
+                        kind: "closed".to_string(),
+                        word: "CLOSED_EVENT".to_string(),
+                    },
+                    Word {
+                        kind: "reopened".to_string(),
+                        word: "REOPENED_EVENT".to_string(),
+                    },
+                ]
+            )]
+        );
         let methods = t.methods.as_ref().unwrap();
         let names: Vec<_> = methods.keys().map(String::as_str).collect();
         assert_eq!(names, ["code-host-writes.mark_change", "tickets.extras"]);
@@ -934,10 +1050,15 @@ mod tests {
         let mut t = api("adapter-routes.sample.json");
         t.as_object_mut().unwrap().remove("methods");
         t["routes"][2].as_object_mut().unwrap().remove("type");
+        t["routes"][2]["variables"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("words");
         t["routes"][0]["variables"][0]["source"] = json!("intent");
         let got = read(t.to_string().as_bytes()).unwrap();
         assert_eq!(got.methods, None);
         assert_eq!(got.routes[2].op_type, None);
+        assert!(got.routes[2].variables[0].words.is_empty());
         assert_eq!(got.routes[0].variables[0].source, Source::Intent);
     }
 
@@ -1054,6 +1175,15 @@ mod tests {
             ("/routes/0/variables/0/name", json!("Owner")),
             ("/routes/0/variables/0/name", json!("-owner")),
             ("/routes/0/variables/0/source", json!("env")),
+            (
+                "/routes/2/variables/0/words",
+                json!({"kind": "closed", "word": "CLOSED_EVENT"}),
+            ),
+            ("/routes/2/variables/0/words/0", json!("closed")),
+            ("/routes/2/variables/0/words/1", json!({"kind": "closed"})),
+            ("/routes/2/variables/0/words/0/kind", json!("Closed")),
+            ("/routes/2/variables/0/words/0/word", json!("closed_event")),
+            ("/routes/2/variables/0/words/0/word", json!(7)),
             ("/methods", json!([])),
             ("/methods/tickets.extras/credential", json!("nobody")),
             ("/methods/tickets.extras/writes", json!(-1)),
@@ -1132,6 +1262,7 @@ mod tests {
             "/routes/0/limit",
             "/routes/0/when",
             "/routes/0/variables",
+            "/routes/2/variables/0/words",
             "/routes/2/type",
             "/methods",
             "/methods/code-host-writes.mark_change/intent",
@@ -1151,6 +1282,8 @@ mod tests {
             ("/routes/0", "body"),
             ("/routes/0/when", "then"),
             ("/routes/0/variables/0", "default"),
+            ("/routes/2/variables/0", "turn"),
+            ("/routes/2/variables/0/words/0", "as"),
             ("/methods/tickets.extras", "answer"),
             ("/methods/code-host-writes.mark_change", "answer"),
         ] {
@@ -1318,6 +1451,100 @@ mod tests {
         assert_eq!(
             said(&t).as_deref(),
             Some("a port method names only operations of the table's routes, as api/adapter-routes.schema.json has it")
+        );
+        // The list a word row's kind is held to: every kind the caller's
+        // rule makes reads, and no other word does, however well the
+        // schema shapes it.
+        let schema = api("adapter-routes.schema.json");
+        for word in [
+            "marked",
+            "unmarked",
+            "kind",
+            "priority",
+            "blocker-added",
+            "blocker-removed",
+            "assigned",
+            "unassigned",
+            "targeted",
+            "retitled",
+            "closed",
+            "reopened",
+            "unknown",
+        ] {
+            let mut t = sample.clone();
+            t["routes"][2]["variables"][0]["words"][0]["kind"] = json!(word);
+            assert!(fits(&t, &schema), "the schema left the kind {word}");
+            assert_eq!(said(&t), None, "{word}");
+        }
+        for word in ["labelling", "closed-", "unknown-kind", "targetedd"] {
+            let mut t = sample.clone();
+            t["routes"][2]["variables"][0]["words"][0]["kind"] = json!(word);
+            assert!(
+                fits(&t, &schema),
+                "the schema refused a kind of its own shape: {word}"
+            );
+            assert_eq!(
+                said(&t).as_deref(),
+                Some("a word row's kind is a happened kind of api/adapter/adapter.wit, as api/adapter-routes.schema.json has it"),
+                "{word:?}"
+            );
+        }
+    }
+
+    /// Rows turn the words of the call: they stand on a variable the call
+    /// fills, and nowhere else. Two rows of one kind stand for the two
+    /// words it turns into; the same row twice would send the word twice.
+    #[test]
+    fn words_rows_stand_where_the_call_fills_the_variable() {
+        let rows = |t: &Value, at: &str, source: &str| {
+            let mut t = t.clone();
+            if source != "argument" {
+                t.pointer_mut(at).unwrap()["source"] = json!(source);
+            }
+            t.pointer_mut(at).unwrap()["words"] =
+                json!([{"kind": "closed", "word": "CLOSED_EVENT"}]);
+            refused(t.to_string().as_bytes())
+        };
+        let sample = api("adapter-routes.sample.json");
+        let held = Some("issues.get: words rows stand on a variable the call fills");
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "instance").as_deref(),
+            held,
+            "instance"
+        );
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "adapter").as_deref(),
+            held,
+            "adapter"
+        );
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "carried").as_deref(),
+            held,
+            "carried"
+        );
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "intent"),
+            None,
+            "intent"
+        );
+        let mut t = sample.clone();
+        t["routes"][2]["variables"][0]["words"] = json!([
+            {"kind": "targeted", "word": "MILESTONED_EVENT"},
+            {"kind": "targeted", "word": "DEMILESTONED_EVENT"}
+        ]);
+        assert_eq!(
+            refused(t.to_string().as_bytes()),
+            None,
+            "one kind, two words"
+        );
+        let mut t = sample.clone();
+        t["routes"][2]["variables"][0]["words"] = json!([
+            {"kind": "closed", "word": "CLOSED_EVENT"},
+            {"kind": "closed", "word": "CLOSED_EVENT"}
+        ]);
+        assert_eq!(
+            refused(t.to_string().as_bytes()).as_deref(),
+            Some("the variable number gives the row closed of CLOSED_EVENT twice")
         );
     }
 
