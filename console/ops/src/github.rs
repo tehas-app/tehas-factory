@@ -2025,6 +2025,110 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
     token(&App::loaded(), &kept_in(false), &kept_in(false), &narrowing).ok_or(1)
 }
 
+/// Why the run's own token could not be had, in words that suit the ask
+/// that carried it: the setup's assignee check and its labels tell it
+/// beside their own refusal. Its fields stay private, and its words never
+/// borrow the ids record's "no user id was recorded" — neither the check
+/// nor the labels record a user id.
+pub(crate) struct ChildMiss {
+    why: String,
+}
+
+impl ChildMiss {
+    fn said(why: &str) -> ChildMiss {
+        ChildMiss {
+            why: why.to_string(),
+        }
+    }
+
+    /// The line the caller says beside its own refusal. Never the token.
+    pub(crate) fn why(&self) -> &str {
+        &self.why
+    }
+}
+
+/// The one token road for a run that holds its instance's settings in
+/// what it loaded: the token its child host lends its calls with, judged
+/// from `lookup` alone — no name of the App, no person's token and no
+/// socket directory is read from the process environment, and nothing of
+/// a token is written to it there. A fresh mint of the App's own token on
+/// the direct road may still adopt the App's login into it: where
+/// `TEHAS_BOT_LOGIN` stands unset or empty, the new token writes the
+/// login there, as the mint of a new token does everywhere else. This is
+/// the road [`token_env_with`] was for, made
+/// whole: a setup run decides its path from the load, takes the person's
+/// `GH_TOKEN` out of its own environment, and never exports the App's
+/// names there at all (#4421, tehas-app/tehas-factory#5560,
+/// tehas-app/tehas-factory#5566) — so the environment road leaves such a
+/// run with no token on either path.
+///
+/// With an upstream named in `lookup` the cycle's mint of the adapter
+/// host answers, kept in the cycle's own directory under the upstream
+/// mark; without one a token the load left under `GH_TOKEN` stands, and
+/// the App's is made from the names `lookup` gives where none was left.
+/// The error is the reason, worded for the ask, never the token.
+pub(crate) fn token_for_the_child(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, ChildMiss> {
+    if let Some(mint) = UpstreamMint::of(lookup, law_resolve()) {
+        for name in NEEDS_WITHOUT_APP {
+            if lookup(name)
+                .unwrap_or_default()
+                .trim_matches(' ')
+                .is_empty()
+            {
+                return Err(ChildMiss::said(&format!(
+                    "{name} is not set, so the upstream has nothing to mint with"
+                )));
+            }
+        }
+        let repo = lookup("TEHAS_REPO").unwrap_or_default();
+        let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
+        if Narrowing::of(&repo, tehas_ports::Scope::Cycle, on).is_none() {
+            return Err(ChildMiss::said(&format!(
+                "TEHAS_REPO ({repo}) is not <owner>/<name>, so the upstream mints no token"
+            )));
+        }
+        let dir = Home::new(PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default()))
+            .token_dir(TokenDir::Cycle);
+        return mint.token(&dir, lookup, on, "cycle token").map_err(|miss| {
+            ChildMiss::said(match miss {
+                Miss::Unreached => "no adapter host answers the mint, so the run has no token to lend",
+                Miss::Reached => "the adapter host refused the mint, so the run has no token to lend",
+                Miss::Settings => {
+                    "TEHAS_ADAPTER_SOCK_DIR is set but names no usable socket directory, so the mint through the adapter host gives the run no token to lend"
+                }
+            })
+        });
+    }
+    if let Some(token) = lookup("GH_TOKEN").filter(|t| !t.is_empty()) {
+        return Ok(token);
+    }
+    for name in NEEDS {
+        if lookup(name)
+            .unwrap_or_default()
+            .trim_matches(' ')
+            .is_empty()
+        {
+            return Err(ChildMiss::said(&format!(
+                "{name} is not set, so the GitHub App can make no token for the run"
+            )));
+        }
+    }
+    let repo = lookup("TEHAS_REPO").unwrap_or_default();
+    let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
+    let Some(narrowing) = Narrowing::of(&repo, tehas_ports::Scope::Full, on) else {
+        return Err(ChildMiss::said(&format!(
+            "TEHAS_REPO ({repo}) is not <owner>/<name>, so the GitHub App mints no token"
+        )));
+    };
+    let app = App::loaded_with(lookup);
+    let dir =
+        Home::new(PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default())).token_dir(TokenDir::App);
+    token(&app, &dir, &dir, &narrowing)
+        .ok_or_else(|| ChildMiss::said("the GitHub App made no token for the run to lend"))
+}
+
 /// What a lender asks of the app: GitHub's whole answer for a token of the
 /// narrowing, or None.
 type Mint = Box<dyn Fn(&Narrowing) -> Option<Vec<u8>> + Send + Sync>;

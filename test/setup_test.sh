@@ -51,7 +51,6 @@ stub_gh() {
   # echoes its body unquoted, so the path is substituted here, before it does.
   t_stub gh "$(printf '%s' 'case "$*" in
   "api users/"*"[bot] --jq .id") echo 9191 ;;
-  "api repos/acme/widget/assignees/alice --silent") exit 0 ;;
   # The ids install.sh records of the allowed accounts, as t_stub gives them.
   "api users/"*" --jq .id") ;;
   "repo clone acme/widget "*) mkdir -p "${4}/.git" ;;
@@ -181,18 +180,14 @@ run_setup --endpoint http://gb1:8086/v1
 t_eq "$t_rc" 0
 t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
 
-t_case "an owner GitHub assigns is taken; one it does not is 78 before the clone"
+t_case "an assignee with no child host standing is 78 before the clone, with no gh of the person's asked"
 stub_all
 cp "$cfg/instance.env" "$T/instance.env.kept"
 echo TEHAS_ASSIGNEE=alice >>"$cfg/instance.env"
 run_setup --endpoint http://gb1:8086/v1
-t_eq "$t_rc" 0
-t_contains "$(t_calls shim)" "api repos/acme/widget/assignees/alice --silent"
-stub_all
-sed -i 's/^TEHAS_ASSIGNEE=alice$/TEHAS_ASSIGNEE=dave/' "$cfg/instance.env"
-run_setup --endpoint http://gb1:8086/v1
 t_eq "$t_rc" 78
-t_contains "$t_out" "TEHAS_ASSIGNEE is not valid: GitHub does not say dave can be assigned issues in acme/widget"
+t_contains "$t_out" "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance"
+t_lacks "$(t_calls shim)" "assignees"
 t_lacks "$(t_calls steps)" "install.sh"
 mv "$T/instance.env.kept" "$cfg/instance.env"
 
