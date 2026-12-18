@@ -142,4 +142,78 @@ t_run "'$cred' >'/dev/null' >'$T/out' 2>'$T/err'"
 t_eq "$t_rc" 64
 T_ENV=()
 
+
+t_case "the five real lines of a fetch ask still answer the name and the token"
+cred_reset
+cred_get "$origin" 'capability[]=authtype' 'capability[]=state' protocol=https host=github.com 'wwwauth[]=Basic realm="GitHub"'
+t_eq "$t_rc" 0
+t_eq "$(cat "$T/out")" "$(printf 'username=tehas-bot\npassword=bot-token')"
+t_eq "$(cat "$T/err")" ""
+
+t_case "a second host line with another value answers nothing"
+cred_reset
+cred_get "$origin" protocol=https host=github.com host=notgithub.com
+t_eq "$t_rc" 0
+t_eq "$(cat "$T/out")" ""
+
+# The one server of the two laws below: it asks the first request with a 401
+# and a wwwauth line, and for any request that brings an Authorization it
+# writes the decoded name and token as one line into the file it is given,
+# over https when a key and a certificate are named, over http when not.
+cat >"$T/server.py" <<'PY'
+import sys, base64
+from http.server import BaseHTTPRequestHandler, HTTPServer
+auth = sys.argv[1]
+open(auth, 'w').close()
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        a = self.headers.get('Authorization')
+        if not a:
+            self.send_response(401); self.send_header('WWW-Authenticate', 'Basic realm="GitHub"')
+        else:
+            open(auth, 'a').write(base64.b64decode(a.split()[1]).decode() + '\n')
+            self.send_response(404)
+        self.end_headers()
+    log_message = lambda *a: None
+s = HTTPServer(('127.0.0.1', 0), H)
+if sys.argv[2:]:
+    import ssl
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(sys.argv[2], sys.argv[3])
+    s.socket = c.wrap_socket(s.socket, server_side=True)
+print(s.server_address[1], flush=True)
+s.serve_forever()
+PY
+
+# start it and wait until it listens: its pid lands in srv, its port in the
+# port file, which the caller reads
+srv_open() { # <authfile> [certificate key]
+  : >"$T/port"
+  python3 -I "$T/server.py" "$@" >"$T/port" 2>/dev/null &
+  srv=$!
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -s "$T/port" ] && break
+    sleep 0.2
+  done
+}
+
+t_case "real git over https reaches the server with the name and the token"
+cred_reset
+openssl req -x509 -newkey rsa:2048 -keyout "$T/k" -out "$T/c" -days 1 -nodes -subj /CN=127.0.0.1 >/dev/null 2>&1 || t_bad 'no self-made certificate'
+srv_open "$T/auth" "$T/c" "$T/k"
+port=$(cat "$T/port")
+[ -n "$port" ] || t_bad 'the https server never opened a port'
+TEHAS_CREDENTIAL_DIR="$dir" GIT_TERMINAL_PROMPT=0 GIT_SSL_NO_VERIFY=1 git -c "credential.helper=!$cred https://127.0.0.1:$port" ls-remote "https://127.0.0.1:$port/" >/dev/null 2>&1
+kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
+if ! grep -q '^tehas-bot:bot-token$' "$T/auth" 2>/dev/null; then t_bad 'the second request of git carried no name and token'; fi
+if grep -q 'bot-token' "$T/out" "$T/err" 2>/dev/null; then t_bad 'a printed line of the run holds the token'; fi
+
+t_case "real git over http gets nothing from the helper"
+cred_reset
+srv_open "$T/auth2"
+port=$(cat "$T/port")
+[ -n "$port" ] || t_bad 'the http server never opened a port'
+TEHAS_CREDENTIAL_DIR="$dir" GIT_TERMINAL_PROMPT=0 git -c "credential.helper=!$cred https://127.0.0.1:$port" ls-remote "http://127.0.0.1:$port/" >/dev/null 2>&1
+kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
+if [ -s "$T/auth2" ]; then t_bad 'git sent a credential over http'; fi
+
 t_done
