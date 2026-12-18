@@ -118,6 +118,24 @@ fn health(w: &World) -> Value {
     w.live_json("health.json")
 }
 
+/// `serve_with`, keeping the stub gh of the PATH for the epics read the
+/// ports do not yet answer, with `faults` armed on the way to the sockets.
+fn serve_faults(
+    w: &World,
+    site: tehas_ports::fake::World,
+    faults: impl FnOnce(
+        tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
+    ) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
+) -> Stand {
+    let st = w.serve_with(site, faults);
+    w.gh_stub(
+        r#"case "$*" in
+  *subIssues*) cat "$T/epics-page.json" ;;
+esac"#,
+    );
+    st
+}
+
 fn platform(w: &World) -> Value {
     w.live_json("platform.json")
 }
@@ -137,7 +155,7 @@ fn fetch_an_hour_ago(w: &World) {
 fn platform_an_up_to_date_checkout_is_said_and_passes() {
     let w = World::new("platform-up");
     platform_setup(&w);
-    // The drained status asks the operator's site: arm one, keeping the
+    // The status run asks the operator's site: arm one, keeping the
     // stub gh of the PATH for the reads the ports do not answer.
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = status_then_summary(&w);
@@ -157,7 +175,7 @@ fn platform_an_up_to_date_checkout_is_said_and_passes() {
 fn platform_the_first_poll_with_no_record_of_a_fetch_prints_nothing() {
     let w = World::new("platform-first");
     platform_setup(&w);
-    // The drained status asks the operator's site: arm one, keeping the
+    // The status run asks the operator's site: arm one, keeping the
     // stub gh of the PATH for the reads the ports do not answer.
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = w.status();
@@ -169,7 +187,7 @@ fn platform_the_first_poll_with_no_record_of_a_fetch_prints_nothing() {
 fn platform_behind_for_more_than_a_day_is_a_warning_that_says_how_far() {
     let w = World::new("platform-behind");
     platform_setup(&w);
-    // The drained status asks the operator's site: arm one, keeping the
+    // The status run asks the operator's site: arm one, keeping the
     // stub gh of the PATH for the reads the ports do not answer.
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     origin_ahead(&w, 2, &date("-2 days", "%FT%TZ"));
@@ -194,7 +212,7 @@ fn platform_behind_for_more_than_a_day_is_a_warning_that_says_how_far() {
 fn platform_behind_for_less_than_a_day_is_said_and_passes() {
     let w = World::new("platform-hours");
     platform_setup(&w);
-    // The drained status asks the operator's site: arm one, keeping the
+    // The status run asks the operator's site: arm one, keeping the
     // stub gh of the PATH for the reads the ports do not answer.
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     origin_ahead(&w, 1, &date("-2 hours", "%FT%TZ"));
@@ -207,6 +225,7 @@ fn platform_behind_for_less_than_a_day_is_said_and_passes() {
 fn platform_the_checkout_is_fetched_at_most_once_an_hour() {
     let w = World::new("platform-hourly");
     platform_setup(&w);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     origin_ahead(&w, 1, &date("-2 days", "%FT%TZ"));
     w.status();
@@ -220,7 +239,7 @@ fn platform_the_checkout_is_fetched_at_most_once_an_hour() {
 fn platform_a_fetch_that_fails_is_no_error_and_is_not_tried_again_for_an_hour() {
     let w = World::new("platform-fetch-fails");
     platform_setup(&w);
-    // The drained status asks the operator's site: arm one, keeping the
+    // The status run asks the operator's site: arm one, keeping the
     // stub gh of the PATH for the reads the ports do not answer.
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     fs::rename(w.t().join("origin.git"), w.t().join("origin.gone")).unwrap();
@@ -238,7 +257,23 @@ fn platform_a_fetch_that_fails_is_no_error_and_is_not_tried_again_for_an_hour() 
 fn platform_with_github_down_the_checkout_is_still_read() {
     let w = World::new("platform-gh-down");
     platform_setup(&w);
-    w.touch("gh-down");
+    // The site answers nothing: every read of the run fails, and the
+    // checkout is read all the same.
+    let _st = serve_faults(&w, tehas_ports::fake::World::new(), |f| {
+        let down = tehas_ports::fake::Fault::Server { applied: false };
+        f.on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::List),
+            down,
+        )
+        .on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::ClosedSince),
+            down,
+        )
+        .on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::Count),
+            down,
+        )
+    });
     let r = w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(platform(&w)["behind"], 0);
@@ -250,6 +285,7 @@ fn platform_no_checkout_no_file_and_no_line() {
     let _ = fs::remove_dir_all(w.home.join("platform"));
     fs::create_dir_all(&w.live).unwrap();
     fs::write(w.live_file("platform.json"), "{}\n").unwrap();
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = status_then_summary(&w);
     assert!(!w.live_file("platform.json").exists());
     lacks(&r.out, "platform");
@@ -265,6 +301,7 @@ fn platform_a_checkout_host_with_a_current_that_is_not_a_release_stays_on_the_ch
     // checkout.
     w.home_file("versions/v0.9.0/VERSION", "v0.9.0\n");
     w.home_file("current", "");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = status_then_summary(&w);
     has(
         &r.out,
