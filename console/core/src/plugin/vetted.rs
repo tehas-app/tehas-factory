@@ -147,6 +147,11 @@ impl Trigger {
 pub struct AllowedIdentity {
     /// The OIDC issuer the certificate must name.
     pub issuer: String,
+    /// The web address the certificate writes before the repository: it is
+    /// stripped from the certificate's repository and workflow answers
+    /// before they are compared (tehas-app/tehas-factory#5087). A signer
+    /// without it is refused by the reader, never read as a default.
+    pub address: String,
     /// The producer repository, owner and name.
     pub repository: String,
     /// The numeric repository id. A renamed or recreated repository
@@ -162,7 +167,10 @@ pub struct AllowedIdentity {
 }
 
 /// The claims a signing certificate actually makes, read by the adapter
-/// from the bundle's certificate chain.
+/// from the bundle's certificate chain. The certificate may write the
+/// whole web address before the repository and the workflow ref: the
+/// matched row's [`AllowedIdentity::address`] bares them before they are
+/// compared (tehas-app/tehas-factory#5087).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SigningIdentity {
     /// The OIDC issuer the certificate carries.
@@ -3647,6 +3655,7 @@ struct SignersFile {
 #[serde(deny_unknown_fields)]
 struct SignerRow {
     issuer: String,
+    address: String,
     repository: SignerRepository,
     workflow: String,
     source_ref: String,
@@ -3694,6 +3703,19 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
     if row.issuer != SIGNER_ISSUER {
         return Err(format!("the issuer is not {SIGNER_ISSUER}: {}", row.issuer));
     }
+    // One https address of one host, ending with a slash, the same host
+    // rule as api/plugins-hosts (tehas-app/tehas-factory#5087).
+    let host = row
+        .address
+        .strip_prefix("https:")
+        .and_then(|a| a.strip_prefix("//"))
+        .and_then(|a| a.strip_suffix('/'));
+    if !host.is_some_and(crate::settings::rules::is_domain) {
+        return Err(format!(
+            "the address is not one https address of one host ending with a slash: {}",
+            row.address
+        ));
+    }
     let SignerRepository { name, id } = row.repository;
     if !is_repo(&name) {
         return Err(format!("the repository is not owner and name: {name}"));
@@ -3734,6 +3756,7 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
     }
     Ok(AllowedIdentity {
         issuer: row.issuer,
+        address: row.address,
         repository: name,
         repository_id: id,
         workflow: row.workflow,
@@ -3747,15 +3770,18 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
 /// certificate whose trigger is not one of the allowed words, so a list
 /// signed from a pull request run is refused whatever the certificate
 /// says. The allowed list is `api/plugins-signers` read; any one entry
-/// that matches whole accepts the certificate.
-pub fn match_identity(
+/// that matches whole accepts the certificate, and its own address bares
+/// the certificate's repository and workflow answers before they are
+/// compared, so a certificate under another address matches no entry. The
+/// entry that matched whole answers.
+pub fn match_identity<'a>(
     signer: &SigningIdentity,
-    allowed: &[AllowedIdentity],
-) -> Result<(), VerifyFailure> {
+    allowed: &'a [AllowedIdentity],
+) -> Result<&'a AllowedIdentity, VerifyFailure> {
     let mut first: Option<VerifyFailure> = None;
     for a in allowed {
         match compare_one(signer, a) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(a),
             Err(f) if first.is_none() => first = Some(f),
             Err(_) => {}
         }
@@ -3775,15 +3801,16 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
             want: want.to_string(),
         })
     };
+    // The certificate writes the whole address before the repository: the
+    // matched row's own address bares it, and only its own (tehas-app/tehas-factory#5087).
+    let bare = |v: &str| v.strip_prefix(a.address.as_str()).unwrap_or(v);
+    let repository = bare(&signer.repository);
+    let workflow = bare(&signer.workflow);
     if signer.issuer != a.issuer {
         return bad(IdentityField::Issuer, signer.issuer.clone(), &a.issuer);
     }
-    if signer.repository != a.repository {
-        return bad(
-            IdentityField::Repository,
-            signer.repository.clone(),
-            &a.repository,
-        );
+    if repository != a.repository {
+        return bad(IdentityField::Repository, repository.to_string(), &a.repository);
     }
     match &signer.repository_id {
         Some(id) if id == &a.repository_id => {}
@@ -3798,12 +3825,8 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
             });
         }
     }
-    if signer.workflow != a.workflow {
-        return bad(
-            IdentityField::Workflow,
-            signer.workflow.clone(),
-            &a.workflow,
-        );
+    if workflow != a.workflow {
+        return bad(IdentityField::Workflow, workflow.to_string(), &a.workflow);
     }
     match &signer.source_ref {
         Some(r) if r == &a.source_ref => {}

@@ -58,9 +58,14 @@ fn after_expiry() -> Now {
 /// names it.
 const SIGNER_ID: &str = "1468331042";
 
+/// The web address `api/plugins-signers` names beside the issuer: the
+/// certificate writes it before the repository (tehas-app/tehas-factory#5087).
+const SIGNER_ADDRESS: &str = "https://github.com/";
+
 fn allowed() -> AllowedIdentity {
     AllowedIdentity {
         issuer: ISSUER.to_string(),
+        address: SIGNER_ADDRESS.to_string(),
         repository: PRODUCER.to_string(),
         repository_id: SIGNER_ID.to_string(),
         workflow: WORKFLOW.to_string(),
@@ -2224,7 +2229,7 @@ fn auto_approval_refuses_what_4_1_names() {
 // ---- the identity rule of part 4 ----
 
 fn full_match_is_taken() {
-    assert_eq!(match_identity(&signer(), &[allowed()]), Ok(()));
+    assert!(match_identity(&signer(), &[allowed()]).is_ok());
 }
 
 #[test]
@@ -2332,11 +2337,38 @@ fn any_one_allowed_identity_accepts() {
         repository: "someone/else".to_string(),
         ..allowed()
     };
-    assert_eq!(
+    assert!(matches!(
         match_identity(&signer(), &[other.clone(), allowed()]),
-        Ok(())
-    );
+        Ok(a) if a.repository == PRODUCER
+    ));
     assert!(match_identity(&signer(), &[other]).is_err());
+}
+
+#[test]
+fn a_certificate_under_another_address_matches_no_entry() {
+    // The certificate writes the whole address before the repository, and
+    // only the address of its own row bares it: the answers under another
+    // address match no entry, and an entry whose address is only the
+    // prefix of the true host, or has the true host as its prefix, strips
+    // nothing and so matches nothing (tehas-app/tehas-factory#5087).
+    let certificate = |host: &str| SigningIdentity {
+        repository: format!("{host}{PRODUCER}"),
+        workflow: format!("{host}{WORKFLOW}"),
+        ..signer()
+    };
+    let true_host = certificate("https://github.com/");
+    assert!(match_identity(&true_host, &[allowed()]).is_ok());
+    assert!(match_identity(&certificate("https://gitlab.com/"), &[allowed()]).is_err());
+    let beyond = AllowedIdentity {
+        address: "https://github.com.evil/".to_string(),
+        ..allowed()
+    };
+    assert!(match_identity(&true_host, &[beyond]).is_err());
+    let cut_short = AllowedIdentity {
+        address: "https://github.co/".to_string(),
+        ..allowed()
+    };
+    assert!(match_identity(&true_host, &[cut_short]).is_err());
 }
 
 // ---- the release's default entries ----
@@ -3108,6 +3140,7 @@ macro_rules! signers_json {
             "api": 1,
             "signers": [{
                 "issuer": ISSUER,
+                "address": SIGNER_ADDRESS,
                 "repository": {"name": PRODUCER, "id": SIGNER_ID},
                 "workflow": WORKFLOW,
                 "source_ref": "refs/heads/main",
@@ -3161,9 +3194,25 @@ fn the_signers_schema_names_the_readers_fields() {
         );
     }
     assert!(!fits(&json!(["pull_request"]), &signer["triggers"]));
+    // One https address of one host, ending with a slash.
+    for address in ["https://github.com/", "https://actions.example.org/"] {
+        assert!(fits(&json!(address), &signer["address"]), "{address}");
+    }
+    for address in [
+        "https://github.com",
+        "http://github.com/",
+        "https://GitHub.com/",
+        "https://github.com/x/",
+    ] {
+        assert!(!fits(&json!(address), &signer["address"]), "{address}");
+    }
     let description = s["description"].as_str().expect("a description");
     assert!(!description.contains("PLACEHOLDER"), "{description}");
     assert!(description.contains("frozen at 2.1"), "{description}");
+    assert!(
+        description.contains("prefix of the true host"),
+        "{description}"
+    );
 }
 
 #[test]
@@ -3175,6 +3224,7 @@ fn parse_signers_reads_the_sample() {
         signers_of(&sample),
         Ok(vec![AllowedIdentity {
             issuer: ISSUER.to_string(),
+            address: SIGNER_ADDRESS.to_string(),
             repository: PRODUCER.to_string(),
             repository_id: SIGNER_ID.to_string(),
             workflow: WORKFLOW.to_string(),
@@ -3210,6 +3260,7 @@ fn parse_signers_refuses_what_names_no_signer() {
     // Each field empty.
     for pointer in [
         "/signers/0/issuer",
+        "/signers/0/address",
         "/signers/0/repository/name",
         "/signers/0/repository/id",
         "/signers/0/workflow",
@@ -3232,6 +3283,29 @@ fn parse_signers_refuses_what_names_no_signer() {
     ] {
         let doc = set("/signers/0/workflow", json!(workflow));
         assert!(signers_of(&doc).is_err(), "{workflow}");
+    }
+    // The address: no signer is read as one without the key, never as a
+    // default, and only the file's shape stands (tehas-app/tehas-factory#5087).
+    {
+        let mut doc = signers_json!();
+        doc["signers"][0]
+            .as_object_mut()
+            .expect("a signer")
+            .remove("address");
+        assert!(signers_of(&doc).is_err(), "a signer with no address key");
+    }
+    for address in [
+        "https://github.com",
+        "http://github.com/",
+        "https://GitHub.com/",
+        "https://github.com/x/",
+        "https://user@github.com/",
+        "https://github.com./",
+        "https:///x/",
+        "https://-github.com/",
+    ] {
+        let doc = set("/signers/0/address", json!(address));
+        assert!(signers_of(&doc).is_err(), "{address}");
     }
     // Another issuer, another source ref, another api.
     assert!(signers_of(&set("/signers/0/issuer", json!("https://evil.example"))).is_err());
