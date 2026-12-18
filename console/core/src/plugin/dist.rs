@@ -2503,6 +2503,48 @@ mod tests {
         );
     }
 
+    /// The vetting asks the list it is given, never one it keeps: the
+    /// manager's word that every law hands in the shipped list, so a
+    /// constant put back would stay green, is held here with a made up
+    /// list of two hosts, where the second stands and github.com is
+    /// refused while the list does not name it
+    /// (tehas-app/tehas-factory#5087, the manager's msg 9528).
+    #[test]
+    fn the_vetting_asks_the_list_it_is_given_and_not_one_it_keeps() {
+        let small = "export const x = 1;\n";
+        let commit = "a".repeat(40);
+        let at = |host: &str| {
+            manifest(json!({"vendor": {"lib": {
+                "version": "1.0.0",
+                "upstream": format!("git:{host}/o/r@{commit}"),
+                "files": {"x.js": crate::sum::sha256_hex(small.as_bytes())}
+            }}}))
+        };
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/lib/x.js", small),
+        ]);
+        let two = crate::plugin::hosts::parse(
+            br#"{"api":1,"git":[
+                {"host":"example.org","file":"https://raw.example.org/{owner}/{repo}/{commit}/{file}"},
+                {"host":"example.net","file":"https://raw.example.net/{owner}/{repo}/{commit}/{file}"}
+            ]}"#,
+        )
+        .expect("the made up list of two hosts parses");
+        assert!(
+            vet(&at("example.net"), &got, &two).refusals.is_empty(),
+            "{:?}",
+            vet(&at("example.net"), &got, &two).refusals
+        );
+        assert_eq!(
+            vet(&at("github.com"), &got, &two).refusals,
+            [format!(
+                "dist/vendor/lib: upstream \"git:github.com/o/r@{}…\" names the host github.com, and the release names none but example.org example.net",
+                &commit[..27]
+            )]
+        );
+    }
+
     #[test]
     fn a_page_and_a_sheet_load_nothing_from_outside() {
         let m = manifest(json!({}));

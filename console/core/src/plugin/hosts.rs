@@ -5,10 +5,10 @@
 //! release's own reading of a remote, the owner and name of it, reads
 //! the host list from this file alone, never from a constant and never
 //! from text a plugin carries. The vetting of a vendor library and the
-//! address one file of an upstream is read at read it in the next part
-//! of tehas-app/tehas-factory#5087 and hold their constants until it
-//! lands. A file that does not parse names no host: no remote reads as
-//! a project.
+//! address one file of an upstream is read at read this file too, the
+//! head two of tehas-app/tehas-factory#5087 having taken their
+//! constants away. A file that does not parse names no host: no remote
+//! reads as a project.
 //!
 //! A row is one provider: its lower case domain and the address one
 //! file of one commit there is fetched at. The address holds each of
