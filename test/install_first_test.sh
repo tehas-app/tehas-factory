@@ -55,10 +55,12 @@ mkdir -p "\$s"
 # directory stands 0700: the planter holds the folders it makes to the same.
 chmod 700 "\$d/\$owner" "\$s"
 mkfifo "\$d/in"
-$T_SERVE_BIN "$world" "\$s" <"\$d/in" 2>/dev/null &
+$T_SERVE_BIN "$world" "\$s" <"\$d/in" 2>>"$T/serve-child.log" &
 sf=\$!
 exec 3<>"\$d/in"
-for w in \$(seq 200); do [ -e "\$s/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding" >&2; exit 78; }; sleep 0.05; done; echo "ready \$d"  # the ready line names the child's directory, whose project folder holds the bound sockets and the evidence
+for w in \$(seq 200); do [ -e "\$s/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding" >&2; exit 78; }; sleep 0.05; done
+[ -e "\$s/ready" ] || { echo "plant: the served fake wrote no ready line, its words were: \$(cat "$T/serve-child.log" 2>/dev/null)" >&2; exit 78; }
+echo "ready \$d"  # the ready line names the child's directory, whose project folder holds the bound sockets and the evidence
 cat >/dev/null
 exec 3>&-
 wait "\$sf"
@@ -204,11 +206,7 @@ t_eq "$t_rc" 0
 t_serve_end
 t_eq "$(t_calls gh)" ""
 t_eq "$(cd "$home" && find . -name 'zz-untracked.md' -o -name 'polyfill-zz.sh')" ""
-# The planter of this case stands the release-carried adapter host in the
-# home, the file a release install gives it and a checkout copies of none:
-# the home holds it as a release's home does, so the list expects the one
-# name the planter set. An install that brought the file by itself, from a
-# tree outside this suite, would still fall for the list not knowing it.
+# The planter stands the release-carried adapter host in the home, a file no checkout copy brings, so the list expects the one name the planter set.
 t_eq "$(install_list_report "$(sorted "$files" "$planted_adapter_file")" "$(core_files)")" ""
 # A tracked file a person is mid-way through deleting does not stop the build,
 # and a tag that is no version, above v1.2.0, is not the version it names.
@@ -233,8 +231,6 @@ t_eq "$t_rc" 0
 t_contains "$(cat "$th/state/pause.json")" "carried from tehas:pause on control issue #1"
 t_eq "$([ -e "$th/state/pause-carried" ] && echo there)" "there"
 t_serve_end
-# The carry read the control issue once through the port, and the host
-# flag is the install's own file: the port saw no write.
 t_eq "$(asked_count tickets:Several)" 1
 t_eq "$(writes_total)" 0
 t_case "a pause that cannot be carried stops install.sh with 69 before a unit starts"
@@ -248,8 +244,6 @@ t_contains "$t_out" "no unit is started"
 t_eq "$(t_calls systemctl)" ""
 t_lacks "$t_out" "first install: labels made"
 t_serve_end
-# The failed carry read the issue once, wrote nothing through the port,
-# and started no program called gh.
 t_eq "$(asked_count tickets:Several)" 1
 t_eq "$(writes_total)" 0
 t_eq "$(t_calls gh)" ""
