@@ -90,10 +90,7 @@ fn published(dir: &PathBuf) -> (Vec<Row>, Vec<(String, String)>) {
         .as_object()
         .expect("the published table names its methods");
     let mut rows = Vec::new();
-    for r in routes["routes"]
-        .as_array()
-        .expect("the published routes")
-    {
+    for r in routes["routes"].as_array().expect("the published routes") {
         if r["kind"].as_str() != Some("sink") {
             continue;
         }
@@ -174,11 +171,7 @@ fn ask(row: &Row) -> wh::Outbound {
 fn filled_path(row: &Row) -> String {
     let (owner, name) = REPOSITORY.split_once('/').expect("owner/name");
     let mut out = row.path.clone();
-    for (word, value) in [
-        ("{owner}", owner),
-        ("{name}", name),
-        ("{repo}", name),
-    ] {
+    for (word, value) in [("{owner}", owner), ("{name}", name), ("{repo}", name)] {
         out = out.replace(word, value);
     }
     for (var, ty) in &row.vars {
@@ -205,9 +198,21 @@ fn args_of(row: &Row) -> Vec<(&'static str, &'static [&'static str])> {
                 "at" => "at",
                 _ => "other",
             };
-            (name, &[planted(t)][..])
+            (name, planted_values(t))
         })
         .collect()
+}
+
+/// The single planted word of ty `ty` as a standing list, so the args of
+/// a row need no temporary to borrow.
+fn planted_values(ty: &str) -> &'static [&'static str] {
+    if ty == "number" {
+        &["7"]
+    } else if ty == "bigid" {
+        &["4711"]
+    } else {
+        &["abc123"]
+    }
 }
 
 /// What one request of a law's wire was handed.
@@ -262,7 +267,10 @@ impl Scripted {
 }
 
 impl Wire for Scripted {
-    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, tehas_adapter_api::http::wire::Fault> {
+    fn send(
+        &mut self,
+        out: &Outgoing<'_>,
+    ) -> Result<Incoming, tehas_adapter_api::http::wire::Fault> {
         self.answer(out)
     }
     fn upstream(&self) -> bool {
@@ -270,12 +278,21 @@ impl Wire for Scripted {
     }
 }
 
-impl Wire for Arc<Scripted> {
-    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, tehas_adapter_api::http::wire::Fault> {
-        self.answer(out)
+/// The law's own handle of a shared scripted wire: the gate and the data
+/// own this handle while the law reads the kept requests through the Arc
+/// beside it. A local wrapper, for the orphan law lets no trait stand on
+/// another crate's `Arc` directly.
+struct Shared(Arc<Scripted>);
+
+impl Wire for Shared {
+    fn send(
+        &mut self,
+        out: &Outgoing<'_>,
+    ) -> Result<Incoming, tehas_adapter_api::http::wire::Fault> {
+        self.0.answer(out)
     }
     fn upstream(&self) -> bool {
-        self.up
+        self.0.up
     }
 }
 
@@ -345,7 +362,7 @@ fn published_table(dir: &PathBuf) -> Arc<super::Table> {
     if let Some(why) = rt.held() {
         panic!("the published files hold the adapter: {why}");
     }
-    Arc::new(rt.table.expect("the published table loads"))
+    rt.table.expect("the published table loads")
 }
 
 /// Every download row the release ships goes the way the host begins
@@ -379,7 +396,7 @@ fn every_shipped_download_row_leaves_bare_or_fails_closed() {
             "i",
             Vec::new(),
             Some(table.clone()),
-            Box::new(wire.clone()),
+            Box::new(Shared(wire.clone())),
             &[],
             tehas_adapter_api::lend::Desk::new(limits().renew),
         )
@@ -391,12 +408,22 @@ fn every_shipped_download_row_leaves_bare_or_fails_closed() {
         let out = Sinks::request_sink(&mut d, ask(row), 4096, &mut into);
         let seen = wire.seen();
         if row.class == "factory" {
-            assert!(out.is_err(), "the factory's own row sends nothing without its token");
+            assert!(
+                out.is_err(),
+                "the factory's own row sends nothing without its token"
+            );
             assert!(seen.is_empty(), "nothing went out for {}", row.operation);
-            assert!(into.is_empty(), "no file stands where the call failed closed");
+            assert!(
+                into.is_empty(),
+                "no file stands where the call failed closed"
+            );
             continue;
         }
-        assert!(out.is_ok(), "the download of {} leaves: {out:?}", row.operation);
+        assert!(
+            out.is_ok(),
+            "the download of {} leaves: {out:?}",
+            row.operation
+        );
         assert_eq!(into, bytes, "the bytes of the answer reach the writer");
         assert_eq!(seen.len(), 1, "one request serves the row");
         assert_eq!(
@@ -413,7 +440,11 @@ fn every_shipped_download_row_leaves_bare_or_fails_closed() {
             seen[0].credential, None,
             "the row of no credential carries nobody's token"
         );
-        assert_eq!(seen[0].class, Credential::None, "the hop stands of no credential");
+        assert_eq!(
+            seen[0].class,
+            Credential::None,
+            "the hop stands of no credential"
+        );
     }
 }
 
@@ -484,7 +515,10 @@ fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
             table.origins.clone(),
             &[],
             &[],
-            table.reach.clone().expect("the published entry holds a reach"),
+            table
+                .reach
+                .clone()
+                .expect("the published entry holds a reach"),
         )
         .expect("the grant is made");
         let mut gate = Gate::new(
@@ -493,7 +527,7 @@ fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
             Some(REPOSITORY),
             grant,
             limits(),
-            Scripted(wire.clone()),
+            Shared(wire.clone()),
             keys,
         );
         let vals = args_of(row);
@@ -505,7 +539,10 @@ fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
             .expect("the call begins");
         let mut into: Vec<u8> = Vec::new();
         let out = gate.request_sink(ask(row), row.size, &mut into);
-        assert!(out.is_ok(), "behind the gateway the download leaves: {out:?}");
+        assert!(
+            out.is_ok(),
+            "behind the gateway the download leaves: {out:?}"
+        );
         assert_eq!(into, bytes, "the bytes reach the writer behind the gateway");
         let seen = wire.seen();
         assert_eq!(
@@ -540,10 +577,16 @@ fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
             let hop = &seen[1];
             assert_eq!(
                 hop.url,
-                format!("https://{twin_host}{}?Sig=abc123&Exp=4711", filled_path(twin)),
+                format!(
+                    "https://{twin_host}{}?Sig=abc123&Exp=4711",
+                    filled_path(twin)
+                ),
                 "the signed hop goes to the download route the method lists"
             );
-            assert_eq!(hop.credential, None, "the hop carries no credential of its own");
+            assert_eq!(
+                hop.credential, None,
+                "the hop carries no credential of its own"
+            );
         }
     }
 }

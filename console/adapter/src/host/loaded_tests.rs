@@ -10,7 +10,6 @@
 //! call; and a host not told the instance's repository, `TEHAS_REPO`,
 //! holds the adapter with that reason.
 
-use std::collections::VecDeque;
 use std::fs;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
