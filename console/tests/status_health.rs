@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 use tehas_core::home::{Live, State};
 use tehas_core::testing::GIT_BIN;
 
@@ -25,6 +26,25 @@ fn then_summary(w: &World, sep: &str, words: &str) -> Run {
 
 fn and_summary(w: &World) -> Run {
     then_summary(w, "&&", "")
+}
+
+/// The age a line carries, read as a number: the line must open with
+/// `fixed` and its next word must be the age, told in `per` second steps.
+/// The number stands between the planted age and that age plus the seconds
+/// `start` has counted, for a host slow between the planting and the
+/// reading lets the clock pass and the figure grows.
+fn age_said(out: &str, fixed: &str, planted: u64, per: u64, start: Instant) {
+    let said = out
+        .split(fixed)
+        .nth(1)
+        .and_then(|rest| rest.split([' ', ')']).next())
+        .and_then(|word| word.parse::<u64>().ok());
+    let spent = start.elapsed().as_secs();
+    let (low, high) = (planted / per, (planted + spent) / per);
+    assert!(
+        said.is_some_and(|n| n >= low && n <= high),
+        "no line opening {fixed:?} with an age from {low} to {high} in:\n{out}"
+    );
 }
 
 fn health_file(w: &World) -> Value {
@@ -445,6 +465,7 @@ fn health_carries_checks_slice_from_live_dispatch_json() {
 #[test]
 fn health_a_hold_for_why_is_a_warning_with_the_hold_as_output() {
     let w = World::new("hold-why");
+    let start = Instant::now();
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let hold = "holding: no slice file on this host (sudo ./bootstrap.sh slice)";
     for why in ["slice", "unreadable"] {
@@ -457,7 +478,7 @@ fn health_a_hold_for_why_is_a_warning_with_the_hold_as_output() {
         assert_eq!(health_output(&w), hold);
         assert_eq!(downs(&w.live), 0);
         has(&r.out, &format!("factory   warn: {hold}"));
-        has(&r.out, &format!("slice     {hold} (4"));
+        age_said(&r.out, &format!("slice     {hold} ("), 40, 1, start);
     }
 }
 
@@ -465,6 +486,7 @@ fn health_a_hold_for_why_is_a_warning_with_the_hold_as_output() {
 #[test]
 fn health_a_hold_on_the_disk_is_a_warning_with_the_hold_as_output() {
     let w = World::new("hold-disk");
+    let start = Instant::now();
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     // A full disk, and a disk whose figure cannot be read, both hold every
     // start, so /health warns and tehas status carries the line the poll
@@ -483,13 +505,14 @@ fn health_a_hold_on_the_disk_is_a_warning_with_the_hold_as_output() {
         assert_eq!(health_file(&w)["checks"]["slice"]["why"], "disk");
         assert_eq!(downs(&w.live), 0);
         has(&r.out, &format!("factory   warn: {hold}"));
-        has(&r.out, &format!("slice     {hold} (4"));
+        age_said(&r.out, &format!("slice     {hold} ("), 40, 1, start);
     }
 }
 
 #[test]
 fn health_a_hold_for_why_is_not_a_warning_and_tehas_status_still_says_it() {
     let w = World::new("hold-pass");
+    let start = Instant::now();
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     for why in ["count", "awaiting", "pressure", "room"] {
         w.reset();
@@ -499,7 +522,7 @@ fn health_a_hold_for_why_is_not_a_warning_and_tehas_status_still_says_it() {
         assert_eq!(r.rc, 0, "{why}: {}", r.out);
         assert_eq!(health_status(&w), "pass", "{why}");
         has(&r.out, "factory   pass: Idle, taking work.");
-        has(&r.out, "slice     holding: the reason (4");
+        age_said(&r.out, "slice     holding: the reason (", 40, 1, start);
     }
 }
 
@@ -640,6 +663,7 @@ fn health_a_dispatch_json_of_bad_does_not_break_the_health_write() {
 #[test]
 fn summary_the_slice_line_says_the_room_what_is_promised_the_reserve_and_its_age() {
     let w = World::new("slice-line");
+    let start = Instant::now();
     // No checkout on this host, so the platform line stays out and the slice
     // line is the last of the five, after the adapter's.
     let _ = fs::remove_dir_all(w.home.join("platform"));
@@ -648,9 +672,12 @@ fn summary_the_slice_line_says_the_room_what_is_promised_the_reserve_and_its_age
     let r = and_summary(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(r.out.lines().count(), 5, "{}", r.out);
-    has(
+    age_said(
         &r.out,
-        "slice     room for 8 cycles (4 GiB of 20 GiB promised, reserve 2g, 4",
+        "slice     room for 8 cycles (4 GiB of 20 GiB promised, reserve 2g, ",
+        40,
+        1,
+        start,
     );
     has(r.out.lines().last().unwrap_or(""), " s ago)");
     poll(&w, "", "", 300);
@@ -658,23 +685,30 @@ fn summary_the_slice_line_says_the_room_what_is_promised_the_reserve_and_its_age
         v["committed"] = json!(4831838208u64)
     });
     let r = and_summary(&w);
-    has(
+    age_said(
         &r.out,
-        "slice     room for 8 cycles (4.5 GiB of 20 GiB promised, reserve 2g, 5 min ago)",
+        "slice     room for 8 cycles (4.5 GiB of 20 GiB promised, reserve 2g, ",
+        300,
+        60,
+        start,
     );
 }
 
 #[test]
 fn summary_with_a_refresh_lane_the_slice_line_says_how_much_of_it_is_free() {
     let w = World::new("refresh-lane");
+    let start = Instant::now();
     let _ = fs::remove_dir_all(w.home.join("platform"));
     poll(&w, "", "", 40);
     edit_live(&w, "dispatch.json", |v| v["refreshRoom"] = json!(1));
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
-    has(
+    age_said(
         &r.out,
-        "slice     room for 8 cycles (4 GiB of 20 GiB promised, reserve 2g, refresh lane 1 free, 4",
+        "slice     room for 8 cycles (4 GiB of 20 GiB promised, reserve 2g, refresh lane 1 free, ",
+        40,
+        1,
+        start,
     );
     assert_eq!(health_file(&w)["checks"]["slice"]["refreshRoom"], 1);
 }
