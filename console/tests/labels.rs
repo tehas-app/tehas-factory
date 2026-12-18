@@ -1,9 +1,9 @@
-//! `tehas labels` end to end: the table's labels go to the operator's site
-//! as the tickets port's one prepare, gh keeps only the reads the ports do
-//! not answer (the node ids of the pins and the creation times), and it needs
-//! the repository and nothing else. And `console label allowed`: who applied
-//! a label, the marks and the events asked of the served fake. Ported from
-//! test/labels_test.sh (T15).
+//! `tehas labels` end to end: the rows of the table go to the operator's
+//! site as the tickets port's `ensure_mark`, one per row the site does not
+//! hold yet, and every read of the marks, their ids and their made times is
+//! the marks read of the site: the command asks gh nothing. And
+//! `console label allowed`: who applied a label, the marks and the events
+//! asked of the served fake. Ported from test/labels_test.sh (T15).
 
 mod common;
 
@@ -12,47 +12,13 @@ use std::fs;
 use std::path::PathBuf;
 use tehas_core::home::State;
 use tehas_core::testing::{install_gh_shim, write_exe};
-use tehas_ports::fake::{Fault, Op, TicketsOp};
-
-/// gh for `tehas labels`, on top of the shared stub's answers. With GH_MADE
-/// set, a label is read only when GH_MADE names it or the second half of the
-/// reads is under way: the command reads each granting label's id before the
-/// site makes the marks and again after, so the first seven node-id reads
-/// answer only what was there already and the seven after them answer the
-/// labels the run made. GH_CREATED answers the question of when the labels
-/// were made. The node-id read and the missing reads are the shared stub's.
-fn labels_gh() -> String {
-    let none = root().join("test/fixtures/labels-none.json");
-    format!(
-        r#"case "$*" in
-  "api repos/"*/labels/*) n=${{2##*/}}
-    [ -z "${{GH_MADE:-}}" ] || {{
-      c=$(cat "$T/label-reads" 2>/dev/null || echo 0)
-      printf '%s' "$((c+1))" >"$T/label-reads"
-      {{ [ -e "$GH_MADE/$n" ] || [ "$c" -ge 7 ]; }} || exit 1
-    }} ;;
-  *"nodes {{ name color description }}"*) cat '{}' ;;
-  "api "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
-esac"#,
-        none.display()
-    )
-}
-
-/// A host with only the repository set (and the App's id), gh answering as
-/// `labels_gh`, and no site standing yet. It records no account ids: the
-/// allowed cases name their list in `allowed`, and the pinning cases read
-/// ids from GitHub.
-fn labels_base(name: &str) -> World {
-    let w = World::new(&format!("labels-{name}"));
-    install_gh_shim(&w.home).unwrap();
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
-    w.gh_stub(&labels_gh());
-    w
-}
+use tehas_ports::fake::{FakeSite, Fault, Op, TicketsOp};
+use tehas_ports::{Actor, At, Caller, Mark, MarkName, MarkSpec, Scope, Site};
 
 /// `labels_base`, with the operator's site standing: the served fake
-/// answers the prepare of the marks, and the stub gh stays for the reads
-/// the ports do not answer. The world back is the one it answers from.
+/// answers the marks read and the `ensure_mark` of the rows, and gh stays
+/// on the PATH only to record that nothing runs there. The world back is
+/// the one it answers from.
 fn host(name: &str) -> (World, tehas_ports::fake::World) {
     let w = labels_base(name);
     let world = served_world();
@@ -60,11 +26,41 @@ fn host(name: &str) -> (World, tehas_ports::fake::World) {
     (w, world)
 }
 
-/// `labels_base`, with the site's prepare answered by `fault` instead.
+/// A host with only the repository set (and the App's id), and no site
+/// standing yet. It records no account ids: the allowed cases name their
+/// list in `allowed`, and the pinning cases read ids from the site.
+fn labels_base(name: &str) -> World {
+    let w = World::new(&format!("labels-{name}"));
+    install_gh_shim(&w.home).unwrap();
+    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
+    w
+}
+
+/// `labels_base`, with the site's `ensure_mark` answered by `fault` instead.
 fn host_faulted(name: &str, fault: Fault) -> World {
     let w = labels_base(name);
-    w.site_faults(move |f| f.on(Op::Tickets(TicketsOp::Prepare), fault));
+    w.site_faults(move |f| f.on(Op::Tickets(TicketsOp::EnsureMark), fault));
     w
+}
+
+/// Put the rows of `words` on the site, as `ensure_mark` leaves them: the
+/// site's own marks of those names, made at `at` when it names a time.
+fn seed(world: &tehas_ports::fake::World, words: &[&str], at: Option<i64>) {
+    let mut t = FakeSite::new(world)
+        .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("seed"))
+        .unwrap();
+    for word in words {
+        let name = MarkName::new(label_of(word)).unwrap();
+        if let Some(at) = at {
+            world.mark_made(&Mark::Project(name.clone()), At::new(at));
+        }
+        t.ensure_mark(&MarkSpec {
+            name,
+            colour: None,
+            about: None,
+        })
+        .expect("the seed marks the site");
+    }
 }
 
 fn labels(w: &World, words: &[&str]) -> Run {
@@ -79,68 +75,130 @@ fn pins_text(w: &World) -> String {
     fs::read_to_string(pins(w)).unwrap_or_default()
 }
 
-/// The seven granting labels: the id suffix gh answers for each, and the
-/// port word `host/labels.tsv` names it by.
-const GRANTING: &[(&str, &str)] = &[
-    ("ready", "Act::Approve"),
-    ("plan", "Act::Plan"),
-    ("refine", "Act::Refine"),
-    ("finish", "Act::Finish"),
-    ("blocked", "Act::Block"),
-    ("lean", "Choice::Lean"),
-    ("classic", "Choice::Classic"),
+/// The rows of `host/labels.tsv`, the table the command brings.
+fn table_rows() -> usize {
+    fs::read_to_string(root().join("host/labels.tsv"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|l| l.split('\t').count() == 4)
+        .count()
+}
+
+/// The granting labels: the port word of each, as the table names it by.
+const GRANTING: &[&str] = &[
+    "Act::Approve",
+    "Act::Plan",
+    "Act::Refine",
+    "Act::Finish",
+    "Act::Block",
+    "Choice::Lean",
+    "Choice::Classic",
 ];
+
+/// The id the site gives the ensured mark of a granting word: the fake's
+/// own id shape, a label of that name made by `ensure_mark`.
+fn site_id(word: &str) -> String {
+    format!("LA_{}", label_of(word))
+}
 
 #[test]
 fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
     let (w, world) = host("all");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    // The table's labels are the site's prepare: one write of it, asked of
-    // the operator's site, and no label write runs on the command line any
-    // more. Which
-    // labels the table holds is what the adapter's read of it says.
-    let prepares = world
+    // The table's rows are the site's marks: one `ensure_mark` write per
+    // row the site does not hold yet, asked of the operator's site, and no
+    // label write runs on the command line any more. Which rows the table
+    // holds is the one owner's answer.
+    let ensured = world
         .wrote()
         .iter()
-        .filter(|x| matches!(x.what, tehas_ports::Write::Prepare))
+        .filter(|x| matches!(x.what, tehas_ports::Write::EnsureMark(_)))
         .count();
-    assert_eq!(prepares, 1);
+    assert_eq!(ensured, table_rows());
     has(&r.out, "made the tehas labels");
-    let gh = w.gh();
-    lacks(&gh, "label create");
-    // Each granting label is pinned to its id once the labels are made.
+    // The marks read answers the ids and the made times: gh is asked
+    // nothing, not even once.
+    assert_eq!(w.gh(), "");
+    // Each granting label is pinned to the id the site gives it, once the
+    // labels are made.
     let pinned = pins_text(&w);
-    for (suffix, word) in GRANTING {
+    for word in GRANTING {
         let name = label_of(word);
-        let read = "api repos/acme/widget/labels/";
-        has(&gh, &format!("{read}{name} "));
         has(
             &r.out,
-            &format!("pinned the label {name} as LA_{suffix} in state/labels"),
+            &format!(
+                "pinned the label {name} as {} in state/labels",
+                site_id(word)
+            ),
         );
-        has(&pinned, &format!("{name}\tLA_{suffix}"));
+        has(&pinned, &format!("{name}\t{}", site_id(word)));
     }
     assert_eq!(pinned.lines().count(), 7);
     lacks(&pinned, &label_of("State::Running"));
 }
 
 #[test]
+fn a_row_the_site_holds_already_is_not_ensured_again() {
+    // The marks read says what the site holds: of the table's rows, only
+    // the rows the site is without are asked of it to make.
+    let (w, world) = host("held");
+    seed(&world, &["Act::Approve", "State::Running"], None);
+    // The seeding's own writes stand before the run: only the writes the
+    // command takes are of this law.
+    let from = world.wrote().len();
+    let r = labels(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let names: Vec<String> = world
+        .wrote()
+        .into_iter()
+        .skip(from)
+        .filter_map(|x| match x.what {
+            tehas_ports::Write::EnsureMark(spec) => Some(spec.name.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !names.contains(&label_of("Act::Approve")),
+        "ready was ensured again: {names:?}"
+    );
+    assert!(
+        !names.contains(&label_of("State::Running")),
+        "running was ensured again: {names:?}"
+    );
+    assert!(
+        names.contains(&label_of("Act::Plan")),
+        "plan was not ensured: {names:?}"
+    );
+}
+
+#[test]
 fn once_the_pins_exist_a_label_there_with_no_pin_is_named_and_not_pinned() {
-    let (w, _) = host("unpinned");
+    // All seven granting labels stand on the site before the run: none of
+    // them is new, so a label the pins do not hold is one that may be
+    // another label renamed to the name, and it is refused.
+    let (w, world) = host("unpinned");
+    seed(&world, GRANTING, None);
     let ready = label_of("Act::Approve");
-    let plan = label_of("Act::Plan");
     fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
     fs::write(pins(&w), format!("{ready}\tLA_old\n")).unwrap();
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
         &r.out,
-        &format!("not pinned: the label {ready} is LA_ready, and state/labels pins LA_old"),
+        &format!(
+            "not pinned: the label {ready} is {}, and state/labels pins LA_old",
+            site_id("Act::Approve")
+        ),
     );
     has(
         &r.out,
-        &format!("not pinned: the label {plan} (LA_plan) was there before with no pin"),
+        &format!(
+            "not pinned: the label {} ({}) was there before with no pin",
+            label_of("Act::Plan"),
+            site_id("Act::Plan")
+        ),
     );
     // Left as it was.
     assert_eq!(pins_text(&w), format!("{ready}\tLA_old\n"));
@@ -148,58 +206,68 @@ fn once_the_pins_exist_a_label_there_with_no_pin_is_named_and_not_pinned() {
 
 #[test]
 fn once_the_pins_exist_a_label_this_run_made_is_pinned() {
+    // The ready label is pinned to the id the site gives it; the rest of
+    // the granting labels stand on the site for the first time this run,
+    // so the run pins them.
     let (w, _) = host("made");
-    let made = w.t().join("gh-made");
-    fs::create_dir_all(&made).unwrap();
-    w.env("GH_MADE", &made.to_string_lossy());
     fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
     let ready = label_of("Act::Approve");
-    fs::write(pins(&w), format!("{ready}\tLA_ready\n")).unwrap();
-    fs::write(made.join(&ready), "").unwrap();
+    fs::write(pins(&w), format!("{ready}\t{}\n", site_id("Act::Approve"))).unwrap();
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
         &format!(
-            "pinned the label {} as LA_plan in state/labels",
-            label_of("Act::Plan")
+            "pinned the label {} as {} in state/labels",
+            label_of("Act::Plan"),
+            site_id("Act::Plan")
         ),
     );
     assert_eq!(pins_text(&w).lines().count(), 7);
 }
 
-/// The pins of every granting label but the blocked one, and GitHub's answer
-/// of when the ready and blocked labels were made.
-fn blocked_unpinned(w: &World, blocked_made: &str) {
-    let text: String = GRANTING
+/// The pins of every granting label but the blocked one, to the ids the
+/// site gives, and the site's answer of when the six and the blocked label
+/// were made: the six together at `made`, the blocked one at `blocked_made`.
+fn blocked_unpinned(w: &World, world: &tehas_ports::fake::World, made: &str, blocked_made: &str) {
+    let pinned: Vec<&str> = GRANTING
         .iter()
-        .filter(|(suffix, _)| *suffix != "blocked")
-        .map(|(suffix, word)| format!("{}\tLA_{suffix}\n", label_of(word)))
+        .copied()
+        .filter(|word| *word != "Act::Block")
+        .collect();
+    seed(
+        world,
+        &pinned,
+        Some(tehas_core::time::from_iso(made).unwrap()),
+    );
+    seed(
+        world,
+        &["Act::Block"],
+        Some(tehas_core::time::from_iso(blocked_made).unwrap()),
+    );
+    let text: String = pinned
+        .iter()
+        .map(|word| format!("{}\t{}\n", label_of(word), site_id(word)))
         .collect();
     fs::create_dir_all(pins(w).parent().unwrap()).unwrap();
     fs::write(pins(w), text).unwrap();
-    let created = w.t().join("created");
-    fs::write(
-        &created,
-        format!("LA_ready\t2026-10-19T18:16:01Z\nLA_blocked\t{blocked_made}\n"),
-    )
-    .unwrap();
-    w.env("GH_CREATED", &created.to_string_lossy());
 }
 
 #[test]
-fn a_label_there_with_no_pin_is_pinned_when_github_says_it_was_made_with_a_pinned_one() {
-    let (w, _) = host("created-with");
-    blocked_unpinned(&w, "2026-10-19T18:16:09Z");
+fn a_label_there_with_no_pin_is_pinned_when_the_site_says_it_was_made_with_a_pinned_one() {
+    let (w, world) = host("created-with");
+    blocked_unpinned(&w, &world, "2026-10-19T18:16:01Z", "2026-10-19T18:16:09Z");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.gh(), "-f query=");
-    has(&w.gh(), "-f owner=acme -f name=widget");
+    // The made time is the marks read's own answer: the site is asked for
+    // it as for the ids, and gh is asked nothing.
+    assert_eq!(w.gh(), "");
     has(
         &r.out,
         &format!(
-            "pinned the label {} as LA_blocked in state/labels: it was made with the pinned labels",
-            label_of("Act::Block")
+            "pinned the label {} as {} in state/labels: it was made with the pinned labels",
+            label_of("Act::Block"),
+            site_id("Act::Block")
         ),
     );
     assert_eq!(pins_text(&w).lines().count(), 7);
@@ -207,15 +275,16 @@ fn a_label_there_with_no_pin_is_pinned_when_github_says_it_was_made_with_a_pinne
 
 #[test]
 fn one_made_long_after_the_pinned_ones_is_still_refused() {
-    let (w, _) = host("created-after");
-    blocked_unpinned(&w, "2026-11-19T09:00:00Z");
+    let (w, world) = host("created-after");
+    blocked_unpinned(&w, &world, "2026-10-19T18:16:01Z", "2026-11-19T09:00:00Z");
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
         &r.out,
         &format!(
-            "not pinned: the label {} (LA_blocked) was there before with no pin",
-            label_of("Act::Block")
+            "not pinned: the label {} ({}) was there before with no pin",
+            label_of("Act::Block"),
+            site_id("Act::Block")
         ),
     );
     lacks(&pins_text(&w), &label_of("Act::Block"));
@@ -223,17 +292,24 @@ fn one_made_long_after_the_pinned_ones_is_still_refused() {
 
 #[test]
 fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
-    // The drained make is the site's one prepare: which single label the
-    // site could not make is its own answer, named by the site's words in
-    // the line the command passes on (src/labels.rs' tests hold the
-    // naming). What the command owes is the rest: a refusal stops none of
-    // them, the pins are still written and the command still fails.
+    // The drained make is the site's one `ensure_mark` per row the site is
+    // without: the fault stops every ask, and the site applied each one
+    // before it failed. The naming of the first label refused is of the
+    // command's own laws (src/labels.rs holds them). What the command owes
+    // is the rest: a refusal stops none of them, the pins are still
+    // written and the command still fails.
     let w = host_faulted("fails", Fault::Server { applied: true });
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "tehas labels: could not make the labels: ");
+    has(
+        &r.out,
+        &format!(
+            "tehas labels: could not make the label {}: ",
+            label_of("Act::Approve")
+        ),
+    );
     assert_eq!(pins_text(&w).lines().count(), 7);
-    has(&w.gh(), "api repos/acme/widget/labels/");
+    assert_eq!(w.gh(), "");
 }
 
 #[test]
@@ -259,8 +335,8 @@ fn an_argument_is_a_usage_error_before_the_settings_are_read() {
 
 // Retired with the built-in code host crate: `a_labels_description_reaches_
 // gh_as_one_argument_as_the_table_has_it`. It pinned the argv of the label
-// create call the crate built. The marks are the port's one prepare now and
-// the making is the operator's adapter's, out of what this suite can see.
+// create call the crate built. The marks ride the port's `ensure_mark` now
+// and the making is the operator's adapter's, out of what this suite can see.
 
 // --- console label allowed ----------------------------------------------------
 
