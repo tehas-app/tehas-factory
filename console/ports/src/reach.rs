@@ -1345,6 +1345,9 @@ impl Reach {
             if path.is_empty() || path.len() > 4 {
                 return Err(format!("{at} takes {word} by no path of one to four"));
             }
+            if matches!(path.first(), Some(Member::Zero(_))) {
+                return Err(format!("{at} takes {word} with a 0 that opens no member"));
+            }
             for s in path {
                 match s {
                     Member::Word(w) => {
@@ -1353,7 +1356,7 @@ impl Reach {
                         }
                     }
                     Member::Zero(z) => {
-                        if *z != 0 || path.len() != 1 {
+                        if *z != 0 {
                             return Err(format!(
                                 "{at} takes {word} with a 0 that is no single element"
                             ));
