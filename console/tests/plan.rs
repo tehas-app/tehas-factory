@@ -958,6 +958,10 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
             "{}/adapter-session:/run/tehas/github:ro",
             p.w.at().state_dir().display()
         ),
+        format!(
+            "{}/adapter-session:/run/tehas/adapter:ro",
+            p.w.at().state_dir().display()
+        ),
     ]);
     assert_eq!(sorted(p.after("-v")), want);
     assert_eq!(count_of(&p.turn_args(), "-v"), want.len());
@@ -1136,6 +1140,10 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
                 .replace(
                     "/state/adapter-session:/run/tehas/github",
                     "/state/adapter-cycle:/run/tehas/github",
+                )
+                .replace(
+                    "/state/adapter-session:/run/tehas/adapter",
+                    "/state/adapter-cycle:/run/tehas/adapter",
                 )
         })
         .collect();

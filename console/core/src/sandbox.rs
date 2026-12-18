@@ -115,8 +115,9 @@ pub fn caller_login_ok(login: &str) -> bool {
         && crate::accounts::folded(login) == login
 }
 
-/// The host directory of the token a container of `kind` reads at
-/// /run/tehas/github, under `home`. Err is the line for standard error.
+/// The host directory of the token a container of `kind` reads, under
+/// `home`: the one folder mounted both at /run/tehas/github and at the
+/// adapter directory. Err is the line for standard error.
 fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, String> {
     match token {
         Token::App => Ok(kind.app_dir().map(|dir| format!("{home}/{dir}"))),
@@ -138,6 +139,13 @@ fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, 
 /// Where a cycle's container has its issue relay, read and written by both
 /// sides: host/sandbox/gh-shim asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
+
+/// Where a container has the two files of its origin's credential, the
+/// secret and the name git sends with it, kept fresh by the host and read
+/// by host/sandbox/tehas-git-credential. The same folder the image's gh
+/// reads stands beside it at the old place until gh-shim leaves the image:
+/// one directory, mounted twice, so image and host of either age start.
+pub const ADAPTER_DIR: &str = "/run/tehas/adapter";
 
 /// The variable that holds the token a cycle's containers are given as their
 /// GH_TOKEN: `tehas work` sets it to the app's narrowed cycle token (#1814).
@@ -895,7 +903,10 @@ pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> V
         format!("{agent}/settings.json:{pi}/settings.json:ro"),
     ];
     if let (Some(app), true) = (app, kind.app_dir().is_some()) {
+        // One directory, both places: the image of before reads the old and
+        // its gh goes on working, the helper of the image reads the new.
         mounts.push(format!("{app}:/run/tehas/github:ro"));
+        mounts.push(format!("{app}:{ADAPTER_DIR}:ro"));
     }
     // A cycle's token reads issues only; its issue writes go to the host
     // through this directory (console/cycle/src/relay.rs). Its own, in its
@@ -1856,7 +1867,7 @@ mod tests {
 
     #[test]
     fn a_token_directory_is_read_only() {
-        let want = format!("{EIGHT} -v /g:/run/tehas/github:ro");
+        let want = format!("{EIGHT} -v /g:/run/tehas/github:ro -v /g:/run/tehas/adapter:ro");
         assert_eq!(
             mount_options(Kind::Turn, &PATHS, "/a", Some("/g")),
             words(&want)
@@ -1879,8 +1890,9 @@ mod tests {
 
     #[test]
     fn a_sessions_build_output_comes_after_the_shared_list() {
-        let want =
-            format!("{EIGHT} -v /g:/run/tehas/github:ro -v /s/target:/home/vscode/.tehas-target");
+        let want = format!(
+            "{EIGHT} -v /g:/run/tehas/github:ro -v /g:/run/tehas/adapter:ro -v /s/target:/home/vscode/.tehas-target"
+        );
         assert_eq!(
             mount_options(Kind::Session, &PATHS, "/a", Some("/g")),
             words(&want)
