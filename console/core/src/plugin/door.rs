@@ -374,8 +374,9 @@ pub struct Ask {
     pub code: Code,
     /// The core modules the manifest lists, which the ask carries:
     /// `wasm.load` answers a module only for a name carried here, and
-    /// `run.module` runs only a program carried here. A compiled
-    /// component's ask carries none: a component loads no other module.
+    /// `run.module` runs only a program carried here. A gate component
+    /// ask carries the entry's bytes as its code, not as a module: the
+    /// one module the door compiles rides once.
     pub modules: Vec<ModuleBytes>,
     /// The records of this component's cache entries, which core keeps
     /// where the operator's user cannot write (H5): every name the

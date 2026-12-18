@@ -255,6 +255,92 @@ fn the_gate_sends_the_hooks_component_the_door_compiles_drives_and_answers() {
     );
 }
 
+/// Pad `b` to `len` bytes with a component custom section: id 0, its
+/// size in LEB128, a short name, then zeros. The bytes stay the very
+/// component the door compiles; only the pad is added.
+fn pad(b: &mut Vec<u8>, len: usize) {
+    const NAME: &[u8] = b"vet-pad";
+    fn leb(mut n: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if n == 0 {
+                return out;
+            }
+        }
+    }
+    let name = leb(NAME.len() as u64);
+    for size_len in 1..=5 {
+        // The size covers the name's length, the name and the zeros:
+        // the section content whole, not the zeros alone.
+        let Some(content) = len.checked_sub(b.len() + 1 + size_len) else {
+            continue;
+        };
+        if content < name.len() + NAME.len() {
+            continue;
+        }
+        if leb(content as u64).len() != size_len {
+            continue;
+        }
+        b.push(0);
+        b.extend(leb(content as u64));
+        b.extend(name.clone());
+        b.resize(len, 0);
+        return;
+    }
+    unreachable!("no custom section reaches {len}");
+}
+
+/// The whole road for a componentize-js hook: the probe padded just past
+/// the 8 MiB of a core module, listed and standing at the hook's entry,
+/// is kept by the operator's vetting, then asked through the gate and
+/// answered with its allow. Before the fix the road refused it three
+/// times over: the vetting read, the audit's cap and the ask's module
+/// set each held that one module to a core module's 8 MiB.
+#[test]
+fn an_enlarged_gate_component_is_vetted_asked_and_answers_allow() {
+    let mut probe = PROBE.to_vec();
+    pad(&mut probe, (8 << 20) + 4096);
+    assert!(probe.len() > (8 << 20));
+    // Vetting: the folder of the manifest's own words, the component at
+    // the entry and nothing else the audit must keep.
+    let d = TestDir::new("gate-real-enlarged-vet");
+    fs::create_dir_all(d.path().join("dist/driver")).expect("the driver's place");
+    fs::create_dir_all(d.path().join("dist/wasm")).expect("the wasm place");
+    fs::write(d.path().join("tehas-plugin.json"), manifest_text()).expect("the manifest stands");
+    fs::write(d.path().join(DRIVER), DRIVER_JS).expect("the driver stands");
+    fs::write(d.path().join(ENTRY), &probe).expect("the component stands at the entry");
+    let (_, failed) = tehas_operator::vet::folder(d.path())
+        .expect("the folder reads")
+        .json();
+    assert_eq!(
+        failed, 0,
+        "vetting keeps the gate's component past a module's cap"
+    );
+    // The gate: the same bytes at the pinned commit, asked of the door
+    // that stands, and its allow lets the start through.
+    let door = open_door();
+    let home = TestDir::new("gate-real-enlarged-ask");
+    let mut x = a_fake(&probe);
+    let step = the_gate(home.path(), &door, &mut x, &no_elapsed);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the door ran the component the size a componentize-js hook stands at: {:?}",
+        step.held
+    );
+    assert_eq!(
+        door.service.started(),
+        1,
+        "the door compiled and drove it, not a refusal by size"
+    );
+}
+
 /// The contrast the finding names: the manifest's driver is the browser's
 /// JS, and a door that is given JS has nothing to compile. Such an ask
 /// ends as the failed no answer, the start holds, and the door starts no

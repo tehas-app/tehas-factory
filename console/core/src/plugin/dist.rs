@@ -67,6 +67,12 @@ const VIEW_WASM_MAX: u64 = 16 << 20;
 const VENDOR_MAX: u64 = 8 << 20;
 const WASM_MAX: u64 = 32 << 20;
 const MODULE_MAX: u64 = 8 << 20;
+/// What the one module the gate runs as a component is held to: the
+/// door's default component cap, named by reference to it and nowhere
+/// else, so vetting never admits a component the door of the same
+/// release would refuse. The area cap `WASM_MAX` stands above it, so
+/// the component and the other modules together still fit the area.
+pub const GATE_COMPONENT_MAX: u64 = super::door::COMPONENT_MAX as u64;
 /// What one file of any other area may be read up to. Part 1.4 gives a
 /// driver's code no cap; this is the read's bound, a module's size.
 const FILE_MAX: u64 = 8 << 20;
@@ -211,6 +217,21 @@ pub fn read_max(path: &str) -> u64 {
         VENDOR_MAX
     } else {
         FILE_MAX
+    }
+}
+
+/// The most bytes one file at `path` may be read up to, for the plugin
+/// `m`: [`GATE_COMPONENT_MAX`] for the one module `m` names as its gate
+/// component ([`manifest::gate_component`]), the kind the door compiles,
+/// and [`read_max`] for every other file. Where the manifest is at hand
+/// this is the bound to read by; `read_max` alone cannot tell the gate's
+/// component from an ordinary module, and every other module, view and
+/// adapter keeps the cap it has today.
+pub fn read_max_of(m: &Manifest, path: &str) -> u64 {
+    if manifest::gate_component(m) == Some(path) {
+        GATE_COMPONENT_MAX
+    } else {
+        read_max(path)
     }
 }
 
@@ -363,6 +384,9 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
     let mut table: Option<RouteTable> = None;
     let mut ops: Option<Operations> = None;
     let mut ops_refused = false;
+    // The one module the door runs as a component is held to the door's
+    // component cap; every other listed module keeps the module cap.
+    let gate = manifest::gate_component(m);
     let mut sorted: Vec<_> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, bytes) in sorted {
@@ -426,10 +450,13 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
         let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
         match ext {
             "wasm" if modules.contains(path.as_str()) => {
-                if len > MODULE_MAX {
-                    out.push(format!(
-                        "{at}: {len} bytes, over a module's cap of {MODULE_MAX}"
-                    ));
+                let (cap, kind) = if gate == Some(path.as_str()) {
+                    (GATE_COMPONENT_MAX, "the gate component's cap")
+                } else {
+                    (MODULE_MAX, "a module's cap")
+                };
+                if len > cap {
+                    out.push(format!("{at}: {len} bytes, over {kind} of {cap}"));
                 }
             }
             "wasm" => out.push(format!(
@@ -1390,6 +1417,173 @@ mod tests {
         assert_eq!(
             refused(&m, &one),
             ["dist/wasm/a.wasm: 8388609 bytes, over a module's cap of 8388608"]
+        );
+    }
+
+    /// Pad `b` to `len` bytes with a custom section: id 0, its size in
+    /// LEB128, a short name, then zeros. A decoder reads it in a module
+    /// and in a component alike.
+    fn pad(b: &mut Vec<u8>, len: usize) {
+        const NAME: &[u8] = b"vet-pad";
+        fn leb(n: u64) -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut n = n;
+            loop {
+                let mut byte = (n & 0x7f) as u8;
+                n >>= 7;
+                if n != 0 {
+                    byte |= 0x80;
+                }
+                out.push(byte);
+                if n == 0 {
+                    return out;
+                }
+            }
+        }
+        let name = leb(NAME.len() as u64);
+        for size_len in 1..=5 {
+            // The size covers the name's length, the name and the zeros:
+            // the section content whole, not the zeros alone.
+            let Some(content) = len.checked_sub(b.len() + 1 + size_len) else {
+                continue;
+            };
+            if content < name.len() + NAME.len() {
+                continue;
+            }
+            if leb(content as u64).len() != size_len {
+                continue;
+            }
+            b.push(0);
+            b.extend(leb(content as u64));
+            b.extend(name.clone());
+            b.resize(len, 0);
+            return;
+        }
+        unreachable!("no custom section reaches {len}");
+    }
+
+    /// A component's bytes: the component header, padded to `len` with a
+    /// custom section, the way a componentize-js build stands at a gate
+    /// hook's entry.
+    fn component(len: usize) -> Vec<u8> {
+        let mut b = b"\0asm\x0d\x00\x01\0".to_vec();
+        pad(&mut b, len);
+        b
+    }
+
+    /// The manifest of a gated plugin: its hook at the point names the
+    /// component entry, listed under `wasm` beside the core module.
+    fn gated() -> Manifest {
+        manifest(json!({
+            "asks": ["product", "hook:before:cycle.started"],
+            "hooks": [{"at": "hook:before:cycle.started",
+                       "entry": "dist/wasm/gate.wasm"}],
+            "wasm": {"gate": {"path": "dist/wasm/gate.wasm"},
+                     "score": {"path": "dist/wasm/score.wasm"}},
+        }))
+    }
+
+    /// The gate runs its entry as a component, so that one module is
+    /// held to the door's component cap, not to the 8 MiB of a core
+    /// module: a componentize-js hook passes vetting. Every other module
+    /// keeps its own cap: the same bytes listed where no component runs,
+    /// a core module beside the entry, a view's module and an adapter's
+    /// component are all refused at 8 MiB, and a component past the
+    /// door's cap is refused at vetting, naming the cap.
+    #[test]
+    fn the_gate_component_is_held_to_the_door_s_cap_and_no_other_gains_it() {
+        let m = gated();
+        assert_eq!(GATE_COMPONENT_MAX, super::super::door::COMPONENT_MAX as u64);
+        assert_eq!(read_max_of(&m, "dist/wasm/gate.wasm"), GATE_COMPONENT_MAX);
+        assert_eq!(read_max_of(&m, "dist/wasm/score.wasm"), MODULE_MAX);
+        assert_eq!(read_max_of(&m, "dist/driver/main.js"), FILE_MAX);
+        assert_eq!(
+            read_max("dist/wasm/gate.wasm"),
+            MODULE_MAX,
+            "by path alone it is still a module"
+        );
+        let large = (8 << 20) + 1;
+        let mut got = files(&[("dist/driver/main.js", MAIN)]);
+        got.push(("dist/wasm/gate.wasm".into(), component(large)));
+        got.push(("dist/wasm/score.wasm".into(), module(64)));
+        assert!(refused(&m, &got).is_empty(), "{:?}", refused(&m, &got));
+        // The same bytes at a listed path the gate runs no component at:
+        // an ordinary module, held to a module's cap.
+        let js_hook = manifest(json!({
+            "asks": ["product", "hook:before:cycle.started"],
+            "hooks": [{"at": "hook:before:cycle.started",
+                       "entry": "dist/hook/before.js"}],
+            "wasm": {"gate": {"path": "dist/wasm/gate.wasm"}},
+        }));
+        let mut got = files(&[
+            ("dist/driver/main.js", MAIN),
+            (
+                "dist/hook/before.js",
+                "export function run(c) { return c; }\n",
+            ),
+        ]);
+        got.push(("dist/wasm/gate.wasm".into(), component(large)));
+        assert_eq!(
+            refused(&js_hook, &got),
+            [format!(
+                "dist/wasm/gate.wasm: {large} bytes, over a module's cap of {}",
+                MODULE_MAX
+            )],
+        );
+        // A core module past its cap under dist/wasm/, beside a gate
+        // entry that stands and is kept, is still refused.
+        let mut got = files(&[("dist/driver/main.js", MAIN)]);
+        got.push(("dist/wasm/gate.wasm".into(), component(64)));
+        got.push(("dist/wasm/score.wasm".into(), module(large)));
+        assert_eq!(
+            refused(&m, &got),
+            [format!(
+                "dist/wasm/score.wasm: {large} bytes, over a module's cap of {}",
+                MODULE_MAX
+            )],
+        );
+        // A view's module and an adapter's component keep the module cap.
+        let view = manifest(json!({
+            "view_wasm": {"draw": {"path": "dist/view/wasm/draw.wasm"}}
+        }));
+        let mut got = files(&[("dist/driver/main.js", MAIN)]);
+        got.push(("dist/view/wasm/draw.wasm".into(), module(large)));
+        assert_eq!(
+            refused(&view, &got),
+            [format!(
+                "dist/view/wasm/draw.wasm: {large} bytes, over a module's cap of {}",
+                MODULE_MAX
+            )],
+        );
+        let a = manifest::read(
+            include_bytes!("../../../../api/fixtures/manifest/valid/adapter.json"),
+            "relay",
+        )
+        .unwrap();
+        let got = vec![("dist/wasm/relay.wasm".to_string(), module(large))];
+        assert_eq!(
+            refused(&a, &got),
+            [format!(
+                "dist/wasm/relay.wasm: {large} bytes, over a module's cap of {}",
+                MODULE_MAX
+            )],
+        );
+        // Past the door's cap the gate's component is refused too, its
+        // own cap named.
+        let over = super::super::door::COMPONENT_MAX + 1;
+        let mut got = files(&[("dist/driver/main.js", MAIN)]);
+        got.push(("dist/wasm/gate.wasm".into(), component(over)));
+        got.push(("dist/wasm/score.wasm".into(), module(64)));
+        let why = refused(&m, &got)
+            .into_iter()
+            .find(|w| w.starts_with("dist/wasm/gate.wasm: "))
+            .expect("the oversized component is refused");
+        assert_eq!(
+            why,
+            format!(
+                "dist/wasm/gate.wasm: {over} bytes, over the gate component's cap of {}",
+                super::super::door::COMPONENT_MAX
+            ),
         );
     }
 

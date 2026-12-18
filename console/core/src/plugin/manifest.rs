@@ -259,6 +259,33 @@ pub fn cycle_started_hooks(m: &Manifest) -> Vec<Hook> {
         .collect()
 }
 
+/// The one listed module the door runs as a component: the `entry` of the
+/// first hook at [`CYCLE_STARTED`], when it ends `.wasm` and the manifest
+/// lists that path under `wasm`. None when the hook at the point is
+/// JavaScript, names no listed module, or there is no hook at the point.
+///
+/// This is the one owner of the question, asked here by vetting and by
+/// the poll's gate alike so the two never disagree about which module of
+/// `wasm` is a component: vetting audits such a module with the audit's
+/// component answer, the gate carries its bytes as the ask's component,
+/// and the door compiles it as one. Every other listed module is a core
+/// module: a component standing elsewhere is refused, as is a core module
+/// standing at such an entry. The gate asks only of the hook at the front
+/// of the list, so a later hook at the point names no component; an entry
+/// the gate could not run holds its starts, never passes them.
+pub fn gate_component(m: &Manifest) -> Option<&str> {
+    // The same selection as [`cycle_started_hooks`], at its front: the
+    // one hook the gate asks of.
+    let hook = m.hooks.iter().find(|h| h.at == CYCLE_STARTED)?;
+    if !hook.entry.ends_with(".wasm") {
+        return None;
+    }
+    m.wasm
+        .iter()
+        .any(|mo| mo.path == hook.entry)
+        .then_some(hook.entry.as_str())
+}
+
 /// One module of `wasm` or `view_wasm` (spec 2.2 :428-429, part 1.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
@@ -3849,6 +3876,72 @@ mod tests {
             cycle_started_hooks(&plain).is_empty(),
             "the plain manifest has no gate hook"
         );
+    }
+
+    /// The one module the door runs as a component: the `entry` of the
+    /// first hook at the point, when the `wasm` list holds that path. A
+    /// JavaScript entry, an entry the list does not hold, a hook at no
+    /// point, and a later hook at the point all name none: vetting and
+    /// the gate ask this one question, so they cannot disagree about
+    /// which listed module is a component.
+    #[test]
+    fn the_gate_component_is_the_gate_hooks_listed_wasm_entry() {
+        use super::gate_component;
+        let mut asks: Vec<String> = serde_json::from_str::<Value>(&full()).unwrap()["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        asks.push("hook:before:cycle.started".to_string());
+        let gated = |hooks: Value, wasm: Value| {
+            reads(&set(
+                &set(&set(&full(), "hooks", hooks), "asks", json!(asks.clone())),
+                "wasm",
+                wasm,
+            ))
+        };
+        let point = "hook:before:cycle.started";
+        let listed = json!({"gate": {"path": "dist/wasm/gate.wasm"}});
+        // The point, its entry listed under wasm: the component.
+        let m = gated(
+            json!([{"at": point, "entry": "dist/wasm/gate.wasm"}]),
+            listed.clone(),
+        );
+        assert_eq!(gate_component(&m), Some("dist/wasm/gate.wasm"));
+        // A JavaScript entry: the gate runs a script, no component.
+        let m = gated(
+            json!([{"at": point, "entry": "dist/hook/before.js"}]),
+            listed.clone(),
+        );
+        assert_eq!(gate_component(&m), None);
+        // An entry the wasm list does not hold: nothing to run.
+        let m = gated(
+            json!([{"at": point, "entry": "dist/wasm/gate.wasm"}]),
+            json!({"score": {"path": "dist/wasm/score.wasm"}}),
+        );
+        assert_eq!(gate_component(&m), None);
+        // A hook at another point names nothing the gate runs, even when
+        // its entry is a listed module.
+        let m = gated(
+            json!([{"at": "hook:after:change.offered", "entry": "dist/wasm/gate.wasm"}]),
+            listed.clone(),
+        );
+        assert_eq!(gate_component(&m), None);
+        // Only the hook at the front: the gate asks of it alone, so a
+        // second hook's listed component is no component of the gate.
+        let m = gated(
+            json!([
+                {"at": point, "entry": "dist/hook/before.js"},
+                {"at": point, "entry": "dist/wasm/gate.wasm"}
+            ]),
+            json!({"gate": {"path": "dist/wasm/gate.wasm"},
+                   "score": {"path": "dist/wasm/score.wasm"}}),
+        );
+        assert_eq!(gate_component(&m), None);
+        // No hook at the point at all.
+        let plain = reads(&full());
+        assert_eq!(gate_component(&plain), None);
     }
 
     /// `source` names a folder, so a trailing slash is one spelling of it;

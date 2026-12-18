@@ -458,7 +458,11 @@ certain:
   backslash or a space cannot make a browser read it as another name.
 - The caps: 512 KiB for `dist/view/` without its `wasm/`, 16 MiB for
   `dist/view/wasm/`, 8 MiB for `dist/vendor/`, 32 MiB for `dist/wasm/` and
-  8 MiB for each module. A file of any other part is read up to 8 MiB.
+  8 MiB for each module. The one module the gate runs as a component, the
+  listed module whose path is the entry of the hook at the gate's point,
+  is held instead to 32 MiB, the door's default component cap: a hook
+  built by componentize-js stands at that size. A file of any other part
+  is read up to 8 MiB.
 - The plugin's own code, every JavaScript file but a listed library's: no
   line over 1,000 characters. Each file is parsed as a module by oxc, a
   parser of JavaScript, with the early errors of strict code (a legacy
