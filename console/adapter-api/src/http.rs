@@ -1764,23 +1764,31 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let query: Vec<(String, String)> = next.query_pairs().into_owned().collect();
         // The one case a hop may carry keys its route does not list: a
         // store's signed download address, followed onward from the
-        // supplier (tehas-app/tehas-factory#5526). The target origin
-        // carries no credential and the request carries none; the route
-        // there is a read of a call of no credential word and the hop
-        // is a sink; and no row of another credential word stands at
-        // the place. The holds are of every hop alike, and the first
-        // request of an unlisted key stays refused by the Query rule.
+        // supplier (tehas-app/tehas-factory#5526). The hop itself
+        // carries no credential of its own: the download call begins
+        // with the factory token, but the target origin gives none, so
+        // no attach stands, and the token row arm above is of the
+        // first hop alone. A row of another word than none, of this
+        // origin and method, whose template fits the path, refuses the
+        // carry outright: a signed address never rides where a person,
+        // an App or a taken credential has a row. The holds are of
+        // every hop alike, and the first request of an unlisted key
+        // stays refused by the Query rule.
         let carried = sink
             && !origin.credential
             && !write
             && f.credential.is_none()
-            && f.call.credential == Credential::None
             && self.grant.reach().is_none_or(|reach| {
+                let given: Vec<&str> = next.path().split('/').filter(|s| !s.is_empty()).collect();
                 reach.exact.iter().all(|r| {
-                    r.origin != origin.id
-                        || r.method != method
-                        || r.path != next.path()
-                        || r.credential == tehas_ports::Class::None
+                    if r.origin != origin.id || r.method != method {
+                        return true;
+                    }
+                    r.credential == tehas_ports::Class::None || {
+                        let t: Vec<&str> = r.path.split('/').filter(|s| !s.is_empty()).collect();
+                        t.len() != given.len()
+                            || t.iter().zip(&given).any(|(t, g)| !t.starts_with('{') && t != g)
+                    }
                 })
             });
         if query.is_empty() {
