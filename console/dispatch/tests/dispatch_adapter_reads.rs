@@ -320,6 +320,8 @@ fn served(world: tehas_ports::fake::World, name: &str) -> (Served, Made) {
         .create(&dir)
         .unwrap();
     let keep = made.clone();
+    // The whole folder is this rig's: a bind that fails takes it away,
+    // and `Served`'s own `Drop` ends it with everything still in it.
     let served = Served::start_with(&dir, move |_| {
         let site = Arc::new(Faulty::new(FakeSite::new(&world)));
         keep.lock().unwrap().push(site.clone());
@@ -328,7 +330,10 @@ fn served(world: tehas_ports::fake::World, name: &str) -> (Served, Made) {
         // through the kept site.
         Arc::new(common::CleanIds::new(site as Arc<dyn Site>)) as Arc<dyn Site>
     })
-    .unwrap();
+    .unwrap_or_else(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        panic!("the sockets bind: {e}");
+    });
     (served, made)
 }
 

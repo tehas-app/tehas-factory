@@ -1438,7 +1438,11 @@ impl Served {
         // whatever the umask.
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(&dir)?;
-        Served::start(&dir, site)
+        // The whole directory is this helper's: a bind that fails takes
+        // it away too, so no folder stands without a guard to end it.
+        Served::start(&dir, site).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&dir);
+        })
     }
 
     /// The name and value a program under test is given, so it takes its
@@ -1466,10 +1470,10 @@ impl Served {
 
 impl Drop for Served {
     fn drop(&mut self) {
-        for name in sockets::NAMES {
-            let _ = std::fs::remove_file(self.dir.join(name));
-        }
-        let _ = std::fs::remove_dir(&self.dir);
+        // The folder goes whole, sockets and all: what a run left in it
+        // must not outlive the guard, on the failure path as on the
+        // passing one.
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1969,6 +1973,36 @@ mod tests {
         }
     }
 
+    /// A socket directory of the laws: made 0700, and taken away whole
+    /// with everything in it when it goes out of scope, so a law that
+    /// fails part way leaves no folder behind.
+    struct SockDir {
+        dir: PathBuf,
+    }
+
+    impl SockDir {
+        fn new() -> SockDir {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "ad-{}-c{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            // The host's own directory: no group or other may write to
+            // it, whatever the umask.
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(&dir)
+                .expect("the socket directory");
+            SockDir { dir }
+        }
+    }
+
+    impl Drop for SockDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     /// One socket of a directory of the laws, answered from the fake site
     /// and the credential desk `cred`: the caller works on the path
     /// inside `ask`, and the answer says whether the host closed the
@@ -1981,16 +2015,9 @@ mod tests {
         calls: usize,
         ask: impl FnOnce(&Path),
     ) -> bool {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "ad-{}-c{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-            .create(&dir)
-            .expect("the socket directory");
-        let listener = sockets::bind(&dir)
+        let socks = SockDir::new();
+        let dir = &socks.dir;
+        let listener = sockets::bind(dir)
             .expect("the sockets bind")
             .into_bound()
             .into_iter()
@@ -2009,12 +2036,11 @@ mod tests {
                     answer_credentials(stream, socket, &site, &desk, None, cred);
                 }
             });
-            ask(&dir);
+            ask(dir);
             // The answer loop returns only when the connection ends:
             // its end is the host's own witness that it closed.
             host.join().is_ok()
         });
-        let _ = std::fs::remove_dir_all(&dir);
         closed
     }
 
