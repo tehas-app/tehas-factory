@@ -199,6 +199,36 @@ jobs:
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
             adapter-component --root . --component "$dir/dist/wasm/adapter.wasm" \
             --routes "$dir/dist/routes.json" --operations "$dir/dist/operations.json"
+          # The laws of the rig ride the fetched package, on every gated
+          # cut: with the staged release the component starts the host
+          # for real and every law ends at a final answer, the credential
+          # calls of the port among them. The component stands at the
+          # stage root with the route table and the operations in the
+          # dist beside it, as the release carries them; the entry is the
+          # vetted one that stands beside the checkout, the same bytes
+          # the hold read above. A run in which none of the laws ran is
+          # a fault, not a pass: the word is set here, so a missing
+          # staged file falls the law that needs it
+          # (tehas-app/tehas-factory#5533).
+          stage=$dir/host-start
+          mkdir -p "$stage/dist"
+          cp "$dir/dist/wasm/adapter.wasm" "$stage/adapter.wasm"
+          cp "$dir/dist/routes.json" "$dir/dist/operations.json" "$stage/dist/"
+          laws=$RUNNER_TEMP/pinworld-laws.log
+          if ! TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
+            --manifest-path console/Cargo.toml -p tehas-adapter --no-capture \
+            host::pinworld_laws the_published > "$laws" 2>&1; then
+            cat "$laws" >&2
+            echo "a law of the pinned component fell: the component is not of this world" >&2
+            exit 1
+          fi
+          ran=$(sed -n 's/^ *Summary:.* \([0-9]\{1,\}\) tests run.*/\1/p' "$laws" | tail -1)
+          if [ "${ran:-0}" -lt 1 ]; then
+            cat "$laws" >&2
+            echo "no law of the rig ran with the staged release" >&2
+            exit 1
+          fi
+          echo "the rig ran ${ran} laws of the pinned component"
       - name: the sandbox base and image, built by host/sandbox/build.sh
         run: |
           . host/versions.env
