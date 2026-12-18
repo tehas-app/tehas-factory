@@ -94,14 +94,32 @@ impl fmt::Debug for Val {
     }
 }
 
+/// What one row's proof gave, told apart from the faults: whether the
+/// row answered at all, and whether its equal held where the row held
+/// one. The end of a call asks these three answers of a row and no
+/// word of the answer itself: a name the row asked about is a group
+/// where its equal held, not a group where the equal refused, and not
+/// there at all where the row answered nothing (tehas-app/tehas-factory#5533).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowProof {
+    /// Whether the row answered: a 2xx came back.
+    pub answered: bool,
+    /// Whether every equal member held. None where the row holds no
+    /// equal at all, so a held equal is told from a row that never
+    /// asked one.
+    pub equal: Option<bool>,
+}
+
 /// What the call's answers gave so far, and which rows were sent. The
 /// component holds no `Taken` and can make no value: only [`Exact::take`]
-/// puts one here, from an answer the hop read itself. `Debug` prints
-/// names alone.
+/// puts one here, from an answer the hop read itself, and the opening
+/// of a credential call seeds the closed list of its own two words.
+/// `Debug` prints names alone.
 #[derive(Default)]
 pub struct Taken {
     vals: BTreeMap<String, Val>,
     rows: Vec<String>,
+    proofs: BTreeMap<String, RowProof>,
 }
 
 impl Taken {
@@ -140,6 +158,22 @@ impl Taken {
     /// Whether the call took `name` at all.
     pub fn has(&self, name: &str) -> bool {
         self.vals.contains_key(name)
+    }
+
+    /// What the call's proof of the row `method` `path` gave: None
+    /// where the call never walked that row.
+    pub fn proof(&self, method: &str, path: &str) -> Option<RowProof> {
+        self.proofs.get(&format!("{method} {path}")).copied()
+    }
+
+    /// Seed one word of the call itself into the taken table, at the
+    /// opening of a credential call and nowhere else: the call's own
+    /// code and callback stand taken from the first row, so a row of
+    /// source taken fills from what the call brought (the opening seeds
+    /// a closed list of two words alone, and the component still makes
+    /// no value here — H18 and [`Exact::take`] keep that).
+    pub fn seed(&mut self, name: &str, text: &str) {
+        self.set(name, Val::Text(text.to_string()));
     }
 
     /// Mark the row sent, answering whether it was sent before (H18).
@@ -224,7 +258,8 @@ pub enum Unproved {
     Project,
     /// The answer is wider than the list that was sent.
     Wider,
-    /// The answer's end is past, or more than a day ahead.
+    /// The answer's end is past, or more than a day ahead, or its
+    /// count of seconds is zero or more than a year ahead.
     Expired,
     /// A secret of the answer is not a secret's shape.
     Secret,
@@ -333,6 +368,9 @@ fn days_from_civil(year: u32, month: u32, day: u32) -> i64 {
 /// Most names in a `granted`, and the longest shown scalar.
 const GRANTED_MAX: usize = 64;
 const SHOWN_MAX: usize = 200;
+/// A year of seconds: the farthest a row's count of seconds may carry
+/// a token's end from the hour it was taken.
+const YEAR_SECONDS: u64 = 365 * 86_400;
 
 impl Exact {
     /// The row's name for the record: `METHOD path`, the template, never
@@ -417,18 +455,45 @@ impl Exact {
             return Err(Unproved::Shape);
         }
         let shown = |answer: &Word| self.shown(answer, proof.body);
+        // The row's proof is recorded whole for the call's reader: it
+        // tells an answer that came, one that did not, and an equal
+        // that held from the faults below, so the end of a call can
+        // ask whether the row's equal held and read false where it
+        // refused, not there where the row answered nothing, and
+        // unread for every other fault (tehas-app/tehas-factory#5533).
+        let record = |t: &mut Taken, answered: bool, equal: Option<bool>| {
+            t.proofs.insert(
+                format!("{} {}", self.method, self.path),
+                RowProof { answered, equal },
+            );
+        };
         if !(200..=299).contains(&proof.status) {
+            record(t, false, None);
             return Ok(shown(&answer));
         }
         let Some(answer_def) = &self.answer else {
             // A row with nothing to take shows its answer whole.
+            record(t, true, None);
             return Ok(shown(&answer));
         };
+        let mut held = true;
         for (member, want) in &answer_def.equal {
             match entries.iter().find(|(k, _)| k == member) {
                 Some((_, Word::Text(have))) if have == want => {}
-                _ => return Err(Unproved::Shape),
+                _ => {
+                    held = false;
+                    break;
+                }
             }
+        }
+        record(t, true, (!answer_def.equal.is_empty()).then_some(held));
+        if !held {
+            // An equal that refused took nothing: the row answered,
+            // but not with the answer its row proves. The call reads
+            // the proof and makes of it what the row's end allows; the
+            // answer's words go to the component only as shown, and
+            // what the row would have taken was never proved.
+            return Ok(shown(&answer));
         }
         let mut got: Vec<(String, Val)> = Vec::new();
         for (word, path) in &answer_def.take {
@@ -679,7 +744,12 @@ impl Exact {
         // A name of needs below its level: the token row is not sent.
         // The refusal names the write it misses: it is entry data,
         // never a secret, and a silent refusal leaves the reader of
-        // what it guards guessing (3.8).
+        // what it guards guessing (3.8). Needs is demanded of full
+        // alone: full is the scope that mixes the call's own granted
+        // list with the row's word, and every other scope stands held
+        // by its own row of the table alone, so a scope never asks
+        // more than its table holds (tehas-app/tehas-factory#5533).
+        if word == "full" {
         if let Some(needs) = &self.needs {
             for (name, level) in needs {
                 let want = match level_rank(&app.levels, level) {
@@ -693,6 +763,7 @@ impl Exact {
                     return Err(format!("a write that needs holds is not granted: {name}"));
                 }
             }
+        }
         }
         let list = sent.clone();
         Ok((
@@ -742,9 +813,13 @@ impl Exact {
                 },
                 _ => Err(Unproved::Shape),
             },
+            // A count of seconds the row keeps in place of a calendar
+            // end: refused at none, at zero, and past a year, so the
+            // token of the exchange never outlives the life the answer
+            // claimed (tehas-app/tehas-factory#5533).
             "lasts" => match value {
-                Word::Number(Number::Pos(n)) if *n > 0 && *n <= 86_400 => Ok(Val::Number(*n)),
-                Word::Number(Number::Pos(n)) if *n > 86_400 => Err(Unproved::Expired),
+                Word::Number(Number::Pos(n)) if *n > 0 && *n <= YEAR_SECONDS => Ok(Val::Number(*n)),
+                Word::Number(Number::Pos(n)) if *n > YEAR_SECONDS => Err(Unproved::Expired),
                 _ => Err(Unproved::Shape),
             },
             "project" => match value {
@@ -897,14 +972,18 @@ fn is_shown_scalar(value: &Word) -> bool {
     }
 }
 
-/// Whether a rendered mint body names a repository: a `repository` of
-/// text not empty, or a `repository_ids` list with a member. The mint
-/// is never sent on a body that names none: a token of every
-/// repository the installation holds is wider than any call asked.
+/// Whether a rendered mint body names its repositories: a
+/// `repositories` list with a member, or a `repository_ids` list with
+/// one. The mint is never sent on a body that names none: a token of
+/// every repository the installation holds is wider than any call
+/// asked. The singular `repository` is no key the code host knows:
+/// sent alone it is ignored and the token comes good for every
+/// repository of the installation, so it names nothing here
+/// (tehas-app/tehas-factory#5533).
 fn names_a_repository(word: &Word) -> bool {
     match word {
         Word::Object(entries) => entries.iter().any(|(k, v)| match (k.as_str(), v) {
-            ("repository", Word::Text(t)) => !t.is_empty(),
+            ("repositories", Word::Array(list)) => !list.is_empty(),
             ("repository_ids", Word::Array(list)) => !list.is_empty(),
             _ => false,
         }),
@@ -1988,6 +2067,310 @@ mod tests {
         filled_refused("client", "a\\b");
         filled_refused("text(20)", "..");
         filled_ok("client", "a.b");
+    }
+
+    /// The installation answer with its equal member saying another
+    /// word than the row proves: the row answered, but the equal did
+    /// not hold.
+    fn unequal_installation_body(granted: &[(&str, &str)]) -> Vec<u8> {
+        json::write(&obj(vec![
+            ("repository_selection", Word::Text("all".to_string())),
+            ("permissions", perms(granted)),
+            ("id", Word::Number(Number::Pos(12345))),
+            (
+                "account",
+                obj(vec![
+                    ("id", Word::Number(Number::Pos(7))),
+                    ("login", Word::Text("acme".to_string())),
+                ]),
+            ),
+        ]))
+    }
+
+    const INSTALLATION: &str = "/v9/yards/{owner}/sheds/{name}/installation";
+
+    #[test]
+    fn the_row_proof_tells_an_equal_that_refused_from_the_other_faults() {
+        // The end of a call asks its row three things: did it answer,
+        // did its equal hold, and only else does it read unread. Today
+        // an equal that refused was Shape, the same as a body of no
+        // object: this law holds the three apart (tehas-app/tehas-factory#5533).
+        let r = reach();
+        let v = values();
+        // Held: the row answers, the equal stands, the takes come.
+        let mut held = Taken::default();
+        read_grant(&v, &mut held);
+        assert_eq!(
+            held.proof("GET", INSTALLATION),
+            Some(RowProof {
+                answered: true,
+                equal: Some(true)
+            }),
+            "the equal of the read grant is recorded held"
+        );
+        assert_eq!(held.number("grant"), Some(12345));
+        // Refused: the row answers, the equal does not hold, nothing
+        // is taken, and the call is not cut at the row.
+        let mut refused = Taken::default();
+        installation_row()
+            .take(
+                &r,
+                &v,
+                &mut refused,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &unequal_installation_body(&full_grant()),
+                    sent: &[],
+                },
+            )
+            .expect("an equal that refused is an answer told, not a fault");
+        assert_eq!(
+            refused.proof("GET", INSTALLATION),
+            Some(RowProof {
+                answered: true,
+                equal: Some(false)
+            }),
+            "the refusal of the equal is told whole"
+        );
+        assert!(
+            refused.number("grant").is_none(),
+            "an answer whose equal refused takes nothing"
+        );
+        // Not there: no 2xx, so the row answered nothing; the equal is
+        // never asked of an answer that did not come.
+        let mut absent = Taken::default();
+        installation_row()
+            .take(
+                &r,
+                &v,
+                &mut absent,
+                now(),
+                &Proof {
+                    status: 404,
+                    body: &installation_body(&full_grant()),
+                    sent: &[],
+                },
+            )
+            .expect("a 404 is an answer of nothing, shown and taken none");
+        assert_eq!(
+            absent.proof("GET", INSTALLATION),
+            Some(RowProof {
+                answered: false,
+                equal: None
+            }),
+            "a row that answered nothing is told from one whose equal refused"
+        );
+        // A fault of another kind leaves the proof unrecorded: the
+        // reader tells it from both above by the absence, and reads
+        // unread.
+        let mut faulty = Taken::default();
+        assert_eq!(
+            installation_row()
+                .take(
+                    &r,
+                    &v,
+                    &mut faulty,
+                    now(),
+                    &Proof {
+                        status: 200,
+                        body: b"no object here",
+                        sent: &[],
+                    },
+                )
+                .unwrap_err(),
+            Unproved::Shape,
+            "a body of no object stays a fault of the proof"
+        );
+        assert_eq!(
+            faulty.proof("GET", INSTALLATION),
+            None,
+            "a fault is not an answer that refused its equal"
+        );
+        // A row that holds no equal records none: held is no answer of
+        // a row that never asked one.
+        let mut noequal = Taken::default();
+        person_row()
+            .take(
+                &r,
+                &v,
+                &mut noequal,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: br#"{"login":"acme-dev","id":7}"#,
+                    sent: &[],
+                },
+            )
+            .expect("the person row answers");
+        assert_eq!(
+            noequal.proof("GET", "/v9/user"),
+            Some(RowProof {
+                answered: true,
+                equal: None
+            }),
+            "a row of no equal records no equal"
+        );
+    }
+
+    #[test]
+    fn needs_is_demanded_of_full_alone() {
+        // The read scope's row holds reads and needs holds writes: the
+        // read mint is sent, because needs is the demand of full and
+        // every other scope is held by its own table alone
+        // (tehas-app/tehas-factory#5533).
+        let r = reach();
+        let mut v = values();
+        v.scope = Some(Scope::Read);
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let rendered = token_row()
+            .render(&r, &v, &t)
+            .expect("the read scope mints on its own table alone");
+        let body = String::from_utf8(rendered.body.clone().unwrap()).unwrap();
+        assert!(
+            body.contains("\"contents\":\"read\""),
+            "the read scope goes at its row's own word: {body}"
+        );
+        assert!(
+            !body.contains("\"contents\":\"write\""),
+            "the needs of full asks nothing of the read scope: {body}"
+        );
+    }
+
+    #[test]
+    fn a_scope_never_asks_more_than_its_table() {
+        // The permissions the render sends are the words of the
+        // scope's own row, each at its row's level or lower: the full
+        // arm cuts to the granted list, and a scope outside full sends
+        // its row and nothing beside it (tehas-app/tehas-factory#5533).
+        let r = reach();
+        for (scope, want) in [
+            (Scope::Read, vec!["contents"]),
+            (Scope::Files, vec!["contents", "metadata"]),
+            (Scope::Session, vec!["contents", "issues", "pull_requests", "metadata"]),
+        ] {
+            let mut v = values();
+            v.scope = Some(scope);
+            let mut t = Taken::default();
+            read_grant(&v, &mut t);
+            let rendered = token_row()
+                .render(&r, &v, &t)
+                .unwrap_or_else(|why| panic!("{scope:?} mints on its own table: {why}"));
+            let sent: Vec<String> = rendered
+                .perms
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect();
+            assert_eq!(
+                sent,
+                want.iter().map(|w| w.to_string()).collect::<Vec<String>>(),
+                "the {scope:?} scope sent other words than its table holds: {sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_of_a_year_stands_and_the_over_a_year_is_refused() {
+        // A row that keeps a count of seconds in place of a calendar
+        // end: none, zero, and more than a year are refused, a year
+        // and less is taken (tehas-app/tehas-factory#5533).
+        let r = reach();
+        let v = values();
+        let mut tok = token_row();
+        if let Some(answer) = tok.answer.as_mut() {
+            answer
+                .take
+                .insert("lasts".to_string(), vec![Member::Word("expires_in".to_string())]);
+        }
+        let body = |secs: u64| {
+            json::write(&obj(vec![
+                ("token", Word::Text("ghs_ABCdef123".to_string())),
+                ("expires_in", Word::Number(Number::Pos(secs))),
+            ]))
+        };
+        for secs in [1_u64, 3600, 365 * 86_400] {
+            let mut t = Taken::default();
+            let b = body(secs);
+            tok.take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &b,
+                    sent: &[],
+                },
+            )
+            .unwrap_or_else(|why| panic!("a lasts of {secs} is within its year: {why:?}"));
+            assert_eq!(t.number("lasts"), Some(secs), "the count stands as taken");
+        }
+        for (secs, why) in [
+            (0_u64, "zero is no life"),
+            (365 * 86_400 + 1, "past a year is no life either"),
+        ] {
+            let mut t = Taken::default();
+            let b = body(secs);
+            let got = tok.take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &b,
+                    sent: &[],
+                },
+            );
+            assert!(got.is_err(), "a lasts of {secs} is refused: {why}");
+            assert!(
+                !t.has("lasts"),
+                "the refused count stands in no taken table"
+            );
+        }
+        // None: a row that took no answer at all leaves no end behind.
+        let mut t = Taken::default();
+        let b = json::write(&obj(vec![("token", Word::Text("ghs_ABCdef123".to_string()))]));
+        assert_eq!(
+            tok.take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &b,
+                    sent: &[],
+                },
+            )
+            .unwrap_err(),
+            Unproved::Shape,
+            "a row that takes lasts reads it or the answer is no answer"
+        );
+    }
+
+    #[test]
+    fn the_opening_seeds_the_two_words_of_the_call() {
+        // The call's own code and callback stand taken from the first
+        // row: the opening seeds a closed list of the two words, and a
+        // row of source taken fills from them (tehas-app/tehas-factory#5533).
+        let mut t = Taken::default();
+        t.seed("code", "CODE-9_x");
+        t.seed("back", "https://host.test/cb");
+        assert_eq!(t.text("code"), Some("CODE-9_x"));
+        assert_eq!(t.text("back"), Some("https://host.test/cb"));
+        // The fill of a taken-source variable reads the seeded word.
+        let r = reach();
+        let v = values();
+        let rendered = typed_row_with("code", "code", None)
+            .render(&r, &v, &t)
+            .expect("the path part fills from the seeded code");
+        assert!(
+            rendered.path.contains("CODE-9_x"),
+            "the taken source reads the opening's seed: {}",
+            rendered.path
+        );
     }
 
     #[test]
