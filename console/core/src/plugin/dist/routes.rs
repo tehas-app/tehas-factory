@@ -1495,9 +1495,7 @@ mod tests {
     fn words_rows_stand_where_the_call_fills_the_variable() {
         let rows = |t: &Value, at: &str, source: &str| {
             let mut t = t.clone();
-            if source != "argument" {
-                t.pointer_mut(at).unwrap()["source"] = json!(source);
-            }
+            t.pointer_mut(at).unwrap()["source"] = json!(source);
             t.pointer_mut(at).unwrap()["words"] =
                 json!([{"kind": "closed", "word": "CLOSED_EVENT"}]);
             refused(t.to_string().as_bytes())
