@@ -19,6 +19,37 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.11 (2026-12-18)
+
+The eleventh alpha of the 2.2 line. The dispatcher and two panels of the console read through the adapter, a factory behind an industry speaks the second version of its protocol, and the crate that tehas-industry links builds again. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The tickets panel and the epics panel of the console read through the adapter. The tickets panel takes at most two hundred items of each kind in a poll and leaves the rest for the next one. The epics panel reads at most a thousand open tickets with their parts (tehas-app/tehas-factory#5234)
+- The dispatcher reads the repository's name, the pull requests that wait for a refresh, what happened on each, and the history of an issue through the adapter (tehas-app/tehas-factory#5219)
+- The adapter host speaks version 2 of the protocol to an industry, and no other version. A request names the kind of its credential, and one under the App's credential names its scope (tehas-app/tehas-factory#5227)
+- A release can carry a plugin's kit, and the image build installs it. No plugin ships one yet (tehas-app/tehas-factory#5201)
+- For plugins: a row of the reach can give a variable the type `tag`, one plain segment of a path (tehas-app/tehas-factory#5523)
+- The sign in page, the page of a ticket and the refusal about pinned labels name the provider by the label of the release's default entry. The texts read as before (tehas-app/tehas-factory#5241)
+- `tehas-adapter-api` builds without its component half again, as tehas-industry links it (tehas-app/tehas-industry#2919)
+- wasmtime goes to 51.0.2, for three advisories against 51.0.1: RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693
+
+### Known issues
+
+- Signing in and every other credential call are refused: the host does not find them in the plugin's table yet (tehas-app/tehas-factory#5533).
+- `tehas update` on a host that runs the tenth alpha or this one cannot download the next release through the adapter host: the host refuses the address GitHub sends the download on to. Install the next one from its package by hand. Coming from 2.1 is not affected (tehas-app/tehas-factory#5526).
+- Where no adapter host serves the tickets, `tehas start` cannot approve an open issue or withdraw an approval. It stops and starts nothing (tehas-app/tehas-factory#5079).
+- A first install does not carry over a pause set on the old control issue. Pause the host by hand after it (tehas-app/tehas-factory#5079).
+- Where the adapter's program is not installed, a fresh install does not make the `tehas:ready` label. Make it by hand before the first issue is labelled (tehas-app/tehas-factory#5181).
+- Where it is not installed, `tehas refresh --pr` stops with exit 78 and says what it needs (tehas-app/tehas-factory#5062).
+
+### Adopter action
+
+- Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.11`. `latest` never points at a pre-release. A host that runs the tenth alpha installs this one from its package by hand.
+- A factory behind an industry stays where it is for now: this alpha needs an industry that serves version 2 of the protocol, and tehas-industry v2.2.0-alpha.9 does not. Upgrade the industry to v2.2.0-alpha.10 first, once it is out.
+- The sandbox image is built anew with this upgrade.
+- Coming from 2.1 or from an alpha before the tenth, do first what the section of v2.2.0-alpha.10 asks.
+
 ## v2.2.0-alpha.10 (2026-12-18)
 
 The tenth alpha of the 2.2 line. The ninth published no packages, so this one carries its changes too. The built-in GitHub code host is gone, the factory runs on the github plugin v2.0.0-alpha.10, and the public names that said GitHub say adapter now. For test hosts only: interfaces may still change between alphas.
