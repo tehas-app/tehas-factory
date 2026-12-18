@@ -8,9 +8,9 @@
 //!
 //! Every read of the run goes on the tickets port: the adapter answers
 //! GitHub, the port speaks tehas, and the list of issues and the count are
-//! the site's search. Each call runs bounded, and a read that failed on a
-//! bad minute is tried again in the runner (tehas_core::retry through
-//! `Retried`), from one budget, as the poll's reads are.
+//! the site's search. Each call runs bounded, and the runner tries nothing
+//! again of its own: the port answers each read once, and a read that failed
+//! is told as it came.
 //!
 //! The run also writes live/platform.json (src/platform.rs), live/rukas.json
 //! (ops/src/rukas.rs), live/epics.json
