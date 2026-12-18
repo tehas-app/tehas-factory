@@ -270,7 +270,10 @@ mod tests {
         assert_eq!(unmerged("").unwrap().len(), 0);
     }
 
-    fn tree(files: &[(&str, &str, &str)]) -> BTreeMap<String, String> {
+    /// A path, its mode and its object.
+    type File<'a> = (&'a str, &'a str, &'a str);
+
+    fn tree(files: &[File]) -> BTreeMap<String, String> {
         let text: String = files
             .iter()
             .map(|(p, mode, id)| format!("{mode} blob {id}\t{p}\0"))
@@ -282,13 +285,13 @@ mod tests {
     fn only_the_files_that_conflicted_may_differ_from_git_s_own_merge() {
         let files = BTreeSet::from(["a".to_string()]);
         let git = tree(&[("a", "100644", "1"), ("b", "100644", "2")]);
-        let after = |t: &[(&str, &str, &str)], text: Option<&str>| {
+        let after = |t: &[File], text: Option<&str>| {
             check(&git, &tree(t), &files, |_| text.map(String::from))
         };
         let b = ("b", "100644", "2");
         assert_eq!(after(&[("a", "100644", "9"), b], Some("ok\n")), Ok(()));
         let marked = conflict(1);
-        let bad: [(&[(&str, &str, &str)], Option<&str>, &str); 7] = [
+        let bad: [(&[File], Option<&str>, &str); 7] = [
             (
                 &[("a", "100644", "9"), ("b", "100644", "3")],
                 Some("ok"),
