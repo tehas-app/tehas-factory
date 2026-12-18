@@ -15,9 +15,10 @@ Usage: tehas api [--json]
 
 Without --json, one line each; the last is the store's own words for the
 polls, and only while one is on record. With --json the same as one object,
-whose flags is {"<feature>": true|false} and whose poll is {"last": {"at",
-"wallMs", "cpuMs", "gh", "writes", "starts", "kinds", "ageMin"}, "hour":
-{"polls", "cpuMs", "writes"}}, or null: see host/docs/api.md.
+whose flags is {"<feature>": true|false} and whose poll is {"last":
+{"at", "wallMs", "cpuMs", "gh", "adapter", "writes", "starts", "kinds",
+"ageMin"}, "hour": {"polls", "cpuMs", "writes"}}, or null: see
+host/docs/api.md.
 
   api         1
   tehas       v0.8.0 (cb6912a)

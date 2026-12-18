@@ -22,3 +22,6 @@ command adapter
 command adapter check
 setting TEHAS_ADAPTER_APP_ID
 setting TEHAS_ADAPTER_RENEW_EVERY
+
+# The last poll gains the adapter figure beside gh; the gh figure holds those calls too.
+field api.poll.last.adapter

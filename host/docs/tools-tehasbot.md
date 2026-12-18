@@ -15,7 +15,7 @@ aliases through 1.x: `tehasbot refresh` is
 [tehas refresh](/tools-adapter#tehas-refresh), and `tehasbot github-token --check`
 is [tehas adapter check](/tools-adapter#tehas-adapter-check). `tehasbot
 github-writes` is refused with exit 1: its command left with the built in
-GitHub code ([the commands page](/tools-adapter#tehas-adapter-writes)).
+GitHub code ([the commands page](/tools-adapter#tehas-github-writes)).
 
 ```
 tehasbot dispatch             # one poll; what tehas-dispatch.timer runs

@@ -753,6 +753,25 @@ fn a_login_that_no_longer_resolves_stops_the_update_with_78_and_is_named() {
     assert_eq!(h.calls("install"), "");
 }
 
+/// A host that carries the adapter's program as evidence but cannot
+/// start it as a child keeps the gh road behind it: the ids step takes
+/// the child road, the child that will not stand stops the update with
+/// 78, and its reason is said. The step never falls back to asking gh
+/// quietly, and nothing of the install runs past it.
+#[test]
+fn a_host_with_a_silent_adapter_program_stops_the_ids_step_naming_the_child() {
+    let h = host(0, "echo \"installed: nothing\"");
+    fs::create_dir_all(h.home.join("libexec")).unwrap();
+    fs::write(h.home.join("libexec/tehas-adapter"), "").unwrap();
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "no child host answers for acme/widget");
+    // The record left the gh road: the stop is the child's, said aloud,
+    // not a quiet ask of gh that happened to answer.
+    lacks(&h.calls("gh"), &github_words::user_id("alice"));
+    assert_eq!(h.calls("install"), "");
+}
+
 /// origin named `url`, which git's insteadOf turns back into the scratch
 /// remote, so the update fetches with no network and the name stays as given.
 fn origin_named(h: &Host, url: &str) {
