@@ -19,7 +19,8 @@ use tehas_ports::{At, Outcome, Passing, Sent};
 
 use super::sent_tests::common::{component, temp, Kind};
 use super::table_tests::{
-    comments, corpus_reach, given, load, operations_file, persisted, rest, Op, REPO,
+    comments, corpus_reach, given, load, operations_file, persisted, rest, rest_table, rest_vars,
+    Op, REPO,
 };
 
 /// The two instance words of the laws' persisted routes, with `extra`
@@ -516,4 +517,122 @@ fn a_component_that_asks_by_a_credentials_word_begins_no_route() {
         seen.all().is_empty(),
         "a credentials word sends nothing to the wire"
     );
+}
+
+/// The host's own wall of the five, held through the host and not the
+/// gate alone: on a stranger's handle and on a pass that carries a
+/// person's credential, an entry that names a credentials word begins no
+/// route and sends nothing, whatever the component's own table names.
+/// The stranger's mark rides the entry beside the stranger arm of
+/// `Data::enter`; the person's token is lent to no credential call, for
+/// the host's credential desk lends none. The plugin's arm is the gate's
+/// socket, held by the laws at the head of this file: it refuses the
+/// four and answers the sign-in as the host's own (tehas-app/
+/// tehas-factory#5533).
+#[test]
+fn a_stranger_and_a_person_enter_no_credential_call() {
+    use super::loaded_tests::{data, Seen};
+    use super::now_secs;
+    use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    let routes = vec![
+        rest("things.read", "GET", comments(), &[]),
+        rest("things.write", "POST", comments(), &[]),
+    ];
+    let methods = |name: &str, writes: u32, ops: &[&str]| {
+        let ops: Vec<String> = ops.iter().map(|o| format!("\"{o}\"")).collect();
+        format!(
+            "\"{name}\": {{\"credential\": \"none\", \"writes\": {writes}, \"operations\": [{}]}}",
+            ops.join(", ")
+        )
+    };
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        [
+            methods("credentials.mint", 0, &["things.read"]),
+            methods("ticket-writes.things_write", 1, &["things.write"]),
+        ]
+        .join(", ")
+    );
+    let t = load(&table, None, &five_reach(true), Some(REPO))
+        .expect("the table of the credential word loads");
+    let no = given(&[]);
+    let ask = || wh::Outbound {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: "/repos/acme/widgets/issues/7/comments".to_string(),
+        args: Vec::new(),
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    };
+    // The stranger's handle, the mark beside the stranger arm.
+    let seen = Seen::default();
+    let mut d = data(Some(t.clone()), &seen);
+    d.stranger(true);
+    d.enter(
+        Some((
+            "credentials.mint",
+            &no as &dyn Fn(&str) -> Option<Vec<String>>,
+        )),
+        At::new(now_secs() + 30),
+    );
+    assert_eq!(
+        wh::Host::request(&mut d, ask()),
+        Err(wh::Error::Refused(wh::Rule::Route)),
+        "a stranger begins no route of a credentials word"
+    );
+    // The pass that carries a person's credential: the token is lent to
+    // a person's call alone, and a credentials word is no call's own.
+    let seen2 = Seen::default();
+    let mut p = data(Some(t), &seen2);
+    p.test_person = Some(tehas_ports::Token::new(
+        tehas_ports::Secret::new("law-person-token"),
+        At::new(now_secs() + 3600),
+    ));
+    p.enter(
+        Some((
+            "credentials.mint",
+            &no as &dyn Fn(&str) -> Option<Vec<String>>,
+        )),
+        At::new(now_secs() + 30),
+    );
+    assert_eq!(
+        wh::Host::request(&mut p, ask()),
+        Err(wh::Error::Refused(wh::Rule::Route)),
+        "a person's pass begins no route of a credentials word"
+    );
+    assert!(
+        seen.all().is_empty() && seen2.all().is_empty(),
+        "neither the stranger nor the person sends anything to the wire"
+    );
+}
+
+/// A template a component speaks keeps the narrow names of today: the
+/// shared rules are not widened for the rows of the credential ports,
+/// whose names the entry's own grammar may spell with a hyphen. A route
+/// of the component's own table whose path names a hyphenated part is
+/// no path template, and the table that names one is refused at the
+/// load; the very same row with a name of the narrow rules loads whole
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn a_component_template_with_a_hyphen_in_a_part_is_refused() {
+    let row = |name: &str| {
+        rest_vars(
+            "things.read",
+            "GET",
+            &format!("/repos/{{owner}}/{{repo}}/issues/{name}/comments"),
+            &[],
+            &[(name, "number", "adapter")],
+        )
+    };
+    let table = |name: &str| rest_table(&[row(name)]);
+    let why = load(&table("issue-id"), None, &corpus_reach(), Some(REPO))
+        .expect_err("a hyphen is no name of the narrow reader of a spoken template");
+    assert!(
+        why.contains("issue-id"),
+        "the refusal names the row that breaks the template rules: {why}"
+    );
+    load(&table("issue_id"), None, &corpus_reach(), Some(REPO))
+        .expect("the same row with a name of the narrow rules loads");
 }

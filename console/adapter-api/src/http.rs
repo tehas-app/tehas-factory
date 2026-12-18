@@ -870,6 +870,34 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         deadline: Instant,
         person: Option<Token>,
     ) -> Result<(), Begin> {
+        self.open(call, deadline, person, false)
+    }
+
+    /// Opens one credential call of the credential ports, planned by the
+    /// host from the rows of the vetted entry
+    /// (`Table::credential_call`): the same opening as [`Gate::begin`],
+    /// save that the gate holds such a route by the row itself
+    /// ([`Call::check_entry`], tehas-app/tehas-factory#5533). The rows
+    /// are of the entry's own grammar, held at the acceptance of the
+    /// entry, and are never sent through the rules that judge a template
+    /// the adapter speaks; a person never rides a credential call, so
+    /// this opening has no token to pair.
+    pub fn begin_entry(&mut self, call: Call, deadline: Instant) -> Result<(), Begin> {
+        self.open(call, deadline, None, true)
+    }
+
+    /// The one opening: the last call's place clear, the deadline whole,
+    /// the call held to its rules — the rules of a spoken template for a
+    /// call of the table, the rules of the row itself for a call planned
+    /// from the entry — the writes reserved from the pass's budget, and
+    /// the stamp formed as the call begins.
+    fn open(
+        &mut self,
+        call: Call,
+        deadline: Instant,
+        person: Option<Token>,
+        entry: bool,
+    ) -> Result<(), Begin> {
         if self.call.is_some() {
             return Err(Begin::InFlight);
         }
@@ -877,22 +905,26 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         if last.is_none_or(|last| last <= Instant::now()) {
             return Err(Begin::Late);
         }
-        call.check(&self.grant).map_err(Begin::Invalid)?;
-        let reach = self.grant.reach();
-        if self.repository.is_none() && searches(&call, reach) {
-            return Err(Begin::Invalid(format!(
-                "{}: a search route on a gate of no repository",
-                call.method
-            )));
-        }
-        if reach.is_some()
-            && call.method == EDIT_COMMENT
-            && !reach.is_some_and(|r| r.authored.is_some())
-        {
-            return Err(Begin::Invalid(format!(
-                "{}: no authored row to hold the edit to",
-                call.method
-            )));
+        if entry {
+            call.check_entry(&self.grant).map_err(Begin::Invalid)?;
+        } else {
+            call.check(&self.grant).map_err(Begin::Invalid)?;
+            let reach = self.grant.reach();
+            if self.repository.is_none() && searches(&call, reach) {
+                return Err(Begin::Invalid(format!(
+                    "{}: a search route on a gate of no repository",
+                    call.method
+                )));
+            }
+            if reach.is_some()
+                && call.method == EDIT_COMMENT
+                && !reach.is_some_and(|r| r.authored.is_some())
+            {
+                return Err(Begin::Invalid(format!(
+                    "{}: no authored row to hold the edit to",
+                    call.method
+                )));
+            }
         }
         if (call.credential == Credential::Person) != person.is_some() {
             return Err(Begin::Invalid(format!(

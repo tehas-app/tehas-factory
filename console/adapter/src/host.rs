@@ -815,7 +815,10 @@ impl Data {
         let Some(call) = self.table.as_ref().and_then(|t| t.credential_call(name)) else {
             return false;
         };
-        let begun = self.gate.begin(call, instant_of(end), None);
+        // The gate holds the plan by the rows themselves: the entry's
+        // grammar read once at its acceptance, never as a template the
+        // adapter speaks (tehas-app/tehas-factory#5533).
+        let begun = self.gate.begin_entry(call, instant_of(end));
         self.late = matches!(begun, Err(Begin::Late));
         if begun.is_err() {
             return false;

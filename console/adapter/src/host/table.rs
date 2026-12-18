@@ -427,7 +427,13 @@ impl Table {
     /// row of the entry answers is refused at the entry, so no row ever
     /// answers for another call (tehas-app/tehas-factory#5533). The
     /// gate renders the row from the call's armed values: the route names
-    /// the place only, its path standing as the row's own template.
+    /// the place only, its path standing as the row's own template, of
+    /// the entry's grammar — held at the acceptance of the entry and
+    /// never read again as a template the adapter speaks. The gate holds
+    /// such a route by the row itself, against the very row of the
+    /// reach (the gate's `Call::check_entry`); a row that will not plan,
+    /// a body the origin cannot carry among it, refuses the whole call,
+    /// never drops one row in silence.
     fn credential_call(&self, name: &str) -> Option<Call> {
         let reach = self.reach.as_ref()?;
         let mut routes: Vec<Route> = Vec::new();

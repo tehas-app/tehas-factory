@@ -4238,3 +4238,120 @@ fn an_answer_that_proves_nothing_leaves_the_whole_call_unread() {
         );
     }
 }
+
+/// Condition four of the credential plan (tehas-app/tehas-factory#5533):
+/// the bytes a credential call carries — the setup code, the tokens its
+/// rows took, the holder's client words and its assertion — cross no
+/// line the gate leaves behind. The made row and the exchange run here
+/// as the laws above run them; then every record word, every byte the
+/// adapter is told of the sending and every answer header is read for
+/// them. That half of the wall stands green before any further cure,
+/// and is named so: the made row is recorded by its template alone, and
+/// a row that takes a secret is told to the adapter by its shown
+/// members alone — the token the exchange took never enters the answer
+/// the component sees.
+#[test]
+fn no_record_no_told_line_and_no_outcome_carries_a_credential_byte() {
+    const MADE_TOKEN: &str = "m4de-t0k3n";
+    const CLIENT_ID: &str = "cli-9f8e7d";
+    const CLIENT_SECRET: &str = "cl13nt-s3cr3t";
+    // The made row, signed by the holder, the code riding its path.
+    let mut g = cred_gate(Some(APP_ASSERTION));
+    g.begin(
+        cred_call_under(
+            "credentials.app_made",
+            vec![cred_route("POST", "/apps/{code}/token", Some(1024))],
+        ),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    let mut values = cred_values_under(Some(tehas_ports::Scope::Read));
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: CLIENT_ID.to_string(),
+        secret: Secret::new(CLIENT_SECRET),
+    });
+    g.arm_credential(values);
+    g.wire_mut().script.push_back(Ok(ok(
+        format!(
+            "{{\"access_token\":\"{MADE_TOKEN}\",\"repository\":\"acme/widgets\",\"id\":7,\"permissions\":{{\"metadata\":\"read\"}},\"expires_at\":\"{}\"}}",
+            expires_in_an_hour()
+        )
+        .as_bytes(),
+    )));
+    let mut ask = get("/apps/{code}/token", &[]);
+    ask.method = s("POST");
+    let made = g.request(ask).expect("the made row leaves");
+    g.end();
+    // The exchange, and the read that goes under the token it took.
+    let mut e = cred_gate(None);
+    e.begin(
+        cred_call(vec![
+            cred_route("POST", "/login/oauth/access_token", Some(1024)),
+            cred_route("GET", "/user", None),
+        ]),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    e.arm_credential(cred_values());
+    e.wire_mut().script.push_back(Ok(ok(format!(
+        "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
+        expires_in_an_hour()
+    )
+    .as_bytes())));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.method = s("POST");
+    let took = e.request(exchange).expect("the exchange leaves");
+    e.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"login":"tehas-person","id":77}"#)));
+    let person = e
+        .request(get("/user", &[]))
+        .expect("the person read leaves");
+    e.end();
+    // The witness: the bytes no line may carry.
+    let secrets = [
+        CODE,
+        EXCHANGE_TOKEN,
+        MADE_TOKEN,
+        APP_ASSERTION,
+        CLIENT_ID,
+        CLIENT_SECRET,
+    ];
+    let told = |a: &Answer| -> String {
+        let body = String::from_utf8_lossy(&a.body).into_owned();
+        let heads = a
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!("{} {heads} {body}", a.status)
+    };
+    let lines: Vec<String> = g
+        .records()
+        .iter()
+        .chain(e.records())
+        .map(|r| {
+            format!(
+                "{} {} {} {} {:?}",
+                r.call, r.origin, r.method, r.path, r.decision
+            )
+        })
+        .chain([told(&made), told(&took), told(&person)])
+        .collect();
+    // The lines are there to read: a law of nothing is no law.
+    assert!(
+        lines.len() >= 5,
+        "the two walks left records and answers: {lines:?}"
+    );
+    for line in &lines {
+        for secret in secrets {
+            assert!(
+                !line.contains(secret),
+                "a credential byte stands in a line the gate leaves: {line}"
+            );
+        }
+    }
+}
