@@ -39,3 +39,4 @@ __pycache__/
 # typed bindings: the copy of api/adapter with the naming of the instance
 # taken back out of it. Made on every build, never kept.
 /console/adapter-api/host-wit/
+console/operator/tests/wasi_laws/wasidemo/Cargo.lock

@@ -204,7 +204,7 @@ jobs:
           }
           echo "pi-rukas pinned at ${rukas%% *}, ${rukas#* }"
           TEHAS_PACK_ROOT=$PWD scripts/pack-release.sh "$TAG" "$DIST" --console "$p/console" \
-            --analytics "$p/analytics" --mcp "$p/tehas-mcp" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
+            --analytics "$p/analytics" --mcp "$p/tehas-mcp" --gh "$p/tehas-gh" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
             --plugin-gate "$p/tehas-plugin-gate" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/dist/wasm/adapter.wasm" \
             --front "$RUNNER_TEMP/programs/tehas-front" --engine "$RUNNER_TEMP/engine/engine.wasm" --engine-wit "$RUNNER_TEMP/engine/engine.wasm.wit" \
             --commit "$(git rev-parse HEAD)" --rukas-commit "${rukas%% *}"

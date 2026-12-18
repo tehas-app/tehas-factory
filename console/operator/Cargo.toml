@@ -50,9 +50,12 @@ wasmparser = "0.263"
 # check (`SO_PEERCRED`, the socket's own group, the socket systemd hands
 # on standard input, spec 10.5). The one version core, cycle and the
 # adapter already use.
-rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "rand", "std"] }
 
 [dev-dependencies]
+# The WAT text of the module laws: the audit reads bytes, so the laws
+# parse their text here, beside the `wat` the workspace already holds.
+wat = "1"
 # The read pool makers of the budget laws (tests/budget_laws.rs): the same
 # plugin-api as the dependency above, with its test hooks.
 tehas-plugin-api = { path = "../plugin-api", features = ["testing"] }
@@ -64,7 +67,12 @@ wasmtime = { version = "51", default-features = false, features = ["component-mo
 wasm-encoder = "0.263"
 # The run's directories in the file and log laws (tests/fs_laws.rs).
 tempfile = "3"
+# The gate step of the start gate, stood before this door for the real
+# component path (tests/gate_real_laws.rs): the poll's own code, asking
+# the standing door as the poll asks it.
+tehas-dispatch = { path = "../dispatch" }
 # The bind mount a walk law stands on (tests/walk_laws.rs), where the
-# host may refuse it and the law says so, and the pipe a gift law gifts
-# to the door (src/service.rs).
-rustix = { version = "1", default-features = false, features = ["mount", "pipe"] }
+# host may refuse it and the law says so, the pipe a gift law gifts to
+# the door (src/service.rs), and the clock the cache laws set an entry's
+# mtime by instead of sleeping on it (src/compile.rs).
+rustix = { version = "1", default-features = false, features = ["mount", "pipe", "time"] }

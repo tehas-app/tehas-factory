@@ -1533,4 +1533,37 @@ mod tests {
             "1970-01-01T00:00:00Z\tissue comment\to/ r x\t-\t1\t429\n"
         );
     }
+
+    /// The image's gh (host/sandbox/gh-shim) holds no rule of its own: with no
+    /// tehas-gh where it looks, it runs no call at all, not even a read
+    /// (tehas-app/tehas-factory#4860).
+    #[test]
+    fn the_container_shim_with_no_tehas_gh_runs_nothing() {
+        let dir = tehas_core::testdir::TestDir::new("github-gh-shim-container");
+        let gh = dir.path().join("gh");
+        fs::write(&gh, "#!/bin/sh\necho ran\n").unwrap();
+        let mut perm = fs::metadata(&gh).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        fs::set_permissions(&gh, perm).unwrap();
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/sandbox/gh-shim");
+        for words in [
+            &["issue", "view", "12"][..],
+            &["issue", "comment", "7", "-b", "x"],
+        ] {
+            let out = Command::new("sh")
+                .arg(&shim)
+                .args(words)
+                .env("TEHAS_GH_WRAPPER", dir.path().join("none"))
+                .env("TEHAS_GH_BIN", &gh)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{words:?}");
+            assert!(out.stdout.is_empty(), "{words:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("no tehas-gh"),
+                "{words:?}"
+            );
+        }
+    }
 }

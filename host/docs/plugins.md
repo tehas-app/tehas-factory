@@ -10,6 +10,9 @@ view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
+The GitHub plugin's path through an adapter upstream is still being built,
+does no work in this release, and a factory that has to work names no
+upstream.
 
 ## What the switch does
 
@@ -47,6 +50,8 @@ page's held book and the crash loop alert read, and a person's lift,
 it touches only that book and the start goes by with the door never
 asked. The lift carries one start; after that a later no-answer can hold
 the issue again. Nothing turns the gate on by itself.
+No release carries the operator's program yet, so on a host every such
+start is held until a person lifts it.
 
 What this means for you now:
 
@@ -456,11 +461,12 @@ release ships the feature.
 
 **The GitHub App.**
 
-- Give the App "Commit statuses: Read and write" (its settings, Permissions
-  and events, Repository permissions), then accept the new permission on the
-  installation. A hook's status is written with it; tehas runs no hook now,
-  as the 1.x run path is gone. An App made with `tehas setup --new-app` from
-  this release asks for it.
+- An App made with `tehas setup --new-app` from this release asks for
+  "Commit statuses: Read-only", which is what reading a pull request's
+  statuses needs. A hook that posts a commit status would need "Read and
+  write" added on the App (its settings, Permissions and events, Repository
+  permissions), then the new permission accepted on the installation; tehas
+  runs no hook now, as the 1.x run path is gone.
 - The sign-in needs the App's callback URL and a client secret. `tehas setup
   --new-app` sets both when `instance.env` has `TEHAS_DOMAIN`. For an App
   made before, add the callback URL `https://plugins.<domain>/_auth/callback`,

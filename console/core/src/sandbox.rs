@@ -139,6 +139,12 @@ fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, 
 /// sides: host/sandbox/gh-shim asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
 
+/// Where the host mounts its `tehas-gh`, read only, in every container: the
+/// image's gh (host/sandbox/gh-shim) execs it as `tehas-gh sandbox`, so the
+/// container decides each gh call by the host's own rules
+/// (tehas-app/tehas-factory#4860).
+pub const GH_BIN: &str = "/run/tehas/bin/tehas-gh";
+
 /// The variable that holds the token a cycle's containers are given as their
 /// GH_TOKEN: `tehas work` sets it to the app's narrowed cycle token (#1814).
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
@@ -970,7 +976,26 @@ pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<S
     for dir in dirs {
         fs::create_dir_all(&dir).map_err(|e| format!("tehas: cannot make {dir}: {e}"))?;
     }
-    Ok(mount_options(kind, p, &agent_dir(), app.as_deref()))
+    let mut words = mount_options(kind, p, &agent_dir(), app.as_deref());
+    words.extend(gh_mount(&env::var("TEHAS_HOME").unwrap_or_default()));
+    Ok(words)
+}
+
+/// The -v option of the host's `tehas-gh` at [`GH_BIN`], read only: none when
+/// the home has no runnable `libexec/tehas-gh`. The image's gh then refuses
+/// every call rather than decide one by rules of its own.
+pub fn gh_mount(home: &str) -> Vec<String> {
+    if home.is_empty() {
+        return Vec::new();
+    }
+    let gh = format!("{home}/libexec/tehas-gh");
+    let runnable = fs::metadata(&gh).is_ok_and(|m| {
+        m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+    });
+    if !runnable {
+        return Vec::new();
+    }
+    pair("-v", vec![format!("{gh}:{GH_BIN}:ro")])
 }
 
 /// The account a container runs as, `<uid>:<gid>`, as `id` says it.

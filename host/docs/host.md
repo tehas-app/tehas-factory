@@ -767,7 +767,11 @@ steps you have to work through yourself. Run by hand, they are:
 | `labels`  | `~/tehas/bin/tehas labels`                                                          |
 
 They stay recorded in `~/tehas/state/update-pending`, and `install.sh --check`
-reports them, until `tehas update --pending` or a `tehas update` runs them. When a fixed release is out,
+reports them, until `tehas update --pending` or a `tehas update` runs them. The
+poll of the dispatcher starts no cycle while that record still names the
+`sandbox` step, so a host that built the sandbox image by hand or put an older
+one back by its date tag runs `tehas update --pending` after it, or no cycle
+starts. When a fixed release is out,
 remove the hold and run `tehas update`.
 
 ### The state store

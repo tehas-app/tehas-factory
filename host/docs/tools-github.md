@@ -103,12 +103,15 @@ tehasbot github-token --release # Contents read on TEHAS_RELEASE_REPO, for the u
 What the gh shim, the poll and the cycles run for a token. A person checks
 the token with [tehas github check](#tehas-github-check).
 
-Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`,
-narrowed to the repository of `TEHAS_REPO` alone and the permissions the
-app's manifest asks: Contents, Issues, Pull requests and Commit statuses
-write, Metadata, Actions and Checks read. Every token the host makes names
-one repository; none asks for all the installation has. An installation
-that has not accepted all of those permissions gets no token.
+Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`.
+The host's own token asks nothing at the mint: its body is empty and GitHub
+gives it the permissions the installation holds, over every repository the App
+is installed on. Only the tokens given to containers are narrowed: their ask
+names one repository and the container's own permissions and nothing else, and
+GitHub refuses a mint that names a permission the installation does not hold.
+An app that holds fewer permissions than the manifest asks still gets the host
+token, because the installation's own permissions are what answer an empty ask.
+See [Which tokens are narrowed, and which are not](/github-app#which-tokens-are-narrowed-and-which-are-not).
 The app's installation on `TEHAS_REPO` and its login are looked up at GitHub
 with the app's key and kept in `~/tehas/state/github/installation` and
 `~/tehas/state/github/login`. Each new token asks GitHub for the login again
@@ -199,7 +202,10 @@ A planning turn's and a manual session's container is given
 `~/tehas/state/github-session` read-only at `/run/tehas/github`, never the key
 or the app's own token, and that token as its `GH_TOKEN`, minted
 through the upstream when one is named. The
-image's `gh` (`host/sandbox/gh-shim`, before `/usr/bin/gh` on its `PATH`) reads
+image's `gh` (`host/sandbox/gh-shim`, before `/usr/bin/gh` on its `PATH`) runs
+the gh wrapper, `tehas-gh`, which the host mounts read-only from
+`~/tehas/libexec/tehas-gh` at `/run/tehas/bin/tehas-gh` in every container it
+starts; a container without it runs no `gh` call at all. The wrapper reads
 the token there at every call, and git's helper asks that `gh`; without the
 directory it uses `GH_TOKEN`. A cycle's container reads the cycle's token
 directory the same way. A call GitHub refuses for a rate
@@ -223,9 +229,9 @@ and GitHub asks for a minute when it names none. A rate limit here is a failed
 call whose error stream says `HTTP 429`, or `HTTP 403` together with the words
 `rate limit` in any case (`secondary rate limit` among them). The words with
 no 403 or 429, such as a GraphQL limit, are not sent again: a write of several
-steps sent again can make a second issue. The shim in the container reads a
-limit the same way, except that there the words must come after the 403 in
-the stream, as gh prints them. Both attempts are lines of the log. A write
+steps sent again can make a second issue. The `gh` in the container reads a
+limit the same way: on the host and in a container it is the same program,
+`tehas-gh`. Both attempts are lines of the log. A write
 that reads standard input is sent once. So is a write typed at a terminal:
 gh's output stays the terminal, so `gh pr create` and the other commands that
 ask still ask, and a rate limit shows at once. Nothing is shared between
@@ -249,6 +255,36 @@ name) before it is ever sent again. Found there, it is done and not sent; not
 found, it is sent once; a read that failed sends nothing until a later read.
 Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
 time-out or a reset beats the limit's words, because GitHub may have taken it.
+
+### Calls the port makes
+
+The host's `gh` is the gh wrapper, `tehas-gh`: gh's own command line is what
+it takes, and it passes every call on to gh, except the calls a port of the
+factory can make. Where the operator's adapter host serves the factory's ports,
+these calls go to the port instead of gh, through `tehas-cycle gh-port`:
+
+| Call | What it prints |
+| --- | --- |
+| `gh issue view <n> --json <fields>`, the fields among `number`, `title`, `body`, `state` and `url` | one JSON object of the fields asked, as gh prints it |
+| `gh issue comment <n>` with `--body` or `--body-file` | the comment's link |
+| `gh issue create` with `--title` and `--body` or `--body-file` | the issue's link |
+| `gh issue edit <n>` with `--title`, `--body` or `--body-file` | the issue's link |
+
+A call goes to the port only when it names the factory's own repository with
+`--repo` (`TEHAS_REPO`), and every word of it is one the table reads: a label,
+an assignee, `--jq`, `--template`, a second number, a flag given twice or a
+body on standard input leaves it to gh. So does a text with a `<!-- tehas:`
+marker in it: the port writes the factory's markers beside a text, never in
+it. On a read-only host only a view goes to the port. An edit is made only if
+the issue did not change since the port read it, and keeps the factory's
+markers on the issue.
+
+When the port did not take the call and nothing was sent, gh makes it as
+before. A write that may have reached GitHub is never sent again by gh: its
+failure is said, status 1. A call the port makes is not a line of the write
+log, which counts what gh asks of GitHub. In a cycle's container a `gh`
+issue write goes to the host through [the relay](/github-app#the-relay-is-a-security-channel),
+which makes it through the port where the adapter host serves it.
 
 ## tehas github writes
 

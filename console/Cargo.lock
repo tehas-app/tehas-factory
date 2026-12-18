@@ -4288,6 +4288,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-gh"
+version = "0.1.0"
+dependencies = [
+ "tehas-core",
+ "tehas-github",
+]
+
+[[package]]
 name = "tehas-github"
 version = "0.1.0"
 dependencies = [
@@ -4345,11 +4353,13 @@ dependencies = [
  "rustix",
  "serde_json",
  "tehas-core",
+ "tehas-dispatch",
  "tehas-plugin-api",
  "tempfile",
  "wasm-encoder 0.263.0",
  "wasmparser 0.263.0",
  "wasmtime",
+ "wat",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard std4 (`.tehas/tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/std4/std4
+This repository follows tehas-standard std5 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/std5/std5
 
 Following the line is not conformance: what each rule holds to here, and
 every departure, are written in `docs/architecture.md`.

@@ -61,10 +61,13 @@
   ;; `load` would hand out a module handle; the door's standing-in row
   ;; never does, and a handle is a number, so the probe asks for one and
   ;; reads the refusal.
+  ;; The handle is the resource the rows hand out, not a plain number:
+  ;; `wasm.load` answers an owned module or the error.
   (import "tehas:plugin/wasm@2.0.0" (instance $wasm
     (alias outer 1 $error (type $e4))
     (export "error" (type $e (eq $e4)))
-    (export "load" (func (param "name" string) (result (result u32 (error $e)))))))
+    (export "module" (type $module (sub resource)))
+    (export "load" (func (param "name" string) (result (result (own $module) (error $e)))))))
 
   ;; The memory, and a bump allocator that never frees: a probe lives for
   ;; one law. The data holds the gate answer the driver returns, kept at

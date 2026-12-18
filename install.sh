@@ -27,17 +27,17 @@
 # sandbox files, the docs server, the edge router and the manual, plus Pi's model list and settings, made from
 # the instance's models.json and settings.json (see section 2).
 #
-# It copies files, and compiles seven: the console of a running cycle, the
-# analytics program, the MCP server, the state store, the attachment checker,
-# the dispatcher and the cycle's supervisor, Rust programs in the Cargo
-# workspace console/ (the other six in console/analytics, console/mcp,
-# console/store, console/attach, console/dispatch and console/cycle). A real
-# run builds each with cargo in this checkout (console/target, which git
-# ignores) and installs them as libexec/console, libexec/analytics,
-# libexec/tehas-mcp, libexec/store, libexec/attach, libexec/tehas-dispatch and
-# libexec/tehas-cycle; the MCP server is
-# built static (musl), because it runs in a container that has none of the
-# host's libraries. Beside each, <name>.stamp holds two checksums: of the
+# It copies files, and compiles eight: the console of a running cycle, the
+# analytics program, the MCP server, the gh wrapper, the state store, the
+# attachment checker, the dispatcher and the cycle's supervisor, Rust programs
+# in the Cargo workspace console/ (the other seven in console/analytics,
+# console/mcp, console/gh, console/store, console/attach, console/dispatch and
+# console/cycle). A real run builds each with cargo in this checkout
+# (console/target, which git ignores) and installs them as libexec/console,
+# libexec/analytics, libexec/tehas-mcp, libexec/tehas-gh, libexec/store,
+# libexec/attach, libexec/tehas-dispatch and libexec/tehas-cycle; the MCP
+# server and the gh wrapper are built static (musl), because each runs in a
+# container that has none of the host's libraries. Beside each, <name>.stamp holds two checksums: of the
 # source it was built from and of the program itself. A program is built
 # again only when its source has changed or it is not the one that was
 # installed, and the build that fetches the crates from the network is the
@@ -238,6 +238,7 @@ program_label() {
   case $1 in
     console) echo "the console" ;;
     tehas-mcp) echo "the MCP server" ;;
+    tehas-gh) echo "the gh wrapper" ;;
     store) echo "the store" ;;
     attach) echo "the attachment checker" ;;
     tehas-dispatch) echo "the dispatcher" ;;
@@ -246,7 +247,9 @@ program_label() {
   esac
 }
 # program_triple <name>: the target a program is built for, empty for the host's.
-program_triple() { [ "$1" != tehas-mcp ] || echo x86_64-unknown-linux-musl; }
+program_triple() {
+  case $1 in tehas-mcp | tehas-gh) echo x86_64-unknown-linux-musl ;; esac
+}
 # The build asks cargo for --offline first, so a host that has fetched once needs
 # no network, and asks again without it when cargo says a crate is missing from
 # its cache. cargo_miss_words is the one list of what cargo prints for that: a
@@ -608,6 +611,34 @@ upstream_check() {
 }
 upstream_check
 
+# The door's unit must carry the instance's cap on a component ask, or the
+# default when the instance names none: the poll writes asks at the setting
+# and the door reads them at its unit line, and an ask the parts let through
+# has to reach the door whole. No record or no unit: no check.
+door_cap_check() {
+  local rid="" unit line cap_have="" want=""
+  plugin_rid
+  unit=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-op-$rid.service
+  [ -n "$rid" ] && [ -f "$unit" ] || return 0
+  while IFS= read -r line; do
+    case $line in
+      Environment=TEHAS_PLUGIN_COMPONENT_MAX=*) cap_have=${line##*=} ;;
+    esac
+  done <"$unit" ||
+    { echo "tehas: $unit cannot be read, so its component cap cannot be checked; nothing was installed" >&2; exit 78; }
+  # A unit written before the cap line existed carries no Environment= of it,
+  # and the door answers the default when the line is absent, so the check
+  # compares what the door will run on.
+  cap_have=${cap_have:-33554432}
+  want=${TEHAS_PLUGIN_COMPONENT_MAX:-33554432}
+  [ "$cap_have" = "$want" ] ||
+    {
+      echo "tehas: TEHAS_PLUGIN_COMPONENT_MAX is $cap_have on $unit and $want in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --component-max $want; nothing was installed" >&2
+      exit 78
+    }
+}
+door_cap_check
+
 # The paths under the home's state/ that more than one line here names, each
 # written once, after the home is settled. Home (console/core/src/home.rs)
 # owns the layout; no console verb prints its paths, so they are written here.
@@ -891,7 +922,7 @@ login_fix=$("$loaded_console" update login "$root" "$login_bin" "${BOOTSTRAP_ETC
 program_puts=()
 program_stamps=()
 gate_store=$TEHAS_HOME/libexec/store
-compiled=(console analytics tehas-mcp store attach tehas-dispatch tehas-cycle)
+compiled=(console analytics tehas-mcp tehas-gh store attach tehas-dispatch tehas-cycle)
 compiled+=(${featured_programs[@]+"${featured_programs[@]}"})
 # The compiled programs first, the console, analytics, the MCP server, the
 # store and the attachment checker, the members of the Cargo workspace in

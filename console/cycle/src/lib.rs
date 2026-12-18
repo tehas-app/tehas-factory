@@ -33,6 +33,7 @@ pub mod events;
 pub mod facts;
 pub mod finish;
 pub mod freeze;
+pub mod gh_port;
 pub mod gives;
 pub mod host;
 pub mod index;

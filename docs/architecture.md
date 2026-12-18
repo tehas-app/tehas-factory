@@ -153,10 +153,11 @@ guards".
   `console/dispatch/src/read/run.rs`, inside the poll;
 - the read-only host, `TEHAS_READ_ONLY` (`console/core/src/read_only.rs`),
   asked by the console's shim and by git pushes;
-- the console's gh shim (`host/shim/gh`, with the adapter's
-  `console/github/src/gh_shim.rs` and `gh_writes.rs`), under every host
-  `gh` call;
-- the sandbox's gh shim (`host/sandbox/gh-shim`), in a cycle's container;
+- the gh wrapper, `tehas-gh` (`console/gh`, its rules the adapter's
+  `console/github/src/gh_shim.rs`, `gh_sandbox.rs` and `gh_writes.rs`),
+  which `host/shim/gh` runs under every host `gh` call and
+  `host/sandbox/gh-shim` under every `gh` call of a cycle's container
+  (#4860);
 - cycle's relay (`console/cycle/src/relay.rs`), between the container and
   the host.
 
@@ -184,7 +185,7 @@ of a manifest changes the table in the same commit.
 | tehas-host-feed | tehas-core | tehas-core |
 | tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
-| tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-plugin-api |
+| tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-plugin-api |
 | tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-dispatch | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
@@ -282,8 +283,8 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | gh-argv, tests-stub-gh | 3 and 2 | gh-argv: `console/ops/src/pins/tools.rs` 1 and `console/ops/src/pins/tests.rs` 2; tests-stub-gh: `console/ops/src/pins/tests.rs` 2 | the pinned tool named "gh" in the release's list of pinned tools (`host/versions.env`) and its tests (ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
 | adapter-link-rule | 1 | `console/github/Cargo.toml`, its `attach` line | the link rule of GitHub's store stays in `console/attach/src/link.rs`, written once, and the adapter takes it from there for `Blueprints::attachments` and `attachments_in` (the tehas lead's ruling for the alpha, 2026-11-24; ports spec, T4.8). dispatch (`text.rs`), items (`store.rs`), cycle (`gives.rs`) and the console (`src/attach.rs`) read the rule as well and may not name the adapter; core reads it only in its tests, since `issue_feed::refs` takes the links as a parameter. Stands for 2.0, the owner's A3 answer to OD 17 (2026-11-25): the one match is the adapter's `attach` line, its only way to the rule written once, and it stays while those four read the rule from `attach`. The way to 0 is #3335 (2.1): the readers move behind the ports, then the GitHub part of `link.rs` moves into the adapter and the row goes |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
-| gh-argv | 3, in the bash | `lib/github-app.sh` 1, `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
-| github-rest | 4, in the bash | `host/sandbox/gh-shim` 4 | T8's freeze, below |
+| gh-argv | 2, in the bash (3 at the freeze) | `lib/github-app.sh` 1, `scripts/tag-release.sh` 1 | T8's freeze, below; `host/sandbox/gh-shim`'s went with #4860 |
+| github-rest | 0, in the bash (4 at the freeze) | none: `host/sandbox/gh-shim`'s 4 went with #4860 | T8's freeze, below |
 | tests-stub-gh | 71, in the shell tests that stay shell (83 at the freeze) | 17 files of `test/` | T8's freeze, below |
 | untyped-signatures, untyped-fields | 131 and 2 | four causes, file by file | T7's floors, below |
 | untyped-signatures, untyped-fields | 770 and 19, rc.1 floors (frozen, may only fall); 955 and 21 at alpha.1; planned for 2.1 (#3773) | the rest, per crate | T7's rc.1 floor, below |
@@ -321,7 +322,7 @@ What is still bash, and why it stays bash in 2.0:
 | `lib/config.sh`, `lib/paths.sh`, `host/env.sh` | loading the instance's settings and the tool PATH into a login shell and a unit | a shell's environment is set by sourcing; the settings' names and rules are core's, which `lib/config.sh` asks through the console |
 | `lib/github-app.sh`, `host/shim/gh` | a login shell acting as the GitHub App | environment and PATH of the shell, and a `gh` on PATH; the token is made in Rust |
 | `bin/`, `libexec/` | finding the console and running it | 24 and 55 lines that exec the console; `libexec/setup` builds one where a new host has none |
-| `host/sandbox/gh-shim`, `host/sandbox/build.sh` | the `gh` of a cycle's container, the image build | the shim is the sandbox's security shim and runs in an image with no program of ours; one of the write guards above |
+| `host/sandbox/gh-shim`, `host/sandbox/build.sh` | the `gh` of a cycle's container, the image build | the shim is one exec of the `tehas-gh` the host mounts into every container (#4860), and refuses every call without it; the image holds no program of ours |
 | `scripts/` | the gate and the release | they run in a checkout and in CI, before anything is built |
 
 The lines of `bin/`, `lib/` and `libexec/` have their own ceiling,
@@ -335,8 +336,8 @@ The checks that read bash, and what each still counts there:
 | --- | --- | --- | --- |
 | label-words | 0 | 1878 | none in bash or the units |
 | home-layout | 16 | 1356 | `install.sh` 12: ten paths under the home it writes once each (the state directory, `state/tehas.db`, `state/backup`, `state/dispatch.lock`, `state/update.lock`, `state/sandbox.Dockerfile.sha256`, `state/first-install`, `state/cycles` in a note, `state/index.json`, and `live` on the line that makes the home's directories) and two comments (lines 97 and 140). The units 4: `tehas-dispatch.path` and `tehas-dispatch.service` name `state/dispatch.again`, `tehas-mcp-fetch.socket` names `run/mcp-fetch/fetch.sock`, and `tehas-cycle@.service` line 9 is a comment |
-| gh-argv | 3 | 408 | `lib/github-app.sh` line 19, the credential helper string git is given, which names the console's shim. Two comments: `host/sandbox/gh-shim` line 33 and `scripts/tag-release.sh` line 68 |
-| github-rest | 4 | 857 | `host/sandbox/gh-shim`: lines 43, 50 and 57 read whether a `gh api graphql` call is a mutation, to refuse a write on a read-only host. Line 33 is a comment |
+| gh-argv | 3 | 408 | `lib/github-app.sh` line 19, the credential helper string git is given, which names the console's shim. Two comments: `host/sandbox/gh-shim` line 33 and `scripts/tag-release.sh` line 68. Since #4860 the shim's line is gone: 2 |
+| github-rest | 4 | 857 | `host/sandbox/gh-shim`: lines 43, 50 and 57 read whether a `gh api graphql` call is a mutation, to refuse a write on a read-only host. Line 33 is a comment. Since #4860 the shim execs `tehas-gh`, which holds that rule in the adapter's files: 0 |
 | tests-stub-gh | 71 | 405 | the shell tests that ports spec T4.12 and the tests-stub-gh row of its Done keep as written floors: `github_app_test.sh` 21 (22 at the freeze, 1 fewer with #3580), `gh_fail_test.sh` 21 (the test of `t_gh_fail` in `test/lib.sh`), the six `shim_writes_*` files 16, `tag_release_test.sh` 2 (6 at the freeze), `install_first_test.sh` 4, and 1 each in `sandbox_argv_test.sh` (rule 4), `gh_shim_test.sh`, `bootstrap_lib.sh`, `bootstrap_test.sh`, `install_lib.sh`, `setup_test.sh` and `config_defaults_test.sh`. The spec names `install_fresh_test.sh` and `config_test.sh`; their cases are in `install_first_test.sh` and `config_defaults_test.sh` now, and `bootstrap_test.sh`'s 2 are split with `bootstrap_lib.sh`. `init_product_test.sh`'s 7 left with #3762, which made it a Rust test. 83 at the freeze, 79 at alpha.1, 71 now |
 
 Six of the 23 matches outside the tests are comments, on five lines

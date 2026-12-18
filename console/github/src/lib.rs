@@ -23,6 +23,8 @@ pub mod corpus;
 mod curl;
 mod forge;
 pub mod gh;
+pub mod gh_sandbox;
+pub mod gh_shapes;
 pub mod gh_shim;
 pub mod gh_writes;
 mod graphql;

@@ -116,6 +116,11 @@ impl Memory {
         }
     }
 
+    /// The bytes the cap still holds for a memory about to be created.
+    pub(crate) fn left(&self) -> usize {
+        self.cap.saturating_sub(self.used)
+    }
+
     /// `by` is `None` when the growth's bytes overflow.
     fn grow(&mut self, by: Option<usize>) -> wasmtime::Result<bool> {
         match by.and_then(|by| self.used.checked_add(by)) {

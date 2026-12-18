@@ -108,7 +108,7 @@ asks for. In the organisation (or account) that owns the product repository:
 | Metadata | Read-only | Required by GitHub |
 | Actions | Read-only | Read CI runs |
 | Checks | Read-only | Read a pull request's checks |
-| Commit statuses | Read and write | Read a pull request's statuses; a plugin's hook posts one ([plugins](/plugins)) |
+| Commit statuses | Read-only | Read a pull request's statuses |
 
 Leave **Workflows** at "No access" on purpose: with it off, no cycle can push a
 change to `.github/workflows/`. No organisation or account permissions, and
@@ -287,16 +287,41 @@ field value. Reads are not logged and run as they always did. `gh api graphql`
 always sends POST, a query among them, so the shim reads its method for
 nothing: it reads the first word of the query instead, and logs the call only
 when that word is `mutation`. An idle poll asks GitHub nothing but queries, and
-so adds no line. Which call is a write, and the line, are decided by
-`console gh`, which the shim execs; a read goes on to gh at once. A host whose
-console is missing or cannot be run still has a working `gh`, with the token,
-and logs nothing until the console is repaired. The poll line of `tehas
+so adds no line. Which call is a write, and the line, are decided by the gh
+wrapper, `~/tehas/libexec/tehas-gh`, which the shim execs (`console gh` on a
+home installed before it); a read goes on to gh at once. A host whose wrapper
+and console are both missing or cannot be run still has a working `gh`, with
+the token, and logs nothing until they are repaired. The poll line of `tehas
 status` counts it, and `tehas github writes` shows the last day by hour and
 by its busiest minute against GitHub's limits. A write GitHub refuses for a
 rate limit is sent once more after a minute, and only that call
 ([the commands page](/tools-github#tehas-github-writes)).
 
 [The commands page](/tools-github#tehasbot-github-token) has the details.
+
+## Which tokens are narrowed, and which are not
+
+Two shapes of token come from the same app.
+
+The container's token, the one a cycle's, a planning turn's and a
+session's container is given, is narrowed at the mint: the ask names the
+product repository and the cycle's own permissions and nothing else, so
+GitHub hands out a token that cannot write more than the container is
+meant to. GitHub refuses a mint that names a permission the installation
+does not hold, so a container needs the app to hold that table before it
+starts.
+
+The host's own token, the one the gh shim, the dispatcher, the cycle
+supervisor and the console act with and `tehas setup` checks, asks
+nothing at the mint: its body is empty and GitHub gives it the
+permissions the installation holds. Its bound is the app itself: the
+manifest of `tehas setup --new-app` and the owner's acceptance of it,
+never a list pinned at the mint. A pinned list would make GitHub refuse
+even to mint a token for an app that was made with fewer permissions,
+and the factory would stop at setup saying only that the app's key could
+not make a token. A host token can still never reach more than the app
+holds, because the installation's own permissions are what answer an
+empty ask.
 
 ## What a container's token may do
 
@@ -316,7 +341,9 @@ create, rename and delete them. GitHub's tables list Issues write or Pull
 requests write for those calls. So a container can rename a label, though it
 cannot apply one to an issue or comment on one with this token. The
 dispatcher does not take a label's name as proof of what it is: it pins each
-granting label, as the next section says.
+granting label, as the next section says. The host token, the app's own, is
+not narrowed like these container tokens: it also reaches every repository
+the App is installed on, so install the App only where the factory works.
 
 ## Label pins
 

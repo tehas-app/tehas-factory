@@ -21,44 +21,47 @@ const UNIT: &str = concat!(
     "/../../host/plugins/tehas-op.service"
 );
 
-/// The three lines as `systemctl show` gives them, in their own order.
+/// The lines as `systemctl show` gives them, in their own order.
 fn systemd_answer(result: &str, restarts: u64, burst: u64) -> String {
-    format!("Result={result}\nNRestarts={restarts}\nStartLimitBurst={burst}\n")
+    format!("Result={result}\nNRestarts={restarts}\nStartLimitBurst={burst}\nActiveState=failed\n")
 }
 
 #[test]
-fn the_report_reads_the_three_lines_systemd_shows() {
+fn the_report_reads_the_lines_systemd_shows() {
     let got = supervise::report_of(&systemd_answer("start-limit-hit", 7, 5)).expect("a report");
     assert_eq!(
         got,
         Report {
+            failed: true,
             result: "start-limit-hit".to_string(),
             restarts: 7,
             burst: 5,
         }
     );
     // In another order, with the rest of the answer around it.
-    let text = "Names=tehas-op-0a1b2c3d.service\nStartLimitBurst=5\nMainPID=0\nNRestarts=2\nResult=failed\n";
-    let got = supervise::report_of(text).expect("the same three lines, shuffled");
+    let text = "Names=tehas-op-0a1b2c3d.service\nStartLimitBurst=5\nMainPID=0\nActiveState=active\nNRestarts=2\nResult=exit-code\n";
+    let got = supervise::report_of(text).expect("the same lines, shuffled");
     assert_eq!(
         (got.result.as_str(), got.restarts, got.burst),
-        ("failed", 2, 5)
+        ("exit-code", 2, 5)
     );
+    assert!(!got.failed, "a unit that runs does not stand failed");
 }
 
 #[test]
-fn an_answer_without_the_three_lines_is_no_report() {
+fn an_answer_without_every_line_is_no_report() {
     for text in [
         "",
-        "Result=failed\n",
-        "NRestarts=7\nStartLimitBurst=5\n",
-        "Result=failed\nNRestarts=seven\nStartLimitBurst=5\n",
+        "ActiveState=failed\nResult=exit-code\n",
+        "ActiveState=failed\nNRestarts=7\nStartLimitBurst=5\n",
+        "ActiveState=failed\nResult=exit-code\nNRestarts=seven\nStartLimitBurst=5\n",
         // A garbled empty end names no end: it is no report, and must
         // never read healthy and clear a standing alert.
-        "Result=\nNRestarts=7\nStartLimitBurst=5\n",
-        "Result=failed\nNRestarts=7\nStartLimitBurst=\n",
-        "Result=failed\nNRestarts=7\nStartLimitBurst=-1\n",
-        "Result=failed\nNRestarts=-3\nStartLimitBurst=5\n",
+        "ActiveState=failed\nResult=\nNRestarts=7\nStartLimitBurst=5\n",
+        "ActiveState=failed\nResult=exit-code\nNRestarts=7\nStartLimitBurst=\n",
+        "ActiveState=failed\nResult=exit-code\nNRestarts=7\nStartLimitBurst=-1\n",
+        "ActiveState=failed\nResult=exit-code\nNRestarts=-3\nStartLimitBurst=5\n",
+        "Result=exit-code\nNRestarts=7\nStartLimitBurst=5\n",
     ] {
         assert_eq!(supervise::report_of(text), None, "{text:?}");
     }
@@ -67,6 +70,7 @@ fn an_answer_without_the_three_lines_is_no_report() {
 #[test]
 fn the_start_limit_hit_and_the_units_own_count_are_the_crash_loop() {
     let hit = Report {
+        failed: true,
         result: "start-limit-hit".to_string(),
         restarts: 0,
         burst: 5,
@@ -76,18 +80,21 @@ fn the_start_limit_hit_and_the_units_own_count_are_the_crash_loop() {
         "systemd named the limit hit"
     );
     let at = Report {
-        result: "failed".to_string(),
+        failed: true,
+        result: "exit-code".to_string(),
         restarts: 5,
         burst: 5,
     };
     assert!(supervise::crash_loop_at(&at), "restarted to the limit");
     let under = Report {
-        result: "failed".to_string(),
+        failed: true,
+        result: "exit-code".to_string(),
         restarts: 4,
         burst: 5,
     };
     assert!(!supervise::crash_loop_at(&under), "one short of the limit");
     let running = Report {
+        failed: false,
         result: "success".to_string(),
         restarts: 0,
         burst: 5,
@@ -97,7 +104,8 @@ fn the_start_limit_hit_and_the_units_own_count_are_the_crash_loop() {
         "a unit that is running"
     );
     let no_limit = Report {
-        result: "failed".to_string(),
+        failed: true,
+        result: "exit-code".to_string(),
         restarts: 9,
         burst: 0,
     };
@@ -111,6 +119,7 @@ fn the_start_limit_hit_and_the_units_own_count_are_the_crash_loop() {
     // in a loop now. The count is read only of a unit whose last end
     // was a failure end.
     let old_latch = Report {
+        failed: false,
         result: "success".to_string(),
         restarts: 9,
         burst: 5,
@@ -143,7 +152,8 @@ fn the_units_own_file_draws_the_boundary() {
         .expect("the unit's burst is a number");
     assert!(burst > 0, "the unit gives a start limit to hold");
     let under = Report {
-        result: "failed".to_string(),
+        failed: true,
+        result: "exit-code".to_string(),
         restarts: burst - 1,
         burst,
     };
@@ -152,7 +162,8 @@ fn the_units_own_file_draws_the_boundary() {
         "one restart short of the unit's own limit is no crash loop"
     );
     let at = Report {
-        result: "failed".to_string(),
+        failed: true,
+        result: "exit-code".to_string(),
         restarts: burst,
         burst,
     };
@@ -283,5 +294,25 @@ fn a_record_of_no_eight_hex_digits_names_no_unit() {
         supervise::op_unit(&recs, &dir),
         None,
         "a record that does not read names no unit"
+    );
+}
+
+/// The door is found by the instance's record alone, at the place the
+/// socket unit of the same instance listens on.
+#[test]
+fn the_doors_socket_is_where_the_instances_socket_unit_listens() {
+    let keep = tempfile::tempdir().expect("a place for the records");
+    let recs = keep.path().join("instances");
+    let dir = keep.path().join("srv/a");
+    let var = Path::new("/var/lib/tehas");
+    assert_eq!(supervise::door_socket(&recs, var, &dir), None, "no record");
+    records(&recs, &[("0a1b2c3d", &dir.display().to_string())]);
+    let sock = supervise::door_socket(&recs, var, &dir).expect("the record names it");
+    let unit = include_str!("../../../host/plugins/tehas-op.socket")
+        .replace("@VAR@", "/var/lib/tehas/0a1b2c3d");
+    assert!(
+        unit.contains(&format!("\nListenStream={}\n", sock.display())),
+        "the unit listens elsewhere than {}",
+        sock.display()
     );
 }

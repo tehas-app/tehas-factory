@@ -45,6 +45,7 @@ fn entry(blessed: bool) -> Entry {
         routes_sha256: None,
         vendor: BTreeMap::new(),
         wasm: BTreeMap::new(),
+        external: None,
         origins: None,
         grants: ["view", "menu"].iter().map(|w| w.to_string()).collect(),
         // The world word as the vetted module writes its own.
