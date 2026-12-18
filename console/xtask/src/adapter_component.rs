@@ -872,7 +872,7 @@ mod tests {
         let mut allowed = imports::WORLD.to_vec();
         allowed.sort_unstable();
         assert_eq!(imported, allowed);
-        assert_eq!(exported, ["site"]);
+        assert_eq!(exported, ["credential", "site"]);
     }
 
     /// The adapter's WIT under a root of its own, with `from` written as
@@ -899,7 +899,7 @@ mod tests {
         // A world with no http: the site goes too, since the site's sinks
         // name http's request and the world would import it again.
         let d = bent(
-            "world adapter {\n  import outcome;\n  import http;\n  import log;\n  import blobs;\n  export site;\n}",
+            "world adapter {\n  import outcome;\n  import http;\n  import log;\n  import blobs;\n  export site;\n  export credential;\n}",
             "world adapter {\n  import outcome;\n  import log;\n}",
         );
         let (imported, _) = world_of(&d.join(WIT)).unwrap();
