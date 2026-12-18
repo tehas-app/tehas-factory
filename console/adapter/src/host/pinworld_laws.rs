@@ -750,6 +750,7 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     // (1) The mint: the code host redirects the installation row, the
     // gate follows the location and refuses it, no word is taken, and
     // the export tells.
+    {
     let mut script = Script::whole();
     script.redirect.push((format!("GET /repos/{REPO}/installation"), NOWHERE.to_string()));
     let rig = rig(&dir, script);
@@ -767,7 +768,9 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
+    }
     // (2) The sign-in: the code host redirects the exchange.
+    {
     let mut script = Script::whole();
     script.redirect.push((
         "POST /login/oauth/access_token".to_string(),
@@ -788,7 +791,9 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
+    }
     // (3) The made App: the code host redirects the conversions row.
+    {
     let mut script = Script::whole();
     script.redirect.push((
         format!("POST /app-manifests/{CODE}/conversions"),
@@ -804,6 +809,7 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
+    }
 }
 
 /// Where the code host knows no installation of this instance's
