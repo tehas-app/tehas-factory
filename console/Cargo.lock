@@ -4427,6 +4427,7 @@ dependencies = [
 name = "tehas-plugin-gate"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "tehas-adapter-api",
  "tehas-core",
  "tehas-ops",

@@ -1,4 +1,4 @@
-//! What the tests of `tehasbot preview` share: a stub gh, a stub docker that
+//! What the tests of `tehasbot preview` share: a stub docker that
 //! remembers its containers and images, a stub df, a stub sleep, a real git
 //! with a local upstream, and the fixture builders. The command runs as a host
 //! has it: bin/tehasbot of the tree, with this build's console beside it in
@@ -33,32 +33,18 @@ macro_rules! cases {
 }
 
 /// The stub bodies host() installs.
-const GH: &str = include_str!("gh.sh");
 const DOCKER: &str = include_str!("docker.sh");
 const DF: &str = include_str!("df.sh");
-const VERDICT: &str = include_str!("gh-verdict.sh");
-/// The narrower gh of the sweep's tmp cases: no paging, no gh-down, and an
-/// `api -X` call falls through.
-const GH_LITE: &str = include_str!("gh-lite.sh");
 
-/// The jq program of the shell's pull(): an open pull request as GitHub serves
-/// it, opened by a member of the repository.
-const PULL: &str = r#"
-    {number: $n, title: "Change \($n)", html_url: "https://github.com/acme/widget/pull/\($n)", state: "open",
-     updated_at: $t,
-     head: {sha: $sha, repo: (if $repo == "" then null else {full_name: $repo} end)},
-     body: (if $d == "" then null else $d end)}
-    + (if $who == "" then {} else {author_association: $who} end)"#;
-
-/// A host as reset() leaves it. curl and systemctl are left to the deny list,
-/// as the shell's are.
+/// A host as reset() leaves it. There is no gh the runs can use: the denied
+/// recorder answers any call and fails the case. curl and systemctl are left
+/// to it as well.
 pub fn host(name: &str) -> World {
     let w = World::new(&format!("preview-{name}"));
     for name in ["curl", SYSTEMCTL_BIN] {
         fs::remove_file(w.t().join("bin").join(name)).unwrap();
     }
-    w.gh_stub(GH);
-    w.stub("gh-verdict", VERDICT);
+    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.stub(DOCKER_BIN, DOCKER);
     w.stub("df", DF);
     w.stub("sleep", ":");
@@ -302,111 +288,6 @@ pub fn jq_edit(w: &World, flags: &[&str], filter: &str, file: &Path) {
     fs::rename(&x, file).unwrap();
 }
 
-/// pull <number> <commit>: an open pull request of the repository, opened by
-/// a member, and what GitHub serves as its head. Its JSON, one line, which is
-/// also what GitHub answers about it.
-pub fn pull(w: &World, n: u64, sha: &str) -> String {
-    pull_repo(w, n, sha, "acme/widget", "MEMBER")
-}
-
-/// pull <number> <commit> <head repository> <author association>: as pull
-/// says who opened it. An empty repository is a head repository that is
-/// gone, and an empty association is an answer without one.
-pub fn pull_repo(w: &World, n: u64, sha: &str, repo: &str, who: &str) -> String {
-    pull_time(w, n, sha, repo, who, SAID, WHEN)
-}
-
-/// pull <number> <commit> <description> <time>: as pull, with the
-/// description GitHub holds ("" answers as a null, which is what GitHub
-/// gives for a pull request with no description) and the time it gives for
-/// the pull request, which moves when a person edits it.
-pub fn pull_member(w: &World, n: u64, sha: &str, desc: &str, when: &str) -> String {
-    pull_time(w, n, sha, "acme/widget", "MEMBER", desc, when)
-}
-
-/// pull with everything the shell's globals could hold: the head repository
-/// ("" for one that is gone) and the author association ("" for no answer).
-pub fn pull_time(
-    w: &World,
-    n: u64,
-    sha: &str,
-    repo: &str,
-    who: &str,
-    desc: &str,
-    when: &str,
-) -> String {
-    git_in(
-        &upstream(w),
-        &["update-ref", &format!("refs/pull/{n}/head"), sha],
-    );
-    pull_text(w, n, sha, repo, who, desc, when)
-}
-
-/// A listed pull request whose head is not an object in the upstream: the
-/// fixture is written and no ref is made, as the shell's pull left it when
-/// update-ref had nothing to make. The sweep must still answer for it.
-pub fn pull_gone(w: &World, n: u64, sha: &str) -> String {
-    pull_text(w, n, sha, "acme/widget", "MEMBER", SAID, WHEN)
-}
-
-fn pull_text(
-    w: &World,
-    n: u64,
-    sha: &str,
-    repo: &str,
-    who: &str,
-    desc: &str,
-    when: &str,
-) -> String {
-    let n_s = n.to_string();
-    let text = jq_run(
-        &[
-            "-n",
-            "-c",
-            "--argjson",
-            "n",
-            &n_s,
-            "--arg",
-            "sha",
-            sha,
-            "--arg",
-            "repo",
-            repo,
-            "--arg",
-            "who",
-            who,
-            "--arg",
-            "d",
-            desc,
-            "--arg",
-            "t",
-            when,
-            PULL,
-        ],
-        None,
-    );
-    put(w, &format!("pull-{n}.json"), &format!("{text}\n"));
-    text
-}
-
-/// pulls <pull request>...: the list of open pull requests GitHub answers.
-pub fn pulls(w: &World, items: &[&str]) {
-    let mut input = items.join("\n");
-    input.push('\n');
-    let list = jq_run(&["-s", "."], Some(&input));
-    put(w, "pulls.json", &format!("{list}\n"));
-}
-
-/// close <number>: GitHub answers that pull request as closed.
-pub fn close(w: &World, n: u64) {
-    jq_edit(
-        w,
-        &["-c"],
-        ".state = \"closed\"",
-        &fx_file(w, &format!("pull-{n}.json")),
-    );
-}
-
 /// `tehasbot preview <words>` from the tree, as the shell's `t_run "$preview
 /// <words>"`.
 pub fn preview(w: &World, words: &str) -> Run {
@@ -480,11 +361,6 @@ pub fn docker(w: &World) -> String {
     w.calls(DOCKER_BIN).trim_end_matches('\n').to_string()
 }
 
-/// `$(t_calls gh)`: the gh calls, one a line.
-pub fn gh_calls(w: &World) -> String {
-    w.gh().trim_end_matches('\n').to_string()
-}
-
 /// `$(t_calls <name>)`.
 pub fn calls(w: &World, name: &str) -> String {
     w.calls(name).trim_end_matches('\n').to_string()
@@ -547,24 +423,6 @@ pub fn image_rm_calls(w: &World) -> usize {
 pub fn image_rm_calls_of(w: &World, needle: &str) -> usize {
     let line = format!("image rm {needle}");
     docker(w).lines().filter(|l| *l == line).count()
-}
-
-/// `$(writes)`: the writes to GitHub, one a line.
-pub fn writes(w: &World) -> String {
-    calls(w, "gh-writes")
-}
-
-/// `$(cat "$T/calls/gh-writes" | wc -l)`: how many writes GitHub was asked
-/// to make.
-pub fn writes_lines(w: &World) -> usize {
-    w.calls("gh-writes").matches('\n').count()
-}
-
-/// How many calls ask GitHub about pull request `n`, by either link rule:
-/// the REST read, or a slot of the question by number.
-pub fn reads_of(w: &World, n: &str) -> usize {
-    let re = format!(r"pulls/{n}|-F n[0-9]+={n} -F use[0-9]+=true");
-    grep_c(&gh_calls(w), &re)
 }
 
 /// The notice record of `n`: what the last run said, and about which
@@ -644,12 +502,6 @@ pub fn dockerfiles_in_context(w: &World) -> usize {
     )
 }
 
-/// stub_gh: the narrower gh, for the sweep tmp cases, which need a gh with
-/// no paging, no gh-down, and an `api -X` call that falls through.
-pub fn stub_gh(w: &World) {
-    w.gh_stub(GH_LITE);
-}
-
 /// A container's id as `docker ps --no-trunc` gives it: a short hex word
 /// with zeros after it to 64.
 pub fn cid(word: &str) -> String {
@@ -667,13 +519,6 @@ pub fn sid(n: u64) -> String {
 /// and a blank line under the opening one.
 pub fn block(text: &str) -> String {
     format!("<!-- tehas-preview -->\n\n{text}\n<!-- /tehas-preview -->")
-}
-
-/// told <number>: the description GitHub has for that pull request now, as
-/// the bytes the command wrote. A case that cares about the end of a
-/// description looks at `desc-<n>` itself.
-pub fn told(w: &World, n: &str) -> String {
-    cat(&fx_file(w, &format!("desc-{n}")))
 }
 
 /// bytes <file> <count>: the last bytes of a file, as one line of hex.
@@ -704,81 +549,6 @@ pub fn left(w: &World, n: &str, sha: &str) {
     fs::write(pdir(w).join(n).join("state.json"), format!("{state}\n")).unwrap();
     put_docker(w, &format!("container-{n}"), &format!("{sha}\n"));
     put_docker(w, &format!("image-{n}"), &format!("sha256:img{n}\n"));
-}
-
-/// The jq program of the shell's page_of(): one page of open pull requests
-/// as GitHub answers it, one array. The commit ids are not real: such a
-/// list is only ever read, never built from.
-const PAGE_OF: &str = r#"
-    [range(0; $n) | ($first + .) as $k | {number: $k, title: "Pull \($k)",
-      html_url: "https://github.com/\($repo)/pull/\($k)", state: "open",
-      updated_at: "2026-10-12T09:00:00Z",
-      head: {sha: (("0" * 39) + (($k % 10) | tostring)), repo: {full_name: $repo}},
-      body: "What the change does.", author_association: $who}]"#;
-
-/// page_of <count> <first number> <head repository> <author association>:
-/// one page of open pull requests as GitHub answers it, one array.
-pub fn page_of(count: u64, first: u64, repo: &str, who: &str) -> String {
-    let c = count.to_string();
-    let f = first.to_string();
-    jq_run(
-        &[
-            "-n",
-            "-c",
-            "--argjson",
-            "n",
-            &c,
-            "--argjson",
-            "first",
-            &f,
-            "--arg",
-            "repo",
-            repo,
-            "--arg",
-            "who",
-            who,
-            PAGE_OF,
-        ],
-        None,
-    )
-}
-
-/// page <number> <array>: that page of the open pull requests. Naming page
-/// 1 makes the gh stub answer the pages from these files.
-pub fn page(w: &World, n: u64, array: &str) {
-    put(w, &format!("pulls-{n}.json"), &format!("{array}\n"));
-}
-
-/// page_with <number> <array> [pull requests...]: that page, with these
-/// pull requests at the end of it. A page of a hundred is a page that is
-/// full.
-pub fn page_with(w: &World, n: u64, base: &str, items: &[&str]) {
-    let mut input = items.join("\n");
-    input.push('\n');
-    let array = jq_run(
-        &["-c", "-s", "--argjson", "b", base, "$b + ."],
-        Some(&input),
-    );
-    put(w, &format!("pulls-{n}.json"), &format!("{array}\n"));
-}
-
-/// pages_read: how many calls for a page of the open pull requests the run
-/// made. The stub notes each one in calls/gh-page.
-pub fn pages_read(w: &World) -> usize {
-    fs::read_to_string(w.t().join("calls/gh-page"))
-        .map(|s| s.matches('\n').count())
-        .unwrap_or_default()
-}
-
-/// `rm -f "$T"/calls/gh`: the gh calls are gone, the other call files stay.
-pub fn rm_gh_calls(w: &World) {
-    let _ = fs::remove_file(w.t().join("calls/gh"));
-}
-
-/// `rm -f "$T/calls/gh-writes"`: the writes kept so far are gone, so that a
-/// case counts the writes of one run.
-pub fn rm_writes(w: &World) {
-    let _ = fs::remove_file(w.t().join("calls/gh-writes"));
 }
 
 /// `stat -c %a` of a file.

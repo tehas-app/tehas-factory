@@ -95,7 +95,10 @@ fn slice_state(w: &World) {
 }
 
 /// A host with the slice answer in place: the console and bin/tehas of a
-/// tree, nproc of 16, an active slice of 8 GiB, and the cgroup tree.
+/// tree, nproc of 16, an active slice of 8 GiB, and the cgroup tree. The
+/// host is served: its programs reach the ports' fake over the real
+/// sockets, the gh of the PATH is the denied one, and the check of a
+/// product asks neither for anything.
 fn host() -> World {
     let w = World::new("check-product");
     let tehas = w.t().join("tree/bin/tehas");
@@ -110,6 +113,7 @@ fn host() -> World {
         ),
     );
     slice_state(&w);
+    w.serve(served_world());
     w
 }
 
