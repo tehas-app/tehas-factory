@@ -4628,14 +4628,14 @@ fn a_row_of_another_source_than_the_route_ride_bare() {
 #[test]
 fn a_redirect_back_to_the_row_hops_bare() {
     // The redirect comes back to the very origin of the first hop: the
-    // arm may not lean on that sameness, only on the hop count.
+    // arm may not lean on that sameness, only on the hop count. The
+    // row's own route names the filled path the redirect arrives by,
+    // so the call carries the row's route alone: the riding hop needs
+    // no twin beside it (a twin with no variables would keep the token
+    // home, which its own law says).
     let mut g = vetted_gate();
-    g.begin(
-        v_call(vec![thread_route(PAGES, vec![]), literal_route()]),
-        soon(),
-        None,
-    )
-    .expect("the call begins");
+    g.begin(v_call(vec![thread_route(PAGES, vec![])]), soon(), None)
+        .expect("the call begins");
     g.wire_mut()
         .script
         .extend([redirect_to("/boards/other/threads/9"), Ok(ok(b"page"))]);
@@ -4869,7 +4869,6 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
             thread_route(PAGES, vec![]),
             plain_route(),
             sheet_route(),
-            literal_route(),
         ]),
         soon(),
         None,
@@ -4894,6 +4893,37 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
         g.keys_asked(),
         1,
         "the tokens asked for: one, for the row's hop"
+    );
+}
+
+/// The closed side of the row pairing: a call that carries a second
+/// route naming the same path with no variable cannot tell the gate
+/// which route it asked by, and the row's braces are not that route's,
+/// so the arm reads every route that names the path and the call asks
+/// no mint. The published table of the plugin spells no braceless twin
+/// beside any of its rows (tehas-app/tehas-plugin-github@v2.0.0-alpha.11),
+/// so this closes a door and bends no road
+/// (tehas-app/tehas-factory#5515).
+#[test]
+fn a_second_route_naming_the_row_path_with_no_variable_keeps_the_token_home() {
+    let mut g = vetted_gate();
+    g.begin(
+        v_call(vec![thread_route(PAGES, vec![]), literal_route()]),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    g.request(thread(PAGES)).unwrap();
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].credential, None,
+        "the twin route keeps the row's hop bare"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint for a call whose routes cannot all be the row's"
     );
 }
 
