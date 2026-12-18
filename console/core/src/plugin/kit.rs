@@ -448,7 +448,7 @@ mod tests {
         for bad in ["FORGE\u{e9}", "FORGE\u{1f600}", "FORGÉ_", "FORGÉ"] {
             refused(vec![env(format!(r#""{bad}""#))], "no environment prefix");
         }
-        refused(vec![env(r#"""#)], "no environment prefix");
+        refused(vec![env(r#""""#)], "no environment prefix");
         let pile = |n| many(n, |t| format!("\"{}_\"", t.to_uppercase()));
         refused(vec![env(pile(9))], "at most 8");
         let ok = kit_json(vec![env(pile(8))]);
