@@ -113,7 +113,10 @@ const NO_SITE_READS: &str = "no site serves the ticket reads: stand up the \
 /// a start without the attachment program makes, through the tickets port
 /// alone. The settle answers in the caller's branch, so a law hands its own.
 /// An answer that gives no site refuses in the poll's words, a refusal keeps
-/// its own line, and a read that answers nothing is the unread issue.
+/// its own line, and a read that answers nothing is the unread issue. The
+/// body is asked whole, never at the cut depth: a link behind the cut would
+/// let a text that must refuse pass, and a body too large to give whole
+/// leaves the issue unread and the start stopped.
 fn issue_text(issue: &str, branch: &crate::plan::Branch<'_>) -> Result<String, String> {
     use tehas_ports::{Actor, Caller, Depth, Scope, TicketKey};
     let site = match crate::wiring::settle(
@@ -133,9 +136,15 @@ fn issue_text(issue: &str, branch: &crate::plan::Branch<'_>) -> Result<String, S
     let mut read = site
         .tickets(&Actor::Ours(Scope::Full), Caller::new("attach"))
         .map_err(|_| unread.to_string())?;
-    read.ticket(&TicketKey::Number(no), Depth::Cut { notes: 0 }, None)
-        .map(|got| got.text)
-        .map_err(|_| unread.to_string())
+    read.ticket(
+        &TicketKey::Number(no),
+        Depth::Last {
+            notes: std::num::NonZeroU32::MIN,
+        },
+        None,
+    )
+    .map(|got| got.text)
+    .map_err(|_| unread.to_string())
 }
 
 // With no program nothing can be checked, so a text that links a file stops and
@@ -590,6 +599,33 @@ fi
                 .unwrap();
         assert_eq!(doc["issue"], 7);
         assert_eq!(doc.get("files"), None);
+        plant(None);
+    }
+
+    #[test]
+    fn a_link_at_the_very_end_of_a_long_text_is_seen() {
+        let far = format!(
+            "{}https://github.com/user-attachments/assets/9",
+            "x".repeat(300)
+        );
+        let world = tehas_ports::fake::World::new().ticket(7, |t| t.text(&far));
+        plant(Some(world));
+        let text = issue_text("7", &branch_over(&|_| None, law_settle))
+            .expect("the long text is given whole, not cut short of its end");
+        assert!(
+            text.ends_with("user-attachments/assets/9"),
+            "the read cut the body before its link"
+        );
+        let d = tehas_core::testdir::TestDir::new("attach-far");
+        assert_eq!(
+            gives_nothing(
+                "7",
+                d.path().to_str().unwrap(),
+                &branch_over(&|_| None, law_settle)
+            ),
+            Err(NOT_INSTALLED.to_string()),
+            "a link behind the reach of the cut depth passed the check"
+        );
         plant(None);
     }
 }
