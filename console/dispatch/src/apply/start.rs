@@ -12,7 +12,7 @@
 use super::{text, word, Writer, Wrote};
 use crate::decide::{in_window, iso, window_order};
 use crate::read::host::held;
-use crate::read::run::{gh_env, run_grace_env, run_quiet};
+use crate::read::run::{run_grace_env, run_quiet};
 use crate::settings::account;
 use serde_json::{json, Map, Value};
 use std::io::Write as _;
@@ -471,13 +471,9 @@ impl Writer {
 
     /// The host's command `cmd` run under a bound, with the grace between
     /// TERM and KILL its caller gives, and its output in a file the poll's log
-    /// then prints - as status's, tidy's and health's. The poll's token goes
-    /// with it as `TEHAS_GH_TOKEN`, the one name the poll adds: the grant is
-    /// the poll's own environment plus that name, since `Command::env` does not
-    /// clear what the poll holds. The token is never an argument of the command
-    /// and the poll never writes it anywhere; what the command prints is its
-    /// stdout, which the poll's log prints as the bash's did, so a host command
-    /// the poll runs must print no secret of its own.
+    /// then prints - as status's, tidy's and health's. What the command prints
+    /// is its stdout, which the poll's log prints as the bash's did, so a host
+    /// command the poll runs must print no secret of its own.
     ///
     /// Its exit status, None when it did not end in its bound.
     pub fn status_of(
@@ -490,8 +486,8 @@ impl Writer {
     }
 
     /// status_of under the bound and the TERM-to-KILL grace of `term`: the
-    /// pair a `timeout -k` of those two durations would give, plus `extra`
-    /// names beyond the token the poll gives every host command it runs.
+    /// pair a `timeout -k` of those two durations would give, plus the `extra`
+    /// names the caller gives with the command.
     fn status_of_grace(
         &mut self,
         cmd: &str,
@@ -505,16 +501,14 @@ impl Writer {
         // running. With no file to write it still runs, and the line says so:
         // the caller cannot tell a command that printed nothing from one whose
         // output the poll could not keep.
-        let mut token = gh_env(self.calls.gh_token.as_deref());
-        token.extend_from_slice(extra);
         let out = self
             .scratch("status")
             .and_then(|p| std::fs::File::create(&p).ok().map(|f| (p, f)));
         let Some((path, f)) = out else {
             log.push(format!("WARN: no file to write in for {cmd}"));
-            return run_grace_env(cmd, args, None, term.bound, term.grace, &token);
+            return run_grace_env(cmd, args, None, term.bound, term.grace, extra);
         };
-        let rc = run_grace_env(cmd, args, Some(f), term.bound, term.grace, &token);
+        let rc = run_grace_env(cmd, args, Some(f), term.bound, term.grace, extra);
         let said = std::fs::read_to_string(&path).unwrap_or_default();
         printed.extend(said.lines().map(str::to_string));
         let _ = std::fs::remove_file(&path);

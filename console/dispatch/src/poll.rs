@@ -340,7 +340,6 @@ fn writer(
         home: home.to_path_buf(),
         // The poll has no gh side: the Writer carries none, and its calls
         // run none. GitHub is reached through the ports alone.
-        gh: String::new(),
         docker: "docker".into(),
         calls: Calls::for_poll(
             secs("tehas_store_bound", 20),

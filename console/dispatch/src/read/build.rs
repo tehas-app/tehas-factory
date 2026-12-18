@@ -65,8 +65,6 @@ pub struct Sources<'a> {
     /// without words, and the poll records the class rather than class the
     /// line it logs. Empty when the failed read was not the queue's.
     pub faults: Vec<&'static str>,
-    /// `Wiring::gh_on_host`: false where the site is the operator's.
-    pub gh_on_host: bool,
 }
 
 /// The repository's current name as the code host names its project, None
@@ -327,7 +325,6 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // standing, so the poll reads the repository's name and checks it
     // against the setting.
     s["repo"] = json!(repo_name(src));
-    s["repo_on_code_host"] = json!(!src.gh_on_host);
     let calls = &mut src.calls;
     if let Some(labels) = q.labels.take() {
         s["tehas_labels"] = labels;
@@ -2066,22 +2063,18 @@ esac"#,
             .collect()
     }
 
-    /// The whole poll of a world: the snapshot, the calls the stubs recorded, what
-    /// the poll counted of them, and what it asked the store. The host lives only
-    /// as long as this call, so a case cannot leave it behind. The clock of
+    /// The whole poll of a world: the snapshot, the calls the stubs recorded,
+    /// and what it asked the store. The host lives only as long as this call,
+    /// so a case cannot leave it behind. The clock of
     /// `run.rs` is held for the whole of it: the poll's reads are measured against
     /// that clock, and a retry case of `run.rs` that set it while one of them ran
     /// would be the reason the read gave up.
-    fn poll(world: &Value, broken: &[u64]) -> (Value, Vec<String>, u32, Vec<String>) {
+    fn poll(world: &Value, broken: &[u64]) -> (Value, Vec<String>, Vec<String>) {
         poll_with(world, broken, &settings())
     }
 
     /// `poll`, under settings of the case's own.
-    fn poll_with(
-        world: &Value,
-        broken: &[u64],
-        c: &Settings,
-    ) -> (Value, Vec<String>, u32, Vec<String>) {
+    fn poll_with(world: &Value, broken: &[u64], c: &Settings) -> (Value, Vec<String>, Vec<String>) {
         poll_q(&blocked(), world, broken, c)
     }
 
@@ -2093,14 +2086,14 @@ esac"#,
         world: &Value,
         broken: &[u64],
         c: &Settings,
-    ) -> (Value, Vec<String>, u32, Vec<String>) {
-        let (snap, gh_calls, gh, store, _) = poll_h_asked(queue, world, broken, c, true);
-        (snap, gh_calls, gh, store)
+    ) -> (Value, Vec<String>, Vec<String>) {
+        let (snap, gh_calls, store, _) = poll_h_asked(queue, world, broken, c, true);
+        (snap, gh_calls, store)
     }
 
     /// `poll_q`, and without the code host handle at all when `pulls` is
     /// false: a wiring that made none, where the open pull requests are
-    /// nothing known rather than none open. The fifth part is the numbers
+    /// nothing known rather than none open. The fourth part is the numbers
     /// of each read of the blockers' states.
     fn poll_h_asked(
         queue: &World,
@@ -2108,7 +2101,7 @@ esac"#,
         broken: &[u64],
         c: &Settings,
         pulls: bool,
-    ) -> (Value, Vec<String>, u32, Vec<String>, Vec<Vec<u64>>) {
+    ) -> (Value, Vec<String>, Vec<String>, Vec<Vec<u64>>) {
         let _clock = crate::read::run::no_case_clock();
         let dir = host(world);
         seed(queue, &world.to_string(), broken);
@@ -2121,15 +2114,8 @@ esac"#,
             Ok(s) => s,
             Err(f) => panic!("the stubs answer: {}", f.line),
         };
-        let gh = src.calls.gh_count;
         let asked = asked.lock().unwrap().clone();
-        (
-            snap,
-            calls_of(&dir, "gh"),
-            gh,
-            calls_of(&dir, "store"),
-            asked,
-        )
+        (snap, calls_of(&dir, "gh"), calls_of(&dir, "store"), asked)
     }
 
     fn sources(dir: &Path) -> Sources<'_> {
@@ -2175,12 +2161,7 @@ esac"#,
                 home: Some(dir.to_string_lossy().into_owned()),
                 bound: Duration::from_secs(10),
                 store_bound: Duration::from_secs(10),
-                gh: Some(dir.join("bin").join("gh").to_string_lossy().into_owned()),
                 store: dir.join("bin").join("store").to_string_lossy().into_owned(),
-                gh_count: 0,
-                gh_token: None,
-                retry: run::RetryPolicy::default(),
-                run_gh: run::gh_process,
             },
             systemctl: "true".into(),
             now: 1_793_404_800,
@@ -2207,7 +2188,6 @@ esac"#,
             said: Vec::new(),
             credit: None,
             faults: Vec::new(),
-            gh_on_host: false,
         }
     }
 
@@ -2404,7 +2384,7 @@ esac"#,
     #[test]
     fn the_blocked_issues_read_their_comments_side_by_side_and_their_blockers_once() {
         let w = world();
-        let (snap, calls, gh_count, store, blocker_reads) =
+        let (snap, calls, store, blocker_reads) =
             poll_h_asked(&blocked(), &w, &[], &settings(), true);
 
         // The poll asks the gh stub nothing: the notes, the events and the
@@ -2417,11 +2397,6 @@ esac"#,
             blocker_reads,
             [vec![11, 12, 13]],
             "the states of the blockers are one read of each blocker once"
-        );
-        // The poll's own record of what it paid agrees with the stub's.
-        assert_eq!(
-            gh_count, 0,
-            "the poll counted no gh call because it made none"
         );
 
         // Each issue holds its own numbers, from that one answer, and the shape
@@ -2499,7 +2474,7 @@ esac"#,
             .ticket(41, |t| t.title("issue 41").kind(tehas_ports::Kind::Task));
         let mut c = settings();
         c.improvement_type = Some("Improvement".into());
-        let (snap, calls, _, _) = poll_q(&typed, &w, &[], &c);
+        let (snap, calls, _) = poll_q(&typed, &w, &[], &c);
         // The fake's types beside the two the world names.
         let types = snap["issue_types"].as_array().unwrap();
         assert!(
@@ -2512,7 +2487,7 @@ esac"#,
         assert_eq!(snap["issues"]["41"]["work"]["labels"], json!([]));
         assert!(!calls.iter().any(|c| c.contains("issues/40/events")));
 
-        let (snap, _, _, _) = poll_q(&typed, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&typed, &w, &[], &settings());
         assert_eq!(snap["issues"]["40"]["work"]["labels"], json!([]));
         assert!(snap.get("issue_types").is_none());
     }
@@ -2537,7 +2512,7 @@ esac"#,
             })
             .ticket(32, |t| t.title(epic).marked(Mark::Epic, "alice"))
             .ticket(33, |t| t.title("feat: a part of epic 30"));
-        let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
+        let (snap, calls, _) = poll_q(&epics, &w, &[], &settings());
         assert_eq!(snap["epic_titled"], json!([30, 31]));
         // #30's events are read through the tickets port, as the credit
         // judge's read of it is: the page's REST read beside it is gone, so
@@ -2574,7 +2549,7 @@ esac"#,
                 .event(Happened::Marked(Mark::Epic), Some("bob"), at)
         });
         let w = world();
-        let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
+        let (snap, calls, _) = poll_q(&epics, &w, &[], &settings());
         let read = calls
             .iter()
             .filter(|c| c.contains("issues/30/events?"))
@@ -2687,12 +2662,10 @@ esac"#,
             Err(f) => panic!("the stubs answer: {}", f.line),
         };
         let calls = calls_of(&dir, "gh");
-        let gh_count = src.calls.gh_count;
         assert!(
             calls.is_empty(),
             "the whole read comes from the ports: {calls:?}"
         );
-        assert_eq!(gh_count, 0, "and the poll counts no gh call");
         let reads = |n: u64| -> usize {
             let key = tehas_ports::Item::Ticket(tehas_ports::TicketKey::Number(
                 std::num::NonZeroU64::new(n).expect("a number"),
@@ -2805,7 +2778,6 @@ esac"#,
             calls.is_empty(),
             "the sweep asks the gh stub nothing: {calls:?}"
         );
-        assert_eq!(src.calls.gh_count, 0, "and counts none of them");
     }
 
     /// An issue's records after the writers of a poll.
@@ -3036,7 +3008,7 @@ esac"#,
         world["comments"] = json!({"21": {"data": {"repository": {"issue": {"comments":
                 {"nodes": [{"body": "no marker here",
                             "userContentEdits": {"totalCount": 0, "nodes": []}}]}}}}}});
-        let (snap, _, _, _, blocker_reads) = poll_h_asked(&queue, &world, &[], &settings(), true);
+        let (snap, _, _, blocker_reads) = poll_h_asked(&queue, &world, &[], &settings(), true);
         assert!(
             blocker_reads.is_empty(),
             "no blocker is named, so none is asked: {blocker_reads:?}"
@@ -3072,7 +3044,7 @@ esac"#,
              "editor": {"login": "mallory"}}
         ]}}}}}});
         let _ = ();
-        let (snap, _, _, _) = poll_q(&queue, &world, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
         let nodes = nodes_of(&snap.to_string(), 21);
         assert_eq!(nodes.len(), 2);
         assert_eq!(
@@ -3096,7 +3068,7 @@ esac"#,
         world["comments"]["21"]["data"]["repository"]["issue"]["comments"]["nodes"] =
             json!([world["comments"]["21"]["data"]["repository"]["issue"]["comments"]["nodes"][0]]);
         world["note-edits-fault"] = json!(true);
-        let (snap, _, _, _) = poll_q(&queue, &world, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
         let nodes = nodes_of(&snap.to_string(), 21);
         assert_eq!(
             nodes[0]["userContentEdits"],
@@ -3119,7 +3091,7 @@ esac"#,
              "editor": {"login": "tehas-bot"}}
         ]}}}}}});
         world["note-edits-fault"] = json!(true);
-        let (snap, _, _, _) = poll_q(&queue, &world, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
         let c = &nodes_of(&snap.to_string(), 21)[0];
         assert_eq!(c["userContentEdits"]["failed"], json!(true), "{c}");
         let ours = |w: &str| w == "tehas-bot";
@@ -3138,7 +3110,7 @@ esac"#,
     fn a_failed_comment_read_holds_its_issue_and_starts_nothing() {
         let w = startable(world());
         // With every read answered, the poll goes as far as a start.
-        let (snap, _, _, _) = poll(&w, &[]);
+        let (snap, _, _) = poll(&w, &[]);
         let d = crate::decide::decide(
             &Snapshot::parse(&roomy(snap.clone())),
             &settings(),
@@ -3151,7 +3123,7 @@ esac"#,
             d.log
         );
         // #22's comments are refused; #21 and #23 stand.
-        let (snap, _, _, _) = poll(&w, &[22]);
+        let (snap, _, _) = poll(&w, &[22]);
         let parsed = Snapshot::parse(&snap);
         assert_eq!(
             snap["issues"]["22"]["comments"],
@@ -3199,7 +3171,7 @@ esac"#,
     fn the_comment_read_is_one_an_issue_and_a_failed_read_spoils_only_its_own() {
         let (w, q) = wide_world(12);
         let w = startable(w);
-        let (snap, _, _, _) = poll_q(&q, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&q, &w, &[], &settings());
         for n in 21..=32 {
             let nodes = nodes_of(&snap.to_string(), n);
             assert_eq!(nodes.len(), 1, "issue {n} is read once, whole");
@@ -3212,7 +3184,7 @@ esac"#,
         }
 
         // #32 is refused; its neighbours keep their answers.
-        let (snap, _, _, _) = poll_q(&q, &w, &[32], &settings());
+        let (snap, _, _) = poll_q(&q, &w, &[32], &settings());
         for n in 21..=31 {
             assert!(
                 snap["issues"][n.to_string()]["comments"]
@@ -3239,7 +3211,7 @@ esac"#,
         );
 
         // #21 is refused: its hold ends the poll, and nothing starts.
-        let (snap, _, _, _) = poll_q(&q, &w, &[21], &settings());
+        let (snap, _, _) = poll_q(&q, &w, &[21], &settings());
         assert_eq!(
             snap["issues"]["21"]["comments"],
             json!({"failed": true, "line": FAILED_NOTES}),
@@ -3272,7 +3244,7 @@ esac"#,
         let mut w = world();
         // The merged read answers #11 and #12 but not #13, which #23 names.
         w["states"] = json!({"11": "OPEN", "12": "CLOSED"});
-        let (snap, _, _, _) = poll(&w, &[]);
+        let (snap, _, _) = poll(&w, &[]);
         let parsed = Snapshot::parse(&snap);
         assert_eq!(parsed.issues[&23].blockers, states(&[]));
         assert_eq!(
@@ -3298,7 +3270,7 @@ esac"#,
             t.mark(tehas_ports::Mark::State(tehas_ports::State::Question))
         });
         w["asking"] = json!([{"number": 22, "labels": [{"name": "tehas:question"}]}]);
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         // The asking issue is one of the numbers asked for, not asked for
         // twice: its answer carries its own comment once.
         let nodes = nodes_of(&snap.to_string(), 22);
@@ -3328,7 +3300,7 @@ esac"#,
         let queue = blocked().ticket(22, |t| {
             t.mark(tehas_ports::Mark::State(tehas_ports::State::Question))
         });
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert!(snap["bot_id"].is_null());
         assert_eq!(snap["asking"]["failed"], true, "{}", snap["asking"]);
         let line = snap["asking"]["line"].as_str().unwrap_or_default();
@@ -3362,7 +3334,7 @@ esac"#,
         // #23 stays a candidate of rule 6 and keeps the label in the blocked
         // list, but the queue did not answer for it.
         let queue = blocked_of(&[21, 22]);
-        let (snap, _, _, _, blocker_reads) = poll_h_asked(&queue, &w, &[], &settings(), true);
+        let (snap, _, _, blocker_reads) = poll_h_asked(&queue, &w, &[], &settings(), true);
         // The two issues on the page are read; #23, off the page, is not.
         assert_eq!(nodes_of(&snap.to_string(), 21).len(), 1);
         assert_eq!(nodes_of(&snap.to_string(), 22).len(), 1);
@@ -3412,7 +3384,7 @@ esac"#,
             let queue = blocked().change(90, "feature/other-90", |c| {
                 c.body("Closes #21, #22").author(author).fork(fork)
             });
-            let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+            let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
             assert_eq!(snap.get("pulls_name"), None, "{what} names nothing");
             assert!(
                 Snapshot::parse(&snap).pulls_name.is_empty(),
@@ -3433,7 +3405,7 @@ esac"#,
             .change(91, "feature/other-91", |c| {
                 c.body("Fixes #22").author("alice")
             });
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert_eq!(snap["pulls_name"], json!({"21": [90], "22": [91]}));
     }
 
@@ -3457,7 +3429,7 @@ esac"#,
             .find(|p| p["isCrossRepository"] == json!(false))
             .unwrap()["url"]
             .clone();
-        let (snap, _, _, _) = poll_q(&fake, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&fake, &w, &[], &settings());
         let parsed = Snapshot::parse(&snap);
         let own = ClosingPr {
             url: own.as_str().unwrap().to_string(),
@@ -3490,7 +3462,7 @@ esac"#,
                 c.body("Resolves #212, which is not #21").author("alice")
             })
             .change(93, "x", |c| c.author("alice"));
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert_eq!(
             snap["pulls_name"],
             json!({"21": [90], "22": [90]}),
@@ -3523,7 +3495,7 @@ esac"#,
             .change(91, "feature/other-91", |c| {
                 c.body("Fixes #21 and #22").author("alice")
             });
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert_eq!(snap["pulls_name"], json!({"21": [90, 91], "22": [91]}));
         // The same world through the same port: what the handle answers is
         // what the snapshot must carry, link and cite alike.
@@ -3628,7 +3600,7 @@ esac"#,
     #[test]
     fn a_page_that_answered_no_open_pull_requests_writes_no_names() {
         let w = world();
-        let (snap, _, _, _, _) = poll_h_asked(&blocked(), &w, &[], &settings(), false);
+        let (snap, _, _, _) = poll_h_asked(&blocked(), &w, &[], &settings(), false);
         assert_eq!(snap.get("pulls_name"), None);
         assert!(Snapshot::parse(&snap).pulls_name.is_empty());
     }

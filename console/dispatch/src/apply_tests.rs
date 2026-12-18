@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::poll::End;
-use crate::read::run::{gh_process, Calls, RetryPolicy};
+use crate::read::run::Calls;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex, Weak};
@@ -14,20 +14,14 @@ use tehas_core::plan::REFUSED;
 use tehas_core::testdir::TestDir;
 
 /// A stub answers each call, writes `<name> <args>` to calls.log, and exits
-/// 1 when a line of fail-<name> is in its args. When
-/// want-token-<name> names a file, the stub says one word on that file of the
-/// world if it ran with a token; the word is the only thing it writes, so a
-/// test can count the processes that were given one without any part of a
-/// token reaching a file, a log or an argument. want-from-poll-<name> is the
-/// same for `TEHAS_FROM_POLL`, the name the poll gives the status alone.
+/// 1 when a line of fail-<name> is in its args. want-from-poll-<name> is
+/// the file the stub says its word on for `TEHAS_FROM_POLL`, the name the
+/// poll gives the status alone.
 const STUB: &str = r#"#!/bin/bash
 d=$(dirname "$0")
 name=$(basename "$0")
 input=""
 printf '%s %s%s\n' "$name" "$*" "${input:+ <<< $input}" >>"$d/calls.log"
-if [ -f "$d/want-token-$name" ] && [ -n "${TEHAS_GH_TOKEN:-}" ]; then
-  printf 'token\n' >>"$d/$(cat "$d/want-token-$name")"
-fi
 if [ -f "$d/want-from-poll-$name" ]; then
   [ "${TEHAS_FROM_POLL:-absent}" = 1 ] && printf 'from-poll\n' >>"$d/$(cat "$d/want-from-poll-$name")"
   printf '%s\n' "${TEHAS_FROM_POLL:-absent}" >>"$d/$(cat "$d/want-from-poll-$name").seen"
@@ -421,20 +415,13 @@ pub(super) fn world() -> World {
     let w = Writer {
         repo: "example-owner/example-product".into(),
         home: dir.join("home"),
-        gh: s("gh"),
         docker: s("docker"),
         calls: Calls {
             home: None,
             bound: Duration::from_secs(10),
             store_bound: Duration::from_secs(10),
-            gh: Some(s("gh")),
             store: s("store"),
-            gh_count: 0,
-            gh_token: None,
-            retry: RetryPolicy::default(),
-            run_gh: gh_process,
         },
-        gh_on_host: true,
         poll_at: 1000,
         row_not_begun: false,
         before: 990,
@@ -554,24 +541,6 @@ impl World {
     }
 
     /// Make <program>'s stub record a line in <file> of the world when it ran
-    /// with `TEHAS_GH_TOKEN` set. One line per process that saw a token.
-    fn asks_for_token(&self, program: &str, file: &str) {
-        fs::write(
-            self.dir.join(format!("want-token-{program}")),
-            format!("{file}\n"),
-        )
-        .unwrap();
-    }
-
-    /// The three host commands of a poll - tidy, the status and health - each
-    /// recording its word in <file> when it was given a token.
-    fn expects_a_token_on_its_host_commands(&self, file: &str) {
-        for program in ["tidy", "status", "health"] {
-            self.asks_for_token(program, file);
-        }
-    }
-
-    /// Make <program>'s stub record a line in <file> of the world when it ran
     /// with `TEHAS_FROM_POLL` set to exactly `1`, and in `<file>.seen` the
     /// value it ran with (`absent` for none), so a case can say both that the
     /// status was told and that nothing else was.
@@ -591,8 +560,8 @@ impl World {
         }
     }
 
-    /// The words the stubs said for the token, one line per process that was
-    /// given one.
+    /// The words the stubs said for the name they were asked about, one line
+    /// per process that said one.
     fn token_said(&self, file: &str) -> Vec<String> {
         self.lines_of(file)
     }
@@ -928,72 +897,19 @@ fn a_projects_own_word_of_an_ask_reaches_the_ticket_as_its_mark() {
     );
 }
 
-/// The token both token tests give the poll, and the file their stubs say
-/// their word on.
-const TOKEN: &str = "ghs_poll";
+/// The file the from-poll stubs say their word on.
 const GIVEN: &str = "given";
 
 #[test]
-fn the_poll_gives_its_host_commands_its_token() {
-    // tidy, the status and health are host commands the poll runs through
-    // status_of: each of them gets the poll's token as TEHAS_GH_TOKEN, the same
-    // value the poll's own gh calls get, so the shim of a gh they run asks for
-    // none. The stubs say one word when they saw a token; the poll's taking of
-    // it is the case of the same name in read/run.rs, so here the poll starts
-    // out holding one.
-    let mut t = world();
-    t.expects_a_token_on_its_host_commands(GIVEN);
-    t.w.calls.gh_token = Some(TOKEN.into());
-    let mut printed = Vec::new();
-    runs_host_commands(&mut t.w, true, &mut printed);
-    assert_eq!(t.token_said(GIVEN), vec!["token"; 3]);
-    // The three lines are the three commands' own words, so neither of them
-    // stands in for another: the token reaches no output of any of them.
-    assert_eq!(
-        printed,
-        vec!["the tidy line", "the status line", "the health line"]
-    );
-    // The issue's rule: the token is in no log line and no argument.
-    assert!(!t.calls().iter().any(|c| c.contains(TOKEN)));
-    // The end's own arguments: a dry poll's tidy is asked for a dry run, the
-    // way End sends it and no other way. The name is a path, so the call is
-    // named by the word after its last slash.
-    let tidy = t.w.host.tidy_cmd.rsplit('/').next().unwrap().to_string();
-    assert!(t
-        .calls()
-        .iter()
-        .any(|c| c.starts_with(&format!("{tidy} tidy run --dry-run"))));
-}
-
-#[test]
-fn host_commands_get_none_without_a_token() {
-    // With no app named, or no token the poll could take, nothing is given. The
-    // gh side of the rule is `a_token_that_could_not_be_had_leaves_the_calls_as_they_were`
-    // in read/run.rs.
-    let mut t = world();
-    t.expects_a_token_on_its_host_commands(GIVEN);
-    assert_eq!(t.w.calls.gh_token, None);
-    let mut printed = Vec::new();
-    runs_host_commands(&mut t.w, true, &mut printed);
-    assert_eq!(t.token_said(GIVEN), Vec::<String>::new());
-    assert_eq!(
-        printed,
-        vec!["the tidy line", "the status line", "the health line"]
-    );
-}
-
-#[test]
 fn the_status_is_told_the_poll_ran_it_and_the_others_are_not() {
-    // The bug of #1169: the status took "the poll gave me its token" for "the
-    // poll ran me", so on a host with a machine-user token, or after a token
-    // read that failed, it ran health and the poll ran it again. The name of
-    // the poll is its own and says nothing about a token, so this world holds
-    // none: the status still learns it, and tidy and health do not - health
-    // especially, since it is the command the poll runs next and the one that
-    // must refresh the file itself.
+    // The bug of #1169: the status took the one name the poll gives it for a
+    // sign that any host command of the poll had run it, so it ran health and
+    // the poll ran it again. The name is the status's alone: the status still
+    // learns it, and tidy and health do not - health especially, since it is
+    // the command the poll runs next and the one that must refresh the file
+    // itself.
     let mut t = world();
     t.expects_from_poll_on_its_host_commands(GIVEN);
-    assert_eq!(t.w.calls.gh_token, None);
     let mut printed = Vec::new();
     runs_host_commands(&mut t.w, true, &mut printed);
     assert_eq!(t.token_said(GIVEN), vec!["from-poll"]);
@@ -1007,6 +923,14 @@ fn the_status_is_told_the_poll_ran_it_and_the_others_are_not() {
         printed,
         vec!["the tidy line", "the status line", "the health line"]
     );
+    // The end's own arguments: a dry poll's tidy is asked for a dry run, the
+    // way End sends it and no other way. The name is a path, so the call is
+    // named by the word after its last slash.
+    let tidy = t.w.host.tidy_cmd.rsplit('/').next().unwrap().to_string();
+    assert!(t
+        .calls()
+        .iter()
+        .any(|c| c.starts_with(&format!("{tidy} tidy run --dry-run"))));
 }
 
 #[test]
