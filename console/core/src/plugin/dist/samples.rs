@@ -20,7 +20,7 @@ fn refusals(files: &[(&str, &str)]) -> Vec<String> {
         .iter()
         .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
         .collect();
-    vet(&m, &got, &hosts::shipped()).refusals
+    vet(&m, &got, hosts::shipped()).refusals
 }
 
 /// A driver's code: each runs eval, the Function constructor, a computed
@@ -647,7 +647,7 @@ fn a_listed_library_keeps_the_import_and_tehas_rules() {
         .iter()
         .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
         .collect();
-    let got = vet(&m, &got, &hosts::shipped()).refusals;
+    let got = vet(&m, &got, hosts::shipped()).refusals;
     let mut passed = Vec::new();
     for why in [
         "imports \"tehas\"",
@@ -777,7 +777,7 @@ fn vetted(m: &crate::plugin::manifest::Manifest, files: &[(&str, &str)]) -> Vec<
         .iter()
         .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
         .collect();
-    vet(m, &got, &hosts::shipped()).refusals
+    vet(m, &got, hosts::shipped()).refusals
 }
 
 /// The fifth review: an `eval` in a listed library the plugin's code

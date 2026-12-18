@@ -6284,10 +6284,12 @@ mod tests {
                 true,
                 Box::new(|t| {
                     let npm = super::upstream("npm:pad@1.0.0").unwrap();
-                    vec![
-                        super::upstream_url(&npm, &format!("{t}/.."), crate::plugin::hosts::shipped())
-                            .unwrap_err(),
-                    ]
+                    vec![super::upstream_url(
+                        &npm,
+                        &format!("{t}/.."),
+                        crate::plugin::hosts::shipped(),
+                    )
+                    .unwrap_err()]
                 }),
             ),
             (
@@ -6295,7 +6297,10 @@ mod tests {
                 false,
                 Box::new(move |t| {
                     let git = super::upstream(&format!("git:{t}/o/r@{commit}")).unwrap();
-                    vec![super::upstream_url(&git, "x.js", crate::plugin::hosts::shipped()).unwrap_err()]
+                    vec![
+                        super::upstream_url(&git, "x.js", crate::plugin::hosts::shipped())
+                            .unwrap_err(),
+                    ]
                 }),
             ),
         ];

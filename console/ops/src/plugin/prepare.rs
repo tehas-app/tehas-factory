@@ -258,7 +258,7 @@ pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
             Err(why) => r.refusals.push(why),
         }
     }
-    let v = dist::vet(m, &got, &hosts::shipped());
+    let v = dist::vet(m, &got, hosts::shipped());
     r.refusals.extend(v.refusals);
     r.dist_sha256 = Some(v.sha256);
     r.dist_files = got;
