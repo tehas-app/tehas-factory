@@ -148,6 +148,27 @@ fn a_young_push_fault_starts_nothing() {
     assert_eq!(kept_fault(&w), text, "the poll touches no file");
 }
 
+/// A dry poll on an aged fault names no start and keeps the hold: the
+/// release of the freed start is a thing of polls that start, and the
+/// record on disk stands as it stood, untouched.
+#[test]
+fn a_dry_poll_on_an_aged_fault_names_no_start_and_keeps_the_hold() {
+    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+    let (w, served) = served_world(&ready_two(), "queue-fault-dry", 2);
+    pin_ready(&w);
+    let text = seed_fault(&w, &at);
+    let r = w.dispatch(&["--dry-run"]);
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    lacks(
+        &r.out,
+        &format!("starting #7 alone: the sandbox could not push at {at}"),
+    );
+    lacks(&r.out, "starting #");
+    assert_eq!(kept_fault(&w), text, "the dry poll touches no file");
+}
+
 /// A fault past its wait frees exactly one start of the poll, and not the
 /// second: the rules decide as with no fault, `starts` lets the first
 /// through saying so, and the record on disk stands for that start's own
