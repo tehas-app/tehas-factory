@@ -13,12 +13,12 @@ use super::world::{World, FACTORY, OPERATOR};
 use super::MemoryTokens;
 use crate::{
     Account, AccountKind, Actor, At, Blocker, Blueprint, BlueprintNo, BlueprintWrites, Blueprints,
-    Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, Cite, Cites, CodeHost, CodeHostWrites,
-    Comment, CommentId, Depth, Filter, Got, Identity, Join, Login, MarkHeld, Marker, MarkerEdit,
-    MeterRow, OpenWork, Outcome, Pool, PortName, ProjectId, ProjectName, Realm, Ref, Refusal,
-    Report, Reports, Revision, Scope, Site, Standing, TargetId, TicketDigest, TicketKey,
-    TicketWrites, Tickets, TokenStore, Took, Unread, WebLink, Whole, Window, WorkItem, Write,
-    ALL_MAX,
+    Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, ChangeNo, Cite, Cites, CodeHost,
+    CodeHostWrites, Comment, CommentId, Depth, Filter, GitRemote, Got, Identity, Item, Join,
+    KeyText, Login, MarkHeld, Marker, MarkerEdit, MeterRow, Named, OpenWork, Outcome, Pool,
+    PortName, ProjectId, ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Scope, Site,
+    SitePage, Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, TokenStore, Took,
+    Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -288,6 +288,40 @@ impl Site for FakeSite {
 
     fn marker_text(&self, marker: &crate::Marker) -> String {
         marker_text(marker)
+    }
+
+    fn names_in(&self, text: &str) -> Vec<Named> {
+        names_in(&self.world.project(), text)
+    }
+
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        let project = self.world.project();
+        (remote.as_str() == format!("https://fake.test/{}.git", project.as_str()))
+            .then_some(project)
+    }
+
+    fn page(&self, page: &SitePage) -> Option<WebLink> {
+        let project = self.world.project();
+        match page {
+            SitePage::Project => Some(web(project.as_str())),
+            SitePage::Tickets(filter) => Some(web(&format!(
+                "{}/t?{}",
+                project.as_str(),
+                filter_words(filter)
+            ))),
+            SitePage::Unknown => None,
+        }
+    }
+
+    fn holds_marker(&self, text: &str) -> bool {
+        holds_marker(text)
+    }
+
+    /// `<login>@fake.test`, and None for an account with no id: the
+    /// fake's own noreply form.
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        who.id.as_ref()?;
+        Some(format!("{}@fake.test", who.login.as_str()))
     }
 
     /// A clone that shares the meter, the tokens and the world. A view of
@@ -859,6 +893,201 @@ pub(crate) fn mark_name(mark: &crate::Mark) -> String {
         Mark::Epic => word("mark", "Epic".into()),
         Mark::Project(name) => name.as_str().into(),
     }
+}
+
+/// The host of every link the fake gives.
+const FAKE_HOST: &str = "https://fake.test/";
+
+/// The items the fake's own words name: links in its own form,
+/// `https://fake.test/<project>/{t,c}/<key>`, and the fake's own cites,
+/// `ticket <key>` and `change <n>`, each naming another project where
+/// ` of <project>` follows it. A name inside a code span names nothing:
+/// the text is read whole, and what stands between two backticks is
+/// code.
+pub(crate) fn names_in(project: &ProjectName, text: &str) -> Vec<Named> {
+    let mut found: Vec<Named> = Vec::new();
+    let mut base = 0usize;
+    let mut outside = true;
+    for part in text.split('`') {
+        if outside {
+            links(project, part, base, &mut found);
+            cites(project, part, base, &mut found);
+        }
+        base += part.len() + 1;
+        outside = !outside;
+    }
+    found.sort_by_key(|n| n.at);
+    found
+}
+
+/// The bytes of a key, a project name or a token: ASCII letters, digits
+/// and `.` `_` `:` `/` `-`, what a fake link or cite carries.
+fn name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-')
+}
+
+/// The length of the token that stands at the start of `text`.
+fn token_end(text: &str) -> usize {
+    text.bytes().take_while(|b| name_byte(*b)).count()
+}
+
+/// An item number as the fake writes it: digits with no leading zero.
+fn number(s: &str) -> Option<NonZeroU64> {
+    if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// A ticket key as the fake writes it: a number, or a key of `KeyText`'s
+/// rule.
+fn ticket_key(s: &str) -> Option<TicketKey> {
+    if let Some(n) = number(s) {
+        return Some(TicketKey::Number(n));
+    }
+    KeyText::new(s).ok().map(TicketKey::Key)
+}
+
+/// The links of `part`, each found in `part` at `base` bytes from the
+/// start of the text.
+fn links(project: &ProjectName, part: &str, base: usize, found: &mut Vec<Named>) {
+    let mut at = 0usize;
+    while let Some(i) = part[at..].find(FAKE_HOST) {
+        let start = at + i;
+        let rest = &part[start + FAKE_HOST.len()..];
+        let end = token_end(rest);
+        let whole = &rest[..end];
+        let mut segs = whole.splitn(4, '/');
+        let (Some(owner), Some(repo), Some(kind), Some(key)) =
+            (segs.next(), segs.next(), segs.next(), segs.next())
+        else {
+            at = start + 1;
+            continue;
+        };
+        let item = match kind {
+            "t" => ticket_key(key).map(Item::Ticket),
+            "c" => number(key).map(|n| Item::Change(ChangeNo::from(n))),
+            _ => None,
+        };
+        match (item, WebLink::new(format!("{FAKE_HOST}{whole}")).ok()) {
+            (Some(item), Some(link)) => {
+                let name = ProjectName::new(format!("{owner}/{repo}"));
+                let here = name == *project;
+                found.push(Named::new(
+                    name,
+                    here,
+                    item,
+                    link,
+                    (base + start) as u32,
+                    (FAKE_HOST.len() + end) as u32,
+                ));
+                at = start + FAKE_HOST.len() + end;
+            }
+            _ => at = start + 1,
+        }
+    }
+}
+
+/// The cites of `part`, each found in `part` at `base` bytes from the
+/// start of the text.
+fn cites(project: &ProjectName, part: &str, base: usize, found: &mut Vec<Named>) {
+    for (word, kind) in [("ticket ", "t"), ("change ", "c")] {
+        let mut at = 0usize;
+        while let Some(i) = part[at..].find(word) {
+            let start = at + i;
+            let rest = &part[start + word.len()..];
+            let end = token_end(rest);
+            let token = &rest[..end];
+            let item = match kind {
+                "t" => ticket_key(token).map(Item::Ticket),
+                _ => number(token).map(|n| Item::Change(ChangeNo::from(n))),
+            };
+            let (name, said) = match rest[end..].strip_prefix(" of ") {
+                Some(tail) if token_end(tail) > 0 => {
+                    let e = token_end(tail);
+                    (ProjectName::new(&tail[..e]), 4 + e)
+                }
+                _ => (project.clone(), 0),
+            };
+            let link = WebLink::new(format!("{FAKE_HOST}{}/{kind}/{token}", name.as_str())).ok();
+            match (item, link) {
+                (Some(item), Some(link)) => {
+                    let here = name == *project;
+                    let len = word.len() + end + said;
+                    found.push(Named::new(
+                        name,
+                        here,
+                        item,
+                        link,
+                        (base + start) as u32,
+                        len as u32,
+                    ));
+                    at = start + len;
+                }
+                _ => at = start + word.len(),
+            }
+        }
+    }
+}
+
+/// A ticket list's filter as the fake's page words it: each field it
+/// sets, in the field's order, and nothing else.
+fn filter_words(filter: &Filter) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(open) = filter.open {
+        parts.push(format!("open={open}"));
+    }
+    for mark in &filter.carrying {
+        let word = mark_name(mark);
+        if !word.is_empty() {
+            parts.push(format!("carrying={}", escaped(&word)));
+        }
+    }
+    for mark in &filter.carrying_any {
+        let word = mark_name(mark);
+        if !word.is_empty() {
+            parts.push(format!("carrying-any={}", escaped(&word)));
+        }
+    }
+    if let Some(kind) = &filter.kind {
+        parts.push(format!("kind={}", escaped(&format!("{kind:?}"))));
+    }
+    if let Some(target) = &filter.target {
+        parts.push(format!("target={}", escaped(target.as_str())));
+    }
+    for (word, key) in [
+        ("blocker", &filter.blocker),
+        ("part", &filter.part),
+        ("mention", &filter.mention),
+    ] {
+        if let Some(key) = key {
+            parts.push(format!("{word}={}", escaped(&key_text(key))));
+        }
+    }
+    parts.join("&")
+}
+
+/// Each writable marker's own word, as `marker_text` begins its text.
+const MARKER_FORMS: &[&str] = &[
+    "Blocked {",
+    "Declined {",
+    "Finish(",
+    "HoldCleared",
+    "LastAttempt(",
+    "Link {",
+    "Millwright(",
+    "Park(",
+    "Project {",
+    "Question {",
+    "TicketOf(",
+];
+
+/// Whether a text holds a marker of ours: any text that holds the
+/// marker's own form, in the fake's words for it. The fake reads no
+/// marker back from a text, so this is a plain search; it says true more
+/// than it must, which is the safe side of the check.
+pub(crate) fn holds_marker(text: &str) -> bool {
+    MARKER_FORMS.iter().any(|form| text.contains(form))
 }
 
 impl Identity for Handle {

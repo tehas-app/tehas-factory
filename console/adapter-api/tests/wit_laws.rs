@@ -67,7 +67,8 @@ fn the_world_is_tehas_adapter_3_0_0() {
 }
 
 #[test]
-fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_exports_the_site() {
+fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_exports_both_interfaces()
+{
     let (resolve, package, world) = world();
     let w = &resolve.worlds[world];
     assert_eq!(
@@ -76,7 +77,7 @@ fn the_world_imports_its_type_owner_the_network_the_log_and_the_files_and_export
     );
     assert_eq!(
         names(&resolve, package, w.exports.keys().cloned()),
-        ["site"]
+        ["credential", "site"]
     );
     // Each import's functions: the type owner holds none, `http` its one
     // request, `log` its one line and `blobs` its one read.
@@ -491,9 +492,11 @@ fn the_ticket_writes_resource_holds_its_own_methods_in_the_writers_order() {
 }
 
 /// The site's own functions, beside its handles: the realms, the meter,
-/// a mark's name, a marker's text, and the naming of the instance, which
-/// the host speaks once before the first handle opens. `Site::until` is
-/// not one of them: the host answers it (10.2).
+/// a mark's name, a marker's text, the naming of the instance, which the
+/// host speaks once before the first handle opens, and the five pure
+/// answers: what a text names, what a remote reads back to, a page's
+/// address, whether a text holds a marker, and a commit email.
+/// `Site::until` is not one of them: the host answers it (10.2).
 #[test]
 fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
     let (resolve, _, _) = world();
@@ -508,11 +511,16 @@ fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
     assert_eq!(
         own,
         [
+            "commit-email",
             "configure-instance",
+            "holds-marker",
             "mark-name",
             "marker-text",
             "meter",
-            "realms"
+            "names-in",
+            "page",
+            "project-of",
+            "realms",
         ]
     );
     assert!(!site.functions.keys().any(|n| n.contains("until")));
@@ -541,6 +549,86 @@ fn the_site_answers_its_realms_meter_marks_and_markers_and_no_deadline() {
             ("points", "u32".to_string()),
         ]
     );
+}
+
+/// The five pure answers, whole: `names-in` answers the named record over
+/// the text, `project-of` reads a remote back to a project, `page` asks a
+/// page and answers a link, `holds-marker` answers a bool, and
+/// `commit-email` answers a string. Each option answers none where the
+/// site has none. Beside them the fields this pass adds: a mark-held's
+/// making time, a part's title and link, and a ticket change's parts.
+#[test]
+fn the_pure_answers_stand_in_the_world_with_the_new_fields() {
+    let (resolve, _, _) = world();
+    let site = site(&resolve);
+    let call_shape = |name: &str| -> (String, String) {
+        let f = site
+            .functions
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is none"));
+        let params: Vec<String> = f.params.iter().map(|p| shape(&resolve, &p.ty)).collect();
+        let answer = f
+            .result
+            .as_ref()
+            .map(|t| shape(&resolve, t))
+            .unwrap_or_else(|| "_".to_string());
+        (params.join("+"), answer)
+    };
+    assert_eq!(
+        call_shape("names-in"),
+        ("string".to_string(), "list<named>".to_string())
+    );
+    assert_eq!(
+        call_shape("project-of"),
+        ("git-remote".to_string(), "option<project-name>".to_string())
+    );
+    assert_eq!(
+        call_shape("page"),
+        ("site-page".to_string(), "option<web-link>".to_string())
+    );
+    assert_eq!(
+        call_shape("holds-marker"),
+        ("string".to_string(), "bool".to_string())
+    );
+    assert_eq!(
+        call_shape("commit-email"),
+        ("account".to_string(), "option<string>".to_string())
+    );
+    let TypeDefKind::Record(row) = owner_type(&resolve, "named") else {
+        panic!("named is not a record");
+    };
+    let names: Vec<&str> = row.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["project", "here", "item", "link", "at", "len"]);
+    let TypeDefKind::Variant(v) = owner_type(&resolve, "site-page") else {
+        panic!("site-page is not a variant");
+    };
+    let cases: Vec<(&str, Option<String>)> = v
+        .cases
+        .iter()
+        .map(|c| (c.name.as_str(), c.ty.as_ref().map(|t| shape(&resolve, t))))
+        .collect();
+    assert_eq!(
+        cases,
+        [
+            ("project", None),
+            ("tickets", Some("filter".to_string())),
+            ("unknown", None),
+        ]
+    );
+    for (what, field) in [
+        ("mark-held", "created"),
+        ("part", "title"),
+        ("part", "link"),
+        ("ticket-change", "parts"),
+    ] {
+        let TypeDefKind::Record(row) = owner_type(&resolve, what) else {
+            panic!("{what} is not a record");
+        };
+        assert!(
+            row.fields.iter().any(|f| f.name == field),
+            "{what} holds no {field}"
+        );
+    }
 }
 
 /// The blueprints' read resource holds the twelve methods of its trait,
@@ -1136,19 +1224,18 @@ fn the_credential_interface_adds_one_record_and_uses_the_type_owner() {
     );
 }
 
-/// The credential interface stands in the package while its socket is
-/// still being built: the world exports the site alone, and the
-/// credential functions cross once the host and the component both
-/// answer them.
+/// The credential interface is the package's own, and the world exports
+/// it beside the site: every adapter carries its five functions, whether
+/// it answers them yet or refuses each.
 #[test]
-fn the_credential_interface_stands_in_the_package_until_the_socket_lands() {
+fn the_credential_interface_is_the_packages_own_and_the_world_exports_it() {
     let (resolve, package, world) = world();
     let exports = names(
         &resolve,
         package,
         resolve.worlds[world].exports.keys().cloned(),
     );
-    assert_eq!(exports, ["site"]);
+    assert_eq!(exports, ["credential", "site"]);
     assert_eq!(
         credential(&resolve).package,
         Some(package),
