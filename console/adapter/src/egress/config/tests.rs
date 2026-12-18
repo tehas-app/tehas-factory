@@ -2405,7 +2405,7 @@ fn good_body(read_only: bool) -> String {
         &format!("\"{TOKEN}\""),
         &format!("\"{FUTURE}\""),
         &format!("\"{}\"", scope_word(read_only)),
-        &project(&format!("\"123456789\""), &format!("\"{REPO}\"")),
+        &project("\"123456789\"", &format!("\"{REPO}\"")),
     )
 }
 
@@ -2547,7 +2547,7 @@ fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
 #[test]
 fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
     let s = || "\"session\"".to_string();
-    let own = project(&format!("\"123456789\""), &format!("\"{REPO}\""));
+    let own = project("\"123456789\"", &format!("\"{REPO}\""));
     let q = |x: &str| format!("\"{x}\"");
     let t = || q(TOKEN);
     let answer = |body: String| answer_bytes(FINE, &[], body.as_bytes());
@@ -2756,12 +2756,7 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
         ),
         (
             "no name",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &s(),
-                &format!("{{\"id\": \"123456789\"}}"),
-            ),
+            whole(&t(), &q(FUTURE), &s(), r#"{"id": "123456789"}"#),
         ),
         (
             "a third key of a project",
@@ -2787,21 +2782,16 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
                 &t(),
                 &q(FUTURE),
                 &s(),
-                &project(&format!("\"1\""), "\"someone/else\""),
+                &project("\"1\"", "\"someone/else\""),
             ),
         ),
         (
             "a name that is the tail alone",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &s(),
-                &project(&format!("\"1\""), "\"web\""),
-            ),
+            whole(&t(), &q(FUTURE), &s(), &project("\"1\"", "\"web\"")),
         ),
         (
             "a name of nothing",
-            whole(&t(), &q(FUTURE), &s(), &project(&format!("\"1\""), "\"\"")),
+            whole(&t(), &q(FUTURE), &s(), &project("\"1\"", "\"\"")),
         ),
         (
             "a project of no object",
@@ -2861,7 +2851,7 @@ fn an_answer_that_names_another_scope_mints_nothing() {
             &format!("\"{TOKEN}\""),
             &format!("\"{FUTURE}\""),
             &format!("\"{other}\""),
-            &project(&format!("\"1\""), &format!("\"{REPO}\"")),
+            &project("\"1\"", &format!("\"{REPO}\"")),
         );
         let f = fake(
             A,
@@ -3461,7 +3451,7 @@ fn the_answer_check_never_panics_on_a_malformed_answer() {
             &format!("\"{TOKEN}\""),
             &format!("\"{expiry}\""),
             &format!("\"{}\"", scope_word(false)),
-            &project(&format!("\"123456789\""), &format!("\"{REPO}\"")),
+            &project("\"123456789\"", &format!("\"{REPO}\"")),
         );
         bodies.push(body.into_bytes());
     }
@@ -3527,7 +3517,7 @@ fn an_answer_naming_the_repository_in_another_case_is_accepted() {
         &format!("\"{TOKEN}\""),
         &format!("\"{FUTURE}\""),
         &format!("\"{}\"", scope_word(false)),
-        &project(&format!("\"123456789\""), "\"ACME/web\""),
+        &project("\"123456789\"", "\"ACME/web\""),
     );
     let f = fake(
         A,
