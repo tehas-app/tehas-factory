@@ -834,7 +834,11 @@ mod tests {
 
     #[test]
     fn a_component_with_an_extra_import_is_refused() {
-        refused_for_its_own(EXTRA_IMPORT, &[&imports::import_of("ledger")], &["credential"]);
+        refused_for_its_own(
+            EXTRA_IMPORT,
+            &[&imports::import_of("ledger")],
+            &["credential"],
+        );
     }
 
     #[test]
