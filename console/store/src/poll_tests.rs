@@ -379,6 +379,7 @@ fn the_api_shape_names_the_figures_the_api_carries() {
             "wallMs": 24_400,
             "cpuMs": 1500,
             "calls": 12,
+            "gh": 12,
             "adapter": 0,
             "writes": 5,
             "starts": 0,
@@ -397,6 +398,26 @@ fn the_api_shape_names_the_figures_the_api_carries() {
     assert!(v.get("line").is_none(), "{v}");
     assert!(v["last"].get("wall_ms").is_none(), "{v}");
     assert_eq!(v["verb"], "poll-show");
+}
+
+#[test]
+fn both_words_of_the_count_are_there_and_alike_in_every_answer() {
+    let home = home("poll-api-both-words");
+    let r = files(&home, 9, None);
+    let real = 1_792_000_000_000;
+    // The answer that records the row prints both keys with the same figure.
+    let v = record(&home, NOW - 60, &r, real - 2000, real, Some(0));
+    assert_eq!(v["calls"], 9);
+    assert_eq!(v["gh"], v["calls"], "{v}");
+    // The api shape and the plain reading print them alike too: the old
+    // word was promised for all of 2.x and a reader of either key gets
+    // the one figure.
+    let v = api(&home, NOW);
+    assert_eq!(v["last"]["calls"], 9);
+    assert_eq!(v["last"]["gh"], v["last"]["calls"], "{v}");
+    let s = ok_at(&home, NOW, &["poll-show"]);
+    assert_eq!(s["last"]["calls"], 9);
+    assert_eq!(s["last"]["gh"], s["last"]["calls"], "{s}");
 }
 
 #[test]
@@ -433,7 +454,7 @@ fn the_api_shape_carries_the_adapter_figure_beside_calls() {
     .unwrap();
     assert!(
         raw.contains(&format!(
-            "\"calls\":{calls},\"adapter\":{ad},\"writes\":null"
+            "\"calls\":{calls},\"gh\":{calls},\"adapter\":{ad},\"writes\":null"
         )),
         "{raw}"
     );

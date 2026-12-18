@@ -167,7 +167,8 @@ this release, and a factory that has to work names no upstream.
 | --- | --- |
 | `last.at` | The second the poll ended, Unix seconds. Its age is `ageMin`, so a program never subtracts two times |
 | `last.wallMs`, `last.cpuMs` | The wall time of the poll, and its CPU time with that of the commands it waited for, both in milliseconds |
-| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the commands it runs are not in it. 2.2 renamed it from `gh`; the old word reads with a notice until 2.3 |
+| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the commands it runs are not in it. 2.2 named it `calls`; `gh` is its old name, kept beside it with the same figure |
+| `last.gh` | The old name of `calls`: the same figure under the word the record carried before 2.2, printed beside it. The name stays through 2.x |
 | `last.adapter` | The calls the poll made through the adapter. Its `calls` figure counts those calls too, as before |
 | `last.writes` | The writes the host's `gh` shim logged while the poll ran, or `null` on a host with no write log, which is a host with no GitHub App. `null` is not 0 |
 | `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no write log, as `writes` is |

@@ -34,8 +34,10 @@
 //!     is not empty, `"over_polls": {name: n}` says for each of its names how
 //!     many of those polls were over that budget on their own.
 
-//! The count of all calls left its old key `gh` with the public names unit;
-//! the store still answers the old word `--gh` and shows the row's notice.
+//! The count of all calls took its neutral key `calls` with the public
+//! names unit, and the answers print both keys with the same figure: `gh`
+//! was promised for all of 2.x and goes in 3.0. The store still answers the
+//! old word `--gh` and shows the row's notice, which reads until 2.3.
 
 use crate::verbs::{self, j, line, obj, Args, Fail, Kind, Q};
 use rusqlite::{params, OptionalExtension};
@@ -139,8 +141,10 @@ const LOG_TAIL: u64 = tehas_core::file::READ_BOUND;
 const HOUR: i64 = 3600;
 
 /// The record's key for the poll's count of all calls. 2.2 renamed it under
-/// the public names unit, as the end fault's word was; the old word reads
-/// with notice and goes in 2.3.
+/// the public names unit, as the end fault's word was. The answers print
+/// both keys with the same figure: the old one was promised for all of 2.x
+/// and goes in 3.0, while the old word of the flag is read with notice
+/// until 2.3.
 pub(crate) const CALLS_KEY: Row = Row {
     old: "gh",
     new: "calls",
@@ -393,6 +397,7 @@ pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String,
             ("wall_ms", j(wall)),
             ("cpu_ms", j(cpu)),
             ("calls", j(calls)),
+            ("gh", j(calls)),
             ("adapter", j(adapter)),
             ("writes", j(total)),
             ("starts", j(r.starts)),
@@ -581,6 +586,7 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
                                     ("wallMs", j(l.wall_ms)),
                                     ("cpuMs", j(l.cpu_ms)),
                                     ("calls", j(l.calls)),
+                                    ("gh", j(l.calls)),
                                     ("adapter", j(l.adapter)),
                                     ("writes", j(l.writes)),
                                     ("starts", j(l.starts)),
@@ -644,6 +650,7 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
             ("wall_ms", j(last.wall_ms)),
             ("cpu_ms", j(last.cpu_ms)),
             ("calls", j(last.calls)),
+            ("gh", j(last.calls)),
             ("writes", j(last.writes)),
             ("starts", j(last.starts)),
             ("kinds", kinds),

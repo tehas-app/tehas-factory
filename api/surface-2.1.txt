@@ -533,3 +533,9 @@ field vetted-list.plugins[].vetted.reach.chosen[].carried.read
 field vetted-list.plugins[].vetted.reach.chosen[].carried.read_arg
 field vetted-list.plugins[].vetted.reach.chosen[].carried.variable
 field vetted-list.plugins[].vetted.reach.chosen[].carried.write_arg
+
+# The poll's count of all calls took its neutral word with the public
+# names unit (tehas-app/tehas-factory#5251). The closed table keeps gh at
+# api.poll.last, promised for all of 2.x and gone in 3.0; the answers
+# print both keys with the same figure, calls first.
+field api.poll.last.calls
