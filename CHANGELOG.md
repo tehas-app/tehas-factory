@@ -31,10 +31,11 @@ The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the 
 - The adapter's default name comes from the release's own entries (tehas-app/tehas-factory#5442)
 - The route table reads the credential source words and the names the plugin writes (tehas-app/tehas-factory#5470)
 - The credential calls of the gate, the desk, the socket and the client move onto the credential port, and Identity gives up its four token methods (tehas-app/tehas-factory#5179)
+- The gate's sign in exchange goes through the credential port on its own socket, and stays off until a plugin entry asks for it (tehas-app/tehas-factory#5230)
 
 ### Known issues
 
-- Signing in does not complete yet: the gate's exchange through the credential port lands next (tehas-app/tehas-factory#5230).
+- Signing in does not complete yet: the gate's exchange is in this release, but the default plugin entry does not turn it on (tehas-app/tehas-factory#5230).
 - Where no adapter host serves the tickets, tehas start cannot approve an open issue from the host or withdraw a waiting approval; it stops and starts nothing (tehas-app/tehas-factory#5079).
 - A first install does not carry a pause set on the old control issue over to the host: pause the host by hand after the install (tehas-app/tehas-factory#5079).
 - A fresh install no longer makes the tehas:ready label in the repository: make it by hand before the first issue is labelled (tehas-app/tehas-factory#5181).
