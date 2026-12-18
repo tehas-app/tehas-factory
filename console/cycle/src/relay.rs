@@ -59,14 +59,11 @@
 //! account changed it in between. Its answer is then status 1 and one line
 //! asking the agent to read the issue again.
 //!
-//! The token is asked of `tehasbot adapter-token` for every request, bounded
-//! to 60 seconds: the one the start had runs out after an hour, and that
-//! command keeps a token with at least ten minutes left. The handle's gh is
-//! given it as GH_TOKEN and TEHAS_GH_TOKEN, so the host's shim (host/shim/gh)
-//! uses this token and still logs the write.
-//!
-//! Where the operator's adapter serves the cycle's ports, its site answers
-//! the handle: no token is asked and no gh runs here.
+//! The relay runs no gh on any branch: it asks no token of the host, and the
+//! runner it gives the write handle runs none. Where the operator's adapter
+//! serves the cycle's ports, its site answers the handle; a handle that would
+//! still ask the runner is refused, and the refusal names the operator's site
+//! as the cure.
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::collections::HashSet;
@@ -74,12 +71,10 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::approval::used_mark_of;
-use tehas_core::call::gh_why;
-use tehas_core::forge::{GhRunner, GH_NO_RETRY};
+use tehas_core::forge::GhRunner;
 use tehas_core::text::has_marker;
 use tehas_ports::{
     AccountKind, At, BlueprintNo, BlueprintWrites, Body, Depth, Got, Lost, MarkerEdit,
@@ -96,12 +91,6 @@ pub const MARKER: &str = "tehas: the relay refuses text with a tehas marker (<!-
 
 /// How often the directory is read.
 const POLL: Duration = Duration::from_millis(500);
-
-/// How long one request's gh runs may take together. The shim waits 120 s.
-const GH_WAIT: u64 = 100;
-
-/// How long the token command may take.
-const TOKEN_WAIT: u64 = 60;
 
 /// How old an answer is when no one will read it: longer than the gh-shim
 /// waits, 120 s. It is removed then.
@@ -306,41 +295,17 @@ pub fn writes_of(home: &Path, repo: &str, of: WritesOf) -> Writes {
     Box::new(move |gh| of(&home, &repo, gh))
 }
 
-/// What the relay runs: gh, the command that prints the app's token with the
-/// seconds it may take, and the handle its writes go through. `served`: the
-/// operator's adapter answers the handle.
+/// What the relay runs: the handle its writes go through. The relay has no
+/// other side: it asks no token of the host and runs no gh, and the runner it
+/// gives the handle runs none.
 pub struct Via {
-    pub gh: PathBuf,
-    pub token: PathBuf,
-    pub token_args: Vec<String>,
-    pub token_wait: u64,
     pub writes: Writes,
-    pub served: bool,
-}
-
-/// The gh program of a run: the one the run was given, else the name of
-/// PATH, so one switch names the stub for the whole of a cycle
-/// (TEHAS_GH_BIN in tests). One owner: the relay's Via and the start's
-/// no-cycle comment both take it.
-pub(crate) fn gh_word() -> PathBuf {
-    std::env::var_os("TEHAS_GH_BIN")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from("gh"), PathBuf::from)
 }
 
 impl Via {
-    /// gh from PATH (TEHAS_GH_BIN in tests) and `<home>/bin/tehasbot
-    /// adapter-token`, the command the renewer asks too.
-    pub fn from_env(home: &Path, writes: Writes, served: bool) -> Via {
-        let gh = gh_word();
-        Via {
-            gh,
-            token: home.join("bin/tehasbot"),
-            token_args: vec!["adapter-token".to_string()],
-            token_wait: TOKEN_WAIT,
-            writes,
-            served,
-        }
+    /// The Via of a run, over the program's wiring of the write handles.
+    pub fn new(writes: Writes) -> Via {
+        Via { writes }
     }
 }
 
@@ -573,25 +538,12 @@ fn answer_request(
         return Ok((String::new(), no("read-only: nothing was written"), 0));
     }
     scope.run += 1;
-    // On the adapter branch the operator's site answers the handle and
-    // never asks for the runner: no host token is asked for it.
-    let gh: Option<Box<dyn GhRunner>> = if via.served {
-        Some(Box::new(NoGh))
-    } else {
-        token(via).map(|token| {
-            Box::new(RelayGh {
-                gh: via.gh.clone(),
-                token,
-                until: Instant::now() + Duration::from_secs(GH_WAIT),
-            }) as Box<dyn GhRunner>
-        })
-    };
-    let (out, err, rc) = match gh {
-        Some(gh) => match (via.writes)(gh) {
-            Ok(mut writes) => make(&mut *writes, &ask, scope),
-            Err(e) => failed(&format!("could not {}: {}", ask.verb(), e.line())),
-        },
-        None => (String::new(), no(NO_TOKEN), 1),
+    // No branch asks the host for anything: the handle is given the runner
+    // that runs no gh, and a handle that would still ask it is refused with
+    // the operator's site named as the cure.
+    let (out, err, rc) = match (via.writes)(Box::new(NoGh)) {
+        Ok(mut writes) => make(&mut *writes, &ask, scope),
+        Err(e) => failed(&format!("could not {}: {}", ask.verb(), e.line())),
     };
     eprintln!(
         "tehas relay: issue {} {}: {rc}",
@@ -767,131 +719,16 @@ fn regular(dir: &OwnedFd, name: &str, max: u64) -> Result<Option<Vec<u8>>, Strin
     Ok(Some(data))
 }
 
-/// `program args...` under timeout, which signals its whole process group, so
-/// a child behind a shim does not outlive it and hold the pipes.
-fn bounded(seconds: u64, program: &Path, args: &[String]) -> Command {
-    let mut cmd = Command::new("timeout");
-    cmd.args(["-k", "5", &seconds.to_string()])
-        .arg(program)
-        .args(args);
-    cmd
-}
-
-/// The app's token, asked of the host's token command.
-fn token(via: &Via) -> Option<String> {
-    bounded(via.token_wait, &via.token, &via.token_args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|t| !t.is_empty())
-}
-
-const NO_TOKEN: &str = "has no GitHub token from the host";
-
-/// A run the request's time ran out before.
-const NOT_STARTED: &str = "not started: out of time";
-
-/// The runner of a served relay: it runs no gh.
+/// The runner every handle is given: it runs no gh, and its refusal names the
+/// cure. The relay's writes go through the operator's site alone.
 struct NoGh;
 
 impl GhRunner for NoGh {
     fn run(&mut self, _: &[&str]) -> Result<String, String> {
-        Err(no("runs no gh: the operator's adapter makes its writes"))
+        Err(no(
+            "runs no gh: the operator's adapter makes its writes; stand up the operator site of the adapter host for this instance",
+        ))
     }
-}
-
-/// gh asked by the write handle, with the relay's token. The runs of one
-/// request share its time, so a request is answered before the shim gives up.
-struct RelayGh {
-    gh: PathBuf,
-    token: String,
-    until: Instant,
-}
-
-impl RelayGh {
-    /// gh's output, or one line in our words: gh's error stream is the
-    /// site's text, which goes back into the container, so only the words
-    /// of `gh_why`'s fixed list are kept.
-    fn call(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
-        let left = self
-            .until
-            .saturating_duration_since(Instant::now())
-            .as_secs();
-        // The adapter reads this exact reason as a time-out that sent
-        // nothing.
-        if left == 0 {
-            return Err(NOT_STARTED.to_string());
-        }
-        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        match run_gh(&self.gh, &self.token, left, &argv, input) {
-            (out, _, 0) => Ok(out),
-            (_, err, rc) => Err(format!("gh exited {rc}{}", gh_why(&err))),
-        }
-    }
-}
-
-impl GhRunner for RelayGh {
-    fn run(&mut self, args: &[&str]) -> Result<String, String> {
-        self.call(args, None)
-    }
-
-    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
-        self.call(args, Some(input))
-    }
-}
-
-/// gh run with `token` for at most `wait` seconds: its output, its error
-/// stream and its status.
-fn run_gh(
-    gh: &Path,
-    token: &str,
-    wait: u64,
-    argv: &[String],
-    input: Option<&str>,
-) -> (String, String, i32) {
-    // The host's shim takes TEHAS_GH_TOKEN over asking for one of its own,
-    // and sends a rate-limited write once: the relay's bound is not spent in
-    // the shim's minute of waiting (#2946).
-    let child = bounded(wait, gh, argv)
-        .env("GH_TOKEN", token)
-        .env("TEHAS_GH_TOKEN", token)
-        .env(GH_NO_RETRY.0, GH_NO_RETRY.1)
-        .env("GH_PROMPT_DISABLED", "1")
-        .current_dir("/")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
-        return (String::new(), no("could not start gh"), 1);
-    };
-    let writer = child.stdin.take().map(|mut i| {
-        let text = input.unwrap_or_default().to_string();
-        std::thread::spawn(move || {
-            let _ = i.write_all(text.as_bytes());
-        })
-    });
-    let done = child.wait_with_output();
-    if let Some(t) = writer {
-        let _ = t.join();
-    }
-    let Ok(done) = done else {
-        return (String::new(), no("lost gh"), 1);
-    };
-    let out = String::from_utf8_lossy(&done.stdout).into_owned();
-    let mut err = String::from_utf8_lossy(&done.stderr).into_owned();
-    let status = done.status.code().unwrap_or(1);
-    if status == 124 {
-        err.push_str(&no(&format!("stopped gh after {wait} s\n")));
-    }
-    (out, err, status)
 }
 
 /// The answer to request `pid`: made in a directory made here, so the
@@ -1385,21 +1222,9 @@ mod tests {
         })
     }
 
-    fn stub_token(d: &TestDir, token: &str) -> PathBuf {
-        let t = d.join("token");
-        tehas_core::testing::write_exe(&t, format!("#!/bin/sh\necho {token}\n")).unwrap();
-        t
-    }
-
     fn via(d: &TestDir, writes: Writes) -> Via {
-        Via {
-            gh: d.join("no-gh"),
-            token: stub_token(d, "ghs_full"),
-            token_args: vec![],
-            token_wait: 10,
-            writes,
-            served: false,
-        }
+        let _ = d;
+        Via::new(writes)
     }
 
     /// A request directory of the named files, with `ready` made last.
@@ -1451,13 +1276,18 @@ mod tests {
     }
 
     #[test]
-    fn the_relays_gh_turns_the_shims_write_retry_off() {
-        let d = TestDir::new("relay-no-retry");
-        let gh = d.join("shim");
-        tehas_core::testing::write_exe(&gh, "#!/bin/sh\necho \"${TEHAS_GH_RETRY-unset}\"\n")
-            .unwrap();
-        let (out, _, rc) = run_gh(&gh, "ghs_full", 10, &[], Some("body"));
-        assert_eq!((out.as_str(), rc), ("0\n", 0));
+    fn the_relay_gives_the_handle_a_runner_that_runs_no_gh_and_names_the_cure() {
+        // No branch of the relay runs gh: the runner every handle is given
+        // refuses, and its line names the operator's site as the cure.
+        let mut gh = NoGh;
+        let why = gh
+            .run(&["issue", "comment", "3", "--body", "hi"])
+            .expect_err("the relay runs no gh");
+        assert!(why.contains("runs no gh"), "{why}");
+        assert!(
+            why.contains("stand up the operator site of the adapter host"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -2102,100 +1932,6 @@ mod tests {
     }
 
     #[test]
-    fn the_relays_gh_takes_an_input_on_standard_input_with_its_token() {
-        let d = TestDir::new("relay-gh-input");
-        let mut gh = RelayGh {
-            gh: stub_gh(&d),
-            token: "ghs_full".to_string(),
-            until: Instant::now() + Duration::from_secs(10),
-        };
-        let body = "b".repeat(200 * 1024);
-        let got = gh.run_input(&["issue", "comment", "3", "--body-file=-"], &body);
-        assert_eq!(got, Ok("posted\n".to_string()));
-        assert_eq!(
-            read(d.join("gh.log")),
-            format!("issue|comment|3|--body-file=-|token=ghs_full,ghs_full\n{body}")
-        );
-    }
-
-    /// The GitHub adapter (console/github, `outcome` in `tickets.rs`)
-    /// reads exactly this reason as `SignedOut`: a gh with no credential
-    /// exits 4, and gh's words on its error stream hold none of
-    /// `gh_why`'s list. Change it there too. The stand-in says the second
-    /// line of gh's words (forge.rs's test says both).
-    #[test]
-    fn the_relays_gh_with_no_credential_is_the_exit_status_alone() {
-        let d = TestDir::new("relay-gh-no-credential");
-        let program = d.join("signed-out");
-        tehas_core::testing::write_exe(
-            &program,
-            "#!/bin/sh\n\
-             echo 'Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.' >&2\n\
-             exit 4\n",
-        )
-        .unwrap();
-        let mut gh = RelayGh {
-            gh: program,
-            token: "ghs_full".to_string(),
-            until: Instant::now() + Duration::from_secs(10),
-        };
-        assert_eq!(gh.run(&["api", "x"]), Err("gh exited 4".to_string()));
-        assert_eq!(
-            gh.run_input(&["api", "x"], "b"),
-            Err("gh exited 4".to_string())
-        );
-    }
-
-    #[test]
-    fn the_relays_gh_runs_nothing_once_its_time_is_up() {
-        let d = TestDir::new("relay-gh-late");
-        let mut gh = RelayGh {
-            gh: stub_gh(&d),
-            token: "ghs_full".to_string(),
-            until: Instant::now(),
-        };
-        assert_eq!(
-            gh.run_input(&["api", "x"], "b"),
-            Err("not started: out of time".to_string())
-        );
-        assert!(!d.join("gh.log").exists());
-    }
-
-    #[test]
-    fn a_token_command_that_hangs_is_given_up_on() {
-        let d = TestDir::new("relay-token-hangs");
-        let relay = d.join("relay");
-        fs::create_dir(&relay).unwrap();
-        let token = d.join("token");
-        tehas_core::testing::write_exe(&token, "#!/bin/sh\nsleep 30\necho late\n").unwrap();
-        let w = world();
-        let via = Via {
-            gh: d.join("no-gh"),
-            token,
-            token_args: vec![],
-            token_wait: 1,
-            writes: writes_on(&w),
-            served: false,
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let (r, s) = (relay.clone(), stop.clone());
-        let t = std::thread::spawn(move || serve_via(&r, REPO, 3, &s, &via));
-        let started = Instant::now();
-        request(&relay, "9", &comment_files("3", "hi"));
-        assert!(wait_done(&relay, "9"));
-        assert!(
-            started.elapsed() < Duration::from_secs(9),
-            "{:?}",
-            started.elapsed()
-        );
-        stop.store(true, Ordering::SeqCst);
-        t.join().unwrap();
-        assert_eq!(read(relay.join("res.9/rc")), "1\n");
-        assert!(read(relay.join("res.9/err")).contains("no GitHub token"));
-        assert_eq!(wrote(&w), vec![]);
-    }
-
-    #[test]
     fn a_request_left_at_the_end_is_answered_1() {
         let d = TestDir::new("relay-end");
         let relay = d.join("relay");
@@ -2216,21 +1952,9 @@ mod tests {
 
     #[test]
     fn answer_request_refuses_what_the_scope_does_not_permit_and_runs_nothing() {
-        // A token command that leaves a file: a write that ran asked it.
         let d = TestDir::new("relay-refused-runs-nothing");
-        let ran = d.join("ran");
-        let token = d.join("token");
-        tehas_core::testing::write_exe(&token, format!("#!/bin/sh\n: >'{}'\n", ran.display()))
-            .unwrap();
         let w = world();
-        let via = Via {
-            gh: d.join("no-gh"),
-            token,
-            token_args: Vec::new(),
-            token_wait: 5,
-            writes: writes_on(&w),
-            served: false,
-        };
+        let via = via(&d, writes_on(&w));
         let mut scope = Scope::new(3);
         let why = answer_request(
             &fields("comment", Some("4"), None, Some("x")),
@@ -2244,80 +1968,28 @@ mod tests {
             "{why}"
         );
         assert_eq!(scope.run, 0);
-        assert!(!ran.exists());
         assert_eq!(wrote(&w), vec![]);
     }
 
-    /// A gh that writes what it was called with, its token and its standard
-    /// input, and answers 0.
-    fn stub_gh(d: &TestDir) -> PathBuf {
-        let log = d.join("gh.log");
-        tehas_core::testing::stub_gh(
-            d,
-            format!(
-                "printf '%s|' \"$@\" >>'{l}'\nprintf 'token=%s,%s\\n' \"$GH_TOKEN\" \"$TEHAS_GH_TOKEN\" >>'{l}'\ncat >>'{l}'\necho posted",
-                l = log.display(),
-            ),
-        )
-        .unwrap()
-    }
-
+    /// The relay asks no token and runs no gh: the runner it hands the handle
+    /// refuses with the operator's site named, and the write goes through the
+    /// port alone.
     #[test]
-    fn the_handle_is_given_a_gh_with_the_token_asked_for_this_request() {
-        let d = TestDir::new("relay-gh-token");
-        let gh = stub_gh(&d);
-        let w = world();
-        let site = FakeSite::new(&w);
-        let via = Via {
-            gh,
-            token: stub_token(&d, "ghs_now"),
-            token_args: vec![],
-            token_wait: 10,
-            writes: Box::new(move |mut gh| {
-                assert_eq!(gh.run(&["probe"]), Ok("posted\n".to_string()));
-                site.blueprint_writes(
-                    &Actor::Ours(tehas_ports::Scope::Cycle),
-                    Caller::new("relay"),
-                )
-                .map(|w| w as Box<dyn BlueprintWrites>)
-            }),
-            served: false,
-        };
-        let mut scope = Scope::new(3);
-        assert_eq!(
-            answer_request(
-                &fields("comment", Some("3"), None, Some("x")),
-                REPO,
-                &via,
-                &mut scope,
-            )
-            .map(|r| r.2),
-            Ok(0)
-        );
-        assert_eq!(read(d.join("gh.log")), "probe|token=ghs_now,ghs_now\n");
-    }
-
-    /// On the adapter branch the operator's site answers the handle: the
-    /// relay asks no token, and the runner it hands the handle runs no gh.
-    #[test]
-    fn a_served_relay_asks_no_token_and_writes_through_the_port() {
+    fn the_relay_asks_no_token_and_writes_through_the_port() {
         let d = TestDir::new("relay-served");
-        let gh = stub_gh(&d);
         let w = world();
         let site = FakeSite::new(&w);
-        let via = Via {
-            gh,
-            // No token program: asking one would answer NO_TOKEN.
-            token: d.join("no-token"),
-            token_args: vec![],
-            token_wait: 5,
-            writes: Box::new(move |mut gh| {
-                assert!(gh.run(&["probe"]).is_err(), "the served relay ran gh");
-                site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
-                    .map(|w| w as Box<dyn BlueprintWrites>)
-            }),
-            served: true,
-        };
+        let via = Via::new(Box::new(move |mut gh| {
+            let why = gh
+                .run(&["probe"])
+                .expect_err("no branch of the relay runs gh");
+            assert!(
+                why.contains("stand up the operator site of the adapter host"),
+                "{why}"
+            );
+            site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
+                .map(|w| w as Box<dyn BlueprintWrites>)
+        }));
         let mut scope = Scope::new(3);
         let (out, err, rc) = answer_request(
             &fields("comment", Some("3"), None, Some("x")),
@@ -2327,7 +1999,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rc, 0, "{err}");
-        assert!(!err.contains(NO_TOKEN), "{err}");
+        assert!(!err.contains("token"), "{err}");
         assert!(out.ends_with('\n') && out.len() > 1, "{out:?}");
         assert_eq!(wrote(&w).len(), 1, "the note went through the port");
         assert!(!d.join("gh.log").exists(), "{}", read(d.join("gh.log")));
@@ -2355,46 +2027,6 @@ mod tests {
         assert!(err.contains("read-only: nothing was written"), "{err}");
         assert_eq!(scope.run, 0, "the write was not counted");
         assert_eq!(wrote(&w), vec![], "nothing was written");
-    }
-
-    /// The same refusal on the adapter branch: it stands above the choice of
-    /// the runner, so a read-only instance reaches no write there either.
-    /// Empty out, the one read-only line in err, status 0, no write taken
-    /// through the port, and the cycle's write count unmoved.
-    #[test]
-    fn a_read_only_served_relay_writes_nothing_through_the_port() {
-        let d = TestDir::new("relay-read-only-served");
-        let gh = stub_gh(&d);
-        let w = world();
-        let site = FakeSite::new(&w);
-        let via = Via {
-            gh,
-            // No token program: the served branch asks none.
-            token: d.join("no-token"),
-            token_args: vec![],
-            token_wait: 5,
-            writes: Box::new(move |mut gh| {
-                assert!(gh.run(&["probe"]).is_err(), "the served relay ran gh");
-                site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
-                    .map(|w| w as Box<dyn BlueprintWrites>)
-            }),
-            served: true,
-        };
-        let mut scope = Scope::new(3);
-        std::env::set_var("TEHAS_READ_ONLY", "1");
-        let got = answer_request(
-            &fields("comment", Some("3"), None, Some("x")),
-            REPO,
-            &via,
-            &mut scope,
-        );
-        std::env::remove_var("TEHAS_READ_ONLY");
-        let (out, err, rc) = got.unwrap();
-        assert_eq!((out.as_str(), rc), ("", 0));
-        assert!(err.contains("read-only: nothing was written"), "{err}");
-        assert_eq!(scope.run, 0, "the write was not counted");
-        assert_eq!(wrote(&w), vec![], "nothing went through the port");
-        assert!(!d.join("gh.log").exists(), "{}", read(d.join("gh.log")));
     }
 
     #[test]
