@@ -50,9 +50,11 @@ pub fn check(derived: &Derived) -> Vec<String> {
 /// at the place, on the verb and on the credential the route itself
 /// wears: the published tables name no credentials method in their
 /// methods, so a shared method could never be found there. Every other
-/// row keeps the shared method test whole — never at the first row the
-/// path alone finds, which called a used row of a place with several
-/// rows idle.
+/// row is used where some method of it lists the operation of the
+/// route at its place, the credential of the row equals the credential
+/// the route itself wears, and that credential is either the method's
+/// own or none: a row may give less than its method, never more or
+/// other than its method and its place.
 fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
     let table = adapter.routes();
     for row in &reach.exact {
@@ -72,17 +74,22 @@ fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
                     // where a route of its credential stands.
                     r.credential() == credential_of(row.credential)
                 } else {
-                    // The row and the route share a method: some name of
-                    // the row whose entry in the table's methods lists
-                    // the route's operation, and that method's
-                    // credential is the credential of the row.
+                    // The row, the route and a method between them:
+                    // some name of the row lists the route's operation
+                    // in the table's methods, the row wears the very
+                    // credential the route itself wears, and that
+                    // credential is either the method's own or none —
+                    // a row may give less than its method, never more
+                    // or other than its method and its place.
                     row.methods.iter().any(|m| {
                         table
                             .methods
                             .as_ref()
                             .and_then(|ms| ms.get(m))
                             .is_some_and(|p| {
-                                credential_of(row.credential) == p.credential
+                                credential_of(row.credential) == r.credential()
+                                    && (row.credential == tehas_ports::Class::None
+                                        || credential_of(row.credential) == p.credential)
                                     && p.operations.iter().any(|o| o == &r.operation)
                             })
                     })
