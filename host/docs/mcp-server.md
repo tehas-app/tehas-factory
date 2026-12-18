@@ -259,12 +259,15 @@ history through these tools. Give one only to someone who may read it.
 While the server is on, each run of `tehasbot status` also reads the
 repository's issues and pull requests changed since its last read, and writes
 one file for each under `~/tehas/mcp/tickets/`: its title, state, author,
-labels, body and comments (the first 50), the epic it is part of and its
-sub-issues, and for a pull request the commit it merged as and the issues it
-closes. It reads with GitHub's search, oldest change first, at most four pages
-of 50 a poll, so the first read of a long history is spread over polls, and
-`.cursor.json` in the same directory says how far it has come. A read that
-fails keeps what it wrote. With the server off it reads nothing.
+labels, body and comments, the epic it is part of and its sub-issues, and for
+a pull request the commit it merged as and the issues it closes. It reads
+through the factory's ports: three reads a poll, the issues, the plans and
+the pull requests, oldest change first, at most two hundred items each, so
+the rest of a long history waits for the next poll. `.cursor.json` in the same
+directory holds each read's own cursor, the time the reads have reached
+together, which the ticket tools answer as `readUpTo`, and the time of the
+last whole run. A read that fails keeps what it wrote. With the server off it
+reads nothing.
 
 A full key is served `factory_ticket` and `factory_tickets` from those files.
 The server asks GitHub nothing, and the directory is part of `~/tehas/mcp`, so

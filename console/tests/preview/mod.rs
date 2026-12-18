@@ -676,6 +676,22 @@ fn bind(w: &World, world: Arc<PWorld>, faults: impl FnOnce(Faulty<FakeSite>) -> 
             );
         }
     }
+    // The served preview belongs to the law that asked it: the table is
+    // the process's, the world is not, so the world takes its entry back
+    // when it goes and the socket folder with it (#5480).
+    let key = w.t().to_path_buf();
+    w.on_end(move || {
+        let mut map = serving_map().lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&key);
+    });
+}
+
+/// The socket folder of `w`'s served preview, or none where the law never
+/// bound one: the law's witness that its preview stood, and the one it
+/// must see gone when the world goes (#5480).
+pub fn served_dir(w: &World) -> Option<PathBuf> {
+    let map = serving_map().lock().unwrap();
+    map.get(w.t()).map(|e| e._served.dir().to_path_buf())
 }
 
 /// A law's world in the served shape: the marker of the command-line stub

@@ -220,7 +220,7 @@ enum Kind {
 
 /// The release's own pin of the adapter, read at build time: install.sh
 /// installs no api/, so a host has no copy of it to read.
-const RELEASE_PIN: &str = include_str!("../../../api/adapter/component.pin");
+pub(crate) const RELEASE_PIN: &str = include_str!("../../../api/adapter/component.pin");
 
 /// The adapter a release runs with TEHAS_ADAPTER unset or empty, as the
 /// entries beside the pin name it. The code carries no name of its own;

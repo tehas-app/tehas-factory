@@ -4374,9 +4374,10 @@ mod tests {
     }
 
     /// An exact row's variable may carry an identity value type: the
-    /// shipped schema admits `bigid` and `login` beside the old words,
-    /// the reader reads such a row whole, and the pattern still refuses
-    /// what only looks like the two words.
+    /// shipped schema admits `bigid`, `login` and `tag` beside the old
+    /// words, the reader reads such a row whole, and the pattern still
+    /// refuses what only looks like the words and what names a git
+    /// object.
     #[test]
     fn an_exact_line_admits_the_identity_value_types() {
         let s = api("plugin-manifest.schema.json");
@@ -4392,7 +4393,7 @@ mod tests {
             b.insert("reach".into(), r);
             set(&adapter(), "adapter", Value::Object(b))
         };
-        for word in ["bigid", "login"] {
+        for word in ["bigid", "login", "tag"] {
             let m = with_ty(word);
             let v: Value = serde_json::from_str(&m).unwrap();
             assert!(fits(&v, &s), "{word}: the shipped schema admits the kind");
@@ -4406,10 +4407,58 @@ mod tests {
                 "{word}: the reader answers the kind"
             );
         }
-        for bad in ["nonsense", "Text", "bigidx", "logins"] {
+        for bad in ["nonsense", "Text", "bigidx", "logins", "ref", "sha", ""] {
             let v: Value = serde_json::from_str(&with_ty(bad)).unwrap();
             assert!(!fits(&v, &s), "{bad}: not a kind the pattern admits");
         }
+    }
+
+    /// A row of a `tag` reads, vets and loads whole: the manifest schema
+    /// admits the kind, the vetted list admits it for its rows as the
+    /// manifest does, and the reader keeps the row whole. `ref` and `sha`
+    /// are no kinds the rows may name.
+    #[test]
+    fn a_tag_row_reads_vets_and_loads_whole() {
+        let mut r: Value = serde_json::from_str(ADAPTER_REACH).unwrap();
+        r["exact"].as_array_mut().unwrap().push(json!({
+            "origin": "depot", "method": "GET", "path": "/v9/yards/{mark}",
+            "vars": {"mark": {"ty": "tag", "source": "argument"}},
+            "keys": {}, "body": null, "credential": "person",
+            "methods": ["depot.mark"]
+        }));
+        let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+        b.insert("reach".into(), r);
+        let m = set(&adapter(), "adapter", Value::Object(b));
+        let v: Value = serde_json::from_str(&m).unwrap();
+        assert!(
+            fits(&v, &api("plugin-manifest.schema.json")),
+            "the manifest admits a row of a tag"
+        );
+        let list = api("vetted-list.schema.json");
+        let ty_at_list = &list["properties"]["plugins"]["items"]["properties"]["vetted"]
+            ["properties"]["reach"]["properties"]["exact"]["items"]["properties"]["vars"]
+            ["additionalProperties"]["properties"]["ty"];
+        assert!(
+            fits(&json!("tag"), ty_at_list),
+            "the vetted list admits a row of a tag"
+        );
+        assert!(
+            !fits(&json!("ref"), ty_at_list),
+            "a row naming a ref is no row"
+        );
+        assert!(
+            !fits(&json!("sha"), ty_at_list),
+            "a row naming a sha is no row"
+        );
+        let reach = reads(&m)
+            .adapter
+            .expect("the block")
+            .reach
+            .expect("the reach");
+        let row = &reach.exact[1];
+        assert_eq!(row.path, "/v9/yards/{mark}");
+        assert_eq!(row.vars["mark"].ty, "tag");
+        assert_eq!(row.vars["mark"].source, tehas_ports::Source::Argument);
     }
 
     /// The pages of the reach are held to the manifest's origins, as
