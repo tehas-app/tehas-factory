@@ -197,9 +197,10 @@ caller's first token; it asks GitHub the same question once when the token is
 there. It refuses with 64 when no token is given in time or GitHub does not
 take it as the login's, and with 1 when GitHub cannot be asked; the login's
 directory goes with the refusal. Its container is given the login's
-directory read-only at `/run/tehas/github`, in place of
-`~/tehas/state/adapter-session`, where the image's `gh` and git's credential
-helper (`gh auth git-credential`) read the file each time. It is given no
+directory read-only at `/run/tehas/github` and at `/run/tehas/adapter`, in
+place of `~/tehas/state/adapter-session`, where the image's `gh` and git's
+credential helpers (`gh auth git-credential`, and `tehas-git-credential`
+for the entry's origin) read the files each time. It is given no
 `GH_TOKEN`: the token is in no environment and on no command line. Nothing
 else changes: the same mounts, limits and variables, and the commits carry
 `--author` or the bot's name.

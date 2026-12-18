@@ -1152,6 +1152,13 @@ fn with_a_github_app_the_container_is_given_the_apps_narrowed_cycle_token_never_
             Home::new(&w.home).token_dir(TokenDir::Cycle).display()
         ),
     );
+    has(
+        &run_args,
+        &format!(
+            "{}:/run/tehas/adapter:ro",
+            Home::new(&w.home).token_dir(TokenDir::Cycle).display()
+        ),
+    );
     lacks(&run_args, &format!("{}:", TokenDir::App.relative()));
     lacks(&run_args, "ghs_app");
     lacks(&run_args, "user-token");
