@@ -39,6 +39,7 @@ mod turn;
 pub use start::start;
 use start::table;
 pub use start::words as turn_words;
+pub(crate) use start::Branch;
 
 /// pi-rukas keeps a plan's title to 72 characters in all, its prefix included,
 /// and its longest prefix, `research: `, is 10 of them.
