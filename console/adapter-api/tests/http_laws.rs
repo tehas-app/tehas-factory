@@ -4875,20 +4875,23 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
     )
     .expect("the call begins");
     g.request(thread(PAGES)).unwrap();
+    // The row's own path riding bare is the twin route's door and
+    // stands under its own law
+    // a_second_route_naming_the_row_path_with_no_variable_keeps_the_token_home;
+    // a twin of the call would bend this law's row hop bare too.
     for (path, args) in [
         (
             "/boards/{board}/plain/{id}",
             vec![(s("board"), s("other")), (s("id"), s("9"))],
         ),
         ("/sheets/{sheet}", vec![(s("sheet"), s("first"))]),
-        ("/boards/other/threads/9", vec![]),
     ] {
         let mut bare = thread(PAGES);
         bare.path = s(path);
         bare.args = args;
         g.request(bare).unwrap();
     }
-    assert_eq!(g.wire().seen.len(), 4);
+    assert_eq!(g.wire().seen.len(), 3);
     assert_eq!(
         g.keys_asked(),
         1,
