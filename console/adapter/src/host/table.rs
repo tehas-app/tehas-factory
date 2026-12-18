@@ -118,6 +118,39 @@ struct Planned {
     fills: Vec<Fill>,
 }
 
+/// The carrier of the table's one carried figure, as the entry's reach
+/// names it and as the routes of the table answer to it: the write of
+/// the chosen row, the figure's variable of that write, the read the
+/// figure must come from, and the pair naming the item on each side.
+/// Built at the load, held whole or the table is refused.
+#[derive(Clone, Debug)]
+struct Carrier {
+    /// The origin of the carrier's write.
+    origin: String,
+    /// The method of the carrier's write.
+    method: String,
+    /// The path template of the carrier's write.
+    path: String,
+    /// The variable of the write the figure fills.
+    variable: String,
+    /// The origin of that read.
+    read_origin: String,
+    /// The path template of that read.
+    read_path: String,
+    /// The field of the read's answer that holds the figure.
+    field: String,
+    /// The name of the read's argument that names its item.
+    read_arg: String,
+    /// The name of the write's argument that binds its item.
+    write_arg: String,
+}
+
+/// The readings of the call in flight that a carried send is held to:
+/// each row-named reading by the arguments that asked it, and the figure
+/// its relayed answer held. Reset as each call enters, dropped when the
+/// next begins: no reading of one call ever serves a write of another.
+type Readings = Vec<(BTreeMap<String, String>, u64)>;
+
 /// One port method of the table.
 #[derive(Clone, Debug)]
 struct Routed {
@@ -141,6 +174,10 @@ struct Table {
     /// serves with none told.
     uses_instance: bool,
     methods: BTreeMap<String, Routed>,
+    /// The carrier of the table's one carried figure, where the entry's
+    /// reach names one and the table's routes answer to it: the host
+    /// holds every carried send of a call to that call's own readings.
+    carrier: Option<Carrier>,
 }
 
 impl Table {
@@ -313,12 +350,15 @@ impl Table {
                 .check(&grant)
                 .map_err(|why| format!("{}: {why}", routes::ROUTES))?;
         }
+        let carrier = held_to_the_reach(read.routes(), entry.reach)
+            .map_err(|why| format!("{}: {why}", routes::ROUTES))?;
         Ok(Table {
             origins,
             repository: repository.map(str::to_string),
             reach: Some(entry.reach.clone()),
             uses_instance,
             methods,
+            carrier,
         })
     }
 
@@ -655,6 +695,137 @@ fn held_to_the_instance(r: &routes::Route, reach: &tehas_ports::Reach) -> Result
     Ok(())
 }
 
+/// Whether the chosen row's path is the route's: the same segments,
+/// a brace of the row at any whole segment of the route and a route
+/// brace only at a brace, as the fit reads one path of two.
+fn row_fits(row: &str, path: &str) -> bool {
+    let rs: Vec<&str> = row.split('/').skip(1).collect();
+    let ps: Vec<&str> = path.split('/').skip(1).collect();
+    rs.len() == ps.len()
+        && rs.iter().zip(&ps).all(|(x, y)| {
+            if is_brace(x) {
+                !y.is_empty() && !y.contains(['{', '}', '%']) || is_brace(y)
+            } else {
+                !is_brace(y) && x == y
+            }
+        })
+}
+
+/// Whether the segment `s` is one name in braces.
+fn is_brace(s: &str) -> bool {
+    s.starts_with('{')
+        && s.ends_with('}')
+        && s.len() > 2
+        && s[1..s.len() - 1]
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Why the table's carried figure is not the one the entry's reach
+/// names, or the carrier built whole. The reach's chosen row holds its
+/// carrier as a field of the row; the table carries at most one figure,
+/// on the one write the row names, under the variable the carrier
+/// names, and no read route carries. The read the carrier names stands
+/// in the table, reads, and holds the pair's read argument; the write
+/// holds the pair's write argument and the figure's variable, and no
+/// other variable of its own. A figure of no named route and variable
+/// refuses the whole mapping, as every refusal here does.
+fn held_to_the_reach(
+    t: &routes::RouteTable,
+    reach: &tehas_ports::Reach,
+) -> Result<Option<Carrier>, String> {
+    let carried: Vec<&routes::Variable> = t
+        .routes
+        .iter()
+        .flat_map(|r| &r.variables)
+        .filter(|v| v.source == routes::Source::Carried)
+        .collect();
+    let named: Vec<&tehas_ports::Chosen> = reach.chosen.iter().filter(|c| c.carried.is_some()).collect();
+    if named.is_empty() {
+        return if carried.is_empty() {
+            Ok(None)
+        } else {
+            Err("a carried figure of no route and variable the entry's reach names".to_string())
+        };
+    }
+    if carried.is_empty() {
+        // The reach permits a carrier the table does not use: a
+        // permission held, no figure to hold.
+        return Ok(None);
+    }
+    if named.len() > 1 {
+        return Err("the reach names more than one carrier".to_string());
+    }
+    let row = named[0];
+    let c = row.carried.as_ref().expect("named above");
+    // The write of the row: a route of its method and its path, of no
+    // kind but the rest, carrying the figure under the named variable.
+    let write = t
+        .routes
+        .iter()
+        .find(|r| {
+            routes::writes(r)
+                && r.kind == routes::RouteKind::Rest
+                && r.method.is_some_and(|m| method_of(m) == row.method)
+                && r.path.as_deref().is_some_and(|p| row_fits(&row.path, p))
+                && r.variables.iter().any(|v| {
+                    v.source == routes::Source::Carried && v.name == c.variable
+                })
+        })
+        .ok_or_else(|| {
+            format!(
+                "a carried figure of no route and variable the entry's reach names: {}",
+                c.variable
+            )
+        })?;
+    // The pair names the write whole: its own variables are the pair's
+    // write argument and the figure, the instance's words aside.
+    let own: Vec<&str> = write
+        .variables
+        .iter()
+        .filter(|v| v.source != routes::Source::Instance)
+        .map(|v| v.name.as_str())
+        .collect();
+    if own != [c.write_arg.as_str(), c.variable.as_str()]
+        && own != [c.variable.as_str(), c.write_arg.as_str()]
+    {
+        return Err(format!(
+            "{}: the write's own variables are the carrier's pair alone",
+            write.operation
+        ));
+    }
+    // The read of the carrier: a route of its operation, a read of the
+    // rest, holding the pair's read argument.
+    let read = t
+        .routes
+        .iter()
+        .find(|r| r.operation == c.read)
+        .ok_or_else(|| format!("the reach's carrier reads no route of the table: {}", c.read))?;
+    if routes::writes(read) || read.kind != routes::RouteKind::Rest {
+        return Err(format!(
+            "the reach's carrier reads no read of the table: {}",
+            c.read
+        ));
+    }
+    if !read.variables.iter().any(|v| v.name == c.read_arg) {
+        return Err(format!(
+            "{}: the read holds no argument the carrier names: {}",
+            read.operation, c.read_arg
+        ));
+    }
+    Ok(Some(Carrier {
+        origin: write.origin.clone(),
+        method: method_of(write.method.expect("a rest route names its method")).to_string(),
+        path: write.path.clone().expect("the fit named its path"),
+        variable: c.variable.clone(),
+        read_origin: read.origin.clone(),
+        read_path: read.path.clone().expect("a read route names its path"),
+        field: c.field.clone(),
+        read_arg: c.read_arg.clone(),
+        write_arg: c.write_arg.clone(),
+    }))
+}
+
 /// The gate's route of table route `r`, its operation made from `made`,
 /// or why there is none. A sink makes none: it is no request the gate
 /// begins, and the gate refuses a request of it as off the call's routes.
@@ -706,7 +877,28 @@ fn planned_of(
                     v.name
                 ))
             }
-            (routes::Source::Adapter, _, false) => (Var::Adapter(ty), Fill::Loaded),
+            // The carried figure rides as the component's word does: it
+            // renders the figure into the call's args, and the host's
+            // call law holds it to the call's own reading before the
+            // send. A carried figure stands on no persisted route: the
+            // reader refuses one there, and the law here keeps the
+            // refusal whole on this side too.
+            (routes::Source::Adapter, _, false) | (routes::Source::Carried, false, false) => {
+                (Var::Adapter(ty), Fill::Loaded)
+            }
+            (routes::Source::Carried, true, false) => {
+                return Err(format!("{}: a carried figure stands on no persisted route", v.name))
+            }
+            // The credential ports' own words: the reader of the table
+            // refuses a route that binds either, and these arms keep the
+            // refusal whole on this side too, each naming its source and
+            // no other.
+            (routes::Source::Taken, _, _) => {
+                return Err(format!("{}: a taken value stands in no route", v.name))
+            }
+            (routes::Source::Holder, _, _) => {
+                return Err(format!("{}: a holder value stands in no route", v.name))
+            }
             (routes::Source::Intent, _, false) => {
                 (Var::Intent(String::new()), Fill::Intent { turns })
             }
@@ -754,4 +946,123 @@ fn planned_of(
         },
         fills,
     }))
+}
+
+/// The figure a carried send may carry: a plain decimal above zero, a
+/// `u64` the code rendered, never a string branch, never a leading zero,
+/// never zero. None for any other text.
+fn canonical(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) || text.as_bytes()[0] == b'0' {
+        return None;
+    }
+    let n = text.parse::<u64>().ok()?;
+    (n.to_string() == text).then_some(n)
+}
+
+impl Data {
+    /// The carried send's law of the call in flight, judged before the
+    /// gate sees the request: where the table holds a carrier and the
+    /// call holds its record, and this request is the carrier's write,
+    /// the send goes only on what this very call read. The write comes
+    /// with no body, its arguments name the pair whole, the figure is
+    /// the very one a reading of the carrier's row relayed when it
+    /// asked with the write's own item under the pair's read argument,
+    /// and no two readings under one set of arguments answer apart.
+    /// Every refusal is the host's, before the first byte:
+    /// nothing leaves the host. A fault of the wire is none of the
+    /// carrier's business: it inherits the funnel's standing transport
+    /// laws unchanged.
+    fn carried_law(&self, req: &wh::Outbound) -> Option<wh::Rule> {
+        let c = self.table.as_ref()?.carrier.as_ref()?;
+        let readings = self.carried.as_ref()?;
+        if req.origin != c.origin || req.method != c.method || req.path != c.path {
+            return None;
+        }
+        // No body-position carrier names the remove route: the figure
+        // rides only in the path, where the load named it.
+        if req.body.is_some() {
+            return Some(wh::Rule::Body);
+        }
+        // The write's own arguments are the pair, whole: the write
+        // argument that names its item, and the figure.
+        let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+        for (k, v) in &req.args {
+            if given.insert(k.as_str(), v.as_str()).is_some() {
+                return Some(wh::Rule::Route);
+            }
+        }
+        let names: Vec<&str> = given.keys().copied().collect();
+        if names != [c.write_arg.as_str(), c.variable.as_str()]
+            && names != [c.variable.as_str(), c.write_arg.as_str()]
+        {
+            return Some(wh::Rule::Route);
+        }
+        let Some(figure) = canonical(given[c.variable.as_str()]) else {
+            return Some(wh::Rule::Route);
+        };
+        // Two stored readings under identical arguments answering apart
+        // refuse alike: the record no longer names one figure. The pair
+        // binds values as well as names: the reading that relayed the
+        // figure must have asked with the write's own item under the
+        // read argument, so a figure read of another item is no figure
+        // of the one this write removes.
+        let apart = readings.iter().enumerate().any(|(a, x)| {
+            readings[a + 1..]
+                .iter()
+                .any(|y| x.0 == y.0 && x.1 != y.1)
+        });
+        let item = given[c.write_arg.as_str()];
+        let bound = readings
+            .iter()
+            .any(|(a, f)| *f == figure && a.get(&c.read_arg).map(String::as_str) == Some(item));
+        if apart || !bound {
+            return Some(wh::Rule::Route);
+        }
+        None
+    }
+
+    /// The row-named reading of the call: where this very call ran the
+    /// carrier's read and the relayed answer holds a figure under the
+    /// carrier's field, a plain decimal above zero as the code rendered
+    /// it, the arguments that asked and the figure join the record. A
+    /// refused request, a fault, another status and an answer without
+    /// the figure record nothing.
+    fn carried_note(&mut self, req: &wh::Outbound, answer: &Result<wh::Answer, wh::Error>) {
+        let (Some(readings), Some(c)) = (
+            self.carried.as_mut(),
+            self.table.as_ref().and_then(|t| t.carrier.as_ref()),
+        ) else {
+            return;
+        };
+        if req.origin != c.read_origin || req.method != "GET" || req.path != c.read_path {
+            return;
+        }
+        let Ok(answer) = answer else { return };
+        if !matches!(answer.status, 200..=299) {
+            return;
+        }
+        // The answer is read with the host's one strict reader, the
+        // mint's and the persisted walk's: a body that does not read
+        // whole holds no figure, and a figure is a positive integer the
+        // reader itself gives, never a text of digits.
+        let figure = match tehas_ports::json::read(&answer.body) {
+            Some(tehas_ports::json::Word::Object(entries)) => entries
+                .iter()
+                .find(|(k, _)| *k == c.field)
+                .and_then(|(_, v)| match v {
+                    tehas_ports::json::Word::Number(tehas_ports::json::Number::Pos(n)) if *n > 0 => {
+                        Some(*n)
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        };
+        let Some(figure) = figure else {
+            return;
+        };
+        let args: BTreeMap<String, String> = req.args.iter().cloned().collect();
+        if args.contains_key(&c.read_arg) {
+            readings.push((args, figure));
+        }
+    }
 }

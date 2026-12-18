@@ -5,9 +5,9 @@
 //! the gateway must judge alike.
 
 use super::{
-    Answer, AnswerIdentity, Answers, AppSpec, Asked, Authored, Chosen, Class, Exact, Fit, Form,
-    Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source, StandingLevel,
-    Var,
+    Answer, AnswerIdentity, Answers, AppSpec, Asked, Authored, Carrier, Chosen, Class, Exact, Fit,
+    Form, Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source,
+    StandingLevel, Var,
 };
 use std::collections::BTreeMap;
 
@@ -162,6 +162,7 @@ pub(super) fn reach() -> Reach {
         chosen: vec![Chosen {
             method: "POST".to_string(),
             path: "/v9/comment".to_string(),
+            carried: None,
         }],
         persisted: Some(Persisted {
             origin: "depot".to_string(),
@@ -1549,4 +1550,72 @@ fn a_key_that_names_a_repository_or_an_account_is_no_fit() {
         !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
         "a word the reach names beside them is held too"
     );
+}
+
+/// The carrier of the depot's chosen row: the figure of the item this
+/// very call read, worn by the name the write binds, taken from the
+/// named operation's answer under the named field, the pair naming the
+/// item on each side.
+fn carrier() -> Carrier {
+    Carrier {
+        variable: "figure".to_string(),
+        read: "depot.read".to_string(),
+        field: "no".to_string(),
+        read_arg: "number".to_string(),
+        write_arg: "item".to_string(),
+    }
+}
+
+/// The carrier is a field of the chosen row: a reach that holds one on
+/// the row it names keeps every law the rest of the reach keeps.
+#[test]
+fn the_carrier_row_keeps_the_reach_whole() {
+    let mut r = reach();
+    r.chosen[0].carried = Some(carrier());
+    assert_eq!(r.check(), Ok(()), "the carrier stands on its row");
+}
+
+/// At most one carrier stands in a reach: the table carries one figure,
+/// and a second carrier could name no figure of its own.
+#[test]
+fn at_most_one_carrier_stands_in_a_reach() {
+    let mut r = reach();
+    r.chosen[0].carried = Some(carrier());
+    r.chosen.push(Chosen {
+        method: "POST".to_string(),
+        path: "/v9/note/self/{item}/figure/{figure}".to_string(),
+        carried: Some(carrier()),
+    });
+    assert!(r.check().is_err(), "two carriers could name two figures");
+}
+
+/// Every word the carrier names is a word of the reach: variable, field
+/// and pair, each named or the carrier is refused whole.
+#[test]
+fn a_carrier_of_no_named_word_is_refused() {
+    for word in ["variable", "field", "read_arg", "write_arg"] {
+        let mut c = carrier();
+        match word {
+            "variable" => c.variable = "a b".to_string(),
+            "field" => c.field = "".to_string(),
+            "read_arg" => c.read_arg = "-x".to_string(),
+            _ => c.write_arg = "{item}".to_string(),
+        }
+        let mut r = reach();
+        r.chosen[0].carried = Some(c);
+        assert!(r.check().is_err(), "the {word} is no word");
+    }
+}
+
+/// The read the carrier names is an operation: a name of no operation
+/// names no reading, and the carrier with it is refused.
+#[test]
+fn a_carrier_that_reads_no_named_operation_is_refused() {
+    for read in ["nothing", "", "depot.", ".get", "depot.rea d"] {
+        let mut c = carrier();
+        c.read = read.to_string();
+        let mut r = reach();
+        r.chosen[0].carried = Some(c);
+        assert!(r.check().is_err(), "{read:?} names no operation");
+    }
 }

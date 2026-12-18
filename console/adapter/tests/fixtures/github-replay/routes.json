@@ -57,7 +57,44 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "tickets.targets",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/milestones",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ],
+        [
+          "state",
+          "text(6)"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
         }
       ]
     },
@@ -145,7 +182,736 @@
         {
           "name": "name",
           "ty": "label",
-          "source": "argument"
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "repos.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "issues.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/{number}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "issues.parent",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/{number}/parent",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "issues.blocked_by",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "comments.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/comments/{id}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "id",
+          "ty": "bigid",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "labels.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/labels/{name}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "label",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "pulls.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/pulls/{number}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "pulls.reviews",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/pulls/{number}/reviews",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "pulls.review_comments",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/pulls/{number}/review-comments",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "pulls.by_head",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/pulls",
+      "origin": "api",
+      "keys": [
+        [
+          "head",
+          "text(295)"
+        ],
+        [
+          "state",
+          "text(32)"
+        ],
+        [
+          "per_page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "issues.create",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/issues",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "issues.update",
+      "kind": "rest",
+      "method": "PATCH",
+      "path": "/repos/{owner}/{repo}/issues/{no}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "issues.comment",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/issues/{no}/comments",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "issues.assignees",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/issues/{no}/assignees",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "issues.sub_issues",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/issues/{no}/sub_issues",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "issues.wait",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "issues.unwait",
+      "kind": "rest",
+      "method": "DELETE",
+      "path": "/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by/{issue_id}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        },
+        {
+          "name": "issue_id",
+          "ty": "number",
+          "source": "carried"
+        }
+      ]
+    },
+    {
+      "operation": "comments.update",
+      "kind": "rest",
+      "method": "PATCH",
+      "path": "/repos/{owner}/{repo}/issues/comments/{id}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "id",
+          "ty": "bigid",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "issue_labels.add",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/issues/{no}/labels",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "milestones.create",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/milestones",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "issue_labels.remove",
+      "kind": "rest",
+      "method": "DELETE",
+      "path": "/repos/{owner}/{repo}/issues/{no}/labels/{name}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        },
+        {
+          "name": "name",
+          "ty": "label",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "milestones.update",
+      "kind": "rest",
+      "method": "PATCH",
+      "path": "/repos/{owner}/{repo}/milestones/{id}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "id",
+          "ty": "bigid",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "pulls.create",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/pulls",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "BoardClosed",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "since",
+          "ty": "datetime",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "BoardClosedClosers",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "since",
+          "ty": "datetime",
+          "source": "adapter"
         }
       ]
     },
@@ -309,6 +1075,72 @@
         },
         {
           "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BoardTarget",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "milestone",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BoardTargetClosers",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "milestone",
           "ty": "text(255)?",
           "source": "argument"
         }
@@ -532,34 +1364,6 @@
       ]
     },
     {
-      "operation": "ChangeComments",
-      "kind": "graphql",
-      "method": "POST",
-      "path": "/graphql",
-      "origin": "api",
-      "pools": [
-        "calls"
-      ],
-      "credential": "factory",
-      "variables": [
-        {
-          "name": "owner",
-          "ty": "text(255)",
-          "source": "instance"
-        },
-        {
-          "name": "name",
-          "ty": "text(255)",
-          "source": "instance"
-        },
-        {
-          "name": "ids",
-          "ty": "bigid",
-          "source": "argument"
-        }
-      ]
-    },
-    {
       "operation": "ChangeEdits",
       "kind": "graphql",
       "method": "POST",
@@ -583,39 +1387,6 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
-        }
-      ]
-    },
-    {
-      "operation": "ChangeEditsComments",
-      "kind": "graphql",
-      "method": "POST",
-      "path": "/graphql",
-      "origin": "api",
-      "pools": [
-        "calls"
-      ],
-      "credential": "factory",
-      "variables": [
-        {
-          "name": "owner",
-          "ty": "text(255)",
-          "source": "instance"
-        },
-        {
-          "name": "name",
-          "ty": "text(255)",
-          "source": "instance"
-        },
-        {
-          "name": "number",
-          "ty": "number",
-          "source": "argument"
-        },
-        {
-          "name": "ids",
-          "ty": "bigid",
           "source": "argument"
         }
       ]
@@ -689,18 +1460,61 @@
         },
         {
           "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "since",
+          "ty": "datetime",
+          "source": "adapter"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "milestone",
+          "ty": "text(255)?",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "DeltaIssues",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
           "ty": "text(255)?",
           "source": "argument"
         },
         {
           "name": "since",
-          "ty": "datetime",
+          "ty": "datetime?",
           "source": "argument"
         }
       ]
     },
     {
-      "operation": "CommentEdits",
+      "operation": "DeltaPullsOldest",
       "kind": "graphql",
       "method": "POST",
       "path": "/graphql",
@@ -721,41 +1535,8 @@
           "source": "instance"
         },
         {
-          "name": "ids",
-          "ty": "bigid",
-          "source": "argument"
-        }
-      ]
-    },
-    {
-      "operation": "CommentsHistory",
-      "kind": "graphql",
-      "method": "POST",
-      "path": "/graphql",
-      "origin": "api",
-      "pools": [
-        "calls"
-      ],
-      "credential": "factory",
-      "variables": [
-        {
-          "name": "owner",
-          "ty": "text(255)",
-          "source": "instance"
-        },
-        {
-          "name": "name",
-          "ty": "text(255)",
-          "source": "instance"
-        },
-        {
-          "name": "ids",
-          "ty": "bigid",
-          "source": "argument"
-        },
-        {
-          "name": "first",
-          "ty": "number",
+          "name": "cursor",
+          "ty": "text(255)?",
           "source": "argument"
         }
       ]
@@ -841,6 +1622,39 @@
           "name": "cursor",
           "ty": "text(255)?",
           "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueCommentEdits",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -968,8 +1782,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "types",
@@ -1284,8 +2098,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "states",
@@ -2301,8 +3115,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -3047,7 +3861,7 @@
         {
           "name": "q",
           "ty": "text(255)",
-          "source": "argument"
+          "source": "adapter"
         }
       ]
     },
@@ -3088,12 +3902,12 @@
         {
           "name": "q",
           "ty": "text(255)",
-          "source": "argument"
+          "source": "adapter"
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -3126,6 +3940,29 @@
       ]
     },
     {
+      "operation": "TagsByTime",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
       "operation": "Viewer",
       "kind": "graphql",
       "method": "POST",
@@ -3153,7 +3990,7 @@
         {
           "name": "name",
           "ty": "text(255)",
-          "source": "argument"
+          "source": "adapter"
         }
       ]
     },
@@ -3174,7 +4011,153 @@
         {
           "name": "name",
           "ty": "text(255)",
-          "source": "argument"
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.release",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/releases/tags/{tag}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "tag",
+          "ty": "tag",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.latest_release",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/releases/latest",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.recent_releases",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/releases",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.release_file",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/releases/assets/{asset}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "asset",
+          "ty": "bigid",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.source_archive",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/tarball/{ref}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "text(64)",
+          "source": "adapter"
         }
       ]
     },
@@ -3202,6 +4185,24 @@
         {
           "name": "name",
           "ty": "tag",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "AccountById",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/user/{id}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "id",
+          "ty": "bigid",
           "source": "adapter"
         }
       ]
@@ -3253,6 +4254,243 @@
       ]
     },
     {
+      "operation": "pulls.update",
+      "kind": "rest",
+      "method": "PATCH",
+      "path": "/repos/{owner}/{repo}/pulls/{no}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "tickets.filed_by",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues",
+      "origin": "api",
+      "keys": [
+        [
+          "creator",
+          "number"
+        ],
+        [
+          "state",
+          "text(6)"
+        ],
+        [
+          "sort",
+          "text(7)"
+        ],
+        [
+          "direction",
+          "text(4)"
+        ],
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "tickets.find_marked",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues",
+      "origin": "api",
+      "keys": [
+        [
+          "labels",
+          "label"
+        ],
+        [
+          "state",
+          "text(6)"
+        ],
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "contents.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/contents/{path}",
+      "origin": "api",
+      "keys": [
+        [
+          "ref",
+          "text(255)"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "path",
+          "ty": "text(1024)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "tickets.find_marked_issue",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/{number}",
+      "origin": "api",
+      "keys": [],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "tickets.find_marked_comments",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/{number}/comments",
+      "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "AccountByLogin",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/users/{who}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "who",
+          "ty": "login",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
       "operation": "commits.statuses",
       "kind": "rest",
       "method": "GET",
@@ -3289,6 +4527,1196 @@
           "source": "adapter"
         }
       ]
+    },
+    {
+      "operation": "pulls.merge",
+      "kind": "rest",
+      "method": "PUT",
+      "path": "/repos/{owner}/{repo}/pulls/{no}/merge",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "number",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "actions.workflow_runs",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/actions/runs",
+      "origin": "api",
+      "keys": [
+        [
+          "head_sha",
+          "sha"
+        ],
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "git.create_ref",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/git/refs",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "identity.permission",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/collaborators/{login}/permission",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "login",
+          "ty": "login",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "git.blob",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/git/blobs",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "git.tree",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/git/trees",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "git.commit",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/git/commits",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "git.ref",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/repos/{owner}/{repo}/git/refs",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "git.ref.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/git/ref/{ref}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "sha",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "git.blob.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/git/blobs/{sha}",
+      "origin": "api",
+      "keys": [],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "sha",
+          "ty": "sha",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "git.compare",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/compare/{range}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "range",
+          "ty": "sha",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "identity.assignee_check",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/assignees/{login}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "login",
+          "ty": "login",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "identity.user_by_id",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/user/{id}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "id",
+          "ty": "bigid",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "identity.user_by_login",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/users/{who}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "who",
+          "ty": "login",
+          "source": "adapter"
+        }
+      ]
     }
-  ]
+  ],
+  "methods": {
+    "tickets.notes": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "tickets.notes"
+      ]
+    },
+    "tickets.targets": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "tickets.targets"
+      ]
+    },
+    "code-host.releases": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "code_host.releases"
+      ]
+    },
+    "identity.me": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "Viewer"
+      ]
+    },
+    "identity.standing": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "identity.user_by_id",
+        "identity.permission"
+      ]
+    },
+    "identity.account_by_login": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "identity.user_by_login"
+      ]
+    },
+    "identity.assignable": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "identity.user_by_id",
+        "identity.assignee_check"
+      ]
+    },
+    "code-host.branch": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "Branch"
+      ]
+    },
+    "code-host.resolve_tag": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "OneTag"
+      ]
+    },
+    "code-host.tags": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "Tags"
+      ]
+    },
+    "code-host.recent_tags": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "TagsByTime"
+      ]
+    },
+    "code-host.branch_checks": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BranchChecks"
+      ]
+    },
+    "tickets.history": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "IssueEvents",
+        "IssueEventsLast"
+      ]
+    },
+    "tickets.blockers": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "IssueBlockers"
+      ]
+    },
+    "tickets.parts": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "IssueParts"
+      ]
+    },
+    "tickets.recent": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "SearchIssues",
+        "SearchIssuesPage"
+      ]
+    },
+    "tickets.search": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "SearchIssues"
+      ]
+    },
+    "tickets.closed_since": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "ClosedSince"
+      ]
+    },
+    "tickets.kinds": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "IssueTypes"
+      ]
+    },
+    "tickets.marks": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "LabelsWithIds"
+      ]
+    },
+    "tickets.list": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "IssueList"
+      ]
+    },
+    "tickets.count": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "SearchCount"
+      ]
+    },
+    "tickets.several_with_closers": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "IssuesWithClosers"
+      ]
+    },
+    "tickets.several": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "IssuesWithClosers"
+      ]
+    },
+    "tickets.what_is": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "Items"
+      ]
+    },
+    "tickets.what_are": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "Items"
+      ]
+    },
+    "blueprints.search": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "SearchIssues"
+      ]
+    },
+    "blueprints.body_edits": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BodiesHistory"
+      ]
+    },
+    "blueprints.body_edits_of": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BodiesHistory"
+      ]
+    },
+    "blueprints.body_edits_together": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BodiesHistory"
+      ]
+    },
+    "code-host.changed_files": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BoardMoreFiles"
+      ]
+    },
+    "board.open_work": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "OpenWork",
+        "OpenWorkEvents",
+        "OpenWorkChanges",
+        "OpenWorkEventsChanges"
+      ]
+    },
+    "board.as_blockers": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "ItemsWithState"
+      ]
+    },
+    "board.open_changes": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BoardPulls",
+        "BoardPullsFiles"
+      ]
+    },
+    "code-host.changes": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "PullsList",
+        "PullsListViewer",
+        "PullsByNumber",
+        "PullsByNumberViewer",
+        "PullsListBodies",
+        "PullsListViewerBodies",
+        "PullsByNumberBodies",
+        "PullsByNumberViewerBodies"
+      ]
+    },
+    "board.closed_work": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BoardClosed",
+        "BoardClosedClosers"
+      ]
+    },
+    "code-host.activity": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "PullEvents",
+        "PullEventsLast"
+      ]
+    },
+    "code-host.facts": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "repos.get"
+      ]
+    },
+    "board.target_work": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "BoardTarget",
+        "BoardTargetClosers"
+      ]
+    },
+    "code-host.change": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "pulls.get",
+        "tickets.notes",
+        "pulls.reviews",
+        "pulls.review_comments",
+        "BoardMoreFiles",
+        "ChangeEdits"
+      ]
+    },
+    "code-host.reviews": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "pulls.reviews"
+      ]
+    },
+    "code-host.review_comments": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "pulls.review_comments"
+      ]
+    },
+    "code-host.conversation": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "tickets.notes"
+      ]
+    },
+    "code-host.remote": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "repos.get"
+      ]
+    },
+    "blueprints.blueprint": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "BodyEdit",
+        "tickets.notes"
+      ]
+    },
+    "tickets.ticket": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "IssueFirst",
+        "IssueFirstWhole",
+        "IssueFirstLast",
+        "IssueEventsLast",
+        "repos.get"
+      ]
+    },
+    "blueprints.comments": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "tickets.notes"
+      ]
+    },
+    "blueprints.comments_by_id": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "comments.get"
+      ]
+    },
+    "ticket-writes.apply": {
+      "credential": "factory",
+      "writes": 4,
+      "operations": [
+        "issues.get",
+        "issues.comment",
+        "tickets.notes",
+        "issue_labels.remove",
+        "issue_labels.add",
+        "issues.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.mark": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issue_labels.add",
+        "issues.get"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.unmark": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issue_labels.remove",
+        "issues.get"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.ensure_mark": {
+      "credential": "factory",
+      "writes": 2,
+      "operations": [
+        "labels.create",
+        "labels.update"
+      ],
+      "intent": {}
+    },
+    "ticket-writes.prepare": {
+      "credential": "factory",
+      "writes": 38,
+      "operations": [
+        "labels.get",
+        "labels.create",
+        "labels.update"
+      ],
+      "intent": {}
+    },
+    "ticket-writes.prepare_one": {
+      "credential": "factory",
+      "writes": 2,
+      "operations": [
+        "labels.get",
+        "labels.create",
+        "labels.update"
+      ],
+      "intent": {}
+    },
+    "ticket-writes.close": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "blueprints.several": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "BodyEdit",
+        "tickets.notes"
+      ]
+    },
+    "ticket-writes.close_at": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "blueprints.attachments": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "BodyEdit"
+      ]
+    },
+    "ticket-writes.note": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.comment",
+        "tickets.notes"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.edit": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.set_kind": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.set_target": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.new_target": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "milestones.create"
+      ],
+      "intent": {}
+    },
+    "ticket-writes.file": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.create"
+      ],
+      "intent": {}
+    },
+    "ticket-writes.assign": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "identity.user_by_id",
+        "issues.assignees"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.edit_target": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "milestones.update"
+      ],
+      "intent": {
+        "id": "bigid"
+      }
+    },
+    "ticket-writes.add_part": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.parent",
+        "issues.sub_issues"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.wait_on": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.blocked_by",
+        "issues.wait"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "ticket-writes.stop_waiting": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.blocked_by",
+        "issues.unwait"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "blueprint-writes.open": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.create"
+      ],
+      "intent": {}
+    },
+    "blueprint-writes.edit": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "blueprint-writes.comment": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "issues.get",
+        "issues.comment"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "blueprint-writes.edit_comment": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "comments.get",
+        "comments.update"
+      ],
+      "intent": {
+        "id": "bigid"
+      }
+    },
+    "code-host-writes.open_change": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "repos.get",
+        "pulls.by_head",
+        "pulls.create"
+      ],
+      "intent": {}
+    },
+    "code-host-writes.mark_change": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "pulls.get",
+        "issue_labels.add"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "code-host-writes.propose": {
+      "credential": "factory",
+      "writes": 5,
+      "operations": [
+        "repos.get",
+        "pulls.by_head",
+        "git.ref.get",
+        "git.compare",
+        "git.blob",
+        "git.tree",
+        "git.commit",
+        "git.ref",
+        "pulls.create"
+      ],
+      "intent": {}
+    },
+    "code-host-writes.unmark_change": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "pulls.get",
+        "issue_labels.remove"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "code-host-writes.comment_change": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "pulls.get",
+        "issues.comment",
+        "tickets.notes"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "code-host.release": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "code_host.release"
+      ]
+    },
+    "code-host.latest_release": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "code_host.latest_release",
+        "repos.get"
+      ]
+    },
+    "code-host.recent_releases": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "code_host.recent_releases"
+      ]
+    },
+    "code-host.download": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "code_host.release",
+        "code_host.release_file"
+      ]
+    },
+    "code-host.archive": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "code_host.source_archive"
+      ]
+    },
+    "board.work_item": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "IssueFirst",
+        "BodyEdit",
+        "repos.get",
+        "OpenWorkEvents",
+        "OpenWorkChanges",
+        "OpenWorkEventsChanges"
+      ]
+    },
+    "code-host-writes.edit_change": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "pulls.get",
+        "pulls.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "code-host.checks": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "commits.check_runs",
+        "commits.statuses",
+        "actions.workflow_runs"
+      ]
+    },
+    "tickets.filed_by": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "tickets.filed_by"
+      ]
+    },
+    "tickets.find_marked": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "tickets.find_marked",
+        "tickets.find_marked_issue",
+        "tickets.find_marked_comments"
+      ]
+    },
+    "code-host-writes.close_change": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "pulls.get",
+        "pulls.update"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "code-host.file": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "contents.get",
+        "git.blob.get"
+      ]
+    },
+    "tickets.note_edits": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "comments.get",
+        "IssueCommentEdits"
+      ]
+    },
+    "code-host-writes.merge": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "pulls.get",
+        "pulls.merge"
+      ],
+      "intent": {
+        "no": "number"
+      }
+    },
+    "code-host-writes.tag": {
+      "credential": "factory",
+      "writes": 1,
+      "operations": [
+        "git.get_ref",
+        "git.create_ref"
+      ],
+      "intent": {}
+    },
+    "code-host.may_write": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "identity.permission"
+      ]
+    }
+  }
 }

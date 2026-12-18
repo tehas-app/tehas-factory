@@ -150,7 +150,7 @@ fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
     has(&r.out, "auto-finish #7: opened https://github.com/acme/widget/pull/90, try 1 of 3: its push failed on GitHub's side (HTTP 502)");
     assert!(!record(&w).exists());
     assert_eq!(w.calls("fake-start"), "");
-    // The wiring: one note of the ports, done, and no gh run. What the
+    // The wiring: one note of the ports, done, and no gh ran. What the
     // site was asked for the comments is the served read's own business.
     let notes: Vec<_> = w
         .sent(7)

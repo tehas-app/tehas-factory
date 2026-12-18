@@ -4,8 +4,15 @@
 //!
 //! The checks run in the order the script has always made them, so a bad
 //! argument and a broken tree are named as before. Nothing is written until
-//! every check has passed, and the tarball and its .sha256 reach the out dir
-//! last, the .sha256 first.
+//! every check has passed, and the packages and their .sha256 reach the out
+//! dir last, the .sha256 first.
+//!
+//! A tag at or past [`FIRST_NEW`] is packed twice from the one staged tree:
+//! as `tehas-factory-<tag>/...`, whose name an outside reader of the release
+//! takes as its own, and under the older `tehas-<tag>/`, so that hosts of
+//! 2.0 and 2.1 keep finding the file they ask for. The two written files are
+//! read back and compared member by member before either leaves the stage,
+//! so a release never signs two packages that disagree.
 //!
 //! A relative --console, program or out dir is read from the working
 //! directory while the arguments are checked and from the tree after that, as
@@ -149,6 +156,66 @@ pub fn help(script: &str) -> String {
 /// vX.Y.Z, or a prerelease of one: vX.Y.Z-alpha.N, -beta.N or -rc.N.
 pub fn is_tag(tag: &str) -> bool {
     tehas_core::version::is_tag(tag)
+}
+
+/// The first tag packed under both names. A tag at or past it gets the new
+/// `tehas-factory-<tag>-linux-<arch>.tar.gz` beside the older name; an older
+/// tag keeps the older file alone. It names the next tag to be cut when the
+/// rule lands and moves only on the release manager's word, to the next
+/// alpha no one has cut yet.
+pub const FIRST_NEW: &str = "v2.2.0-alpha.7";
+
+/// Whether one run of digits is below, equal to or over another, as a number:
+/// more significant digits wins, and level digits compare as text.
+fn cmp_digits(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// The parts of a tag that say where it stands: its three base numbers, and
+/// for a prerelease its stage and its number. A tag that [`is_tag`] took
+/// parses here; the rest of the pack refuses the others.
+fn tag_key(tag: &str) -> ([&str; 3], Option<(u8, &str)>) {
+    let (base, pre) = match tehas_core::version::prerelease(tag) {
+        Some((base, stage, n)) => (base, Some((stage as u8, n))),
+        None => (tag, None),
+    };
+    let mut parts = base.trim_start_matches('v').split('.');
+    (
+        [
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        ],
+        pre,
+    )
+}
+
+/// Whether `tag` is `first` or comes after it. Versions compare as tags do:
+/// the base numbers part by part, and within one release an alpha before a
+/// beta before a release candidate before the release itself.
+fn at_least(tag: &str, first: &str) -> bool {
+    let (a_base, a_pre) = tag_key(tag);
+    let (b_base, b_pre) = tag_key(first);
+    for (a, b) in a_base.iter().zip(&b_base) {
+        match cmp_digits(a, b) {
+            std::cmp::Ordering::Equal => continue,
+            o => return o == std::cmp::Ordering::Greater,
+        }
+    }
+    match (a_pre, b_pre) {
+        (_, None) => true,
+        (None, Some(_)) => true,
+        (Some((sa, na)), Some((sb, nb))) => {
+            sa.cmp(&sb).then_with(|| cmp_digits(na, nb)) != std::cmp::Ordering::Less
+        }
+    }
+}
+
+/// Whether a tag is packed under both names.
+pub fn packs_both(tag: &str) -> bool {
+    at_least(tag, FIRST_NEW)
 }
 
 /// The two bytes of e_machine, at offset 18 of an ELF header, little endian.
@@ -416,11 +483,197 @@ fn mv(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 
-/// What a pack wrote: the tarball's path and the line of its .sha256.
+/// What a pack wrote: the tarball's path and the line of its .sha256. A pack
+/// of a tag at or past [`FIRST_NEW`] names the newer file, as it named the
+/// only file before.
 #[derive(Debug, PartialEq)]
 pub struct Packed {
     pub tarball: String,
     pub sha_line: String,
+}
+
+/// One member of a package, as a strict reader of the file takes it: its path
+/// below the top folder, whether it is a file or a directory, its mode and
+/// its size in bytes.
+#[derive(Debug, PartialEq)]
+struct Member {
+    path: String,
+    file: bool,
+    mode: u32,
+    bytes: u64,
+}
+
+/// An octal field of a tar header: digits, then spaces or zeros.
+fn octal(field: &[u8]) -> u64 {
+    let text = String::from_utf8_lossy(field);
+    u64::from_str_radix(text.trim_end_matches([' ', '\0']).trim(), 8).unwrap_or(0)
+}
+
+/// The member name of a tar header: the name field, with the ustar prefix
+/// glued back in front of it when the header split the two.
+fn name_field(h: &[u8; 512]) -> String {
+    let take = |r: std::ops::Range<usize>| {
+        let f = &h[r];
+        let end = f.iter().position(|b| *b == 0).unwrap_or(f.len());
+        String::from_utf8_lossy(&f[..end]).into_owned()
+    };
+    let name = take(0..100);
+    let prefix = take(345..500);
+    match (prefix.is_empty(), name.is_empty()) {
+        (true, _) => name,
+        (false, true) => prefix,
+        (false, false) => format!("{prefix}/{name}"),
+    }
+}
+
+/// The members of a package, read from the file's very bytes the way a strict
+/// reader outside this repository reads them. A member that is no regular
+/// file and no directory stops the read: a release carries those two alone.
+fn members_of(tarball: &Path, top: &str) -> Result<Vec<Member>, Fail> {
+    let out = Command::new("gzip")
+        .arg("-dc")
+        .arg(tarball)
+        .output()
+        .map_err(|e| Fail {
+            code: 1,
+            msg: format!("cannot read the package to compare it: {e}"),
+        })?;
+    if !out.status.success() {
+        return fail(
+            1,
+            format!(
+                "gzip refused the package: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        );
+    }
+    let bytes = out.stdout;
+    let mut members = Vec::new();
+    let mut off = 0usize;
+    while off + 512 <= bytes.len() {
+        let h: &[u8; 512] = &bytes[off..off + 512].try_into().map_err(|_| Fail {
+            code: 1,
+            msg: "the package ends inside a header".into(),
+        })?;
+        if h.iter().all(|b| *b == 0) {
+            break;
+        }
+        let typeflag = h[156];
+        if !matches!(typeflag, b'0' | 0 | b'5') {
+            return fail(
+                1,
+                format!(
+                    "{}: a member is no regular file and no directory, which is all a release carries",
+                    tarball.display()
+                ),
+            );
+        }
+        let full = name_field(h);
+        let Some(path) = full.strip_prefix(top) else {
+            return fail(
+                1,
+                format!("{top} holds no member {full}: the package is not one top folder deep",),
+            );
+        };
+        let size = octal(&h[124..136]);
+        members.push(Member {
+            path: path.to_string(),
+            file: typeflag != b'5',
+            mode: octal(&h[100..108]) as u32,
+            bytes: size,
+        });
+        off += 512 + size.div_ceil(512) as usize * 512;
+    }
+    Ok(members)
+}
+
+/// Compare two packages entry by entry: the path below the top folder, the
+/// kind, the mode and the bytes of each member have to agree, in order, so a
+/// doubled entry shows. The count of members is the answer; a difference is
+/// the refusal.
+fn same_packages(old: &[Member], new: &[Member]) -> Result<usize, Fail> {
+    if old.len() != new.len() {
+        return fail(
+            1,
+            format!(
+                "the two packages are not the same release: one holds {} entries, the other {}",
+                old.len(),
+                new.len()
+            ),
+        );
+    }
+    for (a, b) in old.iter().zip(new) {
+        if a == b {
+            continue;
+        }
+        let why = if a.path != b.path {
+            format!("{:?} where the other holds {:?}", a.path, b.path)
+        } else if a.file != b.file {
+            format!(
+                "{:?} is a {} in one package and a {} in the other",
+                a.path,
+                if a.file { "file" } else { "directory" },
+                if b.file { "file" } else { "directory" }
+            )
+        } else if a.mode != b.mode {
+            format!(
+                "{:?} has mode {:o} in one package and {:o} in the other",
+                a.path, a.mode, b.mode
+            )
+        } else {
+            format!(
+                "{:?} holds {} bytes in one package and {} in the other",
+                a.path, a.bytes, b.bytes
+            )
+        };
+        return fail(
+            1,
+            format!("the two packages are not the same release: {why}"),
+        );
+    }
+    Ok(old.len())
+}
+
+/// Refuse a member of the staged tree whose name would not fit the 100 byte
+/// name field of a tar header under the new top folder: the strict reader
+/// outside this repository reads a name from that field alone.
+fn names_fit(stage_dir: &Path, top: &str) -> Result<(), Fail> {
+    fn walk(dir: &Path, rel: &str, top: &str) -> Result<(), Fail> {
+        for e in fs::read_dir(dir).map_err(|e| Fail {
+            code: 1,
+            msg: format!("cannot read the staged tree: {e}"),
+        })? {
+            let e = e.map_err(|e| Fail {
+                code: 1,
+                msg: format!("cannot read the staged tree: {e}"),
+            })?;
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            let path = format!("{rel}{name}");
+            let is_dir = e
+                .file_type()
+                .map_err(|e| Fail {
+                    code: 1,
+                    msg: format!("cannot read the staged tree: {e}"),
+                })?
+                .is_dir();
+            let full = format!("{top}/{path}{}", if is_dir { "/" } else { "" });
+            if full.len() > 100 {
+                return fail(
+                    1,
+                    format!(
+                        "{path} is too deep for {top}/: a name field of a tar header holds 100 bytes, and this member would need {}",
+                        full.len()
+                    ),
+                );
+            }
+            if is_dir {
+                walk(&e.path(), &format!("{path}/"), top)?;
+            }
+        }
+        Ok(())
+    }
+    walk(stage_dir, "", top)
 }
 
 /// Pack a release. `pack_root` is TEHAS_PACK_ROOT and `pwd` the working
@@ -566,9 +819,17 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     let dirs = release_list(&list, "dirs");
     let plain = release_list(&list, "plain");
     let extra = release_list(&list, "extra");
-    // Two empty lists would pass every check below without checking anything.
+    let without = release_list(&list, "without");
+    // Two empty lists would pass every check below without checking anything,
+    // and a missing [without] would silently pack what the list keeps out.
     if dirs.is_empty() || plain.is_empty() {
         return fail(1, format!("{rd}/lib/release.list names nothing to pack"));
+    }
+    if without.is_empty() {
+        return fail(
+            1,
+            format!("{rd}/lib/release.list has no [without] section to keep out"),
+        );
     }
     for (list, ok) in [
         (&dirs, is_dir as fn(&Path) -> bool),
@@ -700,7 +961,13 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     }
     // cp keeps a link and tar writes what it points at, so a link out of the
     // tree would put a file that is not in the tree inside a release.
-    let found: Vec<String> = links(&root, &[dirs.clone(), extra.clone()].concat());
+    let mut found: Vec<String> = links(&root, &[dirs.clone(), extra.clone()].concat());
+    // A link below a kept-out path travels in no package.
+    found.retain(|f| {
+        !without
+            .iter()
+            .any(|w| f == w || f.starts_with(&format!("{w}/")))
+    });
     if !found.is_empty() {
         let names: Vec<&str> = found.iter().take(10).map(String::as_str).collect();
         return fail(
@@ -712,15 +979,23 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         );
     }
     let out_dir = at(&a.out_dir);
-    let out_tarball = out_dir.join(&tarball);
-    let out_sha = out_dir.join(format!("{tarball}.sha256"));
-    if out_tarball.symlink_metadata().is_ok() || out_sha.symlink_metadata().is_ok() {
+    // Both names are checked before a byte is staged: a repack either takes
+    // the whole set or leaves the out dir as it found it.
+    let both = packs_both(&a.tag);
+    let new_name = format!("tehas-factory-{}", a.tag);
+    let new_tarball = format!("{new_name}-linux-{}.tar.gz", a.arch);
+    let mut wanted = vec![tarball.clone(), format!("{tarball}.sha256")];
+    if both {
+        wanted.push(new_tarball.clone());
+        wanted.push(format!("{new_tarball}.sha256"));
+    }
+    if let Some(f) = wanted
+        .iter()
+        .find(|f| out_dir.join(f).symlink_metadata().is_ok())
+    {
         return fail(
             1,
-            format!(
-                "{}/{tarball} already exists; remove it to repack",
-                a.out_dir
-            ),
+            format!("{}/{} already exists; remove it to repack", a.out_dir, f),
         );
     }
 
@@ -752,6 +1027,22 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         if !cp(&root, &args) {
             return fail(1, format!("cannot copy {}", extra.join(" ")));
         }
+    }
+    // What the list keeps out goes out of the stage before the programs are
+    // laid in: both packages are written from what is left.
+    for entry in &without {
+        if entry.is_empty()
+            || entry.starts_with('/')
+            || entry
+                .split('/')
+                .any(|c| c.is_empty() || c == "." || c == "..")
+        {
+            return fail(
+                1,
+                format!("[without] names {entry}, which is not a path below the tree"),
+            );
+        }
+        let _ = fs::remove_dir_all(stage_dir.join(entry));
     }
     let libexec = stage_dir.join("libexec");
     if fs::copy(at(&a.console), libexec.join("console")).is_err() {
@@ -843,27 +1134,94 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     if !tarred {
         return fail(1, "tar failed");
     }
-    let Ok(bytes) = fs::read(&partial) else {
-        return fail(1, "cannot read the tarball to hash it");
+
+    // The second package is the one staged tree seen under the new top: tar
+    // rewrites the top of every header on its way in, so no file is staged
+    // or hashed twice.
+    let mut partial_new: Option<PathBuf> = None;
+    if both {
+        names_fit(&stage_dir, &new_name)?;
+        let p = stage.0.join(format!("{new_tarball}.partial"));
+        let top = format!("s,^{name},{new_name},");
+        let tarred = Command::new("tar")
+            .arg("-czf")
+            .arg(&p)
+            .arg("-C")
+            .arg(&stage.0)
+            .arg(format!("--transform={top}"))
+            .arg(&name)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !tarred {
+            return fail(1, "tar failed");
+        }
+        partial_new = Some(p);
+    }
+
+    // Read the two files themselves back, the way a strict reader outside
+    // this repository reads them, and compare them entry by entry before
+    // either reaches the out dir: a release never signs two packages that
+    // disagree, and a difference leaves neither.
+    let mut packages: Vec<(&Path, &str)> = vec![(&partial, tarball.as_str())];
+    if let Some(p) = &partial_new {
+        let old = members_of(&partial, &format!("{name}/"))?;
+        let new = members_of(p, &format!("{new_name}/"))?;
+        let count = same_packages(&old, &new)?;
+        eprintln!(
+            "{tarball} and {new_tarball} agree entry for entry: {count} members, kinds, modes and bytes alike"
+        );
+        packages.push((p.as_path(), new_tarball.as_str()));
+    }
+
+    // The .sha256 lines are staged beside the tarballs they name, the .sha256
+    // files move out first, and a move that fails takes back every file that
+    // did move.
+    let mut written: Vec<PathBuf> = Vec::new();
+    let unwind = |written: &mut Vec<PathBuf>| {
+        while let Some(p) = written.pop() {
+            let _ = fs::remove_file(&p);
+        }
     };
-    let hash = tehas_core::sum::sha256_hex(&bytes);
-    // sha256sum -c reads it from the out dir: the hash, two spaces, the name.
-    let sha_line = format!("{hash}  {tarball}");
-    let staged_sha = stage.0.join(format!("{tarball}.sha256"));
-    if fs::write(&staged_sha, format!("{sha_line}\n")).is_err() {
-        return fail(1, "cannot write the hash line");
+    let mut result: Option<Packed> = None;
+    for (partial, fname) in packages {
+        let Ok(bytes) = fs::read(partial) else {
+            unwind(&mut written);
+            return fail(1, "cannot read the tarball to hash it");
+        };
+        let hash = tehas_core::sum::sha256_hex(&bytes);
+        // sha256sum -c reads it from the out dir: the hash, two spaces, the name.
+        let sha_line = format!("{hash}  {fname}");
+        let staged_sha = stage.0.join(format!("{fname}.sha256"));
+        if fs::write(&staged_sha, format!("{sha_line}\n")).is_err() {
+            unwind(&mut written);
+            return fail(1, "cannot write the hash line");
+        }
+        let mut moved = false;
+        for (from, to) in [
+            (staged_sha.clone(), out_dir.join(format!("{fname}.sha256"))),
+            (partial.to_path_buf(), out_dir.join(fname)),
+        ] {
+            if mv(&from, &to).is_err() {
+                moved = true;
+                break;
+            }
+            written.push(to);
+        }
+        if moved {
+            unwind(&mut written);
+            return fail(1, format!("cannot put {} in {}", fname, a.out_dir));
+        }
+        // The last package written is the one the caller is told about: the
+        // new file when there are two, the old file when there is one.
+        result = Some(Packed {
+            tarball: format!("{}/{}", a.out_dir, fname),
+            sha_line,
+        });
     }
-    if mv(&staged_sha, &out_sha).is_err() {
-        return fail(1, format!("cannot put the .sha256 in {}", a.out_dir));
-    }
-    if mv(&partial, &out_tarball).is_err() {
-        let _ = fs::remove_file(&out_sha);
-        return fail(1, format!("cannot put the tarball in {}", a.out_dir));
-    }
-    Ok(Packed {
-        tarball: format!("{}/{tarball}", a.out_dir),
-        sha_line,
-    })
+    let Some(packed) = result else {
+        return fail(1, "the pack wrote no package");
+    };
+    Ok(packed)
 }
 
 #[cfg(test)]

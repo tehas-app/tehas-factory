@@ -62,8 +62,8 @@ pub fn asked(needs: &[u64], rest: &[u64], turn: u64) -> Vec<u64> {
 }
 
 /// The answers of `numbers`, read in one ask. A read the site failed on a
-/// bad minute is asked once more, as the queue's reads are (`owed`). With
-/// no tickets handle every number is unread.
+/// bad minute is asked once more, as the queue's reads are (`passing`, the
+/// core's retry rule). With no tickets handle every number is unread.
 pub fn read(
     tickets: Option<&mut (dyn Tickets + '_)>,
     numbers: &[u64],

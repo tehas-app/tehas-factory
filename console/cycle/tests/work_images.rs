@@ -8,8 +8,8 @@ use std::path::Path;
 use tehas_core::testing::{install_gh_shim, DOCKER_BIN};
 use tehas_ports::fake::{Fault, Op, TicketsOp};
 use work::{
-    count_of, has, lacks, security_of, timeline_call, unknown_options, World, A, DOCKER_OPTS, F,
-    GIF, JPG, PNG, RUNNER, WANT, WEBP,
+    count_of, has, lacks, security_of, unknown_options, World, A, DOCKER_OPTS, F, GIF, JPG, PNG,
+    RUNNER, WANT, WEBP,
 };
 
 fn world(name: &str) -> World {
@@ -249,13 +249,19 @@ fn another_type_is_left_out_and_said_and_one_known_by_its_name_is_not_fetched() 
     lacks(&curl, "example.com");
 }
 
+/// On the served path the start holds no app token: the fetch runs with
+/// none, a named limit until it moves to the ports (cycle/src/main.rs,
+/// `served`). What the start still holds to is that no token of any kind
+/// rides the fetch's command line; the going of a token on standard input
+/// is the fetch's own law (attach, the token and github.com alone).
 #[test]
-fn the_token_goes_to_github_com_on_standard_input_never_on_the_command_line() {
+fn no_token_rides_the_image_fetch_of_a_served_start() {
     let w = many("images-token");
+    has(&w.calls("curl"), &format!("{A}/1111"));
     lacks(&w.calls("curl"), "ghs_app");
-    let headers = w.calls("curl-headers");
-    has(&headers, &format!("{A}/1111 Authorization: Bearer ghs_app"));
-    lacks(&headers, "githubusercontent");
+    lacks(&w.calls("curl"), "ghs_cycle");
+    // No call carried a token on its standard input.
+    lacks(&w.calls("curl-headers"), "Authorization");
 }
 
 #[test]
@@ -408,7 +414,11 @@ fn an_outsiders_issue_that_an_allowed_account_labelled_is_given_its_images() {
     let w = world("images-outsider-labelled");
     w.images_on(&[]);
     one_png(&w, "NONE");
-    w.labelled_by("alice");
+    // The read of who applied the label asks the site: the event of
+    // `alice` applying tehas:ready is seeded on the site's issue, as the
+    // landed served laws of this file seed it, and the read goes there.
+    w.ready_marked("alice");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(
@@ -416,7 +426,6 @@ fn an_outsiders_issue_that_an_allowed_account_labelled_is_given_its_images() {
         format!("[[\"{A}/1111\"],[]]")
     );
     assert!(w.after("-v").contains(&images_mount(&w)));
-    has(&w.gh(), &timeline_call());
 }
 
 #[test]

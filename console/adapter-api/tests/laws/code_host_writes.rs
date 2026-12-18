@@ -450,6 +450,31 @@ fn anonymous_reads_public_releases_and_writes_nothing() {
     }
 }
 
+/// Through the component, a download asked for less than the file holds
+/// answers the ports' too large, and its writer holds no whole file: the
+/// bytes are the file's own beginning, at most `limit` of them.
+#[test]
+fn a_sink_asked_past_its_limit_gives_no_whole_file() {
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let body = vec![7u8; 64];
+        let w = w
+            .tag("v2.0.0", &at)
+            .release("v2.0.0", &[("tehas.tar.gz", &body)]);
+        let adapter = probe::adapter(FakeSite::new(&w), Lie::None);
+        ok(
+            laws::sinks::a_sink_asked_past_its_limit_gives_no_whole_file(
+                &adapter,
+                C,
+                &tag("v2.0.0"),
+                &file_name("tehas.tar.gz"),
+                63,
+                &body,
+            ),
+        );
+    }
+}
+
 /// A world with a release that holds two files.
 fn with_release(w: World) -> World {
     let at = w.head("main").unwrap();
@@ -494,6 +519,8 @@ fn download_and_archive_cross_as_requests_the_host_sends() {
             let mut exact = Vec::new();
             h.download(&v2, &file, len, &mut exact).unwrap();
             assert_eq!(exact, want);
+            // One byte less is refused by the host holding the file,
+            // which answers the ports' too large and writes nothing.
             let mut short = Vec::new();
             assert_eq!(
                 h.download(&v2, &file, len - 1, &mut short),
@@ -514,6 +541,8 @@ fn download_and_archive_cross_as_requests_the_host_sends() {
         let mut have = Vec::new();
         h.archive(&at, 1 << 20, &mut have).unwrap();
         assert_eq!(have, want);
+        // One byte less is refused by the host holding the archive,
+        // which answers the ports' too large and writes nothing.
         let mut short = Vec::new();
         assert_eq!(
             h.archive(&at, want.len() as u64 - 1, &mut short),
@@ -549,11 +578,20 @@ fn a_code_host_sinks_answer_is_read_by_the_host() {
         Lie::Sink(206, b"part".to_vec()),
         Lie::SinkError(tehas_adapter_api::bindings::tehas::adapter::http::Error::TooLarge),
     ] {
+        // Past its limit the file is cut short, not a read that got
+        // nothing: the answer names the break, and here the whole read
+        // had nothing to show for it.
         let want: Did = match &lie {
-            Lie::Sink(200, _) => Err(Outcome::Unread(Unread::TooLarge)),
+            Lie::Sink(200, _) => Err(Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::Maybe,
+            }),
             Lie::Sink(404, _) => Err(Outcome::NotFound),
             Lie::Sink(_, _) => Err(Outcome::Unread(Unread::Malformed)),
-            _ => Err(Outcome::Unread(Unread::TooLarge)),
+            _ => Err(Outcome::Unavailable {
+                why: Passing::Broken,
+                sent: Sent::Maybe,
+            }),
         };
         let (_a, mut h) = reads(&w, &full(), lie);
         let mut into = Vec::new();

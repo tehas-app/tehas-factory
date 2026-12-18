@@ -2,10 +2,9 @@
 //! a call to gh is made through, and [`Bounded`], the runner a host uses,
 //! with the reading of a failed call's reason that the runner makes.
 //!
-//! The forge's terms and their GitHub side are the adapter's, `tehas-github`
-//! (`console/github/`), behind the tickets port of `tehas-ports`. What stays
-//! here is the runner, until its last caller outside the adapter moves
-//! behind the ports and it goes into the adapter (T4.11).
+//! The forge's terms and their GitHub side stand behind the ports of
+//! `tehas-ports`, answered by the operator's adapter host. What stays here
+//! is the runner of gh that the host's own programs still make calls with.
 //!
 //! A failed call's reason is made from a fixed list of error words, so a
 //! caller can log why it stopped without holding gh's whole answer, which
@@ -61,9 +60,13 @@ pub struct Failed {
 /// or a plugin's gh keeps the retry.
 pub const GH_NO_RETRY: (&str, &str) = ("TEHAS_GH_RETRY", "0");
 
+/// The host's own gh as a word: the program a host's runner is made from,
+/// named once here. A cycle's gh is the sandbox's.
+pub const GH: &str = "gh";
+
 /// A program is gh by its file name: `gh` on the PATH, or a shim's path.
 pub fn is_gh(program: &str) -> bool {
-    std::path::Path::new(program).file_name() == Some("gh".as_ref())
+    std::path::Path::new(program).file_name() == Some(GH.as_ref())
 }
 
 /// The runner a host uses: gh of its own, in a bound of its own. One call per
