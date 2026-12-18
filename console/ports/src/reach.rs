@@ -2216,11 +2216,12 @@ fn decoded_free(s: &str) -> bool {
     !s.contains(['\\', '%', ';']) && s.chars().all(|c| !c.is_control())
 }
 
-/// What no decoded value holds: a control byte or NUL, a backslash, a
-/// percent a second encoding let in, and a slash. A semicolon is data
-/// inside a value: the receiver splits the query before it decodes.
+/// What no decoded value holds: a control byte or NUL, alone. A slash,
+/// a backslash, a percent and a semicolon are data: the value is
+/// judged by nobody as a path, and the receiver decodes it once. The
+/// raw value keeps the wire rule and the keys the decoded rule whole.
 fn value_free(s: &str) -> bool {
-    !s.contains(['\\', '%', '/']) && s.chars().all(|c| !c.is_control())
+    s.chars().all(|c| !c.is_control())
 }
 
 /// The path with its dot segments taken at their word: `.` gone, `..`
