@@ -297,10 +297,13 @@ impl Operation {
 
 /// Whether the adapter may give the variable `k` of `op`: never of a
 /// mutation, never by a name that reads as a repository's locator, never
-/// one the document declares an `ID` of at any depth; the search's own
-/// argument, or a value of one of the adapter's scalar types alone. The
-/// gate's one rule, read by `persisted_ok` when a route is made and by
-/// the body reader when a call is made: the same gate, not a copy.
+/// one the document declares an `ID` of at any depth; one of the
+/// operation's own search variables, or a value of one of the adapter's
+/// scalar types alone. The search's argument is the field's word, never
+/// the document's: which names carry a search string the text answers,
+/// held at the making in [`Operation::searches`]. The gate's one rule,
+/// read by `persisted_ok` when a route is made and by the body reader
+/// when a call is made: the same gate, not a copy.
 pub(crate) fn adapter_ok(op: &Operation, reach: Option<&Reach>, k: &str, ty: Type) -> bool {
     if op.kind == Kind::Mutation || super::locator(reach, k) {
         return false;
@@ -311,10 +314,10 @@ pub(crate) fn adapter_ok(op: &Operation, reach: Option<&Reach>, k: &str, ty: Typ
     if declares_id(text) {
         return false;
     }
-    if reach
-        .and_then(|r| r.search.as_ref())
-        .and_then(|s| s.argument.as_deref())
-        == Some(k)
+    if op
+        .searches
+        .as_deref()
+        .is_some_and(|names| names.iter().any(|v| v == k))
     {
         return true;
     }
