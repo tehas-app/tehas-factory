@@ -253,7 +253,7 @@ found, it is sent once; a read that failed sends nothing until a later read.
 Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
 time-out or a reset beats the limit's words, because GitHub may have taken it.
 
-## tehas adapter writes
+## tehas github writes
 
 The command is gone with the built in code host that kept the list: no
 command of either program prints the writes of a day any more. `tehas

@@ -295,7 +295,7 @@ status` counts it: the poll reads the lines the gh shim wrote to
 `~/tehas/state/adapter-writes.log`, and the upkeep of the state directory
 rotates that file. A write GitHub refuses for a
 rate limit is sent once more after a minute, and only that call
-([the commands page](/tools-adapter#tehas-adapter-writes)).
+([the commands page](/tools-adapter#tehas-github-writes)).
 
 [The commands page](/tools-adapter#tehasbot-adapter-token) has the details.
 
