@@ -296,10 +296,7 @@ impl Table {
             // call's routes, and a request for it is refused as one off
             // them. The arms inside `planned_of` keep their own refusal
             // as the second wall for every route that reaches the plan.
-            if r.variables
-                .iter()
-                .any(|v| matches!(v.source, routes::Source::Taken | routes::Source::Holder))
-            {
+            if routes::is_ports_row(r) {
                 continue;
             }
             let p = planned_of(r, &made, repository)

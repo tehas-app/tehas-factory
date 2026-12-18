@@ -2448,16 +2448,15 @@ fn the_fit_refuses_an_undeclared_variable_on_the_account_read_by_id() {
 }
 
 /// An exact route equals its row, and one named by a port method outside
-/// the row's list is refused: the row is the route the method may send.
+/// every row of its place is refused: the rows are the routes the method
+/// may send, and a method naming a route no row of the place carries
+/// leaves the table refused with the method named.
 #[test]
 fn an_exact_route_is_refused_outside_its_methods() {
     let route = laws_doc("account_of_id_b");
     let table = table_file(&[route], &[("code-host.other", &["AccountOfId"])]);
     let why = load(&table, None, &corpus_reach(), Some(REPO)).expect_err("outside the row");
-    assert!(
-        why.contains("a port method of the route outside the row"),
-        "{why}"
-    );
+    assert!(why.contains("gives no row to code-host.other"), "{why}");
 }
 
 /// The table of the credential law: one origin of `credential`, its host
@@ -2650,4 +2649,442 @@ fn a_ports_method_keeps_its_other_route() {
         .call("credentials.probe", &given(&[]))
         .expect("the method still calls");
     begins_whole(&t, call);
+}
+
+/// A rest route of `credential` under the laws' root: the instance's
+/// two words fill the path, and nothing else the route takes.
+fn cred_rest(operation: &str, method: &str, path: &str, credential: &str) -> String {
+    format!(
+        "{{\"operation\": \"{operation}\", \"kind\": \"rest\", \"method\": \"{method}\", \
+         \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \
+         \"credential\": \"{credential}\", \"variables\": [{{\"name\": \"owner\", \"ty\": \
+         \"login\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"login\", \
+         \"source\": \"instance\"}}]}}"
+    )
+}
+
+/// A table of `routes` on a flagged origin, its port methods each
+/// `(name, credential, writes, operations)`.
+fn cred_table(routes: &[String], methods: &[(&str, &str, u32, &[&str])]) -> String {
+    let methods: Vec<String> = methods
+        .iter()
+        .map(|(m, cred, writes, ops)| {
+            let ops: Vec<String> = ops.iter().map(|o| quoted(o)).collect();
+            format!(
+                "\"{m}\": {{\"credential\": \"{cred}\", \"writes\": {writes}, \"operations\": [{}]}}",
+                ops.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \
+         \"credential\": \"factory\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        methods.join(", ")
+    )
+}
+
+/// A row of the credential `credential` of the GET place `path`: the
+/// walk finds it by origin, method, path and word alike, and it holds
+/// the instance's two words as the laws' routes give them.
+fn cred_row(path: &str, credential: tehas_ports::Class) -> tehas_ports::Exact {
+    let mut vars = BTreeMap::new();
+    for word in ["owner", "repo"] {
+        vars.insert(
+            word.to_string(),
+            tehas_ports::Var {
+                ty: "login".to_string(),
+                source: tehas_ports::Source::Instance,
+                after: None,
+            },
+        );
+    }
+    tehas_ports::Exact {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: path.to_string(),
+        vars,
+        keys: BTreeMap::new(),
+        body: None,
+        credential,
+        search: None,
+        methods: vec![],
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// The reach of the credential laws: the provider's, its search rule
+/// holding a scope of its own. The laws' rows bind the instance's word
+/// `repo`, a word the entry's own rule keeps clear of the rows' words;
+/// the rule's exemptions for the search's key and order stand as they
+/// do in the corpus.
+fn cred_reach() -> tehas_ports::Reach {
+    let mut reach = corpus_reach();
+    if let Some(s) = reach.search.as_mut() {
+        s.scope = "changes".to_string();
+    }
+    reach
+}
+
+/// Why the table of `table` and `reach` is refused, for the laws'
+/// repository, on the laws' own documents and origins.
+fn refused_at(table: &str, reach: &tehas_ports::Reach) -> String {
+    match load(table, None, reach, Some(REPO)) {
+        Ok(_) => panic!("the table loads:\n{table}"),
+        Err(why) => why,
+    }
+}
+
+/// The row of a route is the row of its origin, its method, its path
+/// AND its credential. A route of the factory's credential, or of the
+/// person's, at a place whose rows wear no word of its own goes on to
+/// the root law, as any route under a root: it never gets that row, and
+/// the table loads.
+#[test]
+fn a_route_at_the_place_of_anothers_word_goes_on_to_the_root() {
+    for word in ["factory", "person", "none"] {
+        let mut reach = cred_reach();
+        let row_word = if word == "factory" || word == "none" {
+            tehas_ports::Class::Taken
+        } else {
+            tehas_ports::Class::App
+        };
+        let mut row = cred_row("/repos/{owner}/{repo}/preview", row_word);
+        // A row of the taken or app word is a credential row: its
+        // methods are credentials methods alone. The route beside it
+        // wears no such word, so the row is never its row.
+        row.methods = vec!["credentials.standing".to_string()];
+        reach.exact.push(row);
+        let table = cred_table(
+            &[cred_rest(
+                "issues.preview",
+                "GET",
+                "/repos/{owner}/{repo}/preview",
+                word,
+            )],
+            &[("tickets.issues_preview", word, 0, &["issues.preview"])],
+        );
+        load(&table, None, &reach, Some(REPO))
+            .unwrap_or_else(|why| panic!("the root law answers the {word} route: {why}"));
+    }
+}
+
+/// A route of the App's credential or of the taken one has no row of
+/// its own and is refused, under a root as elsewhere: the two words of
+/// the credential ports stand on an exact row of their own word alone.
+#[test]
+fn an_app_or_taken_route_of_no_row_of_its_own_is_refused() {
+    let reach = corpus_reach();
+    let why = refused_at(
+        &cred_table(
+            &[cred_rest(
+                "credentials.mint",
+                "POST",
+                "/repos/{owner}/{repo}/mint",
+                "app",
+            )],
+            &[("credentials.mint", "app", 1, &["credentials.mint"])],
+        ),
+        &reach,
+    );
+    assert!(
+        why.contains(
+            "a route of the app credential has no row of its own, under a root as elsewhere"
+        ),
+        "{why}"
+    );
+    let why = refused_at(
+        &cred_table(
+            &[cred_rest(
+                "identity.standing",
+                "GET",
+                "/repos/{owner}/{repo}/standing",
+                "taken",
+            )],
+            &[(
+                "identity.identity_standing",
+                "taken",
+                0,
+                &["identity.standing"],
+            )],
+        ),
+        &reach,
+    );
+    assert!(
+        why.contains(
+            "a route of the taken credential has no row of its own, under a root as elsewhere"
+        ),
+        "{why}"
+    );
+}
+
+/// Where rows of the route's own credential stand at its place, one of
+/// them must equal the route whole: such rows stand and none equals it,
+/// the table is refused with the reason of the nearest, and no route
+/// slips past a row that shares its place by taking the root law
+/// instead. One row of the place equal to the route is enough, as the
+/// bot row and the group row of one word each answer their own route.
+#[test]
+fn a_route_of_the_rows_place_must_equal_one_of_them_whole() {
+    let table = cred_table(
+        &[cred_rest(
+            "issues.preview",
+            "GET",
+            "/repos/{owner}/{repo}/preview",
+            "none",
+        )],
+        &[("tickets.issues_preview", "none", 0, &["issues.preview"])],
+    );
+    // A row of the route's word stands at its place and is apart on a
+    // variable: the table is refused with that reason, root law unused.
+    let mut reach = cred_reach();
+    let mut row = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    row.vars
+        .get_mut("owner")
+        .expect("the row holds the word")
+        .ty = "number".to_string();
+    reach.exact.push(row);
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains("the route and the row are apart on its kind and source"),
+        "{why}"
+    );
+    // And where one of the rows of the place equals the route whole,
+    // the other may stand beside it apart: the fit found the equal row.
+    let mut reach = cred_reach();
+    let mut equal = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    equal.methods = vec!["tickets.issues_preview".to_string()];
+    reach.exact.push(equal);
+    let mut other = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    other
+        .vars
+        .get_mut("owner")
+        .expect("the row holds the word")
+        .ty = "number".to_string();
+    other.methods = vec!["tickets.other".to_string()];
+    reach.exact.push(other);
+    load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("one whole row of the place answers: {why}"));
+}
+
+/// The passing over belongs to a route that binds a taken or holder
+/// value, never to the word on the route's credential: a ticket method
+/// that names a route of the app credential which holds no such value —
+/// the installations place, where every word is the instance's own —
+/// is refused by the fit, for the host plans and sends that route. The
+/// very route with a taken figure in its path goes on: there the name
+/// is passed over, and the row answers with the credentials method it
+/// rests on.
+#[test]
+fn a_ticket_method_naming_the_installations_route_is_refused() {
+    // The installations kind: an app route of no taken figure, its own
+    // row, and a ticket method that names it outside the row.
+    let table = cred_table(
+        &[cred_rest(
+            "tickets.preview",
+            "GET",
+            "/repos/{owner}/{repo}/preview",
+            "app",
+        )],
+        &[("tickets.preview", "factory", 0, &["tickets.preview"])],
+    );
+    let mut reach = cred_reach();
+    let mut row = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::App);
+    row.methods = vec!["credentials.app".to_string()];
+    reach.exact.push(row);
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains("the table is refused: api GET /repos/{owner}/{repo}/preview gives no row to tickets.preview"),
+        "{why}"
+    );
+    // The same route with a taken figure in its path is the credential
+    // ports' own: the name passes over, the row holds the route whole,
+    // and the credentials method it names rests the read.
+    let binds = format!(
+        "{{\"operation\": \"tickets.preview\", \"kind\": \"rest\", \"method\": \"GET\", \
+         \"path\": \"/repos/{{owner}}/{{repo}}/preview/{{account-login}}\", \"origin\": \"api\", \
+         \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"taken\", \
+         \"variables\": [{{\"name\": \"owner\", \"ty\": \"login\", \"source\": \"instance\"}}, \
+         {{\"name\": \"repo\", \"ty\": \"login\", \"source\": \"instance\"}}, \
+         {{\"name\": \"account-login\", \"ty\": \"login\", \"source\": \"taken\"}}]}}"
+    );
+    let table = cred_table(
+        &[binds],
+        &[("tickets.preview", "factory", 0, &["tickets.preview"])],
+    );
+    let mut reach = cred_reach();
+    let mut row = cred_row(
+        "/repos/{owner}/{repo}/preview/{account-login}",
+        tehas_ports::Class::Taken,
+    );
+    row.methods = vec!["credentials.standing".to_string()];
+    row.vars.insert(
+        "account-login".to_string(),
+        tehas_ports::Var {
+            ty: "login".to_string(),
+            source: tehas_ports::Source::Taken,
+            after: None,
+        },
+    );
+    reach.exact.push(row);
+    load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("the name passes over for the bound kind alone: {why}"));
+}
+
+/// Every port method that names the route stands in one of the rows of
+/// the route: the methods of the component are read together across the
+/// rows of one place, so the standing read may ride its own row alone,
+/// beside the row that holds the rest. A method none of the rows names
+/// is refused with the method named.
+#[test]
+fn the_methods_naming_a_route_stand_across_its_rows() {
+    let table = cred_table(
+        &[cred_rest(
+            "issues.preview",
+            "GET",
+            "/repos/{owner}/{repo}/preview",
+            "none",
+        )],
+        &[
+            ("tickets.issues_preview", "none", 0, &["issues.preview"]),
+            ("tickets.standing", "none", 0, &["issues.preview"]),
+        ],
+    );
+    // The rows of one place may divide the names: the standing read
+    // rides its own row alone beside the row that holds the preview,
+    // the variables and keys of both rows the route's own.
+    let mut reach = cred_reach();
+    let mut first = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    first.methods = vec!["tickets.issues_preview".to_string()];
+    load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("no row of the place yet: {why}"));
+    let mut alone = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    alone.methods = vec!["tickets.standing".to_string()];
+    reach.exact.push(first);
+    reach.exact.push(alone);
+    load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("the divided rows answer together: {why}"));
+    // A method of the route that no row of it names is refused with the
+    // method named.
+    let mut reach = cred_reach();
+    let mut first = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    first.methods = vec!["tickets.issues_preview".to_string()];
+    reach.exact.push(first);
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains("the table is refused: api GET /repos/{owner}/{repo}/preview gives no row to tickets.standing"),
+        "{why}"
+    );
+}
+
+/// Two rows of one place and one credential stand when their methods
+/// are apart, and a method named by both is refused: one method, one
+/// row. Two rows that differ by nothing at all are the same row twice.
+#[test]
+fn two_rows_of_one_place_and_one_credential_stand_apart_only() {
+    let mut reach = cred_reach();
+    // The entry's search rule qualifies the documents' searches; the
+    let first = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    let mut first = first;
+    first.methods = vec!["tickets.preview".to_string()];
+    reach.exact.push(first.clone());
+    reach.exact.push(first);
+    let why = reach
+        .check()
+        .err()
+        .expect("a method named by two rows of one place is refused");
+    assert!(
+        why.contains("tickets.preview: two rows of one place and one credential name it"),
+        "{why}"
+    );
+    // The standing row beside the assignable row stands: same place,
+    // same credential, same variables, and their methods are apart.
+    let mut reach = cred_reach();
+    let mut first = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    first.methods = vec!["tickets.preview".to_string()];
+    reach.exact.push(first);
+    let mut second = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    second.methods = vec!["tickets.standing".to_string()];
+    reach.exact.push(second);
+    reach
+        .check()
+        .unwrap_or_else(|why| panic!("two rows of apart methods stand: {why}"));
+}
+
+/// A route that binds a taken value is never planned. Where a method of
+/// the component still names it, as `identity.standing` names the route
+/// that binds the caller's standing, the fit passes that name over for
+/// this kind of route alone: the row holds the route whole by every
+/// other hold and must name at least one credentials method, the read
+/// the route rests on. A row of no credentials method is refused.
+#[test]
+fn a_bound_taken_route_is_passed_over_to_a_credentials_method() {
+    // The naming method stands outside the row, as in the published
+    // component, and the row names the read the route rests on. The
+    // route binds a taken figure in its path: that is the kind the
+    // fit never plans, and whose name it passes over.
+    let mut reach = cred_reach();
+    let mut row = cred_row(
+        "/repos/{owner}/{repo}/standing/{account-login}",
+        tehas_ports::Class::Taken,
+    );
+    row.methods = vec!["credentials.standing".to_string()];
+    row.vars.insert(
+        "account-login".to_string(),
+        tehas_ports::Var {
+            ty: "login".to_string(),
+            source: tehas_ports::Source::Taken,
+            after: None,
+        },
+    );
+    reach.exact.push(row);
+    let table = cred_table(
+        &[format!(
+            "{{\"operation\": \"identity.standing_permission\", \"kind\": \"rest\", \
+             \"method\": \"GET\", \"path\": \"/repos/{{owner}}/{{repo}}/standing/{{account-login}}\", \
+             \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \
+             \"credential\": \"taken\", \"variables\": [{{\"name\": \"owner\", \"ty\": \
+             \"login\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"login\", \
+             \"source\": \"instance\"}}, {{\"name\": \"account-login\", \"ty\": \"login\", \
+             \"source\": \"taken\"}}]}}"
+        )],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_permission"],
+        )],
+    );
+    load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("the naming is passed over for this kind alone: {why}"));
+    // The same route on a row that names no credentials method is
+    // refused: a route of this kind may call only the read it rests on.
+    let mut reach = cred_reach();
+    let mut row = cred_row(
+        "/repos/{owner}/{repo}/standing/{account-login}",
+        tehas_ports::Class::Taken,
+    );
+    row.methods = vec!["tickets.standing".to_string()];
+    row.vars.insert(
+        "account-login".to_string(),
+        tehas_ports::Var {
+            ty: "login".to_string(),
+            source: tehas_ports::Source::Taken,
+            after: None,
+        },
+    );
+    reach.exact.push(row);
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains(
+            "a route that binds a taken or holder value rests on rows naming no credentials method"
+        ),
+        "{why}"
+    );
 }

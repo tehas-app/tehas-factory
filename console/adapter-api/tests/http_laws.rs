@@ -3918,8 +3918,12 @@ fn cred_call(routes: Vec<Route>) -> Call {
         .count()
         .try_into()
         .expect("the writes of a call");
+    // The method of a call has one name against the rows, with the
+    // underscore, as the rows and the design have it: this is the name
+    // the host enters the call under, and the row of the call is the
+    // row that names it.
     Call {
-        method: s("credentials.signed-in"),
+        method: s("credentials.signed_in"),
         credential: Credential::None,
         routes,
         writes,

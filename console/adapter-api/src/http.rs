@@ -1318,13 +1318,35 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 } else {
                     path.as_str()
                 };
-                self.grant
+                // Two rows of one place stand apart by a variable, as
+                // the reach laws allow; the call's own method says which
+                // row this call is, so the choice is by the method of the
+                // credential call, never by the path alone. A place with
+                // one row answers as ever.
+                let rows: Vec<&tehas_ports::Exact> = self
+                    .grant
                     .reach()?
                     .exact
                     .iter()
-                    .find(|r| r.origin == origin_id && r.method == method && r.path == named)
+                    .filter(|r| r.origin == origin_id && r.method == method && r.path == named)
+                    .collect();
+                // No fallback: a call whose method stands in no row of
+                // the place has no row, and no row means refused.
+                rows.iter()
+                    .find(|r| r.methods.iter().any(|m| m == &f.call.method))
+                    .cloned()
                     .cloned()
             });
+            if f.credential.is_some() && row.is_none() {
+                // The place holds no row that names the method of the
+                // call: nothing is sent, as for a place of no row at all.
+                let e = Error::Refused(Rule::Route);
+                return Err(if hops > 0 {
+                    self.refusal(req, &path, hops, Rule::Route, started)
+                } else {
+                    self.unsent(req, &path, Decision::Held, started, e)
+                });
+            }
             let path = row.as_ref().map_or_else(|| path.clone(), |r| r.record());
             let kind = if attach {
                 match row.as_ref().map(|r| r.credential) {

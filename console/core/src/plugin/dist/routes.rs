@@ -666,6 +666,18 @@ pub fn writes(r: &Route) -> bool {
     }
 }
 
+/// Whether route `r` binds a taken or holder value: a figure of an
+/// earlier answer of the same call, or the holder's assertion. Such a
+/// route is never planned and never sent of the component's call: the
+/// host leaves it out of the plan by these very words, and the fit
+/// passes a naming method over for routes of this kind alone. One
+/// function answers the question, so the fit and the plan can not part.
+pub fn is_ports_row(r: &Route) -> bool {
+    r.variables
+        .iter()
+        .any(|v| matches!(v.source, Source::Taken | Source::Holder))
+}
+
 /// Why `bytes` is not a route table of mapping 1, or None when it is.
 #[cfg(test)]
 pub(crate) fn refused(bytes: &[u8]) -> Option<String> {

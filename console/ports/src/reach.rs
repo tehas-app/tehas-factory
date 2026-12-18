@@ -781,8 +781,24 @@ impl Reach {
         }
         for (a, x) in self.exact.iter().enumerate() {
             for b in self.exact.iter().skip(a + 1) {
-                if x.method == b.method && x.path == b.path {
-                    return Err(format!("two rows are one route: {} {}", x.method, x.path));
+                if x.origin == b.origin
+                    && x.method == b.method
+                    && x.path == b.path
+                    && x.credential == b.credential
+                {
+                    // Two rows of one place and one credential stand when
+                    // their methods are apart, the read of the standing
+                    // beside the read of the assignable: one method, one
+                    // row. A method named by two such rows answers to two
+                    // walks at once, and the reach is refused.
+                    if let Some(m) = x.methods.iter().find(|m| b.methods.iter().any(|y| y == *m)) {
+                        return Err(format!(
+                            "{m}: two rows of one place and one credential name it, and one method rides one row alone"
+                        ));
+                    }
+                    if x.vars == b.vars && x.keys == b.keys && x.methods == b.methods {
+                        return Err(format!("two rows are one route: {} {}", x.method, x.path));
+                    }
                 }
             }
         }
