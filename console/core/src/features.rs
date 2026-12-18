@@ -328,7 +328,8 @@ pub const FEATURES: &[Feature] = &[
     },
     // The adapter: the adapter host runs the adapter the selector names,
     // and unset or empty names the one the release ships as its default.
-    // Its selector takes no value yet (settings/rules.rs). The host's
+    // Its selector takes that default's one name and nothing else
+    // (settings/rules.rs). The host's
     // program is built, a release packs it and install.sh installs it
     // while the adapter is on and the tree carries its component, but it
     // has no unit yet.
@@ -480,9 +481,9 @@ pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Optio
 /// commit, `None` for any other value. The name follows the plugins'
 /// grammar ([`crate::plugin::is_name`]) and the commit is 40 lower-case hex
 /// digits ([`crate::grammar::commit_id`]). The selector's rule is the owner
-/// of what the load takes, and today it takes no value: this parse is the
-/// expand step's half, read by the wiring beside the rule, never by the
-/// load.
+/// of what the load takes, and today it takes the release's default name
+/// alone: this parse is the pin form the wiring beside the rule reads to
+/// refuse a value that is neither empty nor that name, never the load.
 pub fn adapter_named(value: &str) -> Option<(String, String)> {
     let body = value.strip_prefix("plugin:")?;
     let (name, commit) = body.split_once('@')?;
@@ -492,66 +493,6 @@ pub fn adapter_named(value: &str) -> Option<(String, String)> {
     Some((name.to_string(), commit.to_string()))
 }
 
-/// The adapter plugin a host holds installed, as the row of the installed
-/// plugin answers it: the plugin's name and the whole commit of the release
-/// its component is pinned to.
-#[derive(Debug, PartialEq, Eq)]
-pub struct InstalledAdapter<'a> {
-    pub name: &'a str,
-    pub commit: &'a str,
-}
-
-/// Where a run's ports come from, as the selector and the installed adapter
-/// plugin answer together.
-#[derive(Debug, PartialEq, Eq)]
-pub enum AdapterRun {
-    /// Nothing names an adapter: the line is unset or empty, and the run
-    /// takes the branch it takes today, exactly as [`adapter_host_in`]
-    /// gives it.
-    BuiltIn,
-    /// The line names the installed adapter plugin, name and commit: the
-    /// run's ports come from the plugin the adapter host runs.
-    Plugin,
-    /// The line names an adapter the host does not hold installed. The
-    /// words name the setting and what it accepts.
-    Refused(String),
-}
-
-/// Which adapter answers a run's ports: `lookup` gives the process's
-/// variables the way the callers read them ([`env_lookup`]), and `installed`
-/// is the row of the host's installed adapter plugin, `None` where the host
-/// holds none. Unset or empty leaves the run on today's branch byte for
-/// byte; a value naming the installed plugin sends it to the plugin
-/// adapter; any other value refuses the run with words naming the setting
-/// and what it accepts. This is the choice the expand wiring makes beside
-/// the selector's rule: the load still refuses every value at the rule, so
-/// a run reaches this only through a caller that reads the line as the
-/// environment holds it, which is the shape of the expand step until the
-/// contract step opens the rule.
-pub fn adapter_run_in(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    installed: Option<&InstalledAdapter>,
-) -> AdapterRun {
-    let value = lookup("TEHAS_ADAPTER").unwrap_or_default();
-    if value.is_empty() {
-        return AdapterRun::BuiltIn;
-    }
-    match (adapter_named(&value), installed) {
-        (Some((name, commit)), Some(host)) if name == host.name && commit == host.commit => {
-            AdapterRun::Plugin
-        }
-        (Some(_), Some(host)) => AdapterRun::Refused(format!(
-            "TEHAS_ADAPTER names an adapter that is not installed: expected plugin:{}@{}",
-            host.name, host.commit
-        )),
-        (Some(_), None) => AdapterRun::Refused(
-            "TEHAS_ADAPTER names an adapter that is not installed: this host runs no adapter plugin to name; take the line out to run the default this release names".to_string(),
-        ),
-        (None, _) => AdapterRun::Refused(
-            "TEHAS_ADAPTER names no adapter: expected plugin:<name>@<40 lower-case hex digits>, or the line taken out to run the default this release names".to_string(),
-        ),
-    }
-}
 /// Where the adapter host's socket directory for this instance is, the
 /// three answers a caller of the adapter host acts on: `Ok(Some(dir))`
 /// names the directory its operator is asked at, `Ok(None)` means this
@@ -1376,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_is_shipped_and_its_selector_takes_no_value() {
+    fn the_adapter_is_shipped_and_its_registry_refuses_no_value() {
         let name = "adapter";
         let adapter = find(name).unwrap();
         assert_eq!(adapter.shape, Shape::Selector);
@@ -1512,45 +1453,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The expand wiring leaves an unset or empty selector on the built-in
-    /// adapter: whatever the host holds installed and whatever else the
-    /// environment names, a line that names nothing keeps the run's answer
-    /// the built-in one (tehas-app/tehas-factory#3327).
-    #[test]
-    fn an_unset_or_empty_selector_still_reaches_the_builtin_adapter() {
-        let host = InstalledAdapter {
-            name: "github",
-            commit: "0123456789abcdef0123456789abcdef01234567",
-        };
-        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(k, _)| *k == name)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        // Unset, empty, and empty with the adapter host's surroundings in
-        // the environment: none of them names anything.
-        let cases: &[&[(&str, &str)]] = &[
-            &[],
-            &[("TEHAS_ADAPTER", "")],
-            &[("TEHAS_ADAPTER", ""), (ADAPTER_SOCK_VAR, "/run/x")],
-        ];
-        for pairs in cases {
-            assert_eq!(
-                adapter_run_in(&lookup(pairs), None),
-                AdapterRun::BuiltIn,
-                "{pairs:?} with no adapter plugin installed"
-            );
-            assert_eq!(
-                adapter_run_in(&lookup(pairs), Some(&host)),
-                AdapterRun::BuiltIn,
-                "{pairs:?} with the adapter plugin installed"
-            );
-        }
-    }
-
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.
     fn on_with(name: &str, get: &dyn Fn(&str) -> String, tested: bool) -> bool {
         find(name).is_some_and(|f| usable_in(f, get, tested) && turned_on(f, get))
@@ -1592,6 +1494,23 @@ mod tests {
         }
         assert!(on_in("adapter", &vars(&[])));
         assert!(on_in("adapter", &vars(&[("TEHAS_ADAPTER", "")])));
+        // Choosing the default does what empty does: the one name of the
+        // default, read from the release's default entries, keeps the
+        // feature on in every build too (tehas-app/tehas-factory#5094).
+        let chosen = crate::plugin::vetted::default_adapter_label(include_bytes!(
+            "../../../api/plugins-default"
+        ))
+        .expect("the release's default entries name their adapter");
+        assert!(on_with(
+            "adapter",
+            &vars(&[("TEHAS_ADAPTER", chosen.as_str())]),
+            true
+        ));
+        assert!(on_with(
+            "adapter",
+            &vars(&[("TEHAS_ADAPTER", chosen.as_str())]),
+            false
+        ));
     }
 
     #[test]
@@ -1697,7 +1616,9 @@ mod tests {
             assert!(on_with(name, &get, false), "release {value:?}");
         }
         assert!(on_with(name, &vars(&[]), false));
-        // The adapter's rule takes no value: it is on only unset or empty.
+        // The adapter's rule takes the one name of the release's default
+        // and nothing else: on with that name as with the empty line, off
+        // for every other text (tehas-app/tehas-factory#5094).
         for value in ["", "on", "direct", "builtin", "plugin:github@0123"] {
             let get = vars(&[("TEHAS_ADAPTER", value)]);
             assert_eq!(
@@ -1706,6 +1627,13 @@ mod tests {
                 "{value:?}"
             );
         }
+        let chosen = crate::plugin::vetted::default_adapter_label(include_bytes!(
+            "../../../api/plugins-default"
+        ))
+        .expect("the release's default entries name their adapter");
+        let get = vars(&[("TEHAS_ADAPTER", chosen.as_str())]);
+        assert!(on_with("adapter", &get, false), "release {chosen:?}");
+        assert!(on_with("adapter", &get, true), "test build {chosen:?}");
         assert!(on_with("adapter", &vars(&[]), false));
     }
 

@@ -195,21 +195,48 @@ fn contract_section(name: &str) -> String {
 #[test]
 fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     let section = contract_section("adapter");
-    // Unset or empty is all the load takes, and the contract says so.
+    // Unset, empty and the one name of the default are all the load
+    // takes, and the contract says so (tehas-app/tehas-factory#5094).
     let done = valid("TEHAS_ADAPTER", "");
     assert_eq!((done.rc, done.out.as_str()), (0, ""));
     has(&section, "`TEHAS_ADAPTER` is its selector");
-    has(
-        &section,
-        "unset or empty selects the adapter the release names as its",
+    has(&section, "the release names as its default");
+    has(&section, "does what the line taken out does");
+    // The one name of the default, read from the release's default
+    // entries: the entries name exactly one adapter and it names its
+    // label.
+    let defaults: Value = serde_json::from_str(&read("api/plugins-default")).unwrap();
+    let labels: Vec<&str> = defaults["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            e["entry"]["policy"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("tehas:adapter@"))
+        })
+        .filter_map(|e| e["entry"]["label"].as_str())
+        .collect();
+    assert_eq!(labels.len(), 1, "the default entries name one adapter");
+    // Choosing the default does what the line taken out does.
+    let done = valid("TEHAS_ADAPTER", labels[0]);
+    assert_eq!(
+        (done.rc, done.out.as_str()),
+        (0, ""),
+        "the default's name is taken"
     );
     // Each value the contract names as refused, the load refuses, with a
-    // reason.
+    // reason naming the one value it takes.
     for value in ["on", "off", "1", "0"] {
         has(&section, &format!("`{value}`"));
         let done = valid("TEHAS_ADAPTER", value);
         assert_eq!(done.rc, 1, "TEHAS_ADAPTER={value}");
         assert!(done.out.starts_with("expected no value"), "{}", done.out);
+        assert!(
+            done.out.contains(labels[0]),
+            "names the value: {}",
+            done.out
+        );
     }
     has(&section, "any `plugin:` form");
     let pin = "plugin:github@0123456789abcdef0123456789abcdef01234567";

@@ -1867,19 +1867,12 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_selector_loads_only_unset_or_empty_and_names_itself() {
-        let switch = "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out";
-        let plugin = "expected no value: this release takes no plugin here yet; take the line out to run the default this release names";
-        let other = "expected no value: this release takes none yet; take the line out to run the default this release names";
+    fn the_adapter_selector_loads_unset_empty_and_the_default_name_alone() {
+        // Every other text refuses with the one line naming the name it
+        // takes (tehas-app/tehas-factory#5094).
+        let why = "expected no value or the one this release names, GitHub; take the line out to run the default this release names";
         let pin = format!("plugin:github@{PIN}");
-        for (value, why) in [
-            ("on", switch),
-            ("off", switch),
-            ("1", switch),
-            ("0", switch),
-            ("builtin", other),
-            (pin.as_str(), plugin),
-        ] {
+        for value in ["on", "off", "1", "0", "builtin", "GitHub ", pin.as_str()] {
             let want = format!("TEHAS_ADAPTER is not valid: {why} (see {FILE})");
             assert_eq!(refused(&[&format!("TEHAS_ADAPTER={value}")]), want);
             // A test that names the adapter changes nothing: the rule
@@ -1894,6 +1887,16 @@ mod tests {
         assert!(!vars.is_set("TEHAS_ADAPTER") || vars.text("TEHAS_ADAPTER").is_empty());
         let vars = loads(&[]);
         assert!(!vars.is_set("TEHAS_ADAPTER"));
+        // The one name of the default loads, and choosing it does what
+        // empty does: the adapter is on, as it is with the line out.
+        let chosen = crate::plugin::vetted::default_adapter_label(include_bytes!(
+            "../../../../api/plugins-default"
+        ))
+        .expect("the release's default entries name their adapter");
+        let line = format!("TEHAS_ADAPTER={chosen}");
+        let vars = loads(&[&line]);
+        assert_eq!(vars.text("TEHAS_ADAPTER"), chosen);
+        assert!(crate::features::on_in("adapter", &|n| vars.text(n)));
     }
 
     /// The client certificate and its key a named upstream needs.
