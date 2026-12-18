@@ -37,12 +37,12 @@
 //! Exit: 0 done; 1 a source could not be read, or a move could not be made
 //! (the tree may then be half moved: the caller throws it away); 64 usage.
 
-mod gh;
+mod curl;
 mod solid;
 mod text;
 mod tools;
 
-pub use gh::Gh;
+pub use curl::AnonCurl;
 
 #[cfg(test)]
 mod tests;

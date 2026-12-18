@@ -1,15 +1,24 @@
-//! The pins' anonymous reads of the code host, as plain `gh` calls of
-//! this program's own making: the same shape as the World runs curl, the
-//! program a field of the wiring, `gh` by default, so a law hands it a
-//! scripted fake by its path.
+//! The pins' anonymous reads of the code host, as plain `curl` calls of
+//! this program's own making: the same family as the World runs curl, `-q`
+//! first so the person's curl file is never read, the program a field of
+//! the wiring, `curl` by default, so a law hands it a scripted fake by its
+//! path.
 //!
-//! The handle answers `releases` and `tags` and nothing else: every
-//! other method, and the report and cite duties, answer the ports'
-//! refusal of no support with no child started, and nothing else reaches
-//! the site through it. The reads are anonymous: no token of any kind is
-//! added to the child's environment, and the token variables of the
-//! person's account are taken off it, so a pins read carries no
-//! credential whoever runs the task.
+//! The handle answers `releases` and `tags` and nothing else: every other
+//! method, and the report and cite duties, answer the ports' refusal of no
+//! support with no child started, and nothing else reaches the site through
+//! it. The reads are anonymous: no token of any kind is added to the
+//! child's environment, the token variables of the person's account are
+//! taken off it, and no authorization header and no netrc flag ever stands
+//! in the arguments, so a pins read carries no credential whoever runs the
+//! task.
+//!
+//! Each read asks one page of the site's list, never a paginated one:
+//! what a read can vouch stands at the page's hundred. A full page that
+//! exhausts the asking bound is a bounded read, said as the ports say a
+//! read cut past its bound, never vouched whole and never answered as
+//! none; past the page's reach the read answers with its page, and a page
+//! with room left is the whole list within the bound.
 //!
 //! The budget is kept per run: each named project gets at most one
 //! releases read and one tags read, however many pinned tools name it. A
@@ -28,28 +37,28 @@ use tehas_ports::{
     Reports, Rev, Sent, Tag, TagName, Took, Unread, WebLink, Whole, Window,
 };
 
-use super::AnonHost;
+use super::{AnonHost, LIMIT_OUT};
 
-/// Why one gh read did not bring its answer: our words for the task's
+/// Why one curl read did not bring its answer: our words for the task's
 /// stderr, and the outcome the ports' road carries.
-pub(super) struct GhRead {
+pub(super) struct CurlRead {
     pub(super) said: String,
     pub(super) outcome: Outcome,
 }
 
-impl GhRead {
+impl CurlRead {
     /// A read that did not answer: the full words go to the task's
     /// stderr, the one place a person running it sees, since the ports'
     /// road carries only the outcome's fixed line.
-    fn say(said: String, outcome: Outcome) -> GhRead {
-        let read = GhRead { said, outcome };
+    fn say(said: String, outcome: Outcome) -> CurlRead {
+        let read = CurlRead { said, outcome };
         eprintln!("xtask: pins: {}", read.said);
         read
     }
 }
 
-/// The token variables gh itself reads. None is ever set for a pins
-/// read, and each is taken off the child's environment, so the task
+/// The token variables the person's account exports. None is ever set for
+/// a pins read, and each is taken off the child's environment, so the task
 /// forwards no credential of the person's account even where their shell
 /// exports one.
 const TOKEN_VARS: [&str; 4] = [
@@ -58,6 +67,16 @@ const TOKEN_VARS: [&str; 4] = [
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
 ];
+
+/// The one page size every read asks for. The site answers at most this
+/// many items in one call; a read is one page, never a paginated list.
+const PAGE: u32 = 100;
+
+/// The read url of one project's `what` (`releases` or `tags`): the public
+/// API of GitHub, asked anonymously, one page.
+pub(super) fn read_url(repo: &str, what: &str) -> String {
+    format!("https://api.github.com/repos/{repo}/{what}?per_page={PAGE}")
+}
 
 /// What a run has read of one named project: what its one read of each
 /// kind brought, or the outcome that stopped it. A second asking is
@@ -68,29 +87,29 @@ struct Read {
     tags: Option<Got<Vec<Tag>>>,
 }
 
-/// The pins' anonymous code host wiring: the plain `gh` reads behind the
-/// handle maker. Clone it freely: every clone serves from the same
-/// budget, the run's.
-#[derive(Clone, Default)]
-pub struct Gh {
-    /// The gh program to run: `gh` on the PATH, or a law's scripted fake
-    /// by its path, as the pins World names its curl.
-    pub gh: String,
+/// The pins' anonymous code host wiring: the plain anonymous `curl` reads
+/// behind the handle maker. Clone it freely: every clone serves from the
+/// same budget, the run's.
+#[derive(Clone)]
+pub struct AnonCurl {
+    /// The curl to run: `curl` on the PATH, or a law's scripted fake by
+    /// its path, as the pins World names its curl.
+    pub curl: String,
     /// What this run has read of each named project.
     read: Arc<Mutex<HashMap<String, Read>>>,
 }
 
-impl Gh {
-    /// The wiring of a release run: the plain `gh` the PATH gives.
-    pub fn on_path() -> Gh {
-        Gh::at("gh")
+impl AnonCurl {
+    /// The wiring of a release run: the plain `curl` the PATH gives.
+    pub fn on_path() -> AnonCurl {
+        AnonCurl::at("curl")
     }
 
     /// The wiring running `program` for every read, as the pins World
     /// names its curl: a law's scripted fake is run by its path.
-    pub fn at(program: &str) -> Gh {
-        Gh {
-            gh: program.to_string(),
+    pub fn at(program: &str) -> AnonCurl {
+        AnonCurl {
+            curl: program.to_string(),
             read: Arc::default(),
         }
     }
@@ -98,40 +117,41 @@ impl Gh {
     /// The anonymous handle maker the pins World is given: a handle of
     /// `repo` per asking, all serving from this run's budget.
     pub fn anon(&self) -> Box<AnonHost> {
-        let gh = self.clone();
+        let curl = self.clone();
         Box::new(move |repo: &str| {
             Ok(Box::new(Host {
-                gh: gh.clone(),
+                curl: curl.clone(),
                 repo: repo.to_string(),
             }) as Box<dyn CodeHost + Send>)
         })
     }
 
-    /// The project's releases, whole, once per run: the first asking runs
-    /// the gh call, every later asking is served from what it brought.
-    fn releases(&self, repo: &str, bound: Bound) -> Got<Vec<Release>> {
+    /// The project's releases, once per run: the first asking runs the
+    /// curl call, every later asking is served from what it brought. The
+    /// page it brought is no list yet: the handle says what it answers.
+    fn releases(&self, repo: &str) -> Got<Vec<Release>> {
         let mut held = self.read.lock().unwrap_or_else(|p| p.into_inner());
         let read = held.entry(repo.to_string()).or_default();
         if let Some(got) = read.releases.clone() {
             return got;
         }
-        let path = format!("repos/{repo}/releases?per_page={}", bound.get());
-        let got = gh_array(&self.gh, &path)
+        let url = read_url(repo, "releases");
+        let got = read_array(&self.curl, &url)
             .map_err(|b| b.outcome)
             .and_then(|items| items.iter().map(to_release).collect());
         read.releases = Some(got.clone());
         got
     }
 
-    /// The project's tags, whole, once per run, as `releases` is.
-    fn tags(&self, repo: &str, bound: Bound) -> Got<Vec<Tag>> {
+    /// The project's tags, once per run, as `releases` is.
+    fn tags(&self, repo: &str) -> Got<Vec<Tag>> {
         let mut held = self.read.lock().unwrap_or_else(|p| p.into_inner());
         let read = held.entry(repo.to_string()).or_default();
         if let Some(got) = read.tags.clone() {
             return got;
         }
-        let path = format!("repos/{repo}/tags?per_page={}", bound.get());
-        let got = gh_array(&self.gh, &path)
+        let url = read_url(repo, "tags");
+        let got = read_array(&self.curl, &url)
             .map_err(|b| b.outcome)
             .and_then(|items| items.iter().map(to_tag).collect());
         read.tags = Some(got.clone());
@@ -139,26 +159,43 @@ impl Gh {
     }
 }
 
-/// One project's anonymous handle: its reads run through `gh`, the
+/// One project's anonymous handle: its reads run through `curl`, the
 /// budget serving them from the run.
 struct Host {
-    gh: Gh,
+    curl: AnonCurl,
     repo: String,
 }
 
-/// The JSON array one gh read brings, or why it did not. A program that
-/// cannot start is a `cannot run` line naming the program; a read the
-/// site did not grant is a `cannot get` line naming the project through
-/// its endpoint; an answer that is not a JSON array does not read.
-pub(super) fn gh_array(gh: &str, path: &str) -> Result<Vec<Value>, GhRead> {
-    let mut cmd = Command::new(gh);
-    cmd.args(["api", "--hostname", "github.com", "--paginate", path]);
+/// The JSON array one curl read brings, or why it did not. The call is the
+/// family the pins World runs its curl by, `-q` first so the person's curl
+/// file is never read, with nothing that names a credential and the netrc
+/// never asked for. A program that cannot start is a `cannot run` line
+/// naming the program; a read the site did not grant is a `cannot get`
+/// line naming the project through its url, said as the operations library
+/// says a failed curl; an answer that is not a JSON array does not read.
+pub(super) fn read_array(program: &str, url: &str) -> Result<Vec<Value>, CurlRead> {
+    let mut cmd = Command::new(program);
+    cmd.args([
+        "-q",
+        "-fsSL",
+        "--max-time",
+        "600",
+        "--retry",
+        "3",
+        "-A",
+        "tehas-pins",
+        "-w",
+        LIMIT_OUT,
+        "-K",
+        "-",
+        url,
+    ]);
     for var in TOKEN_VARS {
         cmd.env_remove(var);
     }
     let out = cmd.output().map_err(|e| {
-        GhRead::say(
-            format!("cannot run {gh}: {e}"),
+        CurlRead::say(
+            format!("cannot run {program}: {e}"),
             Outcome::Unavailable {
                 why: Passing::Unreachable,
                 sent: Sent::No,
@@ -166,24 +203,23 @@ pub(super) fn gh_array(gh: &str, path: &str) -> Result<Vec<Value>, GhRead> {
         )
     })?;
     if !out.status.success() {
-        let code = out
-            .status
-            .code()
-            .map_or_else(|| "a signal".to_string(), |c| c.to_string());
-        return Err(GhRead::say(
-            format!("cannot get {path}: gh failed with status {code}"),
-            Outcome::Unavailable {
-                why: Passing::Server,
-                sent: Sent::Maybe,
-            },
+        let why = tehas_ops::curl::failed(
+            out.status.code(),
+            &String::from_utf8_lossy(&out.stderr),
+            Sent::No,
+            tehas_core::time::now(),
+        );
+        return Err(CurlRead::say(
+            format!("cannot get {url}: {}", why.line()),
+            why,
         ));
     }
     serde_json::from_slice::<Value>(&out.stdout)
         .ok()
         .and_then(|v| v.as_array().cloned())
         .ok_or_else(|| {
-            GhRead::say(
-                format!("cannot get {path}: the answer does not read"),
+            CurlRead::say(
+                format!("cannot get {url}: the answer does not read"),
                 Outcome::Unread(Unread::Malformed),
             )
         })
@@ -246,9 +282,16 @@ fn unsupported() -> Outcome {
     Outcome::Refused(Refusal::Unsupported)
 }
 
-/// Past the bound the whole list is not given, as any whole read is.
-fn whole<T>(items: Vec<T>, bound: Bound) -> Got<Whole<T>> {
-    if items.len() > bound.get() as usize {
+/// The one page as the ports answer a read of a list. The bound rule
+/// stands as the first take kept it: more than the bound is a read cut
+/// past its bound, never whole and never none. The one page adds its
+/// ceiling: a page full of `PAGE` items that exhausts the asking bound
+/// cannot say the list ends there, and is a bounded read said with the
+/// same cut words. A page with room left is the whole list within the
+/// bound; asked past the page's reach, the read answers with its page.
+fn page<T>(items: Vec<T>, bound: Bound) -> Got<Whole<T>> {
+    let full = items.len() >= PAGE as usize;
+    if items.len() > bound.get() as usize || (full && items.len() as u32 >= bound.get()) {
         return Err(Outcome::Unread(Unread::Cut));
     }
     Ok(Whole::new(items))
@@ -307,11 +350,12 @@ impl CodeHost for Host {
         Err(unsupported())
     }
 
-    /// The tags of the project, from the one gh read of the run, whole
-    /// within the bound.
+    /// The tags of the project, from the one curl read of the run, as the
+    /// page is answered: whole within the bound, a bounded read when a
+    /// full page exhausts it.
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
-        let items = self.gh.tags(&self.repo, bound)?;
-        whole(items, bound)
+        let items = self.curl.tags(&self.repo)?;
+        page(items, bound)
     }
 
     fn recent_tags(&mut self, _: NonZeroU32) -> Got<Took<Tag>> {
@@ -322,11 +366,12 @@ impl CodeHost for Host {
         Err(unsupported())
     }
 
-    /// The releases of the project, drafts among them, from the one gh
-    /// read of the run, whole within the bound.
+    /// The releases of the project, drafts among them, from the one curl
+    /// read of the run, as the page is answered: whole within the bound,
+    /// a bounded read when a full page exhausts it.
     fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
-        let items = self.gh.releases(&self.repo, bound)?;
-        whole(items, bound)
+        let items = self.curl.releases(&self.repo)?;
+        page(items, bound)
     }
 
     fn recent_releases(&mut self, _: NonZeroU32) -> Got<Took<Release>> {

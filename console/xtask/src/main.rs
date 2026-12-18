@@ -34,9 +34,10 @@
 //! src/polyfills.rs; its default tree is the checkout two levels above the
 //! --script. pins is the release's move of the pinned tools to the newest
 //! release of the major each has: src/pins/; its anonymous code host reads
-//! are plain `gh` calls of src/pins/gh.rs, run with no credential, the
-//! budget of one releases read and one tags read per named project kept
-//! in the run. test
+//! are plain anonymous `curl` calls of src/pins/curl.rs, one page each,
+//! the person's curl file never read and no credential carried, the budget
+//! of one releases read and one tags read per named project kept in the
+//! run. test
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
 //! `xtask test-task`, a process of this program's own. kani-shard is the
 //! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
@@ -498,12 +499,13 @@ fn polyfills(args: &[String]) -> ExitCode {
 }
 
 /// `pins check|move --root <dir> [--release <tag>]`: src/pins/. Its
-/// anonymous code host reads are plain `gh` calls of this program's own
-/// (src/pins/gh.rs), run with no credential, with the run's budget of
-/// one releases read and one tags read per named project.
+/// anonymous code host reads are plain anonymous `curl` calls of this
+/// program's own (src/pins/curl.rs), one page each, run with no
+/// credential, with the run's budget of one releases read and one tags
+/// read per named project.
 fn pins_task(args: &[String]) -> ExitCode {
-    let gh = pins::Gh::on_path();
-    let anon = gh.anon();
+    let curl = pins::AnonCurl::on_path();
+    let anon = curl.anon();
     ExitCode::from(pins::main(args, &*anon))
 }
 
