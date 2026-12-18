@@ -8,7 +8,7 @@
 //! requests and the upstream work of a polyfill are asked through the ports,
 //! as the operator, on the code host the program's wiring gives ([`CodeHost`]).
 //! git, gh for the release gate's runs, docker, the console's
-//! `rukas`, scripts/polyfills.sh, scripts/pins.sh, scripts/verify.sh and
+//! `rukas`, scripts/polyfills.sh, scripts/verify.sh and
 //! the head's scripts/collect-changelog.sh are still the programs that do
 //! the work; what moved here is what decides between them: the next version, the remote's head, the changelog's
 //! section and its Adopter action with the head's changelog fragments
@@ -1164,11 +1164,12 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
             say!("tag-release: would name the Unreleased section of CHANGELOG.md {next} ({date}) in a pull request, with a new empty Unreleased above it");
         }
         // The polyfills and the pinned tools can still stop a real run; a
-        // dry run asks neither script, so it says that plainly.
+        // dry run asks neither the script nor the pins module, so it says
+        // that plainly.
         if head_exec(root, &head, "scripts/polyfills.sh") {
             say!("tag-release: the dry run does not check the polyfills: a real run may stop there; nothing was tagged");
         }
-        if a.pins && head_exec(root, &head, "scripts/pins.sh") {
+        if a.pins && crate::pins::carries(|p| head_file(root, &head, p).is_some()) {
             say!("tag-release: the dry run does not check the pinned tools: a real run may stop there; nothing was tagged");
         }
         say!(
@@ -1216,7 +1217,7 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
         let named = rename.then_some(date.as_str());
         return fragments_pr(&ctx, name, &next, &head, !fragments.is_empty(), named);
     }
-    if a.pins && is_exec(&tree.join("scripts/pins.sh")) {
+    if a.pins {
         if let Some(code) = pins(&ctx, &next) {
             return code;
         }
@@ -1637,7 +1638,7 @@ fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
 }
 
 /// Whether the commit carries an executable regular file at `path`: what
-/// makes the polyfills and the pinned tools a step of a real run.
+/// makes the polyfills a step of a real run.
 fn head_exec(root: &Path, commit: &str, path: &str) -> bool {
     let o = match git_quiet(root).args(["ls-tree", commit, path]).output() {
         Ok(o) if o.status.success() => o,
@@ -1934,9 +1935,15 @@ fn polyfills(ctx: &Ctx, a: &Args, scratch: &Path, head: &str, next: &str) -> Opt
     Some(2)
 }
 
-/// The pinned tools moved to the newest of their major: when anything moved,
-/// a pull request. Some(status) ends the task; None goes on to the gate.
+/// The pinned tools moved to the newest of their major by this crate's own
+/// pins module: when anything moved, a pull request. Some(status) ends the
+/// task; None goes on to the gate. A head that carries no pinned tools is
+/// skipped in the open, in one line.
 fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
+    if !crate::pins::carries(|p| ctx.tree.join(p).is_file()) {
+        say!("tag-release: the head carries no pinned tools to move; the pins step was skipped");
+        return None;
+    }
     let open = match ctx.open_pr("pins-") {
         Ok(open) => open,
         Err(code) => return Some(code),
@@ -1945,13 +1952,18 @@ fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
         say!("tag-release: {open} moves the pinned tools; merge it, then tag. Nothing was tagged");
         return Some(2);
     }
-    let Some(moves) = ok_out(ctx.script("pins.sh").args(["move", "--release", next])) else {
-        say!("tag-release: a pinned tool could not be moved; nothing was tagged");
-        say!("tag-release: --no-pins tags without moving them");
-        return Some(1);
+    let pages = crate::pins::AnonCurl::on_path().pages();
+    let moves = match crate::pins::move_release(ctx.tree, next, &pages) {
+        Ok(moves) => moves,
+        Err(e) => {
+            say!("tag-release: pins: {e}");
+            say!("tag-release: a pinned tool could not be moved; nothing was tagged");
+            say!("tag-release: --no-pins tags without moving them");
+            return Some(1);
+        }
     };
-    let moved: Vec<&str> = moves.split('\n').collect();
-    if !moves.is_empty() {
+    let moved: Vec<&str> = moves.iter().map(String::as_str).collect();
+    if !moved.is_empty() {
         for m in &moved {
             say!("tag-release: {m}");
         }

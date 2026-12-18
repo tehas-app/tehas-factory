@@ -957,7 +957,8 @@ fn the_dry_run_says_which_steps_it_left_unchecked() {
     let r = Remote::new();
     r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
     r.exe("up/scripts/polyfills.sh", "#!/usr/bin/env bash\nexit 0\n");
-    r.exe("up/scripts/pins.sh", "#!/usr/bin/env bash\nexit 0\n");
+    r.write("up/host/versions.env", "JQ_VERSION=1.8.1\n");
+    r.write("up/tools/vendor-solid/src/main.rs", "// the kit's pins\n");
     r.commit("the release scripts");
     let (status, heard) = r.tag(&["--dry-run"]);
     assert_eq!(status, 0, "{heard}");
@@ -968,7 +969,8 @@ fn the_dry_run_says_which_steps_it_left_unchecked() {
     assert_eq!(status, 0, "{heard}");
     says(&heard, "the dry run does not check the polyfills");
     assert!(!heard.contains("pinned tools"), "{heard}");
-    // A head that carries neither script says nothing of them.
+    // A head that carries neither the script nor the pinned tools says
+    // nothing of them.
     let r = Remote::new();
     r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
     let (status, heard) = r.tag(&["--dry-run"]);
@@ -1688,67 +1690,48 @@ fn a_gate_that_fails_with_the_polyfills_removed_pushes_nothing_and_keeps_a_branc
 // --- The pinned tools, on the ports' fake (from test/tag_release_test.sh) ----
 
 impl Remote {
-    /// The shell's `pinned`: a head with scripts/pins.sh, a stub that records
-    /// its arguments and does what `pins_mode` says: move (a line of
-    /// host/versions.env changes, and it says so), none, or fail.
+    /// A head that carries the pinned tools the pins module moves: its
+    /// `host/versions.env` and the kit's Solid pins file. The module runs in
+    /// the task's own process, so a pins file the module cannot read plays
+    /// the part the old scripts/pins.sh stub did: the move stops where the
+    /// test wants it, before any read.
     fn pinned(&self) {
         self.released();
-        let d = self.dir.display();
         self.write("up/host/versions.env", "JQ_VERSION=1.8.1\n");
-        self.exe(
-            "up/scripts/pins.sh",
-            &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/pins\"\nroot=$(dirname \"$0\")/..\ncase \"$(cat \"{d}/pins_mode\")\" in\n  move) echo JQ_VERSION=1.8.2 >\"$root/host/versions.env\"; echo \"moved jq: 1.8.1 to 1.8.2\" ;;\n  fail) readlink /proc/self/fd/2 >\"{d}/pins_err_fd\"; echo \"pins: jq: cannot get\" >&2; exit 1 ;;\nesac\n"
-            ),
-        );
+        self.write("up/tools/vendor-solid/src/main.rs", "// the kit's pins\n");
         self.commit("carry pins");
-        self.write("pins_mode", "move");
     }
 }
 
 #[test]
-fn pinned_tools_that_move_go_to_a_pull_request_and_nothing_is_tagged() {
+fn a_run_that_asked_for_pins_says_so_when_the_head_carries_none() {
+    let r = Remote::new();
+    r.released();
+    let (status, heard) = r.tag(&[]);
+    // The step is there to be skipped, not to vanish: a head without the
+    // pinned tools is tagged, but the run names the skip in one line.
+    assert_eq!(status, 0, "{heard}");
+    says(&heard, "the pins step was skipped");
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+#[test]
+fn a_pinned_tool_that_cannot_be_moved_stops_the_release() {
     let r = Remote::new();
     r.pinned();
-    // The branch the task pushes, as the code host then has it.
-    r.code.push("pins-v0.1.1", "pushed", "t");
     let (status, heard) = r.tag(&[]);
-    assert_eq!(status, 2, "{heard}");
-    assert_eq!(r.calls("pins"), "move --release v0.1.1\n");
-    says(&heard, "tag-release: moved jq: 1.8.1 to 1.8.2");
-    let link = &r.opened_links()[0];
+    // Had the step been silently skipped while the run asked for pins, the
+    // head would stand tagged here. The pins module says why it stopped,
+    // in the task's own words.
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "pins: tools/vendor-solid/src/main.rs names no PINS");
     says(
         &heard,
-        &format!("{link} moves them; merge it, then tag. Nothing was tagged"),
+        "a pinned tool could not be moved; nothing was tagged",
     );
+    says(&heard, "--no-pins tags without moving them");
     assert_eq!(r.tags(), "v0.1.0");
-    assert_eq!(r.calls("verify"), "ran\n");
-    let opened = r.opened();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(
-        (opened[0].head.as_str(), opened[0].base.as_str()),
-        ("pins-v0.1.1", "main")
-    );
-    assert_eq!(
-        opened[0].title,
-        "Move the pinned tools to the newest minor and patch"
-    );
-    let Body::Text(body) = &opened[0].body else {
-        panic!("a body as text")
-    };
-    assert!(body.contains("- moved jq: 1.8.1 to 1.8.2"), "{body}");
-    assert_eq!(
-        r.origin(&["show", "pins-v0.1.1:host/versions.env"]),
-        "JQ_VERSION=1.8.2"
-    );
-    assert_eq!(
-        r.origin(&["rev-parse", "pins-v0.1.1^"]),
-        r.origin(&["rev-parse", "main"])
-    );
-    assert_eq!(
-        r.git(&["-C", "work", "worktree", "list"]).lines().count(),
-        1
-    );
+    assert_eq!(r.calls("verify"), "");
 }
 
 #[test]
@@ -1762,58 +1745,8 @@ fn an_open_pull_request_that_moves_the_pinned_tools_holds_the_tag() {
         &heard,
         &format!("https://fake.test/{PROJECT}/c/12 moves the pinned tools; merge it, then tag"),
     );
-    assert_eq!(r.calls("pins"), "");
     assert!(r.opened().is_empty());
     assert_eq!(r.tags(), "v0.1.0");
-}
-
-#[test]
-fn pinned_tools_that_are_all_at_their_newest_let_the_head_be_tagged() {
-    let r = Remote::new();
-    r.pinned();
-    r.write("pins_mode", "none");
-    let (status, heard) = r.tag(&[]);
-    assert_eq!(status, 0, "{heard}");
-    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
-    assert_eq!(r.calls("pins"), "move --release v0.1.1\n");
-    assert!(r.opened().is_empty());
-}
-
-#[test]
-fn a_pinned_tool_that_cannot_be_moved_stops_the_release() {
-    let r = Remote::new();
-    r.pinned();
-    r.write("pins_mode", "fail");
-    let (status, heard) = r.tag(&[]);
-    assert_eq!(status, 1, "{heard}");
-    // pins.sh's own "pins: jq: cannot get" goes to the task's stderr as it
-    // is: pins.sh holds the task's own standard error, so what it writes
-    // there reaches the operator as it wrote it (a task that swallowed it,
-    // or took it into a pipe it did not echo, would fail this either way).
-    let inherited = fs::read_to_string(r.at("pins_err_fd")).unwrap().trim()
-        == fs::read_link("/proc/self/fd/2").unwrap().to_string_lossy();
-    assert!(
-        inherited || heard.contains("pins: jq: cannot get"),
-        "{heard}"
-    );
-    says(
-        &heard,
-        "a pinned tool could not be moved; nothing was tagged",
-    );
-    assert_eq!(r.tags(), "v0.1.0");
-    assert_eq!(r.calls("verify"), "");
-}
-
-#[test]
-fn a_gate_that_fails_with_the_pinned_tools_moved_pushes_nothing() {
-    let r = Remote::new();
-    r.pinned();
-    r.write("verify_rc", "1");
-    let (status, heard) = r.tag(&[]);
-    assert_eq!(status, 1, "{heard}");
-    says(&heard, "the gate failed with the pinned tools moved");
-    assert_eq!(r.origin(&["branch", "--list", "pins-*"]), "");
-    assert!(r.opened().is_empty());
 }
 
 #[test]
@@ -1823,7 +1756,8 @@ fn no_pins_tags_without_moving_the_pinned_tools() {
     let (status, heard) = r.tag(&["--no-pins"]);
     assert_eq!(status, 0, "{heard}");
     assert_eq!(r.tags(), "v0.1.0 v0.1.1");
-    assert_eq!(r.calls("pins"), "");
+    assert!(!heard.contains("pinned tools"), "{heard}");
+    assert!(!heard.contains("pins step"), "{heard}");
 }
 
 // --- The changelog fragments and a release's section, on the ports' fake ----
