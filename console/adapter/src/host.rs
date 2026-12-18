@@ -280,8 +280,8 @@ pub struct CredentialDesk {
     /// The evidence of the last call, told in words: every request the
     /// gate recorded with its decision and rule, and the words the rows
     /// took. The laws of the rig end their panics with it, for good: a
-    /// rig that says only Refused(Invalid) costs an hour each time
-    /// (the managers rule, tehas-app/tehas-factory#5533).
+    /// rig that says only Refused(Invalid) costs an hour each time, so
+    /// the evidence rides the fall (tehas-app/tehas-factory#5533).
     witness: std::sync::Mutex<String>,
     /// The wire a law scripts, made fresh for each pass of the desk:
     /// the credential laws run the desk over a wire that answers as
@@ -437,7 +437,7 @@ impl CredentialHost for CredentialDesk {
             }
         };
         // The two instants a falling law asks for: the opening and the
-        // answer, so a slow law says where its seconds went (msg 9878).
+        // answer, so a slow law says where its seconds went.
         let began = Instant::now();
         if !adapter.with_data_mut(|d| d.enter_credential(&word, values, end)) {
             return Err(p::Outcome::Refused(p::Refusal::Unsupported));
@@ -498,22 +498,10 @@ impl CredentialHost for CredentialDesk {
                 args.scope,
             );
             // Whether a request of the call has left the gate for the
-            // wire: its answer came, or the gate refused a hop after it,
-            // or the wire failed past its first byte. Once one left, no
-            // end of the call says that nothing was sent
-            // (tehas-app/tehas-factory#5533).
-            let out = d.gate.records().iter().any(|r| {
-                matches!(
-                    &r.decision,
-                    Decision::Answered
-                        | Decision::RefusedAfterSend(_)
-                        | Decision::Failed(
-                            Fault::Timeout(Sent::Maybe)
-                                | Fault::Unavailable(Sent::Maybe)
-                                | Fault::Upstream(Sent::Maybe, _),
-                        )
-                )
-            });
+            // wire: one definition of it, the same reading the walk of
+            // the table gives. Once one left, no end of the call says
+            // that nothing was sent (tehas-app/tehas-factory#5533).
+            let out = d.gate.records().iter().any(|r| left_host(&r.decision));
             let end = credential_end(
                 method,
                 got,
@@ -572,12 +560,37 @@ fn credential_end(
     own: Option<p::Outcome>,
     reads: GateReads,
 ) -> Result<Item, p::Outcome> {
+    let out = reads.out;
+    let end = credential_end_of(method, got, own, reads);
+    // No end of a credential call says sent no once a request of the
+    // call has left the gate, and the turn is the last step over every
+    // end alike: the word of the plugin, the export's own answer and
+    // the read rows all take it, the App and the group included
+    // (tehas-app/tehas-factory#5533).
+    match end {
+        Err(p::Outcome::Unavailable {
+            why,
+            sent: p::Sent::No,
+        }) if out => Err(p::Outcome::Unavailable {
+            why,
+            sent: p::Sent::Maybe,
+        }),
+        other => other,
+    }
+}
+
+fn credential_end_of(
+    method: Method,
+    got: Result<Item, p::Outcome>,
+    own: Option<p::Outcome>,
+    reads: GateReads,
+) -> Result<Item, p::Outcome> {
     let GateReads {
         unread,
         refused,
         gate_refused,
         asked,
-        out,
+        out: _,
     } = reads;
     let host_read = matches!(method, Method::Mint | Method::SignedIn | Method::AppMade);
     if host_read && !asked {
@@ -612,18 +625,7 @@ fn credential_end(
             // plugin says after them: the word of the plugin counts only
             // where the host has no answer of its own to give, else a
             // proven success is thrown away while the thing it proves
-            // stands. And no end says sent no once a request of the call
-            // has left the gate (tehas-app/tehas-factory#5533).
-            if out {
-                if let p::Outcome::Unavailable { why, sent } = &word {
-                    if *sent == p::Sent::No {
-                        return Err(p::Outcome::Unavailable {
-                            why: *why,
-                            sent: p::Sent::Maybe,
-                        });
-                    }
-                }
-            }
+            // stands (tehas-app/tehas-factory#5533).
             return Err(word);
         }
     }
@@ -659,13 +661,14 @@ fn credential_item(
                 Err(why) => return Err(why),
             };
             let row = taken.ok_or_else(unread)?;
-            // The App account is the bots: `account-login` and the id,
-            // both, or the answer is unread — where the App stands
-            // installed and the bot row is answered. Where the
-            // component says the App is installed nowhere, no install
-            // has answered and the bot's login alone is the account of
-            // the call, the here of none telling the rest (tehas-app/tehas-factory#5533).
-            let account = account_of(row, p::AccountKind::Bot, facts.2)?;
+            // The App account is the bot's: `account-login` and the id,
+            // both, or the answer is unread. Strict stands for the App
+            // call alone and stands always: where the component says
+            // the App is installed nowhere no install has answered
+            // either, and a plugin that leaves the bot row out must not
+            // have the slug of the App taken as the account of the
+            // call without an id (tehas-app/tehas-factory#5533).
+            let account = account_of(row, p::AccountKind::Bot, true)?;
             let on = facts.1.into_iter().map(p::Login::new).collect();
             let mut made = p::AppFacts::new(account, facts.0, on);
             made.here = facts.2;

@@ -1933,6 +1933,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     self.call.as_ref().and_then(|f| f.person.as_ref()),
                     &carried,
                     app_token.as_ref(),
+                    self.call.as_ref().and_then(|f| f.app.as_ref()),
                     taken_token.as_ref(),
                     self.call.as_ref().and_then(|f| f.credential.as_ref()),
                 );
@@ -2217,15 +2218,17 @@ impl<W: Wire, K: Keys> Gate<W, K> {
 
 /// The words of the call itself that no answer shown to the component
 /// may carry: the person's token, the factory's tokens the hops carried,
-/// the holder's assertion, the token of a taken row, the App's client
-/// secret, the code the call gave, and every token the call has taken so
-/// far. The whole-hop [`Gate::holds_secret`] reads the tokens carried at
-/// the send; this is the reading of the shown answer, where the words of
-/// the call alone must not come back (tehas-app/tehas-factory#5533).
+/// the holder's assertion of this hop and the assertion the call has
+/// kept, the token of a taken row, the App's client secret, the code the
+/// call gave, and every token the call has taken so far. The whole-hop
+/// [`Gate::holds_secret`] reads the tokens carried at the send; this is
+/// the reading of the shown answer, where the words of the call alone
+/// must not come back (tehas-app/tehas-factory#5533).
 fn call_secret_words(
     person: Option<&Token>,
     carried: &[Token],
     app: Option<&Token>,
+    kept: Option<&Token>,
     taken: Option<&Token>,
     cred: Option<&CredentialCall>,
 ) -> Vec<Vec<u8>> {
@@ -2233,6 +2236,7 @@ fn call_secret_words(
         .into_iter()
         .chain(carried)
         .chain(app)
+        .chain(kept)
         .chain(taken)
         .map(|t| t.secret.expose().as_bytes().to_vec())
         .collect();
