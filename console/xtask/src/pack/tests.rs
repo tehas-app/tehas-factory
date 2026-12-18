@@ -3020,3 +3020,17 @@ fn a_pin_out_of_form_is_refused() {
         assert!(engine_pin(&text).is_err(), "{case} passed");
     }
 }
+
+/// The fake provider of the shell tests (console/adapter-api/src/bin/
+/// serve_fake.rs) is a program for tests alone: no release carries an
+/// answering provider, and this names it in the one list a release is
+/// packed from.
+#[test]
+fn the_packed_list_carries_no_answering_provider() {
+    for (flag, name) in PROGRAMS {
+        assert!(
+            !name.contains("serve"),
+            "{flag} packs {name}, which is no release program"
+        );
+    }
+}
