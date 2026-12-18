@@ -917,14 +917,20 @@ fn the_push_check_and_the_container_start_of_a_cycle_carry_not_the_hosts_token()
         if !pid.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        let args = fs::read_to_string(e.path()).unwrap();
+        // The stub records one argument to a line, so the words of a
+        // client are read as one line joined with spaces before the
+        // check asks for its words.
+        let args = fs::read_to_string(e.path())
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>()
+            .join(" ");
         if args.contains(" push --dry-run ") || args.contains("work-classic") {
             let env = fs::read_to_string(w.path(&format!("calls/docker.env.{pid}"))).unwrap();
             assert_eq!(
                 env.trim_end(),
                 "GH_TOKEN=none",
-                "the client of {} was given the host token",
-                args.trim_end()
+                "the client of {args} was given the host token",
             );
             checked += 1;
         }

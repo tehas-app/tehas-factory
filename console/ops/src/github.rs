@@ -928,6 +928,16 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
     if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
         return Some(token);
     }
+    // Nothing is written before the lock is even asked for when neither
+    // the App's key can be read nor a kept token stands to complete: a
+    // check word on a bare host leaves its home untouched, as it did
+    // before the name file (tehas-app/tehas-factory#5087).
+    if !app.readable()
+        && !dir.join(UPSTREAM_MARK).exists()
+        && kept_token(dir, time::now() + LEFT, read_only).is_none()
+    {
+        return None;
+    }
     let lock = fs::create_dir_all(dir).and_then(|()| {
         OpenOptions::new()
             .append(true)
