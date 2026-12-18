@@ -1859,6 +1859,147 @@ pub fn is_client_value(s: &str) -> bool {
     (1..=255).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
+// The one definition of the typed values of spec 10.1, beside the four
+// credential words above: the route table's gate and the reach's fill
+// take the same values for a kind because they call these words and
+// nothing else. A check that lived in the gate alone stands here now,
+// the same bytes of meaning moved down; `adapter-api`'s `typed` matches
+// its types onto these, and `reach::edge`'s fill dispatches a row's
+// kind word onto [`kind_ok`]. A kind outside the closed list is refused.
+
+fn digits(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A decimal of at most 10 digits.
+pub fn number_ok(value: &str) -> bool {
+    digits(value, 10)
+}
+
+/// A decimal of at most 20 digits.
+pub fn bigid_ok(value: &str) -> bool {
+    digits(value, 20)
+}
+
+/// 40 lowercase hex.
+pub fn sha_ok(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A branch or tag name under git's rules (`git check-ref-format`), at
+/// most 255 bytes.
+pub fn git_ref_ok(v: &str) -> bool {
+    let bad_byte = |b: u8| b < 0x20 || b == 0x7f || b" ~^:?*[\\".contains(&b);
+    !v.is_empty()
+        && v.len() <= 255
+        && !v.bytes().any(bad_byte)
+        && !v.contains("..")
+        && !v.contains("@{")
+        && !v.contains("//")
+        && v != "@"
+        && !v.starts_with('/')
+        && !v.ends_with('/')
+        && !v.ends_with('.')
+        && v.split('/')
+            .all(|c| !c.starts_with('.') && !c.ends_with(".lock"))
+}
+
+/// A tag: a branch name under git's rules with no `/` in it.
+pub fn tag_ok(v: &str) -> bool {
+    git_ref_ok(v) && !v.contains('/')
+}
+
+/// At most 50 bytes of letters, digits, `:`, `-` and `_`.
+pub fn label_ok(value: &str) -> bool {
+    (1..=50).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+}
+
+/// A supplier account name: 1 to 39 letters, digits or single inner
+/// hyphens, with an optional `[bot]` suffix.
+pub fn login_ok(v: &str) -> bool {
+    let name = v.strip_suffix("[bot]").unwrap_or(v);
+    (1..=39).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+/// An RFC 3339 time in UTC with a `Z`, to the second.
+pub fn datetime_ok(v: &str) -> bool {
+    let b = v.as_bytes();
+    let num = |r: std::ops::Range<usize>, lo: u32, hi: u32| {
+        b.get(r.clone())
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+            && v[r].parse::<u32>().is_ok_and(|n| (lo..=hi).contains(&n))
+    };
+    b.len() == 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z'
+        && num(0..4, 0, 9999)
+        && num(5..7, 1, 12)
+        && num(8..10, 1, 31)
+        && num(11..13, 0, 23)
+        && num(14..16, 0, 59)
+        && num(17..19, 0, 60)
+}
+
+/// A truth: the word `true` or the word `false`.
+pub fn bool_ok(value: &str) -> bool {
+    value == "true" || value == "false"
+}
+
+/// A page token: 1 to 256 of letters, digits, `+`, `/`, `=`, `_` and `-`.
+pub fn cursor_ok(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+}
+
+/// At most `max` bytes of UTF-8 with no control character.
+pub fn text_ok(value: &str, max: u32) -> bool {
+    value.len() <= max as usize && !value.chars().any(char::is_control)
+}
+
+/// Whether the kind word `kind` of a table row takes `value`: the closed
+/// list of the gate's types, the four credential words excepted, which
+/// stand beside this in the same file. A kind outside the list says
+/// false: the fill of the reach's edge refuses what no check of the gate
+/// answers for, and nothing is encoded on the way.
+pub fn kind_ok(kind: &str, value: &str) -> bool {
+    match kind {
+        "number" => number_ok(value),
+        "bigid" => bigid_ok(value),
+        "sha" => sha_ok(value),
+        "ref" => git_ref_ok(value),
+        "tag" => tag_ok(value),
+        "label" => label_ok(value),
+        "login" => login_ok(value),
+        "datetime" => datetime_ok(value),
+        "bool" => bool_ok(value),
+        "cursor" => cursor_ok(value),
+        _ => match kind
+            .strip_prefix("text(")
+            .and_then(|r| r.strip_suffix(')'))
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            Some(n) => text_ok(value, n),
+            None => false,
+        },
+    }
+}
+
 /// A page's host: the shape of an origin's name, lower case letters,
 /// digits, dots and hyphens, from a letter or digit and to one of them,
 /// to two hundred and fifty-three of them. The entry's origins name the
