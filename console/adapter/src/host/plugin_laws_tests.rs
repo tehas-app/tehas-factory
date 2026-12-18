@@ -1082,6 +1082,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("closing_a_closed_ticket_is_done"), Why::Writes, &[P::TicketWrites]),
     ("tickets", L("a_part_of_another_parent_is_refused"), Why::Writes, &[P::TicketWrites]),
     ("tickets", L("an_account_that_cannot_be_assigned_is_refused"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("a_part_has_its_own_title"), Why::HostWords, &[P::Parts, P::Several]),
     ("writes", L("a_write_is_idempotent_by_its_inputs"), Why::Writes, &[P::TicketWrites, P::BlueprintWrites, P::CodeHostWrites]),
     ("code_host", L("a_release_gives_its_notes"), Why::Writes, &[P::CodeHostWrites]),
     ("code_host", L("the_sites_way_merges_and_an_unknown_one_is_refused"), Why::Writes, &[P::CodeHostWrites]),
@@ -1101,6 +1102,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("blueprints", L("an_edit_moves_the_revision"), Why::Writes, &[P::BlueprintWrites]),
     ("marks", L("prepare_one_makes_the_mark_held"), Why::Writes, &[P::TicketWrites]),
     ("marks", L("a_cited_mark_reads_back_as_its_name"), Why::Writes, &[P::BlueprintWrites]),
+    ("marks", L("a_mark_keeps_its_time_over_a_rename"), Why::Writes, &[P::TicketWrites]),
     ("delta", L("a_change_comment_is_in_the_change_delta"), Why::Writes, &[P::CodeHostWrites]),
     ("markers", L("a_quoted_marker_is_no_marker"), Why::MarkerText, &[P::Text]),
     ("markers", L("a_bad_field_is_unreadable"), Why::MarkerText, &[P::Text]),
@@ -1144,6 +1146,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("identity", L("standings_are_ranked"), Why::NotServed(NO_READER), &[P::Standing]),
     ("delta", L("tickets_page_on"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
     ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
+    ("delta", L("a_changed_ticket_has_its_parts"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
     ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
     ("code_host", L("the_marked_release_is_the_latest"), Why::NotServed(NO_READER), &[P::LatestRelease]),
     ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
@@ -1152,6 +1155,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("updated_is_at_or_after_every_time"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
     ("code_host", L("a_change_gives_its_base_and_what_its_text_closes"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
     ("scopes", L("read_scope_fetches_and_writes_nothing"), Why::NotServed(NO_READER), &[P::Remote]),
+    ("named", L("the_remote_of_a_project_names_it"), Why::NotServed(NO_READER), &[P::Remote]),
     ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
     ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
@@ -2166,6 +2170,12 @@ fn tickets_laws() {
             &AccountId::new("id-mallory"),
         )
     });
+    score.law("a_part_has_its_own_title", || {
+        let mut t = open!("tickets", s.tickets(&full(), C));
+        // The parts read and the several read stand in the host's missing
+        // words: the row of both asks in the law's place.
+        laws::tickets::a_part_has_its_own_title(t.as_mut(), &k(7), &k(8))
+    });
     score.end();
 }
 
@@ -2571,6 +2581,39 @@ fn cites_laws() {
     score.end();
 }
 
+/// Why the named laws of the web words do not run over a socket at this
+/// release: the component's own answers stand refused at their openings,
+/// each under its own reason, and the laws are run on the fake, in the
+/// ports' own tests, until the realm half of the site's words is served.
+const NO_NAMES: &str = "(d) the component names no item by its whole link at this release: its names_in answers none; the law is run there, in the ports' own tests over the fake";
+const NO_CITE: &str = "(d) the component names no item by its own word in a text at this release: its names_in answers none; the law is run there, in the ports' own tests over the fake";
+const NO_PAGE: &str = "(d) the component answers no page of its own at this release: its page answers None; the law is run there, in the ports' own tests over the fake";
+
+#[test]
+fn named_laws() {
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("named", &laws, Some(s));
+    // The whole address and the site's own word name their item only
+    // where the site names anything: its names_in stands refused here.
+    score.not_run("an_items_own_link_names_it", NO_NAMES);
+    score.not_run("a_cite_names_its_item", NO_CITE);
+    score.law("nothing_in_code_is_named", || {
+        // The cite acme/widget 7, held in code; the recorded project is
+        // acme/widget.
+        laws::named::nothing_in_code_is_named(s, "acme/widget 7")
+    });
+    score.law("the_remote_of_a_project_names_it", || {
+        let mut h = open!("named", s.code_host(&full(), C));
+        laws::named::the_remote_of_a_project_names_it(s, h.as_mut(), &ProjectName::new(PROJECT))
+    });
+    // The project's page and its tickets' page stand on one host only
+    // where the site answers a page at all: its page stands refused.
+    score.not_run("a_page_is_on_the_sites_host", NO_PAGE);
+    score.end();
+}
+
 #[test]
 fn marks_laws() {
     let Some(laws) = Laws::start() else { return };
@@ -2598,6 +2641,18 @@ fn marks_laws() {
             },
         );
     }
+    score.law("a_mark_keeps_its_time_over_a_rename", || {
+        let mut h = open!("marks", s.ticket_writes(&full(), C));
+        // The rename of the word bug to buggy, on the write handle whose
+        // opening the plugin refuses.
+        laws::marks::a_mark_keeps_its_time_over_a_rename(
+            h.as_mut(),
+            &Mark::Project(MarkName::new("bug").unwrap()),
+            &Mark::Project(MarkName::new("buggy").unwrap()),
+            b(50),
+            &mut || {},
+        )
+    });
     score.end();
 }
 
@@ -2630,6 +2685,12 @@ fn delta_laws() {
     score.law("changes_page_on", || {
         let mut h = open!("delta", s.code_host(&full(), C));
         laws::delta::changes_page_on(h.as_mut(), None, b(1))
+    });
+    score.law("a_changed_ticket_has_its_parts", || {
+        let mut t = open!("delta", s.tickets(&full(), C));
+        // The ticket 7 whose parts the delta would carry,
+        // tests/recorded/issue-7/issue.json; the delta read is not served.
+        laws::delta::a_changed_ticket_has_its_parts(t.as_mut(), &k(7))
     });
     score.end();
 }
@@ -2745,6 +2806,11 @@ fn markers_laws() {
         let mut h = open!("markers", s.blueprint_writes(&full(), C));
         // Blueprint 7, tests/recorded/issue-7/issue.json.
         m::an_unreadable_marker_is_kept(h.as_mut(), bp(7))
+    });
+    score.law("a_written_marker_is_held", || {
+        // The hold-cleared marker: what the component's one render writes
+        // for it, the site must say holds a marker of ours.
+        m::a_written_marker_is_held(s, &[Marker::HoldCleared])
     });
     score.end();
 }
