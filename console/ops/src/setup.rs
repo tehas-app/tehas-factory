@@ -58,6 +58,7 @@ const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"]
 /// The host git authenticates to; HELPER_KEY is its helper's config key.
 const GIT_HOST: &str = "github.com";
 
+#[derive(Debug)]
 enum Fail {
     Usage,
     Bad(String),
@@ -2013,17 +2014,177 @@ pub(crate) const LABELS_LEFT_OUT: &str =
 /// The label set of the repository. The direct run makes them as the App,
 /// whose installation carries issues write. With an upstream named this
 /// release leaves the labels out: industry create and upgrade make them,
-/// so the run makes none and says who does. Split from the steps so the
-/// law drives this same call the run makes.
-fn make_the_labels(upstream: bool, vars: &Vars, home: &str) -> Result<(), Fail> {
+/// so the run makes none and says who does. On a tree that carries the
+/// adapter's program beside its other programs the run makes them on the
+/// adapter's child host for the instance's repository, asked to prepare
+/// the factory's marks with the App's token lent to it; where the tree
+/// carries no such program the run asks the host's own labels command, as
+/// a checkout run always did. Split from the steps so the law drives this
+/// same call the run makes.
+fn make_the_labels(upstream: bool, vars: &Vars, home: &str, adapter: &Path) -> Result<(), Fail> {
+    make_the_labels_over(upstream, vars, home, adapter, &open_labels_child)
+}
+
+/// `make_the_labels` with the child host's opener given: the laws of the
+/// child road stand their own write handle in the real opener's place.
+fn make_the_labels_over(
+    upstream: bool,
+    vars: &Vars,
+    home: &str,
+    adapter: &Path,
+    open: &ChildWrites<'_>,
+) -> Result<(), Fail> {
     if upstream {
         tell(&format!("no labels made: {LABELS_LEFT_OUT}"));
         return Ok(());
+    }
+    let look = |name: &str| {
+        let v = vars.text(name);
+        (!v.is_empty()).then_some(v)
+    };
+    if labels_ride_the_child(&look, adapter) {
+        return labels_on_child(&look, adapter, open);
     }
     step(
         "tehas labels",
         program(vars, format!("{home}/bin/tehas")).arg("labels"),
     )
+}
+
+/// Whether this direct run makes its labels on the adapter's child host:
+/// the feature installs the adapter's program and it stands in the tree
+/// that runs the setup, and the run is not one of the suites under their
+/// gh stub. Where the tree carries no program the labels command answers,
+/// as every other caller of the adapter host is asked there.
+fn labels_ride_the_child(look: &dyn Fn(&str) -> Option<String>, adapter: &Path) -> bool {
+    if tehas_core::features::gh_stub_in(&|n| look(n).unwrap_or_default()) {
+        return false;
+    }
+    let tree = adapter.parent().and_then(Path::parent);
+    adapter.is_file() && tehas_core::features::adapter_installed_in(look, tree)
+}
+
+/// The opener of the labels' child host: the shape a law hands its own
+/// write handle over the ports' fake while the real one execs the program.
+type ChildWrites<'a> = dyn Fn(
+        &Path,
+        &tehas_ports::RepoName,
+        std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+    ) -> Result<Box<dyn tehas_ports::TicketWrites + Send>, String>
+    + 'a;
+
+/// A child this setup started, with the site it handed over: the pair
+/// the run holds until it ends.
+type HeldChild = (
+    tehas_adapter_api::child::Child,
+    std::sync::Arc<dyn tehas_ports::Site + Send + Sync>,
+);
+
+/// The children this setup has started: each stands until the run ends,
+/// since dropping one would take its socket away beneath a call still
+/// open. A setup makes one, for the labels.
+static HELD_CHILDREN: std::sync::OnceLock<std::sync::Mutex<Vec<HeldChild>>> =
+    std::sync::OnceLock::new();
+
+/// The setup's real opener: the adapter's program as the child of the
+/// instance's repository, bound on the console socket, its ticket-writes
+/// asked as the factory with the App's token lent to each call.
+fn open_labels_child(
+    adapter: &Path,
+    repo: &tehas_ports::RepoName,
+    keys: std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+) -> Result<Box<dyn tehas_ports::TicketWrites + Send>, String> {
+    use tehas_ports::{Actor, Caller, Scope, Site};
+    let child = tehas_adapter_api::child::Child::start(
+        adapter,
+        tehas_adapter_api::sockets::Socket::Console,
+        repo,
+        None,
+    )
+    .map_err(|down| down.why)?;
+    let site: std::sync::Arc<dyn tehas_ports::Site + Send + Sync> = std::sync::Arc::new(
+        child
+            .site(Ok(None), Some(keys), None)
+            .map_err(|down| down.why)?,
+    );
+    HELD_CHILDREN
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "the child holds of the run are closed".to_string())?
+        .push((child, std::sync::Arc::clone(&site)));
+    site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("setup labels"))
+        .map(|h| h as Box<dyn tehas_ports::TicketWrites + Send>)
+        .map_err(|_| "the child host serves no ticket writes port".to_string())
+}
+
+/// The factory's labels made on the adapter's child host: the run's own
+/// program started for the instance's repository and asked to carry every
+/// mark of the table, the App's token lent with each call. The token is
+/// had before the child stands: the child that cannot be had, and the
+/// prepare that fails, each stop the run naming what there was to say.
+fn labels_on_child(
+    look: &dyn Fn(&str) -> Option<String>,
+    adapter: &Path,
+    open: &ChildWrites<'_>,
+) -> Result<(), Fail> {
+    let repo = match look("TEHAS_REPO")
+        .filter(|r| !r.is_empty())
+        .and_then(|r| tehas_ports::RepoName::new(r).ok())
+    {
+        Some(repo) => repo,
+        None => {
+            say("tehas: the labels need the instance's repository; TEHAS_REPO does not name owner/name");
+            return Err(Stop(78));
+        }
+    };
+    // The token is had the way the ids record has it for its child: a
+    // token of the person's own stands, and the App's mint answers where
+    // none was given. It is had before the child stands.
+    let token = match look("GH_TOKEN") {
+        Some(token) => token,
+        None => match crate::github::give_gh_the_app() {
+            Ok(()) => std::env::var("GH_TOKEN").unwrap_or_default(),
+            Err(code) => {
+                say(&format!(
+                    "the labels could not be made: no token of the factory's for the child host (exit {code})"
+                ));
+                return Err(Stop(exit::SETTINGS));
+            }
+        },
+    };
+    if token.is_empty() {
+        say("the labels could not be made: no token of the factory's for the child host");
+        return Err(Stop(exit::SETTINGS));
+    }
+    let keys = std::sync::Arc::new(crate::ids::ChildToken::new(&token));
+    let mut writes = match open(adapter, &repo, keys) {
+        Ok(writes) => writes,
+        Err(why) => {
+            say(&format!(
+                "the labels could not be made: no child host answers for {}: {why}",
+                repo.as_str()
+            ));
+            return Err(Stop(exit::SETTINGS));
+        }
+    };
+    match writes.prepare() {
+        Ok(()) => {
+            tell("made the tehas labels");
+            Ok(())
+        }
+        Err(u) => {
+            let line = match &u.mark {
+                Some(name) => format!(
+                    "could not make the label {}: {}",
+                    name.as_str(),
+                    u.why.line()
+                ),
+                None => format!("could not make the labels: {}", u.why.line()),
+            };
+            say(&line);
+            Err(Stop(exit::SETTINGS))
+        }
+    }
 }
 
 /// The one word the upstream path owes a person: what the run writes to
@@ -2106,7 +2267,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     } else {
         tell("no install.sh beside this command; run the platform's install.sh yourself");
     }
-    make_the_labels(upstream, vars, &home)?;
+    make_the_labels(upstream, vars, &home, &libexec.join("tehas-adapter"))?;
     if done.build {
         the_sandbox(vars, libexec, &home)?;
     }
@@ -4579,9 +4740,12 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let home = d.path().display().to_string();
         let vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        // The law's tree carries no adapter program: the labels command
+        // road is the one in reach.
+        let adapter = d.join("libexec/tehas-adapter");
         said_reset();
         assert!(
-            matches!(make_the_labels(true, &vars, &home), Ok(())),
+            matches!(make_the_labels(true, &vars, &home, &adapter), Ok(())),
             "the skip is not a failure"
         );
         assert!(!marker.exists(), "the upstream run never ran the labels");
@@ -4594,10 +4758,206 @@ mod tests {
         // The direct path runs the command as ever.
         said_reset();
         assert!(
-            matches!(make_the_labels(false, &vars, &home), Ok(())),
+            matches!(make_the_labels(false, &vars, &home, &adapter), Ok(())),
             "the direct run makes the labels"
         );
         assert!(marker.exists(), "the direct run ran the labels");
+    }
+
+    /// On a tree that carries the adapter's program the direct run makes
+    /// its labels on the child host: the tickets port's prepare is asked
+    /// once, the make is what stops or carries the run, and the host's
+    /// own labels command never runs.
+    #[test]
+    fn the_labels_of_an_adapter_host_are_prepared_on_the_child_host() {
+        use tehas_ports::fake::{FakeSite, World};
+        let d = scratch("labels-child");
+        let (vars, adapter) = child_tree(&d);
+        let home = d.path().display().to_string();
+        let marker = d.join("ran");
+        let bin = d.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            bin.join("tehas"),
+            format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("tehas"), fs::Permissions::from_mode(0o755)).unwrap();
+        let world = World::new();
+        let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = opened.clone();
+        said_reset();
+        assert!(
+            matches!(
+                make_the_labels_over(false, &vars, &home, &adapter, &|adapter, repo, keys| {
+                    assert!(
+                        adapter.is_file(),
+                        "the run opens the program of its own tree"
+                    );
+                    assert!(
+                        keys.lend().is_some(),
+                        "the child is lent the factory's token"
+                    );
+                    asked.lock().unwrap().push(repo.as_str().to_string());
+                    let site = FakeSite::new(&world);
+                    use tehas_ports::Site;
+                    site.ticket_writes(
+                        &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                        tehas_ports::Caller::new("test"),
+                    )
+                    .map_err(|why| why.line().to_string())
+                }),
+                Ok(())
+            ),
+            "the child host makes the labels"
+        );
+        assert_eq!(opened.lock().unwrap().as_slice(), ["acme/widget"]);
+        let wrote: Vec<tehas_ports::Write> = world.wrote().into_iter().map(|w| w.what).collect();
+        assert_eq!(
+            wrote,
+            [tehas_ports::Write::Prepare],
+            "the prepare made the marks"
+        );
+        assert!(!marker.exists(), "the host's own labels command never ran");
+        assert!(
+            said_lines()
+                .iter()
+                .any(|l| l.contains("made the tehas labels")),
+            "the make is said: {:?}",
+            said_lines()
+        );
+    }
+
+    /// The tree of a child-host law: the adapter's program beside its
+    /// libexec, and the settings the labels ask by.
+    fn child_tree(d: &tehas_core::testdir::TestDir) -> (Vars, PathBuf) {
+        let libexec = d.join("libexec");
+        fs::create_dir_all(&libexec).unwrap();
+        let adapter = libexec.join("tehas-adapter");
+        fs::write(&adapter, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_REPO", "acme/widget");
+        vars.set("GH_TOKEN", "ghs_test");
+        (vars, adapter)
+    }
+
+    /// A prepare the child host fails stops the run with its reason; the
+    /// child that cannot be had stops it naming that; and a tree with the
+    /// program keeps the child road even when it fails, running no
+    /// labels command behind it.
+    #[test]
+    fn labels_the_child_cannot_make_or_answer_stop_the_run() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+        let d = scratch("labels-child-fault");
+        let (vars, adapter) = child_tree(&d);
+        let home = d.path().display().to_string();
+        let world = World::new();
+        let site = Faulty::new(FakeSite::new(&world)).on(
+            Op::Tickets(TicketsOp::Prepare),
+            Fault::Server { applied: false },
+        );
+        use tehas_ports::Site;
+        let said = || said_lines();
+        said_reset();
+        let made = std::sync::Mutex::new(false);
+        let opened = &made;
+        let out = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+            *opened.lock().unwrap() = true;
+            site.ticket_writes(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test"),
+            )
+            .map_err(|why| why.line().to_string())
+        });
+        assert!(
+            matches!(out, Err(Stop(78))),
+            "the failing prepare stops the run: {out:?}"
+        );
+        assert!(*made.lock().unwrap());
+        assert!(
+            said()
+                .iter()
+                .any(|l| l.contains("could not make the labels")),
+            "the make that failed is said: {:?}",
+            said()
+        );
+        assert!(
+            !world
+                .wrote()
+                .iter()
+                .any(|w| w.what == tehas_ports::Write::Prepare),
+            "the failed prepare did not make the marks"
+        );
+        // The child that cannot be had is the same stop, in its own words.
+        said_reset();
+        let out = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+            Err("the child said nothing".to_string())
+        });
+        assert!(
+            matches!(out, Err(Stop(78))),
+            "no child is no labels: {out:?}"
+        );
+        assert!(
+            said()
+                .iter()
+                .any(|l| l.contains("acme/widget") && l.contains("child said nothing")),
+            "the child that did not answer is named: {:?}",
+            said()
+        );
+    }
+
+    /// The labels of an adapter host run on no other repository than the
+    /// instance's: without one the run stops naming what is owed, and no
+    /// child is opened.
+    #[test]
+    fn the_child_labels_stop_without_a_repository_named() {
+        let d = scratch("labels-child-norepo");
+        let (mut vars, adapter) = child_tree(&d);
+        vars.set("TEHAS_REPO", "");
+        let home = d.path().display().to_string();
+        said_reset();
+        let out = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+            panic!("no child stands for no repository")
+        });
+        assert!(
+            matches!(out, Err(Stop(78))),
+            "no repository is no labels: {out:?}"
+        );
+        assert!(
+            said_lines().iter().any(|l| l.contains("TEHAS_REPO")),
+            "the owed setting is named: {:?}",
+            said_lines()
+        );
+    }
+
+    /// On a tree that carries the adapter's program the direct run goes
+    /// to the child host and not to the host's labels command, even when
+    /// the child cannot be started: the command road stands behind a
+    /// tree that has no program, not behind a child that fell.
+    #[test]
+    fn the_adapter_tree_asks_the_child_even_when_it_falls() {
+        let d = scratch("labels-child-down");
+        let (vars, adapter) = child_tree(&d);
+        let home = d.path().display().to_string();
+        let marker = d.join("ran");
+        fs::create_dir_all(d.join("bin")).unwrap();
+        fs::write(
+            d.join("bin/tehas"),
+            format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(d.join("bin/tehas"), fs::Permissions::from_mode(0o755)).unwrap();
+        said_reset();
+        let out = make_the_labels(false, &vars, &home, &adapter);
+        assert!(
+            matches!(out, Err(Stop(78))),
+            "the program that is there is tried as a child and stops the run: {out:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "the labels command ran behind no failing child"
+        );
     }
 
     /// The direct path keeps both steps: the run acts as the App through
