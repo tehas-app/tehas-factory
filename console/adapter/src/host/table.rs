@@ -418,6 +418,65 @@ impl Table {
             writes: m.writes,
         })
     }
+
+    /// The plan of one credential call of the credential ports, from the
+    /// rows of the vetted entry alone: the exact rows of the reach whose
+    /// methods name the call, held to one call of that word alone. The
+    /// table's methods stay closed over the five: no route of the
+    /// installed adapter's file plans a credential call, and a call no
+    /// row of the entry answers is refused at the entry, so no row ever
+    /// answers for another call (tehas-app/tehas-factory#5533). The
+    /// gate renders the row from the call's armed values: the route names
+    /// the place only, its path standing as the row's own template.
+    fn credential_call(&self, name: &str) -> Option<Call> {
+        let reach = self.reach.as_ref()?;
+        let mut routes: Vec<Route> = Vec::new();
+        for row in reach
+            .exact
+            .iter()
+            .filter(|r| r.methods.iter().any(|m| m == name))
+        {
+            let body = match &row.body {
+                None => None,
+                Some(_) => match self
+                    .origins
+                    .iter()
+                    .find(|o| o.id == row.origin)
+                    .map(|o| o.body)?
+                {
+                    Body::Bounded(n) => Some(n),
+                    Body::None => return None,
+                },
+            };
+            let write = matches!(row.method.as_str(), "POST" | "PATCH" | "PUT" | "DELETE");
+            routes.push(Route {
+                origin: row.origin.clone(),
+                method: row.method.clone(),
+                path: row.path.clone(),
+                vars: Vec::new(),
+                query: Vec::new(),
+                body,
+                write,
+                idempotent: !write,
+                persisted: None,
+            });
+        }
+        if routes.is_empty() {
+            return None;
+        }
+        let writes = routes
+            .iter()
+            .filter(|r| r.write)
+            .count()
+            .try_into()
+            .ok()?;
+        Some(Call {
+            method: name.to_string(),
+            credential: Credential::None,
+            routes,
+            writes,
+        })
+    }
 }
 
 /// The body an origin is granted, of the caps of its loaded routes,

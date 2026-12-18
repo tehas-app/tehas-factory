@@ -738,7 +738,14 @@ impl Data {
             .and_then(|(_, args)| args("id"))
             .filter(|v| v.len() == 1)
             .map(|mut v| v.remove(0));
+        // The five credential calls are the host's credential port's
+        // alone: whatever a component, a caller on the socket or a
+        // plugin asks by a credentials word, no route of it begins, for
+        // the methods of the component's table stay closed over the
+        // five and the entry's rows answer the host's desk alone
+        // (tehas-app/tehas-factory#5533).
         let mut call = method
+            .filter(|(m, _)| !m.starts_with("credentials."))
             .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
             .unwrap_or_else(|| self.call.clone());
         if self.stranger {
@@ -802,7 +809,10 @@ impl Data {
     fn enter_credential(&mut self, name: &str, values: edge::Values, end: At) -> bool {
         self.until = Some(end);
         self.gate.end();
-        let Some(call) = self.table.as_ref().and_then(|t| t.call(name, &|_| None)) else {
+        // The plan is the vetted entry's, never the component's file:
+        // the exact rows of the reach whose methods name the call, held
+        // to the credential ports alone (tehas-app/tehas-factory#5533).
+        let Some(call) = self.table.as_ref().and_then(|t| t.credential_call(name)) else {
             return false;
         };
         let begun = self.gate.begin(call, instant_of(end), None);
