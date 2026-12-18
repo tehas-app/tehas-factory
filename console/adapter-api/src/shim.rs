@@ -635,6 +635,21 @@ fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&En
     pass.store.set_epoch_deadline(ticks_of(end));
 }
 
+/// The bound of a credential export call whose gate call the host has
+/// already armed (`Table::credential_call`, `Gate::begin_entry`):
+/// every bound `bound_pass` gives, the marks and the deadline, save
+/// that the gate keeps its call: neither the ending of it nor a new
+/// begin, so the armed call of the credential ports lives from its
+/// arming to its answer (tehas-app/tehas-factory#5533).
+fn bound_export<T: Given>(pass: &mut Pass<T>, until: Option<At>) {
+    let end = cap(until);
+    let data = pass.store.data_mut();
+    data.owner(None);
+    data.stranger(false);
+    data.bounded_export(end);
+    pass.store.set_epoch_deadline(ticks_of(end));
+}
+
 /// The store's data told the bound of the call now entering, the end
 /// `bound_pass` arms: its gate holds a request to that end and counts
 /// what the call sends from nothing. A request the host makes itself (a
@@ -952,7 +967,10 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         name: &str,
     ) -> Option<Result<CredentialAnswer, tehas_ports::Outcome>> {
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, None);
+        // The gate call the host armed for this credential export
+        // stands: the bound and the deadline are given, no gate call
+        // ends and none begins (tehas-app/tehas-factory#5533).
+        bound_export(&mut pass, self.until);
         let Pass {
             store, instance, ..
         } = &mut *pass;

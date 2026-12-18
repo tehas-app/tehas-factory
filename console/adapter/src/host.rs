@@ -462,6 +462,13 @@ impl CredentialHost for CredentialDesk {
             // sent alike: with none of them the component asked
             // nothing of the wire.
             let asked = !d.gate.records().is_empty();
+            // Whether the gate refused a request of this call before
+            // it left: no row of that request ever answered.
+            let gate_refused = d
+                .gate
+                .records()
+                .iter()
+                .any(|r| matches!(r.decision, Decision::Refused(_)));
             // The same evidence, told in words for the laws panic, the
             // rule of a refused request and the taken words among them
             // (tehas-app/tehas-factory#5533).
@@ -517,6 +524,15 @@ impl CredentialHost for CredentialDesk {
                 // An answer the row would not take stands above every
                 // other reading: fail closed, unread.
                 return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+            }
+            if host_read && own.is_some() && gate_refused {
+                // The gate refused a request of this call before it
+                // left: a row of it never answered and took nothing,
+                // and the plugin told its own word at the end of the
+                // call. The call ends as the refusal the plugin
+                // reports, never as the unread of rows that never
+                // answered (tehas-app/tehas-factory#5533).
+                return Err(own.unwrap());
             }
             got
         })
@@ -975,6 +991,24 @@ impl Data {
         self.pending = None;
     }
 
+    /// What `enter` sets beside the gate: the bound of the call, the
+    /// mark an entry takes with it, and the readings that begin anew
+    /// with it. The call the gate holds stands as it is, so an armed
+    /// credential call of the ports lives from its arming to its
+    /// answer and never stands for the next caller
+    /// (`Given::bounded_export`, tehas-app/tehas-factory#5533).
+    fn enter_export_bound(&mut self, end: At) {
+        self.until = Some(end);
+        self.owner.take();
+        self.asked = false;
+        self.carried = self
+            .table
+            .as_ref()
+            .and_then(|t| t.carrier.as_ref())
+            .map(|_| Vec::new());
+        self.pending = None;
+    }
+
     /// The entry of one credential call: the gate's call of the last
     /// entry ends, and this one begins with the table's call of the
     /// method `name` names, the gate armed with `values` so its hops
@@ -1254,6 +1288,14 @@ impl Given for Data {
     /// table, to end by the same bound (`Data::enter`).
     fn bounded(&mut self, end: At, call: Option<(&str, Values<'_>)>) {
         self.enter(call, end);
+    }
+
+    /// The credential export enters while its armed gate call stands:
+    /// every part of `Data::enter` but the endings of the gate and its
+    /// new begin, so the armed call of the credential ports reaches its
+    /// answer (`Given::bounded_export`, tehas-app/tehas-factory#5533).
+    fn bounded_export(&mut self, end: At) {
+        self.enter_export_bound(end);
     }
 
     /// The comment-edit entry alone brings the factory's own account id:
