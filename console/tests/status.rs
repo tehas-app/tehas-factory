@@ -112,7 +112,7 @@ fn seed_closed(w: &FakeWorld, nodes: &[String]) {
                 .as_str()
                 .and_then(from_iso)
                 .map(At::new)
-                .unwrap_or_else(|| At::new(now()))
+                .unwrap_or_else(|| At::new(seed_now()))
         };
         w.set_now(at("createdAt"));
         w.clone().ticket(n, move |t| {
@@ -129,7 +129,7 @@ fn seed_closed(w: &FakeWorld, nodes: &[String]) {
             None => t.closed(CloseReason::Done),
         });
     }
-    w.set_now(At::new(now()));
+    w.set_now(At::new(seed_now()));
 }
 
 /// The shipped marks the served world took, read off the fixture world of
@@ -227,10 +227,6 @@ fn ok(r: &Run) {
     assert_eq!(r.rc, 0, "{}", r.out);
 }
 
-fn issues(w: &World, list: &[String]) {
-    w.fx("issues-page.json", &search_page(list));
-}
-
 /// Issue `n`, closed by a merged pull request of this project, with
 /// `label` (none when empty).
 fn merged_node(n: u64, label: &str) -> String {
@@ -280,7 +276,7 @@ fn ended(w: &World, n: u64, status: &str, started: i64, updated: i64) {
 #[test]
 fn status_writes_the_snapshot_and_the_health_file_without_a_command_on_path() {
     let w = World::new("snapshot");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = w.status();
     assert_eq!(r.rc, 0);
     assert_eq!(r.out, "");
@@ -293,6 +289,9 @@ fn status_writes_the_snapshot_and_the_health_file_without_a_command_on_path() {
 fn status_with_a_setting_not_given_stops_with_78_before_github_and_before_a_write_however_it_is_started(
 ) {
     let w = World::new("unset");
+    // No gh stub stands on this host: a run that reached for it would be
+    // recorded as denied, and the site was asked nothing before the 78.
+    let st = w.serve(tehas_ports::fake::World::new());
     let home = format!("TEHAS_HOME={}", w.home.display());
     let all = [
         home.as_str(),
@@ -312,7 +311,7 @@ fn status_with_a_setting_not_given_stops_with_78_before_github_and_before_a_writ
         ));
         assert_eq!(r.rc, 78, "{name}: {}", r.out);
         has(&r.out, &format!("{name} is not set"));
-        assert_eq!(w.gh(), "");
+        assert!(st.asked().is_empty(), "{name}: the site was asked");
         assert!(
             !w.live.exists(),
             "{name}: status wrote {}",
@@ -332,7 +331,9 @@ fn status_writes_the_open_epics_and_their_sub_issues_and_not_an_issue_without_an
         r#"{"number":3,"title":"Plain","url":"u3","subIssuesSummary":{"total":0,"completed":0},"subIssues":{"nodes":[]}}"#
             .to_string(),
     ]);
-    w.sites_from_fixtures();
+    // The epics read is the kept one of the ports not yet answering it:
+    // the stub of the PATH answers it, the queue reads go to the sockets.
+    let _st = w.serve_keeping_gh(open_site());
     let r = w.status();
     ok(&r);
     let epics = live_text(&w, "epics.json");
@@ -363,7 +364,7 @@ fn an_open_issue_labelled_epic_with_no_sub_issues_is_listed_apart_and_the_health
         r#"{"number":3,"title":"Plain","url":"u3","labels":{"nodes":[]},"subIssuesSummary":{"total":0,"completed":0},"subIssues":{"nodes":[]}}"#
             .to_string(),
     ]);
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = w.status();
     ok(&r);
     assert_eq!(
@@ -383,7 +384,7 @@ fn a_read_of_the_epics_that_fails_leaves_the_file_as_it_was_and_the_snapshot_is_
     let w = World::new("epics-down");
     w.home_file(w.at().live(Live::Epics), "{\"epics\":\"before\"}\n");
     w.touch("epics-down");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = w.status();
     ok(&r);
     assert_eq!(jq(".epics", &live_text(&w, "epics.json")), r#""before""#);
@@ -412,7 +413,9 @@ fn the_tickets_are_written_for_the_mcp_server_only_while_it_is_on() {
         "tickets-page.json",
         include_str!("fixtures/tickets-page.json").trim_end(),
     );
-    w.sites_from_fixtures();
+    // The MCP tickets read is the kept one of the ports not yet answering
+    // it: the stub of the PATH answers it, the queue reads go to the sockets.
+    let _st = w.serve_keeping_gh(open_site());
     let r = w.status();
     ok(&r);
     let dir = w.home.join("mcp/tickets");
@@ -436,7 +439,7 @@ fn the_tickets_are_written_for_the_mcp_server_only_while_it_is_on() {
 fn no_failed_tehas_unit_is_no_warning() {
     let w = World::new("units-none");
     w.touch("failed-units");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     assert_eq!(hr(&w, ".status"), "pass");
     assert_eq!(hc(&w, ".checks.units"), "[]");
@@ -453,7 +456,7 @@ fn a_failed_tehas_dispatch_path_is_a_warning_that_names_it() {
         "failed-units",
         "tehas-dispatch.path loaded failed failed Tehas: a poll as soon as a cycle has ended\n",
     );
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     assert_eq!(hr(&w, ".status"), "warn");
     assert_eq!(hc(&w, ".checks.units"), r#"["tehas-dispatch.path"]"#);
@@ -464,7 +467,7 @@ fn a_failed_tehas_dispatch_path_is_a_warning_that_names_it() {
 fn systemd_not_answering_the_failed_units_is_no_check_and_no_warning() {
     let w = World::new("units-down");
     w.set_env(&["SYSTEMCTL_RC=1"]);
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     assert_eq!(hc(&w, ".checks.units"), "null");
     assert_eq!(hr(&w, ".status"), "pass");
@@ -477,8 +480,9 @@ fn systemd_not_answering_the_failed_units_is_no_check_and_no_warning() {
 #[test]
 fn a_closed_issue_is_not_in_line_being_worked_on_or_stopped_whatever_label_it_carries() {
     let w = World::new("closed");
-    issues(
-        &w,
+    let world = served_world();
+    seed_issues(
+        &world,
         &[
             issue(3, "tehas:ready", "OPEN"),
             issue(4, "tehas:ready", "CLOSED"),
@@ -489,7 +493,7 @@ fn a_closed_issue_is_not_in_line_being_worked_on_or_stopped_whatever_label_it_ca
             issue(10, "tehas:question", "CLOSED"),
         ],
     );
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(world);
     ok(&w.status());
     assert_eq!(sr(&w, ".queued | length"), "1");
     assert_eq!(sr(&w, ".running | length"), "0");
@@ -504,8 +508,9 @@ fn a_closed_issue_is_not_in_line_being_worked_on_or_stopped_whatever_label_it_ca
 #[test]
 fn every_open_issue_is_counted_in_line_worked_on_stopped_or_awaiting_whatever_label_it_carries() {
     let w = World::new("counts");
-    issues(
-        &w,
+    let world = served_world();
+    seed_issues(
+        &world,
         &[
             issue(
                 1,
@@ -516,7 +521,7 @@ fn every_open_issue_is_counted_in_line_worked_on_stopped_or_awaiting_whatever_la
             issue(6, "needs-human-attention", "OPEN"),
         ],
     );
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(world);
     ok(&w.status());
     assert_eq!(
         sc(&w, "[.queued, .running, .stopped, .awaiting] | map(length)"),
@@ -540,13 +545,14 @@ fn every_open_issue_is_counted_in_line_worked_on_stopped_or_awaiting_whatever_la
 #[test]
 fn an_issue_a_cycle_is_running_on_is_not_stopped_whatever_else_it_carries() {
     let w = World::new("running-stopped");
-    w.fx(
-        "issues-page.json",
-        &search_page(&[include_str!("fixtures/running-issue.json")
+    let world = served_world();
+    seed_issues(
+        &world,
+        &[include_str!("fixtures/running-issue.json")
             .trim_end()
-            .to_string()]),
+            .to_string()],
     );
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(world);
     w.status();
     assert_eq!(sr(&w, ".running | length"), "1");
     assert_eq!(sr(&w, ".stopped | length"), "0");
@@ -603,8 +609,9 @@ fn a_queue_snapshot_past_the_limit_of_one_argument_still_gives_a_health_file() {
             )
         })
         .collect();
-    w.fx("issues-page.json", &search_page(&list));
-    w.sites_from_fixtures();
+    let world = served_world();
+    seed_issues(&world, &list);
+    let _st = w.serve_keeping_gh(world);
     ok(&w.status());
     assert!(fs::metadata(w.live_file("status.json")).unwrap().len() > 131072);
     assert_eq!(hr(&w, ".status"), "pass");
@@ -696,7 +703,7 @@ fn completed_count_is_every_closed_issue_labelled_tehas_shipped_though_the_list_
                 )
         });
     }
-    world.set_now(At::new(now()));
+    world.set_now(At::new(seed_now()));
     let st = w.serve_keeping_gh(world);
     ok(&w.status());
     assert_eq!(sr(&w, ".completed | length"), "50");
@@ -793,10 +800,13 @@ fn a_count_that_cannot_be_read_leaves_the_field_out_and_the_rest_of_the_snapshot
 #[test]
 fn a_shipped_issue_without_the_label_is_given_it_once() {
     let w = World::new("label-once");
-    let site = w.sites_from_fixtures();
-    seed_closed(&site, &[merged_node(20, "")]);
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, "")]);
+    // The mark writes must reach the world: `serve_faults` stands the
+    // App's token program the writes are checked against.
+    let _st = serve_faults(&w, world.clone(), |f| f);
     w.status();
-    assert_eq!(marked_site(&site), vec![20]);
+    assert_eq!(marked_site(&world), vec![20]);
 }
 
 #[test]
@@ -806,11 +816,12 @@ fn a_shipped_issue_is_given_the_label_whatever_else_it_carries_and_once() {
     // three issues, three edits, the label itself absent from all of them.
     let w = World::new("label-other");
     let nodes: Vec<String> = (6..9).map(|i| merged_node(i, "bug")).collect();
-    let site = w.sites_from_fixtures();
-    seed_closed(&site, &nodes);
+    let world = open_site();
+    seed_closed(&world, &nodes);
+    let _st = serve_faults(&w, world.clone(), |f| f);
     w.status();
     assert_eq!(sc(&w, "[.completed[].number] | sort"), "[6,7,8]");
-    let mut marked = marked_site(&site);
+    let mut marked = marked_site(&world);
     marked.sort_unstable();
     assert_eq!(marked, vec![6, 7, 8]);
 }
@@ -822,9 +833,9 @@ fn an_issue_already_labelled_tehas_shipped_is_not_asked_for_it_whatever_the_poll
     // request, and one poll used to pay 45 of them for issues that all held
     // the label already (#731).
     let w = World::new("label-held");
-    let site = w.sites_from_fixtures();
+    let world = open_site();
     seed_closed(
-        &site,
+        &world,
         &[closed(
             20,
             "2099-01-02T00:00:00Z",
@@ -832,9 +843,12 @@ fn an_issue_already_labelled_tehas_shipped_is_not_asked_for_it_whatever_the_poll
             "tehas:shipped",
         )],
     );
+    let _st = serve_faults(&w, world.clone(), |f| f);
     ok(&w.status());
     assert_eq!(sc(&w, "[.completed[].number]"), "[20]");
-    assert_eq!(marked_site(&site), Vec::<u64>::new());
+    // The world took no write: the mark was asked for no issue that holds
+    // it. The token program stands, so a write of the run would have come.
+    assert_eq!(marked_site(&world), Vec::<u64>::new());
 }
 
 // One of three that shipped without it is the issue the poll edits, and the
@@ -842,9 +856,9 @@ fn an_issue_already_labelled_tehas_shipped_is_not_asked_for_it_whatever_the_poll
 #[test]
 fn of_three_shipped_issues_only_the_one_that_lacks_the_label_is_edited() {
     let w = World::new("label-one-of-three");
-    let site = w.sites_from_fixtures();
+    let world = open_site();
     seed_closed(
-        &site,
+        &world,
         &[
             closed(
                 20,
@@ -861,9 +875,10 @@ fn of_three_shipped_issues_only_the_one_that_lacks_the_label_is_edited() {
             ),
         ],
     );
+    let _st = serve_faults(&w, world.clone(), |f| f);
     ok(&w.status());
     assert_eq!(sc(&w, "[.completed[].number] | sort"), "[20,21,22]");
-    assert_eq!(marked_site(&site), vec![21]);
+    assert_eq!(marked_site(&world), vec![21]);
     // The one mark, on the issue that lacks the label; the two that hold
     // it are left alone.
 }
@@ -872,9 +887,9 @@ fn of_three_shipped_issues_only_the_one_that_lacks_the_label_is_edited() {
 #[test]
 fn the_issues_to_label_are_the_ones_the_read_says_lack_the_label() {
     let w = World::new("label-lacking");
-    let site = w.sites_from_fixtures();
+    let world = open_site();
     seed_closed(
-        &site,
+        &world,
         &[
             closed(
                 20,
@@ -886,9 +901,10 @@ fn the_issues_to_label_are_the_ones_the_read_says_lack_the_label() {
             closed(22, "2099-01-04T00:00:00Z", r#"{"merged":true}"#, "bug"),
         ],
     );
+    let _st = serve_faults(&w, world.clone(), |f| f);
     ok(&w.status());
     assert_eq!(sc(&w, "[.completed[].number] | sort"), "[20,21,22]");
-    let mut marked = marked_site(&site);
+    let mut marked = marked_site(&world);
     marked.sort_unstable();
     assert_eq!(marked, vec![21, 22]);
 }
@@ -900,16 +916,18 @@ fn the_issues_to_label_are_the_ones_the_read_says_lack_the_label() {
 #[test]
 fn an_answer_that_does_not_give_an_issues_labels_marks_nothing_and_keeps_the_completed_part() {
     let w = World::new("label-unread");
-    let site = w.sites_from_fixtures();
-    seed_closed(&site, &[merged_node(20, "")]);
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, "")]);
+    let _st1 = serve_faults(&w, world.clone(), |f| f);
     w.status();
     let done_before = done_part(&w);
-    let marks_before = marked_site(&site);
+    let marks_before = marked_site(&world);
     assert_eq!(marks_before, vec![20]);
     // The window read is cut, the marks' read answers, and the shipped
     // issues' own read does not read: an odd answer is no answer, nothing
-    // new is marked, and the completed part is kept and said stale.
-    w.site_faults(|f| {
+    // new is marked, and the completed part is kept and said stale. The
+    // faults stand fresh for this run, as they did per run of old.
+    let _st2 = serve_faults(&w, world.clone(), |f| {
         f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Cut)
             .times(1)
             .on(Op::Tickets(TicketsOp::ClosedSince), Fault::Malformed)
@@ -918,7 +936,7 @@ fn an_answer_that_does_not_give_an_issues_labels_marks_nothing_and_keeps_the_com
     ok(&w.status());
     assert_eq!(done_part(&w), done_before);
     assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
-    assert_eq!(marked_site(&site), marks_before);
+    assert_eq!(marked_site(&world), marks_before);
 }
 
 #[test]
@@ -926,11 +944,12 @@ fn issue_one_is_shipped_and_given_the_label_like_any_other_issue() {
     // No number is exempt: an issue a merged pull request closed is listed
     // as shipped and given the mark, whatever its number.
     let w = World::new("label-issue-one");
-    let site = w.sites_from_fixtures();
-    seed_closed(&site, &[merged_node(1, ""), merged_node(20, "")]);
+    let world = open_site();
+    seed_closed(&world, &[merged_node(1, ""), merged_node(20, "")]);
+    let _st = serve_faults(&w, world.clone(), |f| f);
     w.status();
     assert_eq!(sc(&w, "[.completed[].number] | sort"), "[1,20]");
-    assert_eq!(marked_site(&site), vec![1, 20]);
+    assert_eq!(marked_site(&world), vec![1, 20]);
 }
 
 #[test]
@@ -940,14 +959,17 @@ fn an_answer_that_carries_errors_is_no_snapshot_even_where_it_holds_a_merged_clo
     // what the other refuses. The snapshot of the run before is the thing that
     // must stay.
     let w = World::new("errors");
-    let site = w.sites_from_fixtures();
-    seed_closed(&site, &[merged_node(20, "")]);
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, "")]);
+    let _st1 = serve_faults(&w, world.clone(), |f| f);
     ok(&w.status());
     let before = sc(&w, ".completed");
     // An answer that does not read is no answer: the same refusal the
     // other command makes of it, so neither publishes what the other
     // refuses. The snapshot of the run before is the thing that stays.
-    w.site_faults(|f| f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Malformed));
+    let _st2 = serve_faults(&w, world.clone(), |f| {
+        f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Malformed)
+    });
     ok(&w.status());
     assert_eq!(sc(&w, ".completed"), before);
 }
@@ -955,8 +977,9 @@ fn an_answer_that_carries_errors_is_no_snapshot_even_where_it_holds_a_merged_clo
 #[test]
 fn an_issue_closed_with_its_label_still_on_is_not_counted_as_shipped_for_the_label_alone() {
     let w = World::new("closed-label");
-    issues(&w, &[issue(5, "tehas:awaiting-merge", "CLOSED")]);
-    w.sites_from_fixtures();
+    let world = served_world();
+    seed_issues(&world, &[issue(5, "tehas:awaiting-merge", "CLOSED")]);
+    let _st = w.serve_keeping_gh(world);
     w.status();
     assert_eq!(sc(&w, ".completed"), "[]");
     assert_eq!(sr(&w, ".completedCount"), "0");
@@ -965,14 +988,14 @@ fn an_issue_closed_with_its_label_still_on_is_not_counted_as_shipped_for_the_lab
 #[test]
 fn a_label_that_cannot_be_given_leaves_the_snapshot_written() {
     let w = World::new("edit-fails");
-    let site = w.sites_from_fixtures();
+    let world = open_site();
     seed_closed(
-        &site,
+        &world,
         &[closed(20, "2099-01-02T00:00:00Z", r#"{"merged":true}"#, "")],
     );
     // The site will not take the mark: the write fails, and the snapshot
     // of the run is written all the same.
-    w.site_faults(|f| {
+    let _st = serve_faults(&w, world, |f| {
         f.on(
             Op::Tickets(TicketsOp::Mark),
             Fault::Server { applied: false },
@@ -988,15 +1011,17 @@ fn without_the_read_of_the_closed_issues_both_parts_are_kept_and_said_stale() {
     // shipped part: when it fails, both are kept, and the shipped issues'
     // own read fails too.
     let w = World::new("shipped-down");
-    let site = w.sites_from_fixtures();
-    seed_closed(&site, &[merged_node(20, "tehas:shipped")]);
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, "tehas:shipped")]);
+    let _st1 = w.serve_keeping_gh(world.clone());
     w.status();
     let lists_before = lists(&w);
     let done_before = done_part(&w);
     // The run's one read of the closed issues serves the events and the
     // shipped slice: when it is unreachable both parts are kept, and the
-    // shipped issues' own read asks the same site and fails too.
-    w.site_faults(|f| {
+    // shipped issues' own read asks the same site and fails too. The
+    // faults stand fresh on each run below, as they did per run of old.
+    let _st2 = serve_faults(&w, world.clone(), |f| {
         f.on(
             Op::Tickets(TicketsOp::ClosedSince),
             Fault::Server { applied: false },
@@ -1011,7 +1036,7 @@ fn without_the_read_of_the_closed_issues_both_parts_are_kept_and_said_stale() {
     has(&r.out, "WARN status: the shipped issues closed since ");
     // An answer that does not read is no answer: the lists are this run's,
     // and only the shipped issues' own read keeps its part stale.
-    w.site_faults(|f| {
+    let _st3 = serve_faults(&w, world.clone(), |f| {
         f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Cut)
             .times(1)
             .on(Op::Tickets(TicketsOp::ClosedSince), Fault::Malformed)
@@ -1028,14 +1053,14 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     // they are the file's before, said stale, and the rest of the snapshot is
     // this run's.
     let w = World::new("issues-down");
-    w.sites_from_fixtures();
+    let _st1 = w.serve_keeping_gh(open_site());
     w.status();
     let lists_before = lists(&w);
     let read_at = sr(&w, ".queueAt");
     fs::remove_file(w.live_file("health.json")).unwrap();
     // The read of the list of issues in work asks the site, which does not
     // answer: the lists rest on the file before.
-    w.site_faults(|f| {
+    let st2 = serve_faults(&w, open_site(), |f| {
         f.on(
             Op::Tickets(TicketsOp::List),
             Fault::Server { applied: false },
@@ -1047,7 +1072,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     );
     let r = w.status();
     ok(&r);
-    assert_eq!(w.site_calls(Op::Tickets(TicketsOp::List)), 1);
+    assert_eq!(st2.calls(Op::Tickets(TicketsOp::List)), 1);
     has(&r.out, "WARN status: the list of issues was not read");
     assert_eq!(lists(&w), lists_before);
     assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
@@ -1066,17 +1091,18 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
 #[test]
 fn a_failed_read_of_the_closed_issues_keeps_the_lists_of_work_and_not_the_completed_part() {
     let w = World::new("closed-down");
-    let site = w.sites_from_fixtures();
+    let world = open_site();
     seed_closed(
-        &site,
+        &world,
         &[closed(20, "2099-01-02T00:00:00Z", r#"{"merged":true}"#, "")],
     );
+    let _st1 = w.serve_keeping_gh(world.clone());
     w.status();
     let lists_before = lists(&w);
     // The read of the closed issues of the events' window does not answer:
     // the lists and the completed part are kept from the file before, and
     // the run names no closed events.
-    w.site_faults(|f| {
+    let _st2 = serve_faults(&w, world, |f| {
         f.on(
             Op::Tickets(TicketsOp::ClosedSince),
             Fault::Server { applied: false },
@@ -1098,9 +1124,9 @@ fn a_read_of_the_closed_issues_cut_on_every_run_still_refreshes_the_lists_of_wor
     let w = World::new("closed-cut");
     // The window of closed issues is cut on every run: the read narrowed
     // to the watched marks still names the closed events, the shipped are
-    // read on their own, and the lists of work are still this run's.
-    w.sites_from_fixtures();
-    w.site_faults(|f| {
+    // read on their own, and the lists of work are still this run's. The
+    // fault stands fresh on each run, as it did per run of old.
+    let _st1 = serve_faults(&w, open_site(), |f| {
         f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Cut)
             .times(1)
     });
@@ -1110,6 +1136,10 @@ fn a_read_of_the_closed_issues_cut_on_every_run_still_refreshes_the_lists_of_wor
     assert_eq!(sc(&w, ".stale"), "null");
     assert_eq!(sr(&w, ".queued | length"), "2");
     let lists_first = lists(&w);
+    let _st2 = serve_faults(&w, open_site(), |f| {
+        f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Cut)
+            .times(1)
+    });
     let r = w.status();
     ok(&r);
     has(&r.out, "WARN status: the issues closed since ");
@@ -1121,13 +1151,14 @@ fn a_read_of_the_closed_issues_cut_on_every_run_still_refreshes_the_lists_of_wor
 #[test]
 fn an_answer_of_what_closed_these_issues_that_is_no_list_keeps_the_completed_part() {
     let w = World::new("shipped-no-list");
-    let site = w.sites_from_fixtures();
-    seed_closed(&site, &[merged_node(20, &label_of("State::Shipped"))]);
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, &label_of("State::Shipped"))]);
+    let _st1 = serve_faults(&w, world.clone(), |f| f);
     w.status();
     let done_before = done_part(&w);
     // The shipped issues' own read answers something that does not read:
     // the completed part is kept, and the run says which part is stale.
-    w.site_faults(|f| {
+    let _st2 = serve_faults(&w, world, |f| {
         f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Cut)
             .times(1)
             .on(Op::Tickets(TicketsOp::ClosedSince), Fault::Malformed)
@@ -1153,12 +1184,12 @@ fn an_answer_of_what_closed_these_issues_that_is_no_list_keeps_the_completed_par
 #[test]
 fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     let w = World::new("gh-down");
-    w.sites_from_fixtures();
+    let _st1 = w.serve_keeping_gh(open_site());
     w.status();
     let lists_before = lists(&w);
     fs::remove_file(w.live_file("health.json")).unwrap();
     // The site answers nothing: every read of the run fails.
-    w.site_faults(|f| {
+    let _st2 = serve_faults(&w, open_site(), |f| {
         let down = Fault::Server { applied: false };
         f.on(Op::Tickets(TicketsOp::List), down)
             .on(Op::Tickets(TicketsOp::ClosedSince), down)
@@ -1196,8 +1227,7 @@ fn a_list_of_issues_the_site_rate_limited_records_the_limit_it_named() {
     // The first call of the run is the list of the issues in work: the
     // site has spent the budget. An answer that says a limit has explained
     // itself, so the runner asks it no second time.
-    w.sites_from_fixtures();
-    w.site_faults(|f| {
+    let st = serve_faults(&w, open_site(), |f| {
         f.on(
             Op::Tickets(TicketsOp::List),
             Fault::Spent {
@@ -1209,7 +1239,7 @@ fn a_list_of_issues_the_site_rate_limited_records_the_limit_it_named() {
     });
     let r = w.status();
     ok(&r);
-    assert_eq!(w.site_calls(Op::Tickets(TicketsOp::List)), 1);
+    assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 1);
     let failures: Vec<String> = w
         .read_home(w.at().state(State::GithubFailures))
         .lines()
@@ -1232,7 +1262,7 @@ fn given_the_poll_s_name_status_leaves_the_health_file_to_the_poll() {
     let w = World::new("from-poll");
     let st = w.status_cmd();
     w.set_env(&[&format!("TEHAS_STATUS_CMD={st}")]);
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = w.sh(&format!("unset TEHAS_FROM_POLL; {st}"));
     ok(&r);
     assert_eq!(hr(&w, ".status"), "pass");
@@ -1253,7 +1283,7 @@ fn the_poll_s_token_alone_does_not_leave_the_health_file_to_the_poll() {
     let st = w.status_cmd();
     let _ = fs::remove_file(w.live_file("health.json"));
     w.set_env(&[&format!("TEHAS_STATUS_CMD={st}")]);
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     ok(&w.sh(&format!("export TEHAS_GH_TOKEN=ghs_poll; {st}")));
     assert_eq!(hr(&w, ".status"), "pass");
 }
@@ -1262,6 +1292,7 @@ fn the_poll_s_token_alone_does_not_leave_the_health_file_to_the_poll() {
 fn the_poll_s_name_leaves_the_analytics_of_the_trap_alone() {
     let w = World::new("poll-analytics");
     w.stub_analytics("");
+    let _site = w.serve_keeping_gh(open_site());
     let st = w.status_cmd();
     w.set_env(&[&format!("TEHAS_STATUS_CMD={st}"), "TEHAS_ANALYTICS=on"]);
     ok(&w.sh(&format!("export TEHAS_FROM_POLL=1; {st}")));
@@ -1271,11 +1302,11 @@ fn the_poll_s_name_leaves_the_analytics_of_the_trap_alone() {
 #[test]
 fn with_github_down_for_three_hours_health_warns_and_the_queue_line_says_how_old_it_is() {
     let w = World::new("gh-down-hours");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     status_aged(&w, &["generatedAt", "queueAt"], 3 * 3600 + 300);
     // The site answers nothing, so the aged snapshot is all the polls left.
-    w.site_faults(|f| {
+    let _st2 = serve_faults(&w, open_site(), |f| {
         let down = Fault::Server { applied: false };
         f.on(Op::Tickets(TicketsOp::List), down)
             .on(Op::Tickets(TicketsOp::ClosedSince), down)
@@ -1301,6 +1332,7 @@ fn with_github_down_for_three_hours_health_warns_and_the_queue_line_says_how_old
 #[test]
 fn a_snapshot_of_nine_minutes_passes_and_a_failed_cycle_is_still_said_first() {
     let w = World::new("nine-minutes");
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     status_aged(&w, &["generatedAt"], 9 * 60);
     w.health();
@@ -1320,16 +1352,19 @@ fn a_snapshot_of_nine_minutes_passes_and_a_failed_cycle_is_still_said_first() {
 fn status_with_invalid_settings_writes_nothing_exit_78() {
     let w = World::new("invalid");
     w.instance(&["TEHAS_REPO=bad"]);
+    // No gh stub stands on this host: the denial record answers for the
+    // run that must not reach GitHub, and the site was asked nothing.
+    let st = w.serve(tehas_ports::fake::World::new());
     let r = w.status();
     assert_eq!(r.rc, 78, "{}", r.out);
-    assert_eq!(w.gh(), "");
+    assert!(st.asked().is_empty(), "the site was asked");
     assert!(!w.live.exists());
 }
 
 #[test]
 fn summary_an_idle_factory_in_four_lines_exit_0() {
     let w = World::new("idle");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     ok(&r);
     // The fifth is the adapter's: the served host stands on the operator's
@@ -1349,7 +1384,7 @@ fn summary_an_idle_factory_in_four_lines_exit_0() {
 #[test]
 fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
     let w = World::new("poll-line");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     lacks(&status_and_summary(&w).out, "poll      ");
     let at = now();
     let r = w.store_at(
@@ -1381,7 +1416,7 @@ fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
 #[test]
 fn summary_the_last_tehas_check_product_when_one_ran() {
     let w = World::new("check-product");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     lacks(&status_and_summary(&w).out, "product");
     let at = iso(now() - 300);
     w.home_file(
@@ -1409,7 +1444,7 @@ fn summary_the_last_tehas_check_product_when_one_ran() {
 fn summary_a_running_cycle() {
     let w = World::new("running");
     w.cycle(true, "running", "develop");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     ok(&r);
     has(&r.out, "factory   pass: Working on #12.");
@@ -1423,7 +1458,7 @@ fn summary_a_running_cycle() {
 fn summary_a_parked_cycle_is_not_a_failure() {
     let w = World::new("parked");
     w.cycle(false, "handoff", "review");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     ok(&r);
     has(&r.out, "cycle     #12 handoff at step review, 3 min ago");
@@ -1436,7 +1471,7 @@ fn summary_a_paused_factory_says_so_exit_0() {
         w.at().state(State::Pause),
         "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"waiting for the gate\"}\n",
     );
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     ok(&r);
     has(&r.out, "factory   warn: The factory is paused.");
@@ -1450,7 +1485,7 @@ fn status_writes_the_pause_switch_the_flag_with_its_time_and_reason_never_who_wr
         w.at().state(State::Pause),
         "{\"by\":\"boss\",\"at\":\"2026-10-15T10:00:00Z\",\"reason\":\"waiting for the gate\"}\n",
     );
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     ok(&r);
     assert_eq!(sr(&w, ".paused"), "true");
@@ -1472,7 +1507,7 @@ fn status_writes_the_pause_switch_the_flag_with_its_time_and_reason_never_who_wr
 #[test]
 fn no_flag_no_pause_line_and_a_pause_object_that_says_so() {
     let w = World::new("pause-none");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     assert_eq!(sr(&w, ".paused"), "false");
     assert_eq!(sc(&w, ".pause"), r#"{"flag":null}"#);
@@ -1485,7 +1520,7 @@ fn no_flag_no_pause_line_and_a_pause_object_that_says_so() {
 fn a_flag_that_cannot_be_read_still_holds_the_factory_paused() {
     let w = World::new("pause-bad-flag");
     w.home_file(w.at().state(State::Pause), "not a flag\n");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     assert_eq!(sr(&w, ".paused"), "true");
     assert_eq!(sc(&w, ".pause.flag"), r#"{"at":null,"reason":null}"#);
@@ -1497,7 +1532,7 @@ fn a_flag_that_cannot_be_read_still_holds_the_factory_paused() {
 fn summary_a_failed_cycle_is_exit_3_and_still_printed() {
     let w = World::new("failed");
     w.cycle(false, "aborted", "develop");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_then_summary(&w);
     assert_eq!(r.rc, 3, "{}", r.out);
     has(
@@ -1512,7 +1547,7 @@ fn summary_two_running_cycles_are_both_named_each_on_a_line() {
     let w = World::new("two-running");
     w.one(12, true, "running", "develop", None, None);
     w.one(14, true, "running", "plan", None, None);
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     ok(&r);
     has(&r.out, "factory   pass: Working on #12, #14.");
@@ -1528,7 +1563,7 @@ fn summary_two_running_cycles_are_both_named_each_on_a_line() {
 fn summary_a_planning_turn_in_flight_has_its_own_line() {
     let w = World::new("plan-turn");
     let lock = w.plan_turn(7, 1, 720);
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);
     ok(&r);
     has(&r.out, "plan      #7 turn 2 running, started 12 min ago");
@@ -1544,6 +1579,7 @@ fn summary_a_planning_turn_in_flight_has_its_own_line() {
 #[test]
 fn summary_a_turn_whose_lock_is_free_or_that_left_its_status_is_not_shown_as_running() {
     let w = World::new("plan-free");
+    let _st = w.serve_keeping_gh(open_site());
     drop(w.plan_turn(7, 1, 720));
     lacks(&status_and_summary(&w).out, "plan      ");
     assert_eq!(jq(".planning", &w.summary(&["--json"]).out), "[]");
@@ -1573,6 +1609,7 @@ fn summary_a_turn_whose_lock_is_free_or_that_left_its_status_is_not_shown_as_run
 #[test]
 fn health_a_store_that_cannot_list_the_planning_sessions_writes_no_health_file() {
     let w = World::new("health-store");
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     assert!(w.live_file("health.json").exists());
     fs::remove_file(w.live_file("health.json")).unwrap();
@@ -1637,7 +1674,7 @@ fn summary_the_last_cycle_failed_and_the_cycle_beside_it_started_earlier_still_f
     let w = World::new("failed-beside");
     w.one(14, true, "running", "plan", Some(600), Some(5));
     w.one(12, false, "aborted", "develop", Some(700), Some(180));
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_then_summary(&w);
     assert_eq!(r.rc, 3, "{}", r.out);
     has(
@@ -1651,7 +1688,7 @@ fn summary_a_cycle_that_started_after_the_last_one_failed_clears_the_failure() {
     let w = World::new("failed-cleared");
     w.one(14, true, "running", "plan", Some(60), Some(5));
     w.one(12, false, "aborted", "develop", Some(700), Some(180));
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_then_summary(&w);
     ok(&r);
     has(&r.out, "factory   pass: Working on #14.");
@@ -1661,7 +1698,7 @@ fn summary_a_cycle_that_started_after_the_last_one_failed_clears_the_failure() {
 fn a_cycle_that_stopped_writing_is_lost_and_the_factory_says_so() {
     let w = World::new("lost");
     w.one(9, true, "running", "develop", Some(900), Some(300));
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_then_summary(&w);
     assert_eq!(r.rc, 3, "{}", r.out);
     has(&r.out, "The last cycle failed: #9 ended as lost.");
@@ -1679,7 +1716,7 @@ fn a_cycle_that_stopped_writing_while_its_lock_is_held_stays_running_a_free_lock
     let w = World::new("lost-locked");
     w.one(9, true, "running", "develop", Some(900), Some(300));
     let lock = hold(&w.at().cycle_note(9, "lock"));
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     let r = status_then_summary(&w);
     ok(&r);
     has(&r.out, "factory   pass: Working on #9.");
@@ -1693,7 +1730,7 @@ fn a_cycle_that_stopped_writing_while_its_lock_is_held_stays_running_a_free_lock
 #[test]
 fn an_abort_a_merge_overtook_ten_seconds_later_passes_and_checks_failed_still_names_it() {
     let w = World::new("overtaken");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     ended(&w, 12, "aborted", 900, 20);
     w.health();
@@ -1718,7 +1755,7 @@ fn an_abort_a_merge_overtook_ten_seconds_later_passes_and_checks_failed_still_na
 #[test]
 fn two_endings_that_arrive_together_are_both_recorded() {
     let w = World::new("two-endings");
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     ended(&w, 12, "killed", 900, 20);
     ended(&w, 13, "merged", 800, 10);
@@ -1731,6 +1768,7 @@ fn two_endings_that_arrive_together_are_both_recorded() {
 #[test]
 fn the_endings_keep_the_last_ten_and_a_failure_eleven_endings_ago_is_gone() {
     let w = World::new("endings-ten");
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     ended(&w, 20, "aborted", 900, 300);
     w.health();
@@ -1750,6 +1788,7 @@ fn the_endings_keep_the_last_ten_and_a_failure_eleven_endings_ago_is_gone() {
 #[test]
 fn an_endings_file_that_is_not_a_list_is_written_again() {
     let w = World::new("endings-bad");
+    let _st = w.serve_keeping_gh(open_site());
     w.status();
     fs::write(w.live_file("endings.json"), "{\"not\":\"a list\"}\n").unwrap();
     ended(&w, 12, "aborted", 900, 20);

@@ -126,6 +126,7 @@ fn limit_a_limit_is_reported_in_the_lines_and_in_json_its_reason_only_in_the_lin
 #[test]
 fn limit_no_limit_prints_no_line_and_json_says_none() {
     let w = World::new("no-limit");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     lacks(&r.out, "limit ");
     let r = w.summary(&["--json"]);
@@ -152,6 +153,8 @@ fn limit_expired_or_unreadable_is_a_warning_that_says_nothing_starts() {
         "Nothing starts: the limit expired at 2020-01-01T00:00:00Z",
     );
     w.reset();
+    // reset() takes the served host's naming back: the site stands again.
+    let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
     set_limit(&w, "not a limit");
     let r = then_summary(&w, "&&", "--json");
     let v = json_of(&r);
@@ -195,6 +198,7 @@ fn push_a_sandbox_that_cannot_push_is_a_fail_in_the_lines_the_file_and_json() {
     );
 
     w.reset();
+    let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
     set_push_fault(
         &w,
         r#"{"at":"2026-10-17T13:00:00Z","login":"tehas-bot","line":"denied"}"#,
@@ -220,6 +224,7 @@ fn push_a_fault_that_says_nothing_still_fails_with_a_line_of_the_hosts_own() {
         "push      the sandbox cannot push: the sandbox cannot push to origin",
     );
     w.reset();
+    let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
     set_push_fault(&w, r#"{"at":"2026-10-17T13:00:00Z","login":"","line":""}"#);
     w.status();
     has(
@@ -298,6 +303,7 @@ fn limit_the_room_under_it_from_the_last_poll() {
 #[test]
 fn health_a_host_with_no_previews_has_no_disk_check() {
     let w = World::new("no-previews");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert!(health_file(&w)["checks"]["disk"].is_null());
 }
@@ -400,6 +406,7 @@ fn health_a_previews_json_of_bad_gives_no_disk_check_and_no_warning() {
         r#"{"generatedAt":7,"disk":"full"}"#,
     ] {
         w.reset();
+        let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
         w.home_file(w.at().live(Live::Previews), &format!("{bad}\n"));
         w.status();
         assert_eq!(health_status(&w), "pass", "{bad}");
@@ -414,6 +421,7 @@ fn health_a_failed_cycle_still_wins_over_low_disk() {
     let w = World::new("failed-wins");
     disk(&w, true, 60);
     w.cycle(false, "died", "verify");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     w.status();
     assert_eq!(health_status(&w), "fail");
 }
@@ -441,6 +449,7 @@ fn health_a_hold_for_why_is_a_warning_with_the_hold_as_output() {
     let hold = "holding: no slice file on this host (sudo ./bootstrap.sh slice)";
     for why in ["slice", "unreadable"] {
         w.reset();
+        let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
         poll(&w, why, hold, 40);
         let r = then_summary(&w, ";", "");
         assert_eq!(r.rc, 0, "{why}: {}", r.out);
@@ -465,6 +474,7 @@ fn health_a_hold_on_the_disk_is_a_warning_with_the_hold_as_output() {
         "holding: the free disk space could not be read: no cycle starts",
     ] {
         w.reset();
+        let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
         poll(&w, "disk", hold, 40);
         let r = then_summary(&w, ";", "");
         assert_eq!(r.rc, 0, "{hold}: {}", r.out);
@@ -483,6 +493,7 @@ fn health_a_hold_for_why_is_not_a_warning_and_tehas_status_still_says_it() {
     let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     for why in ["count", "awaiting", "pressure", "room"] {
         w.reset();
+        let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
         poll(&w, why, "holding: the reason", 40);
         let r = and_summary(&w);
         assert_eq!(r.rc, 0, "{why}: {}", r.out);
@@ -616,6 +627,7 @@ fn health_a_dispatch_json_of_bad_does_not_break_the_health_write() {
         "{} {}",
     ] {
         w.reset();
+        let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
         w.home_file(w.at().live(Live::Dispatch), &format!("{bad}\n"));
         let r = and_summary(&w);
         assert_eq!(r.rc, 0, "{bad}: {}", r.out);
@@ -658,6 +670,7 @@ fn summary_with_a_refresh_lane_the_slice_line_says_how_much_of_it_is_free() {
     let _ = fs::remove_dir_all(w.home.join("platform"));
     poll(&w, "", "", 40);
     edit_live(&w, "dispatch.json", |v| v["refreshRoom"] = json!(1));
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = and_summary(&w);
     has(
         &r.out,
@@ -685,6 +698,7 @@ fn health_and_summary_read_files_only_and_ask_systemd_only_for_the_failed_units(
     w.stub(SYSTEMCTL_BIN, "");
     w.stub("docker", "");
     poll(&w, "room", "holding: the reason", 40);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     and_summary(&w);
     assert_eq!(
         w.calls(SYSTEMCTL_BIN).trim_end(),
@@ -845,6 +859,7 @@ esac"#
         "PI_RUKAS_FOLLOW=release:0",
         "PI_RUKAS_REPO=https://github.com/up/pi-rukas.git",
     ]);
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
@@ -1122,7 +1137,7 @@ fn adapter_install_health_and_status_say_the_one_reason_byte_for_byte() {
     // A checkout with the operator's sockets standing but no adapter
     // program: the served site cannot stand, so `tehas status` refuses the
     // run and says the one reason byte for byte where it can say it.
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     fs::remove_file(w.home.join("libexec/tehas-adapter")).unwrap();
     let r = and_summary(&w);
     assert_eq!(r.rc, 3, "{}", r.out);

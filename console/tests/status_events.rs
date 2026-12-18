@@ -7,7 +7,6 @@ mod common;
 use common::*;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::fs;
 use tehas_core::home::Live;
 use tehas_core::time::from_iso;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
@@ -18,22 +17,6 @@ use tehas_ports::{At, ChangeNo, CloseReason, Closer, Mark, MarkName};
 fn mark_of(word: &str) -> Mark {
     typed_mark(word)
         .unwrap_or_else(|| Mark::Project(MarkName::new(word).expect("a label is a mark name")))
-}
-
-/// The node list of a page planted under `$T`: the search page's or the
-/// closed page's, empty when the file is no such page.
-fn nodes_of(w: &World, rel: &str) -> Vec<Value> {
-    fs::read_to_string(w.t().join(rel))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| {
-            v.pointer("/data/search/nodes")
-                .or_else(|| v.pointer("/data/repository/issues/nodes"))
-                .or_else(|| v.pointer("/nodes"))
-                .and_then(Value::as_array)
-                .cloned()
-        })
-        .unwrap_or_default()
 }
 
 /// The marks a node's labels name.
@@ -47,6 +30,14 @@ fn marks_of(node: &Value) -> Vec<Mark> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The held node texts as JSON values, in order.
+fn parse_nodes(list: &RefCell<Vec<String>>) -> Vec<Value> {
+    list.borrow()
+        .iter()
+        .map(|s| serde_json::from_str::<Value>(s).expect("a node"))
+        .collect()
 }
 
 /// The analytics of every run: the sessions and the outcomes answered, every
@@ -63,6 +54,10 @@ type EvFault = dyn Fn(Faulty<FakeSite>) -> Faulty<FakeSite>;
 struct Ev {
     w: World,
     now: i64,
+    /// The open issues the queue read answers, as node JSON.
+    open_nodes: RefCell<Vec<String>>,
+    /// The closed tickets the port's read answers, as node JSON.
+    closed_nodes: RefCell<Vec<String>>,
     /// The faults armed on the way to the served site, kept across the
     /// re-seeds so a law can hold a read failing over its runs.
     fault: RefCell<Option<Box<EvFault>>>,
@@ -75,6 +70,8 @@ impl Ev {
         let ev = Ev {
             w,
             now: tehas_core::time::now(),
+            open_nodes: RefCell::new(Vec::new()),
+            closed_nodes: RefCell::new(Vec::new()),
             fault: RefCell::new(None),
         };
         ev.reset();
@@ -109,16 +106,14 @@ impl Ev {
 
     /// The open issues the queue read answers.
     fn open(&self, list: &[String]) {
-        self.w.fx("issues-page.json", &search_page(list));
+        *self.open_nodes.borrow_mut() = list.to_vec();
         self.serve();
     }
 
     /// The closed tickets the port's read answers: the events' candidates
     /// and the shipped ones, the run's one read of both.
     fn done(&self, list: &[String]) {
-        let page = closed_page(list);
-        self.w.fx("shipped.json", &page);
-        self.w.fx("closed.json", &page);
+        *self.closed_nodes.borrow_mut() = list.to_vec();
         self.serve();
     }
 
@@ -128,13 +123,13 @@ impl Ev {
         self.serve();
     }
 
-    /// The drained reads: a fresh fake answers the queue and the closed
-    /// tickets, the closed ones with the times their pages carry, and the
+    /// The served reads: a fresh fake answers the queue and the closed
+    /// tickets, the closed ones with the times their nodes carry, and the
     /// stub gh of the PATH stays for the reads the ports do not answer
     /// (the epics graphql).
     fn serve(&self) {
         let world = served_world();
-        for node in nodes_of(&self.w, "issues-page.json") {
+        for node in parse_nodes(&self.open_nodes) {
             let Some(n) = node["number"].as_u64() else {
                 continue;
             };
@@ -147,7 +142,7 @@ impl Ev {
                 t
             });
         }
-        for node in nodes_of(&self.w, "closed.json") {
+        for node in parse_nodes(&self.closed_nodes) {
             let Some(n) = node["number"].as_u64() else {
                 continue;
             };
