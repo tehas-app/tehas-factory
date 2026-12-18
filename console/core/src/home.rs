@@ -99,8 +99,6 @@ pub enum State {
     PublishLock,
     /// The record of a sandbox that cannot push.
     PushFault,
-    /// Where the push probe copies the checkout for its one check.
-    PushProbe,
     /// The local records of starts a read-only host made.
     ReadOnly,
     /// The writes a read-only host did not make.
@@ -184,7 +182,6 @@ impl State {
             State::PlatformNewest => "state/platform-newest",
             State::PublishLock => "state/publish.lock",
             State::PushFault => "state/push-fault.json",
-            State::PushProbe => "state/push-probe",
             State::ReadOnly => "state/read-only",
             State::ReadOnlyLog => "state/read-only.log",
             State::Refined => "state/refined.jsonl",
@@ -533,7 +530,6 @@ mod tests {
             (State::PlatformNewest, "/h/state/platform-newest"),
             (State::PublishLock, "/h/state/publish.lock"),
             (State::PushFault, "/h/state/push-fault.json"),
-            (State::PushProbe, "/h/state/push-probe"),
             (State::ReadOnly, "/h/state/read-only"),
             (State::ReadOnlyLog, "/h/state/read-only.log"),
             (State::Refined, "/h/state/refined.jsonl"),

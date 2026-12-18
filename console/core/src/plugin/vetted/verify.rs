@@ -70,25 +70,34 @@ impl VettedListVerifier for SigstoreVerifier {
             return VerifyOutcome::Rejected(VerifyFailure::CertificateChain);
         };
         let claims = &info.ci_claims;
+        let repository = claims.source_repository_uri.clone().unwrap_or_default();
+        let workflow = claims
+            .build_signer_uri
+            .clone()
+            .or_else(|| result.identity().map(|i| i.as_str().to_string()))
+            .unwrap_or_default();
         let signer = SigningIdentity {
             issuer: info.issuer.clone().unwrap_or_default(),
-            repository: bare(claims.source_repository_uri.as_deref()),
+            repository: repository.clone(),
             repository_id: claims.source_repository_identifier.clone(),
-            workflow: bare(
-                claims
-                    .build_signer_uri
-                    .as_deref()
-                    .or_else(|| result.identity().map(|i| i.as_str())),
-            ),
+            workflow: workflow.clone(),
             source_ref: claims.source_repository_ref.clone(),
             trigger: claims
                 .build_trigger
                 .clone()
                 .or_else(|| claims.deprecated_github.workflow_trigger.clone()),
         };
-        if let Err(f) = match_identity(&signer, allowed) {
-            return VerifyOutcome::Rejected(f);
-        }
+        // The row that matched whole owns the address the certificate's
+        // answers are bared with (tehas-app/tehas-factory#5087).
+        let matched = match match_identity(&signer, allowed) {
+            Ok(a) => a,
+            Err(f) => return VerifyOutcome::Rejected(f),
+        };
+        let signer = SigningIdentity {
+            repository: bare(&repository, &matched.address),
+            workflow: bare(&workflow, &matched.address),
+            ..signer
+        };
         match parse(list) {
             Ok(parsed) => {
                 let serial = parsed.serial;
@@ -101,14 +110,11 @@ impl VettedListVerifier for SigstoreVerifier {
 
 /// A provider's URI answer and the gate file's bare answer name the same
 /// thing: the gate file spells `owner/name` and the workflow ref, the
-/// certificate carries the https address.
-fn bare(value: Option<&str>) -> String {
-    // Built by concat so the one file that owns the host literal stays
-    // the only one that writes it whole (console/attach/src/link.rs).
-    const PREFIX: &str = concat!("https:", "//github.com/");
-    value
-        .map(|v| v.strip_prefix(PREFIX).unwrap_or(v).to_string())
-        .unwrap_or_default()
+/// certificate carries the https address. The address of the matched
+/// signer's row bares it: no file of the reader writes that address
+/// whole, the release's named file holds it (tehas-app/tehas-factory#5087).
+fn bare(value: &str, address: &str) -> String {
+    value.strip_prefix(address).unwrap_or(value).to_string()
 }
 
 /// The crate's named failures become the port's named verdicts, so the
@@ -145,6 +151,7 @@ mod tests {
     fn allowed() -> AllowedIdentity {
         AllowedIdentity {
             issuer: "https://token.actions.githubusercontent.com".to_string(),
+            address: "https://github.com/".to_string(),
             repository: "tehas-app/tehas-plugins".to_string(),
             repository_id: "R_kgDO1234".to_string(),
             workflow: "tehas-app/tehas-plugins/.github/workflows/vet.yml@refs/heads/main"
@@ -176,15 +183,26 @@ mod tests {
 
     #[test]
     fn bare_answers_the_gate_file_spelling() {
+        let at = concat!("https:", "//github.com/");
         assert_eq!(
-            bare(Some("https://github.com/tehas-app/tehas-plugins")),
+            bare("https://github.com/tehas-app/tehas-plugins", at),
             "tehas-app/tehas-plugins"
         );
         assert_eq!(
-            bare(Some("tehas-app/tehas-plugins")),
+            bare("tehas-app/tehas-plugins", at),
             "tehas-app/tehas-plugins"
         );
-        assert_eq!(bare(None), "");
+        assert_eq!(bare("", at), "");
+        // An address that is not the row's own bares nothing: neither the
+        // host that has the true host as its prefix, nor its lookalike.
+        assert_eq!(
+            bare("https://github.com.evil/tehas-app/tehas-plugins", at),
+            "https://github.com.evil/tehas-app/tehas-plugins"
+        );
+        assert_eq!(
+            bare("https://github.co/tehas-app/tehas-plugins", at),
+            "https://github.co/tehas-app/tehas-plugins"
+        );
     }
 
     // The laws of part 4 over a real signed bundle. The fixture is the

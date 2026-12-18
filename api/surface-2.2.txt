@@ -33,3 +33,4 @@ field plugins-hosts.api
 field plugins-hosts.git
 field plugins-hosts.git[].host
 field plugins-hosts.git[].file
+field plugins-signers.signers[].address
