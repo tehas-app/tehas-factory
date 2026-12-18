@@ -1041,11 +1041,11 @@ impl Drop for ChildHost {
 }
 
 /// Stand the fake child host over `world`: the console socket the runs'
-/// records and labels find when they start `libexec/tehas-adapter` as a
-/// child. It answers the identity's login question with the ids the gh
-/// stub gives (the `uid` rule) and the labels' prepare as the site does,
-/// and refuses every other port aloud: the name of each refused ask
-/// lands in `refused`, and `Host::drop` reads it.
+/// records and labels find when they start the adapter program of the
+/// fake home as a child. It answers the identity's login question with the
+/// ids the gh stub gives (the `uid` rule) and the labels' prepare as the
+/// site does, and refuses every other port aloud: the name of each refused
+/// ask lands in `refused`, and `Host::drop` reads it.
 fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
     let dir = std::env::temp_dir().join(format!(
         "thc{}-{}",
