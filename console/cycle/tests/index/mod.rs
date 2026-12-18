@@ -401,7 +401,11 @@ impl Host {
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_CGROUP_ROOT", self.t.join("cgroup"))
-            .env("TEHAS_INDEX_LOCK_WAIT", "1");
+            .env("TEHAS_INDEX_LOCK_WAIT", "1")
+            // The slice check of every run waits long enough for a slow
+            // machine; the bound has its laws elsewhere, in the console's
+            // own slice tests and the dispatch_images poll.
+            .env("TEHAS_SLICE_WAIT", "120");
         if *self.instance_on.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }

@@ -47,6 +47,14 @@ pub enum Holder<'a> {
 
 /// What an update says when it reads from the former name.
 pub fn moved(repo: &str, holder: Holder) -> Option<String> {
+    moved_on(repo, holder, &crate::plugin::hosts::shipped().listed())
+}
+
+/// [`moved`], with the hosts the release's file names as `hosts`: the old
+/// name answers through a redirect only where GitHub serves it, so with a
+/// second host in the file the notice says no redirect
+/// (tehas-app/tehas-factory#5087).
+fn moved_on(repo: &str, holder: Holder, hosts: &[&str]) -> Option<String> {
     repo.eq_ignore_ascii_case(FORMER_REPO).then(|| {
         let (named, fix) = match holder {
             Holder::Setting => (
@@ -58,29 +66,25 @@ pub fn moved(repo: &str, holder: Holder) -> Option<String> {
                 "set its URL to the new one",
             ),
         };
+        let redirect = if hosts.len() == 1 && hosts[0] == "github.com" {
+            ", which works only while GitHub redirects it"
+        } else {
+            ""
+        };
         format!(
-            "the repository {FORMER_REPO} is now {}; {named} still names the old one, which works only while GitHub redirects it: {fix}",
+            "the repository {FORMER_REPO} is now {}; {named} still names the old one{redirect}: {fix}",
             pinned_repo()
         )
     })
 }
 
-/// owner/name of a remote on GitHub as git writes its URL: https://github.com/o/n.git,
-/// git@github.com:o/n.git, ssh://git@github.com/o/n. None for another host or a path.
+/// owner/name of a remote on a host the release names, as git writes
+/// its URL. The parser of this reading now stands in the hosts file's
+/// reader (tehas-app/tehas-factory#5087): what is left here is the
+/// release's own word for it, and the release's tests of remote
+/// readings keep their run through this wrapper.
 pub fn on_github(url: &str) -> Option<String> {
-    let url = url.trim();
-    let (authority, path) = match url.split_once("://") {
-        Some((_, rest)) => rest.split_once('/')?,
-        None => url.split_once(':')?,
-    };
-    let host = authority.rsplit('@').next()?;
-    let host = host.split(':').next()?;
-    if !host.eq_ignore_ascii_case("github.com") {
-        return None;
-    }
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    repo_ok(path).then(|| path.to_string())
+    crate::plugin::hosts::shipped().project_of(url)
 }
 
 /// The repository releases are read from on this run: TEHAS_RELEASE_REPO, else
@@ -139,6 +143,27 @@ mod tests {
             assert_eq!(moved(other, Holder::Setting), None, "{other}");
             assert_eq!(moved(other, Holder::Origin("/p")), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_second_host_in_the_file_keeps_the_redirect_out_of_the_notice() {
+        // The shipped file names one host, so the word above keeps the
+        // redirect; with a second host the release may answer elsewhere.
+        assert_eq!(crate::plugin::hosts::shipped().listed(), ["github.com"]);
+        let said = moved_on(
+            "tehas-app/tehas",
+            Holder::Setting,
+            &["github.com", "gitlab.com"],
+        )
+        .unwrap();
+        assert!(
+            !said.contains("GitHub"),
+            "the notice must not speak of a redirect by GitHub: {said}"
+        );
+        assert_eq!(
+            said,
+            "the repository tehas-app/tehas is now tehas-app/tehas-factory; TEHAS_RELEASE_REPO still names the old one: remove the line or name the new one"
+        );
     }
 
     #[test]

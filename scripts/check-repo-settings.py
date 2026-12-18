@@ -55,6 +55,7 @@ import urllib.request
 GATE_PATHS = [
     "api/plugins-blessed*",
     "api/plugins-signers*",
+    "api/plugins-hosts*",
     "api/plugins-default*",
     "api/plugins-review-account*",
     "api/vetted-list*",

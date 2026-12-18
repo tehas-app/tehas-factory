@@ -1041,10 +1041,11 @@ const MISSING_HTTP: &str = include_str!("../../tests/fixtures/component-missing-
 
 /// The adapter's route table and its persisted operations, as the github
 /// plugin's release carries them under `dist/`: the same fixture files the
-/// adapter host's own laws read.
-const ROUTES: &str = include_str!("../../../adapter/tests/fixtures/github-replay/routes.json");
+/// pin job's laws read.
+const ROUTES: &str =
+    include_str!("../../../adapter/tests/fixtures/recorded/github-replay/routes.json");
 const OPERATIONS: &str =
-    include_str!("../../../adapter/tests/fixtures/github-replay/operations.json");
+    include_str!("../../../adapter/tests/fixtures/recorded/github-replay/operations.json");
 
 fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)

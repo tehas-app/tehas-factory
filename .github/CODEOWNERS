@@ -6,6 +6,7 @@
 # scripts/check-repo-settings.py checks that each keeps its own owned line.
 api/plugins-blessed* @janit
 api/plugins-signers* @janit
+api/plugins-hosts* @janit
 api/plugins-default* @janit
 api/plugins-review-account* @janit
 api/vetted-list* @janit
