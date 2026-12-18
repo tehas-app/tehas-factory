@@ -192,10 +192,13 @@ pub struct Root {
     pub origin: String,
     /// The path: whole segments, literals and `{owner}`, `{name}` or
     /// `{repo}`. The first segment is a literal, and the owner and the
-    /// repository are each named by a segment of their own.
+    /// repository are each named by a segment of their own. `{repo}`
+    /// stands beside `{owner}`, where it is the repository's name;
+    /// alone it can hold no slash, and the check refuses it.
     pub path: String,
-    /// Words no segment bound by this root may be: a word that would
-    /// make the path read as another shape.
+    /// Words no segment of a path standing on this root may be, at any
+    /// depth, case folded: a word that would make the path read as
+    /// another shape.
     pub barred: Vec<String>,
 }
 
@@ -748,7 +751,13 @@ impl Reach {
             let names_repo = segs.contains(&"{repo}");
             if !(names_pair ^ names_repo) {
                 return Err(format!(
-                    "root {n} names the owner and the repository, or the repository alone, once: {}",
+                    "root {n} names the owner and the name, or the owner and the repository, once: {}",
+                    root.path
+                ));
+            }
+            if names_repo && !segs.contains(&"{owner}") {
+                return Err(format!(
+                    "root {n} names the repository with no owner beside it: {}",
                     root.path
                 ));
             }
@@ -999,12 +1008,28 @@ impl Reach {
         {
             out.push(Fit::Persisted);
         }
-        for root in &self.roots {
-            if root.origin != asked.origin || !root_fills(root, &path, repo) {
-                continue;
+        // A path stands on a root whole: an empty or dot segment, or a
+        // slash an escape let in, keeps it off the root though, and the
+        // root is judged in the decoded form, taken at its word. Rows
+        // and the document keep the path as its dots speak.
+        let rootable = {
+            let body = raw.strip_prefix('/').unwrap_or(&raw);
+            let mut segs: Vec<&str> = body.split('/').collect();
+            if segs.last() == Some(&"") {
+                segs.pop();
             }
-            if !keys.iter().any(|k| self.key_is_scoped(k, root)) {
-                out.push(Fit::Root);
+            segs.iter()
+                .all(|s| !s.is_empty() && *s != "." && *s != "..")
+                && raw.matches('/').count() == asked.path.matches('/').count()
+        };
+        if rootable {
+            for root in &self.roots {
+                if root.origin != asked.origin || !root_fills(root, &raw, repo) {
+                    continue;
+                }
+                if !keys.iter().any(|k| self.key_is_scoped(k, root)) {
+                    out.push(Fit::Root);
+                }
             }
         }
         out
@@ -1037,9 +1062,12 @@ impl Reach {
             .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
             .filter(|p| !p.is_empty())
             .collect();
+        // The key rule reads the owner with the repository as it reads
+        // the owner with the name: beside the owner, the repository
+        // segment is the name, so a name key is the label's on either.
         let names_both = {
             let segs = segments(&root.path);
-            segs.contains(&"{owner}") && segs.contains(&"{name}")
+            segs.contains(&"{owner}") && (segs.contains(&"{name}") || segs.contains(&"{repo}"))
         };
         LOCATORS
             .iter()
@@ -1094,6 +1122,12 @@ impl Reach {
             }
         }
         let segs = segments(&row.path);
+        if segs.contains(&"{repo}") && !segs.contains(&"{owner}") {
+            return Err(format!(
+                "{at} names the repository with no owner beside it: {}",
+                row.path
+            ));
+        }
         for s in &segs {
             if s.contains('%') {
                 return Err(format!("{at} escapes inside its path: {s}"));
@@ -1758,7 +1792,12 @@ fn row_fills(row: &Exact, path: &str, repo: &str) -> bool {
 /// for on the repository `repo`.
 fn fills_from(name: &str, g: &str, repo: &str) -> bool {
     match name {
-        "repo" => g.eq_ignore_ascii_case(repo),
+        // `{repo}` stands beside `{owner}` and is the repository's
+        // name; `{repo}` alone can hold no slash, and the check of an
+        // entry refuses it in a root and in a row.
+        "repo" => repo
+            .split_once('/')
+            .is_some_and(|(_, n)| g.eq_ignore_ascii_case(n)),
         "owner" => repo
             .split_once('/')
             .is_some_and(|(o, _)| g.eq_ignore_ascii_case(o)),
@@ -1769,31 +1808,26 @@ fn fills_from(name: &str, g: &str, repo: &str) -> bool {
     }
 }
 
-/// Whether the path is this root's, on the instance's repository: the
-/// same segments, none of the bound ones a barred word or the root's
-/// own first literal, and the owner and the name the instance's.
+/// Whether the path is this root's, on the instance's repository: its
+/// first segments are the root's, filled by the instance's own owner
+/// and name, and whatever follows holds neither the root's first
+/// literal nor a barred word, at any depth, case folded.
 fn root_fills(root: &Root, path: &str, repo: &str) -> bool {
     let template = segments(&root.path);
-    let bound = match bound_by(&template, &segments(path)) {
-        Some(b) => b,
-        None => return false,
-    };
-    if bound
-        .iter()
-        .any(|b| root.barred.iter().any(|w| w.eq_ignore_ascii_case(b)) || b == template[0])
-    {
+    let given = segments(path);
+    if given.len() < template.len() {
         return false;
     }
-    template
-        .iter()
-        .filter(|t| t.starts_with('{'))
-        .zip(bound)
-        .all(
-            |(t, g)| match t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-                Some(name) => fills_from(name, &g, repo),
-                None => true,
-            },
-        )
+    let clear = |s: &str| {
+        !root.barred.iter().any(|w| w.eq_ignore_ascii_case(s))
+            && !s.eq_ignore_ascii_case(template[0])
+    };
+    template.iter().zip(&given).all(|(t, g)| {
+        match t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+            Some(name) => clear(g) && fills_from(name, g, repo),
+            None => t == g,
+        }
+    }) && given[template.len()..].iter().all(|s| clear(s))
 }
 
 /// Whether a path that is not a root keeps clear of the roots: past a
@@ -1813,7 +1847,9 @@ fn check_free_of_roots(reach: &Reach, path: &str, at: &str) -> Result<(), String
             continue;
         }
         for s in &given[template.len()..] {
-            if *s == template[0] || root.barred.iter().any(|w| w.as_str() == *s) {
+            if s.eq_ignore_ascii_case(template[0])
+                || root.barred.iter().any(|w| w.eq_ignore_ascii_case(s))
+            {
                 return Err(format!("{at} walks back into the root on {s}: {path}"));
             }
         }
