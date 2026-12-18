@@ -33,9 +33,9 @@ use crate::forge::runnable;
 use crate::github;
 use crate::poll_timer;
 use crate::settings;
-use crate::update::host::{login_name, ROOT_COPY};
+use crate::update::host::{ROOT_COPY, login_name};
 use crate::update::steps;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -47,8 +47,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use tehas_core::sandbox::HELPER_KEY;
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::settings::{
-    load::{self, Vars},
     INSTANCE_SETTINGS,
+    load::{self, Vars},
 };
 use tehas_core::verb::Verb;
 use tehas_core::{call, exit};
@@ -66,8 +66,8 @@ enum Fail {
     /// The status, with what there was to say said.
     Stop(u8),
 }
-use tehas_core::home::{Home, TokenDir};
 use Fail::{Bad, Die, Stop};
+use tehas_core::home::{Home, TokenDir};
 
 pub(crate) mod manifest;
 mod product;
@@ -247,7 +247,9 @@ fn parse(args: &[String]) -> Result<Given, Fail> {
                 }
                 if !control_said {
                     control_said = true;
-                    say("--control-issue is ignored: setup makes no control issue, and the flag goes in 3.0");
+                    say(
+                        "--control-issue is ignored: setup makes no control issue, and the flag goes in 3.0",
+                    );
                 }
                 continue;
             }
@@ -599,7 +601,9 @@ fn app_options_words(g: &Given, upstream_named: bool) -> Option<&'static str> {
     if !upstream_named || (g.app_id.is_empty() && g.app_key_file.is_empty() && !g.new_app) {
         return None;
     }
-    Some("--app-id, --app-key-file and --new-app are not used with an upstream named: no key is installed and no App is made")
+    Some(
+        "--app-id, --app-key-file and --new-app are not used with an upstream named: no key is installed and no App is made",
+    )
 }
 
 /// GitHub allows 34 characters in an app's name.
@@ -717,7 +721,9 @@ fn make_app(
         "user account"
     };
     eprintln!();
-    eprintln!("To make the GitHub App {name} for the {account} {owner}, paste this link into your browser's address bar:");
+    eprintln!(
+        "To make the GitHub App {name} for the {account} {owner}, paste this link into your browser's address bar:"
+    );
     eprintln!();
     eprintln!("{}", manifest::data_link(&manifest, &action, &state));
     eprintln!();
@@ -727,7 +733,9 @@ fn make_app(
             page_file.display()
         );
     }
-    eprintln!("GitHub shows the app's permissions. Create it, and GitHub opens {owner_url}?code=...: copy that address.");
+    eprintln!(
+        "GitHub shows the app's permissions. Create it, and GitHub opens {owner_url}?code=...: copy that address."
+    );
     let pasted = ask("The address GitHub opened, or the code in it", false);
     let code = manifest::checked_code(&pasted, &state).map_err(|why| {
         Bad(format!(
@@ -876,7 +884,9 @@ fn check_app(
     }
     for p in ["contents", "issues", "pull_requests"] {
         if mint["permissions"][p] != "write" {
-            return Err(Die(format!("the app's installation may not write {p} (it needs contents, issues and pull_requests: write); {after}")));
+            return Err(Die(format!(
+                "the app's installation may not write {p} (it needs contents, issues and pull_requests: write); {after}"
+            )));
         }
     }
     let login = app
@@ -987,7 +997,9 @@ fn files_in(
         return Err(Fail::Usage);
     }
     if given_client && g.new_app {
-        say("--app-client-id and --app-secret-file name the client of an app made before; --new-app keeps the new app's. Not both");
+        say(
+            "--app-client-id and --app-secret-file name the client of an app made before; --new-app keeps the new app's. Not both",
+        );
         return Err(Fail::Usage);
     }
     // The upstream options make a whole set, as bootstrap.sh holds it: an
@@ -997,7 +1009,9 @@ fn files_in(
         && g.upstream_cert.is_empty()
         && g.upstream_cert_key.is_empty());
     if up_three && g.upstream.is_empty() {
-        say("--upstream-spki, --upstream-cert and --upstream-cert-key go with --upstream <https address>");
+        say(
+            "--upstream-spki, --upstream-cert and --upstream-cert-key go with --upstream <https address>",
+        );
         return Err(Fail::Usage);
     }
     if !g.upstream.is_empty() {
@@ -1170,24 +1184,24 @@ fn files_in(
         } else if configured {
             if g.new_app {
                 say(&format!(
-                "instance.env names the app {kept_id} and its key is at {}: it is checked, no new app is made",
-                app_key.display()
-            ));
+                    "instance.env names the app {kept_id} and its key is at {}: it is checked, no new app is made",
+                    app_key.display()
+                ));
             }
             Way::Configured {
                 id: kept_id.clone(),
             }
         } else if !kept_id.is_empty() {
             return Err(Bad(format!(
-            "instance.env names the app {kept_id}, and its key is not at {}: give --app-id {kept_id} --app-key-file <key>",
-            app_key.display()
-        )));
+                "instance.env names the app {kept_id}, and its key is not at {}: give --app-id {kept_id} --app-key-file <key>",
+                app_key.display()
+            )));
         } else if app_key.exists() {
             return Err(Bad(format!(
-            "a key is at {} and instance.env names no app: give --app-id <id> --app-key-file {}; --new-app does not make a second app",
-            app_key.display(),
-            app_key.display()
-        )));
+                "a key is at {} and instance.env names no app: give --app-id <id> --app-key-file {}; --new-app does not make a second app",
+                app_key.display(),
+                app_key.display()
+            )));
         } else if g.new_app {
             let (repo_owner, repo_name) = g.repo.split_once('/').unwrap_or_default();
             let owner = if g.app_owner.is_empty() {
@@ -1207,8 +1221,8 @@ fn files_in(
             }
             if !is_app_name(&name) {
                 return Err(Bad(format!(
-                "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {name}; give --app-name"
-            )));
+                    "the app's name is up to 34 letters, digits, spaces, dots, dashes and underscores, not: {name}; give --app-name"
+                )));
             }
             Way::New { owner, name }
         } else {
@@ -1735,7 +1749,9 @@ fn give_git_the_helper(upstream: bool, vars: &Vars) -> Result<(), Fail> {
         Err(_) => (127, b"no git".to_vec()),
     };
     if !String::from_utf8_lossy(&words).trim().is_empty() {
-        return Err(Bad(format!("could not read git's credential helper for {GIT_HOST} (git exit {rc}); fix git's config and run tehas setup again 78")));
+        return Err(Bad(format!(
+            "could not read git's credential helper for {GIT_HOST} (git exit {rc}); fix git's config and run tehas setup again 78"
+        )));
     }
     let who = if upstream {
         "the factory's gh"
@@ -1850,10 +1866,14 @@ fn unassignable_owner_over(
         Ok(who) => who,
         Err(why) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: no adapter host answers for {repo}: {why} (see {dir}/instance.env)"
+                "TEHAS_ASSIGNEE cannot be checked: no adapter host answers for {}: {why} (see {dir}/instance.env)",
+                repo.as_str()
             ));
         }
     };
+    // The sentences below name the repository by its text: the checked
+    // name keeps its rule to itself and says nothing of its own.
+    let repo = repo.as_str();
     let login = tehas_ports::Login::new(&owner);
     let account = match who.account_by_login(&login) {
         Ok(account) => account,
@@ -2098,7 +2118,9 @@ fn give_the_run_the_app_shim(
     act_as_the_app(vars, bash, &libexec.join("../lib/adapter-app.sh"))?;
     give_git_the_helper(upstream, vars)?;
     if upstream {
-        tell("no App of the factory's: the run drops the person's gh token, and its gh and git ask the factory's shim, on the token minted through the upstream");
+        tell(
+            "no App of the factory's: the run drops the person's gh token, and its gh and git ask the factory's shim, on the token minted through the upstream",
+        );
     }
     Ok(())
 }
@@ -2125,8 +2147,7 @@ fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
 /// and the update's labels step say, held in this one place; install.sh's
 /// first-install line of the same words keeps its own copy, pinned by its
 /// shell test.
-pub(crate) const LABELS_LEFT_OUT: &str =
-    "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
+pub(crate) const LABELS_LEFT_OUT: &str = "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
 
 /// The label set of the repository. The direct run makes them as the App,
 /// whose installation carries issues write. With an upstream named this
@@ -2250,7 +2271,9 @@ fn labels_on_child(
     {
         Some(repo) => repo,
         None => {
-            say("tehas: the labels need the instance's repository; TEHAS_REPO does not name owner/name");
+            say(
+                "tehas: the labels need the instance's repository; TEHAS_REPO does not name owner/name",
+            );
             return Err(Stop(78));
         }
     };
@@ -2304,7 +2327,9 @@ fn labels_on_child(
 /// the skip says who makes them.
 fn say_the_mint_is_owed(upstream: bool) {
     if upstream {
-        tell("the product clone and the repository writes of this run act with the token minted through the upstream");
+        tell(
+            "the product clone and the repository writes of this run act with the token minted through the upstream",
+        );
     }
 }
 
@@ -2463,7 +2488,9 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
 fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
     let (login, id) = bot;
     if login.is_empty() {
-        tell("git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login");
+        tell(
+            "git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login",
+        );
         return Ok(());
     }
     give_git_an_identity(vars, login, id)
@@ -2475,7 +2502,9 @@ fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(
 /// not run.
 fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(), Fail> {
     if done.bot.0.is_empty() {
-        tell("no App token check: with an upstream named there is no App of the factory's to mint one");
+        tell(
+            "no App token check: with an upstream named there is no App of the factory's to mint one",
+        );
         return Ok(());
     }
     if runnable(tehasbot) {
@@ -2505,7 +2534,9 @@ fn the_finish(
         let repo = vars.text("TEHAS_REPO");
         the_upstream_pin(&repo, Path::new(home), mint, answer)?;
     } else if done.repo_id.is_empty() {
-        tell("the repository's id is not put on record: an empty id pins nothing, so nothing was recorded");
+        tell(
+            "the repository's id is not put on record: an empty id pins nothing, so nothing was recorded",
+        );
     } else {
         record_project_id(vars, Path::new(home), &done.repo_id)?;
     }
@@ -2540,13 +2571,15 @@ fn the_upstream_pin(
     let token = match mint() {
         Ok(token) => token,
         Err(code) if code == crate::github::MINT_NO_HOST => {
-            tell("no adapter host answers yet: the project pin and the ids of the accounts are recorded at the first update, once one does");
+            tell(
+                "no adapter host answers yet: the project pin and the ids of the accounts are recorded at the first update, once one does",
+            );
             return Ok(());
         }
         Err(_) => {
             return Err(Bad(format!(
                 "no token minted through the upstream, so the id of {repo} could not be answered and the project pin was not recorded"
-            )))
+            )));
         }
     };
     let id = match answer(&token) {
@@ -2554,12 +2587,12 @@ fn the_upstream_pin(
         Ok(None) => {
             return Err(Bad(format!(
                 "GitHub answers no id for {repo} through the token minted through the upstream: the project pin was not recorded"
-            )))
+            )));
         }
         Err(why) => {
             return Err(Bad(format!(
                 "GitHub could not be asked for the id of {repo} through the token minted through the upstream: {why}"
-            )))
+            )));
         }
     };
     match record_id(home, repo, &id) {
@@ -2863,9 +2896,11 @@ mod tests {
             .ok()
             .unwrap();
         assert_eq!((id.as_str(), slug.as_str()), ("9", "acme-factory"));
-        assert!(fs::read_to_string(&key)
-            .unwrap()
-            .starts_with("-----BEGIN RSA"));
+        assert!(
+            fs::read_to_string(&key)
+                .unwrap()
+                .starts_with("-----BEGIN RSA")
+        );
         assert_eq!(
             fs::metadata(&key).unwrap().permissions().mode() & 0o777,
             0o600
@@ -3062,10 +3097,12 @@ mod tests {
         std::os::unix::fs::symlink("real/instance.env", &link).unwrap();
         assert!(put(&link, "B", "2", false).unwrap());
         assert!(put(&link, "A", "3", false).unwrap());
-        assert!(fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(
             fs::read_link(&link).unwrap(),
             Path::new("real/instance.env")
@@ -3076,10 +3113,12 @@ mod tests {
         let dangling = d.join("env");
         std::os::unix::fs::symlink("real/env", &dangling).unwrap();
         assert!(put(&dangling, "C", "4", false).unwrap());
-        assert!(fs::symlink_metadata(&dangling)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(fs::read_to_string(d.join("real/env")).unwrap(), "C=4\n");
     }
 
@@ -3779,7 +3818,9 @@ mod tests {
         }
         assert_eq!(
             fs::read_to_string(&f).unwrap(),
-            format!("TEHAS_ADAPTER_UPSTREAM={UP_URL}\nTEHAS_ADAPTER_UPSTREAM_SPKI=\"{pins}\"\nTEHAS_ADAPTER_UPSTREAM_CERT={UP_CERT}\nTEHAS_ADAPTER_UPSTREAM_CERT_KEY={UP_KEY}\n")
+            format!(
+                "TEHAS_ADAPTER_UPSTREAM={UP_URL}\nTEHAS_ADAPTER_UPSTREAM_SPKI=\"{pins}\"\nTEHAS_ADAPTER_UPSTREAM_CERT={UP_CERT}\nTEHAS_ADAPTER_UPSTREAM_CERT_KEY={UP_KEY}\n"
+            )
         );
         for (k, v, q) in upstream_writes(&g) {
             assert!(
@@ -4767,8 +4808,8 @@ mod tests {
     fn http_401_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
         let listener = TcpListener::bind("127.0.0.1:0").expect("the 401 server binds");
         let port = listener.local_addr().expect("the 401 server's port").port();
         let asked_auth = Arc::new(AtomicBool::new(false));
