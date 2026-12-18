@@ -571,6 +571,7 @@ fn a_stranger_and_a_person_enter_no_credential_call() {
     use super::loaded_tests::{data, Seen};
     use super::now_secs;
     use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    use tehas_adapter_api::blobs::Given;
     let routes = vec![
         rest("things.read", "GET", comments(), &[]),
         rest("things.write", "POST", comments(), &[]),
