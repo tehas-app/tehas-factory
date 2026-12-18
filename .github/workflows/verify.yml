@@ -90,7 +90,8 @@ jobs:
     # tree passed already.
     if: ${{ !cancelled() && needs.seen.outputs.passed != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
-    timeout-minutes: 45
+    # A train runs every test past a red, and the slow runner needs more than an hour for them.
+    timeout-minutes: 120
     # The runners keep their checkout between jobs, and a pull request's code
     # runs on them: a pass kept there by one run is not trusted by another.
     env:
