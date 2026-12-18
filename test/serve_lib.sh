@@ -78,16 +78,14 @@ writes_total() {
 # the project's folder, says ready with that directory, holds the caller's
 # pipe until the caller ends it, and carries the served account out to
 # the case's files first, because the child's directory goes with it.
-# The caller sources the install library before this file, so the home of
-# the case stands in th when the planter runs, and the fixture case reads
-# the planted file name back from the variable the planter sets.
-# shellcheck disable=SC2154,SC2034
 plant_adapter() {
   local world=$1
+  # The install library, sourced before this file, names the home of the case.
+  th=${th:?the home of the case, from install_lib.sh}
   mkdir -p "$th/libexec"
   # The one file the planter stands where a release install puts the
   # adapter host; the fixture case expects it by this name and by no other.
-  planted_adapter_file=./tehas/libexec/tehas-adapter
+  export planted_adapter_file=./tehas/libexec/tehas-adapter
   rm -f "$T/asked-child.json" "$T/writes-child.json"
   cat >"$th/libexec/tehas-adapter" <<EOF
 #!/bin/sh
