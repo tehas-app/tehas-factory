@@ -530,6 +530,11 @@ fn start(argv: &[&str], doc: &str, log: &str) -> Result<Child, i32> {
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
+        // The client of a turn carries no GH_TOKEN of the host's own
+        // environment: the container's git signs from its credential
+        // folder, as the push check's does
+        // (tehas-app/tehas-factory#5087).
+        .env_remove("GH_TOKEN")
         .spawn()
         .map_err(|e| {
             warn(&format!("tehas plan: {}: {e}", argv[0]));

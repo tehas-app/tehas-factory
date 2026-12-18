@@ -668,6 +668,17 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     if tehas_cycle::caps::mode(&caps, "planTurns", Some(&lib)).0 != "native" {
         return Err(refuse(format!("tehas plan: {image} runs no planning turns (its --capabilities has no features.planTurns), not starting a turn")));
     }
+    // And the turn's git signs from the helper the image must carry: an
+    // image of an older release lacks the file, and the agent would
+    // begin only to find git mute (tehas-app/tehas-factory#5087). Ask
+    // before the agent begins, as the cycle's start does; a docker that
+    // cannot ask is the turn's own question to answer.
+    if sandbox::image_holds_helper(&image) == Ok(false) {
+        return Err(refuse(format!(
+            "tehas plan: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh, not starting a turn",
+            sandbox::CREDENTIAL_HELPER
+        )));
+    }
 
     // A fresh workspace for this turn, as a cycle gets one. Only a directory
     // tehas made is ever removed.

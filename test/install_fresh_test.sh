@@ -87,12 +87,16 @@ t_run "TEHAS_FIRST_INSTALL=1 $install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "tehas: the ids of the accounts come with the first update, which records them"
 
-# The mint port has no host in these tests: the token the mint would have
-# kept stands where the mint leaves one, marked as minted through the
-# upstream, so the record gets past the mint and the ids are asked of the
-# stub gh, which answers the login with 404. The record then ends 78, not
-# 75, and the first install stops with it: the go-on word belongs to 75
-# alone.
+# The mint port has no host in these tests, and the folder planted here is
+# the one an older alpha leaves behind: a token, its expiry and the mark
+# that it came through the upstream, with no name file beside them. Such a
+# folder answers for nothing (console/ops/src/github.rs), and the mint,
+# holding its lock, completes it: the name is known on the host, so the
+# token answers with it and no ask of the network goes out. The record
+# then gets past the mint and the ids are asked of the stub gh, which
+# answers the login with 404. The record ends 78, not 75, and the first
+# install stops with it: the go-on word belongs to 75 alone. This is the
+# upgrade in the small, proved by the install itself.
 t_case "a first upstream install whose record ends 78 stops with 78, not with the first-update word"
 fresh
 instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
@@ -106,6 +110,10 @@ t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: nothing was installed"
 t_lacks "$t_out" "come with the first update"
 t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
+# The folder gained its name while keeping its token: the completion ran
+# under the lock, and 78 (not the 75 of an ask that found no host) is the
+# proof that the token answered with it and nothing was asked.
+t_eq "$([ -e "$th/state/adapter-cycle/user" ] && echo some || echo none)" some
 
 # An unfinished first install: the copies of a run that stopped midway left
 # env.sh and the marker, and the units never came up, so the owed file

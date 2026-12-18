@@ -415,6 +415,26 @@ impl Writer {
             Ok(w) => w,
             Err(why) => return (vec![not_asked(&why)], false),
         };
+        // An image of an older release carries no credential helper: its
+        // git would answer with not found and could not read Username,
+        // and the poll would hold the host on a sandbox that never
+        // refused a push, for a file no push check can fix
+        // (tehas-app/tehas-factory#5087). Ask the image first, save where
+        // the command to ask is the operator's own; without the file,
+        // name the command that builds the image and record no fault.
+        if self.host.push_probe_cmd.is_none()
+            && tehas_core::sandbox::image_holds_helper(&self.host.image) == Ok(false)
+        {
+            return (
+                vec![format!(
+                    "push probe: the sandbox image {} is older than this host: it carries no {}; build it with {}: no fault recorded",
+                    self.host.image,
+                    tehas_core::sandbox::CREDENTIAL_HELPER,
+                    self.home.join("sandbox/build.sh").display()
+                )],
+                false,
+            );
+        }
         // Beside the poll's other check's log, `logs/dispatch-index.log`; not
         // `<log>.preflight`, which names a session's transcript.
         let log = self.home.join("logs/dispatch-preflight.log");

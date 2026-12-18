@@ -79,11 +79,25 @@ cd ~/tehas/platform && ./install.sh --check
   `tehas setup --new-app`, or give `--app-id` and `--app-key-file`.
 - A command says the app is not installed on `TEHAS_REPO`: open the install
   link it prints and choose the repository.
-- `tehas work: no cycle token from the app, not starting a cycle`: with a
-  GitHub App, the app could not make the cycle's token for `TEHAS_REPO`. The
-  line before it says why. Check the app with
+- `tehas work: no cycle token from the app, not starting a cycle` (the line
+  says `from the upstream` when the release names an adapter host): nothing
+  could hand the start a token. The line before it says why: the app could
+  not make the cycle's token for `TEHAS_REPO` (check with
   `tehasbot adapter-token --cycle --check`: the app must be installed on the
-  product repository with Contents, Pull requests and Issues write.
+  product repository with Contents, Pull requests and Issues write), no
+  adapter host answered the ask, or a refused mint holds a second ask off
+  for one minute and says so in its own line. A kept token folder does not
+  stop a start: a folder that holds a good token answers, and when its name
+  file is missing, as a folder of an older release leaves it, the mint
+  completes it under its own lock without asking the network.
+- `tehas work: the sandbox image <image> is older than this host: it carries
+  no /usr/local/bin/tehas-git-credential; build it with <home>/sandbox/build.sh,
+  not starting a cycle` (planning turns say `not starting a turn`, a dev
+  session `no session`): after an install the sandbox image on the host is
+  still one of an older release, usually because its build has not run or
+  its last run failed. Build it with `~/tehas/sandbox/build.sh`, which is
+  what install runs. The start that says this records no push fault: nothing
+  is held, and the next start runs when the image is there.
 
 The dispatcher fails the same way under systemd; the line is then in
 `~/tehas/logs/dispatch.log`.

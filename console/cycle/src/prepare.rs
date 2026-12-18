@@ -978,6 +978,23 @@ fn record_fault(home: &Path, line: &str, at: i64) {
 /// it records none.
 fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path) -> Option<i32> {
     let image = env("PI_ENSEMBLE_IMAGE");
+    // Before the check can take an older image's silence for a refused
+    // push: does the image carry the helper a container's git signs with?
+    // An image of alpha.11 or of 2.1 lacks the file, its git then prints
+    // not found and could not read Username, and a start that mistook
+    // that for a refusal would leave a fault no hand removes
+    // (tehas-app/tehas-factory#5087). Without the file the start stops
+    // with 78, says the image is older than the host and names the
+    // command that builds it, and records no push fault; a docker that
+    // cannot ask is the check's own question to answer, as ever.
+    if tehas_core::sandbox::image_holds_helper(&image) == Ok(false) {
+        eprintln!(
+            "tehas work: the sandbox image {image} is older than this host: it carries no {}; build it with {}, not starting a cycle",
+            tehas_core::sandbox::CREDENTIAL_HELPER,
+            home.join("sandbox/build.sh").display()
+        );
+        return Some(78);
+    }
     let credentials = Home::new(home)
         .token_dir(tehas_core::home::TokenDir::Cycle)
         .to_string_lossy()

@@ -817,8 +817,23 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         image: &image,
         pi: &given.pi,
     };
+    // The session's Pi signs its git with the helper the image must carry:
+    // an image of an older release lacks the file and the person would sit
+    // at a mute git (tehas-app/tehas-factory#5087). Ask before the agent
+    // begins, as the cycle's start does; a docker that cannot ask is the
+    // session's own question to answer. And the client carries no
+    // GH_TOKEN of the host's own environment: the container's git signs
+    // from its credential folder, as the push check's does
+    // (tehas-app/tehas-factory#5087).
+    if tehas_core::sandbox::image_holds_helper(&image) == Ok(false) {
+        tehas_core::outln!(
+            "tehas dev: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh, no session",
+            tehas_core::sandbox::CREDENTIAL_HELPER
+        );
+        return 78;
+    }
     let mut run = docker();
-    let status = run.args(line.words()).status();
+    let status = run.args(line.words()).env_remove("GH_TOKEN").status();
     let rc = status.map_or(127, |s| {
         s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
     });

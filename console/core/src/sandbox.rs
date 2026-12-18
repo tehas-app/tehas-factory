@@ -146,7 +146,12 @@ pub const RELAY_DIR: &str = "/run/tehas/relay";
 /// secret and the name git sends with it, kept fresh by the host and read
 /// by host/sandbox/tehas-git-credential. The same folder the image's gh
 /// reads stands beside it at the old place until gh-shim leaves the image:
-/// one directory, mounted twice, so image and host of either age start.
+/// one directory, mounted twice, so a host of either age starts. The
+/// image's own age is asked first: a start of a cycle, a planning turn or
+/// a dev session refuses an image that carries no [`CREDENTIAL_HELPER`]
+/// with 78 and the name of the command that builds the image, so a folder
+/// of today is never mounted into a git that cannot read it
+/// (tehas-app/tehas-factory#5087).
 pub const ADAPTER_DIR: &str = "/run/tehas/adapter";
 
 /// The credential helper of a container's git, at its installed place in
@@ -719,6 +724,56 @@ pub fn capabilities(image: &str) -> Vec<String> {
         RUNNER,
         "--capabilities",
     ])
+}
+
+/// The words that ask an image whether it carries the credential helper of
+/// a container's git: `test -x` at the helper's installed place, no mounts
+/// and no variables, one file answering for itself.
+pub fn helper_present(image: &str) -> Vec<String> {
+    let mut w = words(&[
+        "docker", "run", NEVER_PULL, "--rm", "--entrypoint", "test", image,
+    ]);
+    w.extend(words(&["-x", CREDENTIAL_HELPER]));
+    w
+}
+
+/// The question of the helper file, asked of the image before any start
+/// that signs with it begins. An image of an older release carries no
+/// [`CREDENTIAL_HELPER`]: the push check's git then prints not found and
+/// `could not read Username`, a start takes that for a refused push and
+/// writes `state/push-fault.json`, and nothing starts again until a hand
+/// removes it (tehas-app/tehas-factory#5087). Ok is the image's own
+/// answer, the word of `test -x`: true when the file stands, false when
+/// it does not. Err is the host failing to ask at all, its own words and
+/// not the image's absence: every start that cannot reach its docker has
+/// that question to answer elsewhere, and none of them stops a cycle for
+/// a daemon it cannot reach here.
+pub fn image_holds_helper(image: &str) -> Result<bool, String> {
+    let mut cmd = Command::new("timeout");
+    cmd.arg("-k");
+    cmd.arg("10");
+    cmd.arg("30");
+    for w in helper_present(image) {
+        cmd.arg(w);
+    }
+    cmd.stdin(Stdio::null());
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let rc = out.status.code().unwrap_or(NOT_EXECUTABLE);
+    let line = probe_line(&out.stderr);
+    if host_words(&line, rc) {
+        return Err(if line.is_empty() {
+            format!("the image could not be asked about its credential helper (exit {rc})")
+        } else {
+            line
+        });
+    }
+    match rc {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(format!(
+            "the image answered the helper question oddly (exit {rc})"
+        )),
+    }
 }
 
 /// The shape `TEHAS_CAPS_WAIT` accepts, in the words a refusal names.
@@ -1371,6 +1426,52 @@ mod tests {
                 .starts_with("remote: Permission denied for ghp_***"),
             "{doc}"
         );
+    }
+
+    /// The law of the image that lacks the file: the image answers for
+    /// itself, a start of every kind asks before it begins, and a host
+    /// that cannot ask the image has that question nowhere: the words of
+    /// docker or its daemon are not the absence of the file, and no start
+    /// stops a cycle for a daemon it cannot reach here
+    /// (tehas-app/tehas-factory#5087).
+    #[test]
+    fn an_image_without_the_helper_answers_no_and_the_host_that_cannot_ask_answers_err() {
+        let d = crate::testdir::TestDir::new("helper-ask");
+        let fake = d.join("docker");
+        crate::testing::write_exe(
+            &fake,
+            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+        )
+        .unwrap();
+        let old = std::env::var_os("PATH");
+        std::env::set_var(
+            "PATH",
+            format!(
+                "{}:{}",
+                d.path().display(),
+                old.clone().unwrap_or_default().to_string_lossy()
+            ),
+        );
+        for (answer, want) in [("new", Ok(true)), ("old", Ok(false))] {
+            std::env::set_var("TEHAS_FAKE_IMAGE", answer);
+            assert_eq!(
+                image_holds_helper("tehas/sandbox:t1"),
+                want,
+                "the image {answer} answers for itself"
+            );
+        }
+        for answer in ["daemon", "odd"] {
+            std::env::set_var("TEHAS_FAKE_IMAGE", answer);
+            assert!(
+                image_holds_helper("tehas/sandbox:t1").is_err(),
+                "the host's words of {answer} are no answer of the image"
+            );
+        }
+        std::env::remove_var("TEHAS_FAKE_IMAGE");
+        match old {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
     }
 
     /// A passing probe takes the file off; a refusal writes it fresh, and the
