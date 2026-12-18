@@ -359,7 +359,7 @@ from the root of a clone of the product. For the example product:
 
 ```
 scripts/verify.sh --changed  # developer's: the lint, format and lints, then shellcheck and the tests of what the change touched; stops at the first failure
-scripts/verify.sh            # fast: the lint, the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the mask feature, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
+scripts/verify.sh            # fast: the lint, the workspace's format and lints (rustfmt, clippy), the build of tehas-core without the mask feature and of the half of tehas-adapter-api that callers link, shellcheck, the shell tests, the workspace's tests, and the front page's tests where node is
 scripts/verify.sh --full     # the same steps, and a missing rustfmt, clippy, cargo or node fails rather than being skipped
 ```
 

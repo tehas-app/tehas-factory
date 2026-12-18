@@ -415,6 +415,7 @@ else
 fi
 if has cargo; then
   step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+  step "the build of the adapter's caller half alone" cargo check --locked --quiet -p tehas-adapter-api --no-default-features --lib --manifest-path console/Cargo.toml
 elif [ "$strict" = 1 ]; then
   echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
   failed=1
