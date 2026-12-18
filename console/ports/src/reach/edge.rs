@@ -1782,6 +1782,7 @@ mod tests {
     /// separators of the path rule do not reach it, the kind check does.
     fn typed_body_row(name: &str, ty: &str) -> Exact {
         Exact {
+            path: "/v9/things/steady".to_string(),
             body: Some(super::super::Shape::Text(format!("{{{name}}}"))),
             ..typed_row(name, ty)
         }
