@@ -20,6 +20,7 @@
 //!   xtask adapter-shapes --root <dir>
 //!   xtask adapter-wit [--check] --root <dir>
 //!   xtask adapter-component --root <dir> --component <file>
+//!   xtask adapter-fetch [--root <dir>]
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!
@@ -48,6 +49,8 @@
 //! writes api/adapter/adapter.wit from console/ports, or with --check holds
 //! the file against it: src/adapter_wit.rs. adapter-component holds a built
 //! component to the adapter's world: src/adapter_component.rs.
+//! adapter-fetch brings the pinned adapter's files into a checkout:
+//! src/adapter_fetch.rs; the release workflow's fetch step calls it.
 //! gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
 //! src/gen.rs. engine-check is the check
@@ -61,6 +64,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod adapter_component;
+mod adapter_fetch;
 mod adapter_wit;
 mod changelog;
 mod deploy;
@@ -104,6 +108,7 @@ fn main() -> ExitCode {
         Some("adapter-shapes") => shapes_task("adapter-shapes", &shapes::ADAPTER, &args[1..]),
         Some("adapter-wit") => adapter_wit(&args[1..]),
         Some("adapter-component") => adapter_component::run(&args[1..]),
+        Some("adapter-fetch") => adapter_fetch::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
         _ => {
@@ -126,6 +131,7 @@ fn main() -> ExitCode {
             eprintln!("       xtask adapter-shapes --root <dir>");
             eprintln!("       xtask adapter-wit [--check] --root <dir>");
             eprintln!("       xtask adapter-component --root <dir> --component <file>");
+            eprintln!("       xtask adapter-fetch [--root <dir>]");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
             ExitCode::from(64)
