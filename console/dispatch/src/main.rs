@@ -207,6 +207,12 @@ fn main() {
     // site serves the port, naming the cure. It takes no lock and runs
     // nothing on this road.
     if let Some(line) = poll_refusal(OPERATOR.lock().unwrap().is_some()) {
+        // An install without this release's store or records speaks first:
+        // those refusals belong to every road, not only the served one.
+        if let Some(why) = tehas_dispatch::poll::guard_words(Path::new(&home)) {
+            eprintln!("tehas-dispatch: {why}");
+            std::process::exit(78);
+        }
         eprintln!("tehas-dispatch: {line}");
         std::process::exit(78);
     }

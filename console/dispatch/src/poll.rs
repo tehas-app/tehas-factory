@@ -216,6 +216,23 @@ fn old_record(home: &Path) -> Option<String> {
 }
 
 /// tehas_store_ready: the store installed and its file a plain one.
+/// The words a poll says before anything else when the install or its
+/// records are not this release's: the two guards `run_poll` runs behind the
+/// lock, said on the site-less road before the site's refusal, so a host
+/// holding records of an older tehas is never answered with a word about the
+/// adapter. None when both guards hold.
+pub fn guard_words(home: &Path) -> Option<String> {
+    if !store_ready(home) {
+        return Some("ERROR: the state store is not installed (run install.sh)".to_string());
+    }
+    old_record(home).map(|old| {
+        format!(
+            "ERROR: records of an older tehas at {}/{old}; this release does not import them: move them out of state/",
+            home.display()
+        )
+    })
+}
+
 fn store_ready(home: &Path) -> bool {
     let bin = tehas_core::file::runnable(&home.join("libexec/store"));
     let db = std::fs::symlink_metadata(Home::new(home).state(State::StoreDb))
