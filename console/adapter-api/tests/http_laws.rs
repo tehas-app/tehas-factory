@@ -18,7 +18,7 @@ use tehas_adapter_api::http::grant::{
 use tehas_adapter_api::http::wire::{
     Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
 };
-use tehas_adapter_api::http::{Begin, Gate, SINK_CALL_CAP, SIGNED_QUERY};
+use tehas_adapter_api::http::{Begin, Gate, SIGNED_QUERY, SINK_CALL_CAP};
 use tehas_ports::{At, Secret, Sent, Token};
 
 const FACTORY: &str = "factory-token-bytes";
@@ -5138,8 +5138,14 @@ fn place_gate(row: tehas_ports::Exact) -> Gate<FakeWire, FakeKeys> {
                     Body::Bounded(4096),
                 )
                 .expect("the origin is exact"),
-                Origin::new("uploads", "https://uploads.example.com", true, &["GET"], Body::None)
-                    .expect("the origin is exact"),
+                Origin::new(
+                    "uploads",
+                    "https://uploads.example.com",
+                    true,
+                    &["GET"],
+                    Body::None,
+                )
+                .expect("the origin is exact"),
                 Origin::new(
                     "objects",
                     "https://objects.example.net",
@@ -5172,7 +5178,10 @@ fn the_measured_signed_download_address_is_followed_to_its_end() {
     assert_eq!(seen.len(), 2, "the read and the store hop went out");
     assert_eq!(seen[0].url, "https://api.example.com/assets/9");
     assert_eq!(seen[1].url, location, "the query rode whole to its end");
-    assert!(seen[1].url.contains("sp=") && seen[1].url.contains("jwt="), "all four keys");
+    assert!(
+        seen[1].url.contains("sp=") && seen[1].url.contains("jwt="),
+        "all four keys"
+    );
     assert_eq!(
         seen[0].credential.as_deref(),
         Some(FACTORY),
@@ -5214,7 +5223,8 @@ fn a_hop_on_to_an_origin_with_a_credential_takes_no_unlisted_query() {
     assert_eq!(g.wire().seen.len(), 1, "the hop never left");
     // The very same address of the origin of no credential is followed.
     let mut g = gate();
-    g.begin(call(Credential::Factory, routes, 0), soon(), None).unwrap();
+    g.begin(call(Credential::Factory, routes, 0), soon(), None)
+        .unwrap();
     let a = sink_follow(&mut g, &signed_location(&SIGNED_PAIRS)).expect("the store hop goes");
     assert_eq!(a.status, 200);
 }
@@ -5253,7 +5263,11 @@ fn a_hop_that_is_no_sink_takes_no_unlisted_query() {
         "a call that is no sink follows no signed address"
     );
     assert_eq!(g.wire().seen.len(), 1, "only the read went out");
-    assert_eq!(g.records()[0].status, Some(302), "the record says it went out");
+    assert_eq!(
+        g.records()[0].status,
+        Some(302),
+        "the record says it went out"
+    );
 }
 
 #[test]
@@ -5264,10 +5278,7 @@ fn a_hop_where_a_row_of_another_credential_word_stands_is_refused() {
         tehas_ports::Class::App,
         tehas_ports::Class::Taken,
     ] {
-        let mut g = place_gate(p_row(
-            "/github-production-release-asset/{no}/{id}",
-            word,
-        ));
+        let mut g = place_gate(p_row("/github-production-release-asset/{no}/{id}", word));
         g.begin(downloads(), soon(), None).unwrap();
         assert_eq!(
             after_send(sink_follow(&mut g, &signed_location(&SIGNED_PAIRS))),
@@ -5279,8 +5290,14 @@ fn a_hop_where_a_row_of_another_credential_word_stands_is_refused() {
     // A row of none at the place, and a row of another word beside the
     // place, leave the hop carried.
     for row in [
-        p_row("/github-production-release-asset/{no}/{id}", tehas_ports::Class::None),
-        p_row("/github-production-release-asset/{no}/other", tehas_ports::Class::Person),
+        p_row(
+            "/github-production-release-asset/{no}/{id}",
+            tehas_ports::Class::None,
+        ),
+        p_row(
+            "/github-production-release-asset/{no}/other",
+            tehas_ports::Class::Person,
+        ),
     ] {
         let mut g = place_gate(row);
         g.begin(downloads(), soon(), None).unwrap();
@@ -5291,11 +5308,8 @@ fn a_hop_where_a_row_of_another_credential_word_stands_is_refused() {
 
 #[test]
 fn a_signed_query_within_the_cap_is_carried() {
-    let mut pairs: Vec<(&str, String)> = vec![
-        ("sp", s("1")),
-        ("sig", "x".repeat(7000)),
-        ("se", s("2")),
-    ];
+    let mut pairs: Vec<(&str, String)> =
+        vec![("sp", s("1")), ("sig", "x".repeat(7000)), ("se", s("2"))];
     let mut g = gate();
     g.begin(downloads(), soon(), None).unwrap();
     let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -5318,9 +5332,8 @@ fn a_signed_query_past_the_cap_is_refused() {
     let wide: Vec<(&str, String)> = vec![("sig", "y".repeat(3000)); 4];
     let borrowed: Vec<(&str, &str)> = wide.iter().map(|(k, v)| (*k, v.as_str())).collect();
     assert!(
-        signed_location(&borrowed).len() > SIGNED_QUERY + "https://objects.example.net".len()
-            + STORE_PATH.len()
-            + 1,
+        signed_location(&borrowed).len()
+            > SIGNED_QUERY + "https://objects.example.net".len() + STORE_PATH.len() + 1,
         "the pairs pass the cap once encoded"
     );
     let mut g = gate();
@@ -5377,8 +5390,10 @@ fn a_listed_key_of_the_wrong_type_is_still_refused_on_a_hop() {
     );
     let right = [("page", "7"), ("sp", "1"), ("sig", "abc")];
     let mut g = gate();
-    g.begin(call(Credential::Factory, routes, 0), soon(), None).unwrap();
-    let a = sink_follow(&mut g, &signed_location(&right)).expect("the listed key of its type rides");
+    g.begin(call(Credential::Factory, routes, 0), soon(), None)
+        .unwrap();
+    let a =
+        sink_follow(&mut g, &signed_location(&right)).expect("the listed key of its type rides");
     assert_eq!(a.status, 200);
 }
 
@@ -5417,14 +5432,21 @@ fn no_record_and_no_error_shows_a_signed_value() {
     let pairs = [("sp", "1"), ("sp", "2"), ("sig", "deadbeef0123456789")];
     let err = sink_follow(&mut g, &signed_location(&pairs)).expect_err("the hop is refused");
     let shown = format!("{err:?}");
-    assert!(!shown.contains("deadbeef0123456789"), "the error says the rule, not the value: {shown}");
+    assert!(
+        !shown.contains("deadbeef0123456789"),
+        "the error says the rule, not the value: {shown}"
+    );
     let book = format!("{:?}", g.records());
-    assert!(!book.contains("deadbeef0123456789"), "no record of it stands");
+    assert!(
+        !book.contains("deadbeef0123456789"),
+        "no record of it stands"
+    );
 }
 
 #[test]
 fn a_hop_on_from_the_store_proves_the_same_holds_again() {
-    let on = "https://objects.example.net/github-production-release-asset/222/333?sig=secondone&sp=2";
+    let on =
+        "https://objects.example.net/github-production-release-asset/222/333?sig=secondone&sp=2";
     // The store's answer redirects on to a second address: its query
     // meets the very same holds, and a good one rides to the end.
     let mut g = gate();
@@ -5441,7 +5463,10 @@ fn a_hop_on_from_the_store_proves_the_same_holds_again() {
     assert_eq!(a.status, 200);
     let seen = &g.wire().seen;
     assert_eq!(seen.len(), 3, "the read, the store and the second address");
-    assert!(seen[2].url.contains("sig=secondone"), "the second query rode");
+    assert!(
+        seen[2].url.contains("sig=secondone"),
+        "the second query rode"
+    );
     // Past the cap on the second hop alone: refused there, the proof
     // that the holds are of every hop alike.
     let fat = format!("{on}&se={}", "z".repeat(8300));

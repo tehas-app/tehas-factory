@@ -1637,15 +1637,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 hops += 1;
                 let next = (hops <= self.limits.redirects
                     && matches!(method.as_str(), "GET" | "HEAD"))
-                .then(|| {
-                    self.redirect(
-                        &url,
-                        &method,
-                        &incoming.headers,
-                        write,
-                        sink.is_some(),
-                    )
-                })
+                .then(|| self.redirect(&url, &method, &incoming.headers, write, sink.is_some()))
                 .flatten();
                 let Some((next, to)) = next else {
                     self.refuse_last(Rule::Redirect);
@@ -1792,7 +1784,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     r.credential == tehas_ports::Class::None || {
                         let t: Vec<&str> = r.path.split('/').filter(|s| !s.is_empty()).collect();
                         t.len() != given.len()
-                            || t.iter().zip(&given).any(|(t, g)| !t.starts_with('{') && t != g)
+                            || t.iter()
+                                .zip(&given)
+                                .any(|(t, g)| !t.starts_with('{') && t != g)
                     }
                 })
             });
