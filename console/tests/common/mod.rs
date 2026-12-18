@@ -312,6 +312,26 @@ impl World {
         World::build(TestDir::new(&format!("status-{name}")))
     }
 
+    /// Let go of every served host this world still holds: each one owns a
+    /// socket folder under the temporary directory, and the folders go with
+    /// the world whether the case passes, fails or panics (#5480).
+    fn release_served(&self) {
+        if let Ok(mut held) = self.site.served.try_borrow_mut() {
+            held.clear();
+        }
+    }
+
+    /// The socket folders of the served hosts this world holds: what the
+    /// world takes away when it goes, a law's witness of it (#5480).
+    pub fn served_dirs(&self) -> Vec<PathBuf> {
+        self.site
+            .served
+            .borrow()
+            .iter()
+            .map(|served| served.dir().to_path_buf())
+            .collect()
+    }
+
     /// One host whose whole tree stands under /tmp whatever TMPDIR names,
     /// for a run whose answer folds paths by device: the disk samples hold
     /// the home and /tmp as one file system, and a scratch tree on another
@@ -1806,6 +1826,12 @@ fn mirror_page(world: &FakeWorld, text: &str) {
 
 impl Drop for World {
     fn drop(&mut self) {
+        // First, whatever else the drop goes on to: the world's served
+        // hosts own socket folders under the temporary directory, and a
+        // run that passed must leave that directory empty. Done before the
+        // panicking branch too, so a failing case gives its folders back as
+        // the passing one does (#5480).
+        self.release_served();
         if std::thread::panicking() {
             self.print_stub_log();
             return;
