@@ -98,7 +98,7 @@ fn poll_record(w: &World, at: i64, log: &Path, starts: &str) {
             &started,
             "--cpu-ms",
             "3100",
-            "--gh",
+            "--calls",
             "3",
             "--adapter",
             "2",
@@ -557,7 +557,7 @@ fn without_json_the_poll_line_of_the_store_under_the_millwrights() {
     has(&r.out, "poll        last 2");
     has(
         &r.out,
-        " s wall, 3.1 s CPU, 3 gh; last hour 1 poll, 3.1 s CPU",
+        " s wall, 3.1 s CPU, 3 calls; last hour 1 poll, 3.1 s CPU",
     );
 }
 

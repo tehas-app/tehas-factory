@@ -402,7 +402,7 @@ pub enum Verb {
     PollRecord {
         started: String,
         cpu_ms: String,
-        gh: String,
+        calls: String,
         adapter: String,
         writes_log: String,
         starts: String,
@@ -958,14 +958,14 @@ impl Verb {
             Verb::PollRecord {
                 started,
                 cpu_ms,
-                gh,
+                calls,
                 adapter,
                 writes_log,
                 starts,
             } => {
                 a.flag("--started", started);
                 a.flag("--cpu-ms", cpu_ms);
-                a.flag("--gh", gh);
+                a.flag("--calls", calls);
                 a.flag("--adapter", adapter);
                 a.flag("--writes-log", writes_log);
                 a.flag("--starts", starts);

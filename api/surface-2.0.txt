@@ -258,8 +258,8 @@ field api.poll.hour.writes
 field api.poll.last
 field api.poll.last.ageMin
 field api.poll.last.at
+field api.poll.last.calls
 field api.poll.last.cpuMs
-field api.poll.last.gh
 field api.poll.last.kinds
 field api.poll.last.kinds.comment
 field api.poll.last.kinds.edit
