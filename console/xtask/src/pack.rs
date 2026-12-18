@@ -68,6 +68,8 @@ pub struct Args {
     /// The adapter's persisted operations, beside its table, empty when it
     /// was not given.
     pub operations: String,
+    /// The kit folder the entry names, empty when not given.
+    pub kit: String,
     /// The front, empty when it was not given.
     front: String,
     /// The plugin engine and its WIT listing, empty when not given.
@@ -108,6 +110,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, Fail> {
             "--component" => a.component = value("a path")?,
             "--routes" => a.routes = value("a path")?,
             "--operations" => a.operations = value("a path")?,
+            "--kit" => a.kit = value("a path")?,
             "--front" => a.front = value("a path")?,
             "--engine" => a.engine = value("a path")?,
             "--engine-wit" => a.engine_wit = value("a path")?,
@@ -285,6 +288,13 @@ const ENGINE_WIT: &str = "engine/engine.wasm.wit";
 /// bootstrap.sh look for them there.
 const TOOLS_VIPUNE: &str = "tools/vipune";
 const TOOLS_OO: &str = "tools/oo";
+/// Where the kit goes beside its component; build.sh hands it to the image build.
+const ADAPTER_KIT: &str = "adapter/kit";
+
+/// The most bytes a kit member's path may take below the top folder: the room
+/// the 100 byte name field of a tar header leaves for the kit's own path
+/// under the higher of the two tops, which a strict reader reads alone.
+const KIT_PATH_MAX: usize = 69;
 
 /// The pin of the adapter's component, in the tree.
 const PIN: &str = "api/adapter/component.pin";
@@ -472,6 +482,45 @@ fn cp(root: &Path, args: &[&str]) -> bool {
 fn chmod_755(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(p, fs::Permissions::from_mode(0o755)).is_ok()
+}
+
+/// Copy the kit folder into the stage: files and directories alone, so a link
+/// is refused by name and a member too deep for a tar header too. Files go in
+/// as 644: a release's kit is read, not run.
+fn cp_kit(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
+        for e in fs::read_dir(from).map_err(|e| format!("cannot read the kit folder: {e}"))? {
+            let e = e.map_err(|e| format!("cannot read the kit folder: {e}"))?;
+            let path = format!("{rel}{}", e.file_name().to_string_lossy());
+            if format!("libexec/{ADAPTER_KIT}/{path}").len() > KIT_PATH_MAX {
+                return Err(format!(
+                    "the kit holds {path}, over the {KIT_PATH_MAX} bytes a kit path may take below the top folder"
+                ));
+            }
+            let kind = e
+                .file_type()
+                .map_err(|e| format!("cannot read the kit folder: {e}"))?;
+            let dst = to.join(&path);
+            if kind.is_dir() {
+                fs::create_dir_all(&dst)
+                    .map_err(|e| format!("cannot make the kit folder {path}: {e}"))?;
+                walk(&e.path(), to, &format!("{path}/"))?;
+            } else if kind.is_file() {
+                fs::copy(e.path(), &dst)
+                    .map_err(|e| format!("cannot copy the kit file {path}: {e}"))?;
+                fs::set_permissions(&dst, fs::Permissions::from_mode(0o644))
+                    .map_err(|e| format!("cannot set the kit file {path}: {e}"))?;
+            } else {
+                return Err(format!(
+                    "the kit holds {path}, which is no file and no directory, which is all a release carries"
+                ));
+            }
+        }
+        Ok(())
+    }
+    fs::create_dir_all(to).map_err(|e| format!("cannot make the kit folder: {e}"))?;
+    walk(from, to, "")
 }
 
 /// mv: a rename, or a copy and a removal across file systems.
@@ -754,6 +803,13 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     if !a.operations.is_empty() && !is_file(&here(&a.operations)) {
         return fail(64, format!("no operations at: {}", a.operations));
     }
+    // The kit travels beside the component, never on its own.
+    if a.component.is_empty() && !a.kit.is_empty() {
+        return fail(64, "--kit needs --component");
+    }
+    if !a.kit.is_empty() && !(is_dir(&here(&a.kit)) && is_file(&here(&a.kit).join("kit.json"))) {
+        return fail(64, format!("no kit folder with a kit.json at: {}", a.kit));
+    }
     // The engine is checked by both of its pin's sums: neither goes alone.
     match (a.engine.is_empty(), a.engine_wit.is_empty()) {
         (false, true) => return fail(64, "--engine needs --engine-wit"),
@@ -893,6 +949,41 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         };
         if let Err(why) = tehas_core::plugin::dist::read_adapter(&routes, Some(&operations), None) {
             return fail(1, format!("{} is refused: {why}", a.operations));
+        }
+        // The kit the entry names is held to the entry as the component is to
+        // the pin; an entry of no kit packs none, the entry being neutral.
+        let kit_want = tehas_core::features::release_entry(&text, defaults.as_bytes(), &hash)
+            .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?
+            .kit_sha256;
+        match (kit_want, a.kit.is_empty()) {
+            (Some(want), false) => {
+                let Ok(bytes) = fs::read(at(&a.kit).join("kit.json")) else {
+                    return fail(1, format!("cannot read {}", a.kit));
+                };
+                let kit_hash = tehas_core::sum::sha256_hex(&bytes);
+                if kit_hash != want {
+                    let why = format!(
+                        "{}: sha256 {kit_hash} is not the kit {DEFAULTS} names for the pinned component, {want} of {}",
+                        a.kit, pin.tag
+                    );
+                    return fail(1, why);
+                }
+            }
+            (Some(want), true) => {
+                let why = format!(
+                    "the entry names a kit, {want} of {}: --kit names its folder",
+                    pin.tag
+                );
+                return fail(64, why);
+            }
+            (None, false) => {
+                let why = format!("--kit names a kit and the entry of {} names none", pin.tag);
+                return fail(64, why);
+            }
+            (None, true) => eprintln!(
+                "{DEFAULTS}: the entry of {} names no kit: none packed",
+                pin.tag
+            ),
         }
     }
     // The engine and its listing are the ones the engine pin names.
@@ -1087,6 +1178,13 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         if !copied {
             return fail(1, format!("cannot copy {from}"));
         }
+    }
+    // The kit beside its component: the folder whole, files and
+    // directories alone, no member whose path would not fit a tar
+    // header under the higher top.
+    if !a.kit.is_empty() {
+        cp_kit(&at(&a.kit), &libexec.join(ADAPTER_KIT))
+            .map_err(|why| Fail { code: 1, msg: why })?;
     }
 
     // The checkout's versions.env stays the record of every other version;
