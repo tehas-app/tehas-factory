@@ -1964,10 +1964,14 @@ above.
   rows the credential ports answer, never on `adapter`, `argument` or
   `intent`, never inside `list()`, never with a `?` after it, and never
   as the `ty` of an intent field. A variable's
-  `source` is `instance`, `argument`, `intent` or `adapter`: `instance`,
-  `argument` and `intent` are filled by the host, `intent` being a field
-  of the call's typed intent, and `adapter` is given by the component and
-  held to its type. A persisted route's variable is never `adapter` on a
+  `source` is `instance`, `argument`, `intent`, `adapter`, `carried`,
+  `taken` or `holder`: `instance`, `argument` and `intent` are filled by
+  the host, `intent` being a field of the call's typed intent, `adapter`
+  is given by the component and held to its type, `carried` is the figure
+  a write takes from the answer of a read this very call made, and
+  `taken` and `holder` are the credential ports' own: the ports answer
+  those rows, the host loads them and never plans one, and the component
+  never sends one. A persisted route's variable is never `adapter` on a
   mutation, and a write under a root takes the component's word in its
   path only where the vetted entry's reach names the route as chosen.
 - `api/adapter-operations.schema.json`, an adapter's persisted GraphQL

@@ -225,8 +225,10 @@ words! {
     /// component gives on a write, and the fit refuses one in the path of
     /// a write under a root that the reach's `chosen` does not name. The
     /// two credential words, `taken` and `holder`, are read so the
-    /// vocabulary stands whole, and `read` refuses a route that binds
-    /// either: the credential ports answer those rows.
+    /// vocabulary stands whole, and `read` admits a route that binds
+    /// either only as one of the credential ports' own rows, held to its
+    /// five bounds: the ports answer those rows, only the vetted entry's
+    /// exact rows send them, and the host loads them and never plans one.
     pub enum Source, read as SourceWord in "lowercase" {
         /// The host's instance, such as its repository.
         Instance,
@@ -245,12 +247,13 @@ words! {
         /// The figure the call took from an earlier answer of the same
         /// call. The credential ports answer it and it never reaches the
         /// component: `read` reads the word, so the vocabulary stands
-        /// whole with the schema's, and refuses a route that binds it.
+        /// whole with the schema's, and admits it only on a row of the
+        /// credential ports.
         Taken,
         /// The App's own id and secret, which its holder gives into the
-        /// body of a write alone. Read like the taken word, and refused
-        /// by `read` the same way: no value of the credential ports
-        /// stands in a table.
+        /// body of a write alone. Read like the taken word and admitted
+        /// by `read` the same way, on a post of no credential alone: the
+        /// holder's own value, which the component never sends.
         Holder,
     }
 }
@@ -865,27 +868,68 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
                 ));
             }
         }
-        // The two credential sources, `taken` and `holder`, are words of
-        // the vocabulary and the reader reads them, so schema and reader
-        // name one set and a table that names one is read and not missed.
-        // Their values are the credential ports' own: no route binds a
-        // taken figure and no route holds a credential, each refusal
-        // with its own reason, naming its source and no other. The fit
-        // beside this read keeps the two words from ever standing in a
-        // row's place.
-        if let Some(v) = r.variables.iter().find(|v| v.source == Source::Taken) {
-            return Err(format!(
-                "{}: {}: a taken value stands in no route",
-                super::super::shown(&r.operation, true),
-                super::super::shown(&v.name, true)
-            ));
-        }
-        if let Some(v) = r.variables.iter().find(|v| v.source == Source::Holder) {
-            return Err(format!(
-                "{}: {}: a holder value stands in no route",
-                super::super::shown(&r.operation, true),
-                super::super::shown(&v.name, true)
-            ));
+        // A route binds a taken figure or a holder value only as one of
+        // the credential ports' own rows: the ports answer them, only
+        // the vetted entry's exact rows send them, and the host loads
+        // them and never plans one. The reader admits such a row under
+        // five bounds, each refusal with a reason of its own and a law
+        // of its own, fail closed: the row is of the kind rest, never
+        // the persisted one; its credential is the App's, the taken one
+        // or none, never the factory's and never the person's; its
+        // operation is one of the credentials' or it carries the taken
+        // credential itself; no variable of it takes a value the call
+        // or the component gives; and a holder value stands on a post
+        // of no credential alone, out of the path. The two arms inside
+        // the host's plan keep the hold whole for every other route.
+        if r.variables
+            .iter()
+            .any(|v| matches!(v.source, Source::Taken | Source::Holder))
+        {
+            if r.kind != RouteKind::Rest {
+                return Err(format!(
+                    "{}: a ports' row is of the kind rest alone",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            if matches!(r.credential, Credential::Factory | Credential::Person) {
+                return Err(format!(
+                    "{}: a ports' row carries the factory's or the person's credential",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            if !r.operation.starts_with("credentials.") && r.credential != Credential::Taken {
+                return Err(format!(
+                    "{}: a ports' row names no credentials operation and carries no taken credential",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            if let Some(v) = r.variables.iter().find(|v| {
+                matches!(
+                    v.source,
+                    Source::Adapter | Source::Argument | Source::Intent | Source::Carried
+                )
+            }) {
+                return Err(format!(
+                    "{}: {}: a ports' row fills no value the call or the component gives",
+                    super::super::shown(&r.operation, true),
+                    super::super::shown(&v.name, true)
+                ));
+            }
+            if let Some(v) = r.variables.iter().find(|v| v.source == Source::Holder) {
+                let bound = format!("{{{}}}", v.name);
+                if r.method != Some(Method::Post)
+                    || r.credential != Credential::None
+                    || r.path
+                        .as_deref()
+                        .is_some_and(|p| p.split('/').any(|s| s == bound))
+                {
+                    return Err(format!(
+                        "{}: {}: a holder value stands on a post of no credential alone, out of the path",
+                        super::super::shown(&r.operation, true),
+                        super::super::shown(&v.name, true)
+                    ));
+                }
+            }
         }
     }
     // One carrier in the table, as one path row stands in the carrier
@@ -1891,38 +1935,188 @@ mod tests {
         );
     }
 
-    /// The credential ports' own word, read so the vocabulary stands
-    /// whole with the schema's, and the table refused the value: the
-    /// sample with a variable of source `taken` refuses the mapping with
-    /// a reason that names its own source and never the holder's.
+    /// The credential ports' words are read, so the vocabulary stands
+    /// whole with the schema's, and a route that binds one is refused
+    /// unless it is one of the ports' own rows: the sample's read of the
+    /// factory's credential that binds a taken figure refuses the whole
+    /// table, naming the route and the credential it wears.
     #[test]
-    fn a_table_that_binds_a_taken_value_is_refused() {
+    fn a_taken_value_on_another_route_is_refused() {
         let mut t = api("adapter-routes.sample.json");
         t["routes"][0]["variables"][0]["source"] = json!("taken");
         assert_eq!(
             refused(t.to_string().as_bytes()).as_deref(),
-            Some("issues.get: owner: a taken value stands in no route")
+            Some("issues.get: a ports' row carries the factory's or the person's credential")
         );
     }
 
-    /// Its twin: a variable of source `holder` refuses the mapping with a
-    /// reason that names its own source and never the taken one. Each
-    /// word refuses alone, as the plugin's reader holds the host's own
-    /// words: read, and never admitted from a row.
+    /// Its twin for the holder word: the row stands only where the
+    /// bounds let it, and a read of the factory's credential is no such
+    /// place. Each word refuses alone, with a reason naming its own kind
+    /// of row and nothing else.
     #[test]
-    fn a_table_that_binds_a_holder_value_is_refused() {
+    fn a_holder_value_on_another_route_is_refused() {
         let mut t = api("adapter-routes.sample.json");
         t["routes"][0]["variables"][0]["source"] = json!("holder");
         assert_eq!(
             refused(t.to_string().as_bytes()).as_deref(),
-            Some("issues.get: owner: a holder value stands in no route")
+            Some("issues.get: a ports' row carries the factory's or the person's credential")
         );
     }
 
-    /// Only the two credential words are refused at load: each route of
-    /// every admitted source else still reads. The four the host and the
-    /// component fill stand together on the sample's read, and the
-    /// carried word on the one bound carrier row.
+    /// The first bound, rest alone: a persisted route answers by its
+    /// document and binds no ports' row.
+    #[test]
+    fn a_ports_row_is_of_the_kind_rest_alone() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][2]["variables"] = json!([{"name": "grant", "ty": "number", "source": "taken"}]);
+        let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.ends_with("a ports' row is of the kind rest alone"),
+            "{why}"
+        );
+    }
+
+    /// The third bound: a rest row of none's credential must be one of
+    /// the credentials' own operations; the taken credential itself
+    /// stands beside the prefix, as the identity port gives it.
+    #[test]
+    fn a_ports_row_names_a_credentials_operation_or_wears_the_taken_credential() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["credential"] = json!("none");
+        t["routes"][0]["variables"] = json!([{"name": "grant", "ty": "number", "source": "taken"}]);
+        let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("names no credentials operation and carries no taken credential"),
+            "{why}"
+        );
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["credential"] = json!("taken");
+        t["routes"][0]["variables"] = json!([{"name": "grant", "ty": "number", "source": "taken"}]);
+        assert_eq!(
+            refused(t.to_string().as_bytes()),
+            None,
+            "the taken credential alone admits the row"
+        );
+    }
+
+    /// The fourth bound: no variable of the row takes a value the call
+    /// or the component gives; the component's word, the call's argument
+    /// and intent, and the carried figure each refuse the whole table.
+    #[test]
+    fn a_ports_row_fills_no_value_the_call_or_the_component_gives() {
+        for word in ["adapter", "argument", "intent"] {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][0]["credential"] = json!("none");
+            t["routes"][0]["operation"] = json!("credentials.sneaky");
+            t["routes"][0]["variables"] = json!([
+                {"name": "grant", "ty": "number", "source": "taken"},
+                {"name": "who", "ty": "login", "source": word}
+            ]);
+            let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+            assert!(
+                why.contains("a ports' row fills no value the call or the component gives"),
+                "{word}: {why}"
+            );
+        }
+        // The carried figure reaches the row only past its own strict
+        // hold, the one bound number of a write the path binds; the row
+        // still fills no such value.
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["method"] = json!("POST");
+        t["routes"][0]["credential"] = json!("none");
+        t["routes"][0]["operation"] = json!("credentials.sneaky");
+        t["routes"][0]["path"] = json!("/items/{owner}/{who}");
+        t["routes"][0]["variables"] = json!([
+            {"name": "grant", "ty": "number", "source": "taken"},
+            {"name": "who", "ty": "number", "source": "carried"}
+        ]);
+        let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("a ports' row fills no value the call or the component gives"),
+            "carried: {why}"
+        );
+    }
+
+    /// The fifth bound: a holder value stands on a post of no credential
+    /// alone, out of the path. A get, another credential and a path that
+    /// binds the holder's own name each refuse the whole table.
+    #[test]
+    fn a_holder_value_stands_on_a_post_of_no_credential_alone() {
+        let holder = || {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][0]["operation"] = json!("credentials.exchange");
+            t["routes"][0]["credential"] = json!("none");
+            t["routes"][0]["method"] = json!("POST");
+            t["routes"][0]["path"] = json!("/login/oauth/access_token");
+            t["routes"][0]["variables"] =
+                json!([{"name": "client-id", "ty": "client", "source": "holder"}]);
+            t
+        };
+        let mut t = holder();
+        t["routes"][0]["method"] = json!("GET");
+        let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("a holder value stands on a post of no credential alone, out of the path"),
+            "{why}"
+        );
+        let mut t = holder();
+        t["routes"][0]["credential"] = json!("app");
+        let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("a holder value stands on a post of no credential alone, out of the path"),
+            "{why}"
+        );
+        let mut t = holder();
+        t["routes"][0]["path"] = json!("/login/oauth/{client-id}");
+        let why = refused(t.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("a holder value stands on a post of no credential alone, out of the path"),
+            "{why}"
+        );
+    }
+
+    /// The admitted shape, as the published table gives it: the exchange
+    /// post of none's credential with the holder's client words and the
+    /// taken code, the mint post under the App's credential with its
+    /// taken figure, and the identity read under the taken credential
+    /// with its taken login. Each reads whole.
+    #[test]
+    fn the_ports_rows_of_the_published_shape_read() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["operation"] = json!("credentials.exchange");
+        t["routes"][0]["credential"] = json!("none");
+        t["routes"][0]["method"] = json!("POST");
+        t["routes"][0]["path"] = json!("/login/oauth/access_token");
+        t["routes"][0]["variables"] = json!([
+            {"name": "client-id", "ty": "client", "source": "holder"},
+            {"name": "client-secret", "ty": "client", "source": "holder"},
+            {"name": "code", "ty": "code", "source": "taken"}
+        ]);
+        t["methods"]["tickets.extras"]["operations"][0] = json!("credentials.exchange");
+        assert_eq!(refused(t.to_string().as_bytes()), None, "the exchange post");
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["operation"] = json!("credentials.token");
+        t["routes"][0]["credential"] = json!("app");
+        t["routes"][0]["method"] = json!("POST");
+        t["routes"][0]["path"] = json!("/login/oauth/token");
+        t["routes"][0]["variables"] = json!([{"name": "grant", "ty": "number", "source": "taken"}]);
+        t["methods"]["tickets.extras"]["operations"][0] = json!("credentials.token");
+        assert_eq!(refused(t.to_string().as_bytes()), None, "the mint post");
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["operation"] = json!("identity.standing_permission");
+        t["routes"][0]["credential"] = json!("taken");
+        t["routes"][0]["variables"] =
+            json!([{"name": "account-login", "ty": "login", "source": "taken"}]);
+        t["methods"]["tickets.extras"]["operations"][0] = json!("identity.standing_permission");
+        assert_eq!(refused(t.to_string().as_bytes()), None, "the identity read");
+    }
+
+    /// Each plain source still reads on every route: the four the host
+    /// and the component fill stand together on the sample's read, and
+    /// the carried word on the one bound carrier row. The two credential
+    /// words read too, and a row that binds one stands only as a ports'
+    /// row, held by the bounds in the laws beside this one.
     #[test]
     fn every_admitted_source_but_the_two_credential_words_reads() {
         for word in ["instance", "argument", "intent", "adapter"] {

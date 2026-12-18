@@ -685,15 +685,15 @@ fn entry_edited(text: &[(&str, &str)], nulls: &[&str]) -> Vec<u8> {
 fn an_entry_of_no_routes_hash_holds_the_adapter() {
     // An entry of the plugin world names no routes hash and no origins:
     // what the reader of the defaults takes for a plugin that is no
-    // adapter. The entry the release ships names container hosts, which
-    // belongs to an adapter only, so the plugin's world reads that null
-    // beside the routes hash and origins: the refusal is the missing
-    // hash, not a field an ordinary plugin's entry never carries. The
-    // policy word is written from concat as the vetting module writes
-    // its worlds, so the state words keep their one owner.
+    // adapter. The entry the release ships names container hosts and its
+    // label, which belong to an adapter only, so the plugin's world
+    // reads those null beside the routes hash and origins: the refusal
+    // is the missing hash, not a field an ordinary plugin's entry never
+    // carries. The policy word is written from concat as the vetting
+    // module writes its worlds, so the state words keep their one owner.
     let defaults = entry_edited(
         &[("policy", concat!("tehas", ":plugin@2.0.0"))],
-        &["routes_sha256", "origins", "container_hosts"],
+        &["routes_sha256", "origins", "container_hosts", "label"],
     );
     let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
     let why = release_routes_sha256(COMPONENT_PIN, &defaults, &pinned.component)
@@ -1277,4 +1277,39 @@ fn the_carried_send_inherits_the_transport_laws() {
     let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
     assert_eq!(write.expect("a relayed answer").status, 500);
     assert_eq!(seen.all().len(), 2);
+}
+
+/// The published component, beside the release this checkout ships: the
+/// component the pin names, with the routes table and the operations the
+/// release carries, opened through the real `open` on the shipped pin
+/// and default entries — the table loaded for the instance's repository
+/// through `Table::load`, and the host standing on it. The pin-world
+/// check fetches the release, holds it to the pin's digests, stages the
+/// three files beside the component and names the staging directory in
+/// `TEHAS_PINWORLD_DIR`; without that word the law stands aside, as no
+/// published files are on hand.
+#[test]
+fn the_published_component_starts_the_adapter_host() {
+    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
+        return;
+    };
+    let wasm = std::path::Path::new(&dir).join("adapter.wasm");
+    let rt = Runtime::open_held(
+        &wasm,
+        "i",
+        &[],
+        Some("tehas-app/tehas-factory"),
+        Held::Pinned {
+            pin: COMPONENT_PIN.to_string(),
+            defaults: DEFAULT_ENTRIES.to_vec(),
+        },
+    )
+    .expect("the engine starts");
+    if let Some(why) = rt.held() {
+        panic!("the published component does not start the adapter host: {why}");
+    }
+    assert!(
+        rt.table.is_some(),
+        "the published table loads and the host starts on it"
+    );
 }

@@ -2584,3 +2584,70 @@ fn the_credential_gate_holds_the_account_read_unsent_as_it_holds_a_repository_re
         .collect();
     assert_eq!(paths, want, "each read leaves the host on its own path");
 }
+
+/// The credential ports' own row, as the published table gives it, held
+/// to its five bounds by the reader: taken figures of the ports'
+/// operation, beside an ordinary read of the same operation the call
+/// goes on making. One table for the three laws of the host's wall.
+fn ports_pair() -> Table {
+    let routes = vec![
+        rest_vars(
+            "credentials.probe",
+            "GET",
+            lock(),
+            &[],
+            &[("grant", "number", "taken"), ("code", "code", "taken")],
+        ),
+        rest("credentials.probe", "GET", comments(), &[]),
+    ];
+    let table = table_file(&routes, &[("credentials.probe", &["credentials.probe"])]);
+    loaded_with(&table, None, &corpus_reach())
+}
+
+/// A table holding a credential ports' own row loads: the reader has
+/// admitted it within its bounds, the instance law and the reach fit
+/// hold it as every other row, and the host starts on it whole.
+#[test]
+fn a_ports_row_loads() {
+    let t = ports_pair();
+    assert!(
+        t.methods.contains_key("credentials.probe"),
+        "the method of the ports' operation stands"
+    );
+}
+
+/// The host leaves such a row out of every call: it stands in no
+/// method's routes, and the component's request for its path is refused
+/// as one off the call's routes, the factory's credential never on it.
+#[test]
+fn a_ports_row_is_in_no_call() {
+    let t = ports_pair();
+    let hidden = lock();
+    for (name, m) in &t.methods {
+        assert!(
+            m.routes.iter().all(|p| p.route.path != hidden),
+            "{name}: a ports' row stands in no route",
+        );
+    }
+    let call = t
+        .call("credentials.probe", &given(&[]))
+        .expect("the ordinary route answers");
+    assert_eq!(call.routes.len(), 1, "the ordinary route alone");
+    assert_eq!(call.routes[0].path, comments(), "the ordinary read");
+    assert_eq!(
+        call.credential,
+        tehas_adapter_api::http::grant::Credential::None,
+        "no credential of the factory on the call",
+    );
+}
+
+/// The method's other route goes on working: the call it makes is
+/// whole, and the gate granted the table's origins begins it.
+#[test]
+fn a_ports_method_keeps_its_other_route() {
+    let t = ports_pair();
+    let call = t
+        .call("credentials.probe", &given(&[]))
+        .expect("the method still calls");
+    begins_whole(&t, call);
+}
