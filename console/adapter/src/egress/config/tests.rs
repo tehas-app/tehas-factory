@@ -1496,11 +1496,11 @@ fn read_by(f: &Fake) -> String {
 }
 
 /// 10.4: the request leaves byte for byte in the upstream's form: the
-/// path of its class and the supplier's URL, the upstream's own name and
-/// port as its host, the call's id, deadline and port method, the bound
-/// in core's order on an adapter's request alone, the person's token on
-/// a person's alone, the adapter's headers in order, a user agent where
-/// the adapter named none, and the framing.
+/// version two line of its class and the supplier's URL, the upstream's
+/// own name and port as its host, the call's id, deadline and port
+/// method, the table's one scope word on an adapter's request alone,
+/// the person's token on a person's alone, the adapter's headers in
+/// order, a user agent where the adapter named none, and the framing.
 #[test]
 fn the_request_is_byte_exact_in_each_class() {
     let until = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
@@ -1509,11 +1509,20 @@ fn the_request_is_byte_exact_in_each_class() {
         class: Credential::Factory,
         until: Some(until),
         headers: vec![("Accept".to_string(), "application/json".to_string())],
-        bound: Some(vec![
-            ("pull_requests".to_string(), "read".to_string()),
-            ("contents".to_string(), "read".to_string()),
-            ("issues".to_string(), "write".to_string()),
-        ]),
+        bound: Some(
+            [
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ]
+            .into_iter()
+            .map(|(n, l)| (n.to_string(), l.to_string()))
+            .collect(),
+        ),
         ..spec()
     };
     let person = Spec {
@@ -1546,8 +1555,8 @@ fn the_request_is_byte_exact_in_each_class() {
     let cases = [
         (
             adapter,
-            "GET /v1/adapter/api.example.com/repos/items?state=open&page=2 HTTP/1.1\r\n",
-            "tehas-permissions: pull_requests:read contents:read issues:write\r\n\
+            "GET /v2/adapter/api.example.com/repos/items?state=open&page=2 HTTP/1.1\r\n",
+            "tehas-scope: full\r\n\
              accept: application/json\r\n\
              user-agent: tehas-adapter\r\n\
              accept-encoding: gzip\r\n\
@@ -1556,7 +1565,7 @@ fn the_request_is_byte_exact_in_each_class() {
         ),
         (
             person,
-            "POST /v1/person/api.example.com/items HTTP/1.1\r\n",
+            "POST /v2/person/api.example.com/items HTTP/1.1\r\n",
             "authorization: Bearer person-token-bytes\r\n\
              user-agent: own-agent/1\r\n\
              content-type: application/json\r\n\
@@ -1568,7 +1577,7 @@ fn the_request_is_byte_exact_in_each_class() {
         ),
         (
             none,
-            "HEAD /v1/none/api.example.com/items HTTP/1.1\r\n",
+            "HEAD /v2/none/api.example.com/items HTTP/1.1\r\n",
             "user-agent: tehas-adapter\r\n\
              accept-encoding: gzip\r\n\
              connection: close\r\n\
@@ -1747,6 +1756,50 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
                 ..spec()
             },
         ),
+        (
+            "a scope no header of a port call may name".into(),
+            header("tehas-scope", "full"),
+        ),
+        (
+            "a bound that only covers the writer's list".into(),
+            adapter(Some(vec![
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+            ])),
+        ),
+        (
+            "a bound wider than the cycle's list".into(),
+            adapter(Some(vec![
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+                ("metadata", "read"),
+            ])),
+        ),
+        (
+            "the reads of the cycle out of their order".into(),
+            adapter(Some(vec![
+                ("pull_requests", "read"),
+                ("contents", "read"),
+                ("issues", "read"),
+            ])),
+        ),
+        (
+            "the writer's list under a reading level".into(),
+            adapter(Some(vec![
+                ("contents", "read"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ])),
+        ),
     ];
     for name in [
         "host",
@@ -1765,7 +1818,7 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
         "authorization",
         "cookie",
         "tehas-deadline",
-        "Tehas-Permissions",
+        "Tehas-Scope",
         "tehas-anything",
         "idempotency-key",
         "forwarded",
@@ -2324,20 +2377,26 @@ fn cycle_bound(read_only: bool) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The answer's permissions, within the bound asked, with `metadata` at
-/// read beside them.
-fn perms_within(read_only: bool) -> String {
-    let mut parts: Vec<String> = cycle_bound(read_only)
-        .iter()
-        .map(|(name, level)| format!("\"{name}\": \"{level}\""))
-        .collect();
-    parts.push("\"metadata\": \"read\"".to_string());
-    format!("{{{}}}", parts.join(", "))
+/// The scope word the fixed table gives the cycle's bound at each of
+/// its two asks: the one the mint's route carries and the one its
+/// answer must name.
+fn scope_word(read_only: bool) -> &'static str {
+    if read_only {
+        "read"
+    } else {
+        "session"
+    }
 }
 
-/// One answer's body: four keys of the contract, written as they came.
-fn mint_body(token: &str, expires: &str, perms: &str, repos: &str) -> String {
-    format!("{{\"token\": {token}, \"expires_at\": {expires}, \"permissions\": {perms}, \"repositories\": {repos}}}")
+/// The factory's own project, as the contract writes it: the id is
+/// text, and a JSON number is no id.
+fn project(id: &str, name: &str) -> String {
+    format!("{{\"id\": {id}, \"name\": {name}}}")
+}
+
+/// One answer's body: the four keys of the contract, written as they came.
+fn mint_body(token: &str, expires: &str, scope: &str, project: &str) -> String {
+    format!("{{\"token\": {token}, \"expires_at\": {expires}, \"scope\": {scope}, \"project\": {project}}}")
 }
 
 /// The body of an answer that is the contract's whole.
@@ -2345,8 +2404,8 @@ fn good_body(read_only: bool) -> String {
     mint_body(
         &format!("\"{TOKEN}\""),
         &format!("\"{FUTURE}\""),
-        &perms_within(read_only),
-        &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+        &format!("\"{}\"", scope_word(read_only)),
+        &project(&format!("\"123456789\""), &format!("\"{REPO}\"")),
     )
 }
 
@@ -2398,11 +2457,12 @@ fn mint_fault(f: &Fake, bound: &[(String, String)]) -> Fault {
     }
 }
 
-/// The mint's request, byte for byte: the core route, the POST of no
-/// body, the client's own header order with the bound asked, and none
-/// of the names the mint is not: no credential, no idempotency key, no
-/// port method. A request of the host's own still says whose host it
-/// is, in the order every other request of this client keeps.
+/// The mint's request, byte for byte: the contract's route with the
+/// asked scope on the path, the POST of no body, the client's own header
+/// order with no scope header beside the path, and none of the names
+/// the mint is not: no credential, no idempotency key, no port method.
+/// A request of the host's own still says whose host it is, in the
+/// order every other request of this client keeps.
 #[test]
 fn the_mint_request_is_the_core_route_with_the_bound_alone() {
     for read_only in [false, true] {
@@ -2418,23 +2478,18 @@ fn the_mint_request_is_the_core_route_with_the_bound_alone() {
         let got = mint_of(&f, &bound).expect("the contract's answer mints");
         assert_eq!(got.secret.expose(), TOKEN);
         assert_eq!(got.until.secs(), FUTURE_SECS);
-        let joined = bound
-            .iter()
-            .map(|(n, l)| format!("{n}:{l}"))
-            .collect::<Vec<_>>()
-            .join(" ");
         let id = "09".repeat(16);
         let want = format!(
-            "POST /v1/mint/cycle HTTP/1.1\r\n\
+            "POST /v2/mint/{} HTTP/1.1\r\n\
              host: {NAME}:{}\r\n\
              tehas-request-id: {id}\r\n\
              tehas-deadline: {}\r\n\
-             tehas-permissions: {joined}\r\n\
              user-agent: tehas-adapter\r\n\
              accept-encoding: gzip\r\n\
              connection: close\r\n\
              content-length: 0\r\n\
              \r\n",
+            scope_word(read_only),
             f.port,
             tehas_core::time::iso(UNTIL as i64)
         );
@@ -2443,16 +2498,12 @@ fn the_mint_request_is_the_core_route_with_the_bound_alone() {
     }
 }
 
-/// The mint asks the bound of the caller's table and nothing else: the
-/// writable cycle's three pairs and the reading cycle's three, as the
-/// one source writes them, in its order; and none of the names a mint
-/// has no part in.
+/// The mint asks the one word the fixed table gives its bound, on the
+/// path alone, at each of the two asks; no bound text crosses and none
+/// of the names a mint has no part in.
 #[test]
 fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
-    for (read_only, want) in [
-        (false, "contents:write pull_requests:write issues:read"),
-        (true, "contents:read pull_requests:read issues:read"),
-    ] {
+    for (read_only, want) in [(false, "session"), (true, "read")] {
         let f = fake(
             A,
             vec![Act::Answer(answer_bytes(
@@ -2464,9 +2515,18 @@ fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
         mint_of(&f, &cycle_bound(read_only)).expect("minted");
         let saw = read_by(&f);
         assert!(
-            saw.contains(&format!("tehas-permissions: {want}\r\n")),
+            saw.starts_with(&format!("POST /v2/mint/{want} HTTP/1.1\r\n")),
             "{want}: {saw}"
         );
+        assert!(
+            !saw.contains("tehas-permissions"),
+            "the bound crosses as no words: {saw}"
+        );
+        assert!(
+            !saw.contains("tehas-scope"),
+            "the scope rides the path alone: {saw}"
+        );
+        assert!(!saw.contains("contents"), "no bound name crosses: {saw}");
         assert!(!saw.contains("authorization"), "no credential: {saw}");
         assert!(
             !saw.contains("idempotency-key"),
@@ -2486,55 +2546,40 @@ fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
 /// nothing of what came.
 #[test]
 fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
-    let p = perms_within(false);
-    let e = format!("{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}");
-    let q = |s: &str| format!("\"{s}\"");
+    let s = || "\"session\"".to_string();
+    let own = project(&format!("\"123456789\""), &format!("\"{REPO}\""));
+    let q = |x: &str| format!("\"{x}\"");
     let t = || q(TOKEN);
     let answer = |body: String| answer_bytes(FINE, &[], body.as_bytes());
-    let whole = |token: &str, expires: &str, perms: &str, repos: &str| {
-        answer(mint_body(token, expires, perms, repos))
+    let whole = |token: &str, expires: &str, scope: &str, proj: &str| {
+        answer(mint_body(token, expires, scope, proj))
     };
-    let one_repo = |what: &str| format!("[{}]", e.replacen("123456789", what, 1));
+    let id_of = |what: &str| format!("{{\"id\": {what}, \"name\": \"{REPO}\"}}");
     let cases: Vec<(&str, Vec<u8>)> = vec![
-        (
-            "a token of a number",
-            whole("12345", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
-        (
-            "a token null",
-            whole("null", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
-        (
-            "a token true",
-            whole("true", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
-        (
-            "an empty token",
-            whole("\"\"", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
+        ("a token of a number", whole("12345", &q(FUTURE), &s(), &own)),
+        ("a token null", whole("null", &q(FUTURE), &s(), &own)),
+        ("a token true", whole("true", &q(FUTURE), &s(), &own)),
+        ("an empty token", whole("\"\"", &q(FUTURE), &s(), &own)),
         (
             "a token of a space",
-            whole("\"ghs tok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs tok\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a token of a CR",
-            whole("\"ghs\\rtok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs\\rtok\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a token of an LF",
-            whole("\"ghs\\ntok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs\\ntok\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a token of a tab",
-            whole("\"ghs\\ttok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs\\ttok\"", &q(FUTURE), &s(), &own),
         ),
-        (
-            "a token not ASCII",
-            whole("\"ghsé\"", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
+        ("a token not ASCII", whole("\"ghsé\"", &q(FUTURE), &s(), &own)),
         (
             "a key that came twice",
-            answer(mint_body(&t(), &q(FUTURE), &p, &format!("[{e}]")).replacen(
+            answer(mint_body(&t(), &q(FUTURE), &s(), &own).replacen(
                 "{\"token\"",
                 "{\"token\": \"first\", \"token\"",
                 1,
@@ -2555,225 +2600,225 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
         (
             "no token at all",
             answer(format!(
-                "{{\"expires_at\": {}, \"permissions\": {p}, \"repositories\": [{e}]}}",
-                q(FUTURE)
+                "{{\"expires_at\": {}, \"scope\": {}, \"project\": {own}}}",
+                q(FUTURE),
+                s()
             )),
         ),
         (
             "no expiry",
             answer(format!(
-                "{{\"token\": {}, \"permissions\": {p}, \"repositories\": [{e}]}}",
-                t()
+                "{{\"token\": {}, \"scope\": {}, \"project\": {own}}}",
+                t(),
+                s()
             )),
         ),
         (
-            "no permissions",
+            "no scope",
             answer(format!(
-                "{{\"token\": {}, \"expires_at\": {}, \"repositories\": [{e}]}}",
+                "{{\"token\": {}, \"expires_at\": {}, \"project\": {own}}}",
                 t(),
                 q(FUTURE)
             )),
         ),
         (
-            "no repositories",
+            "no project",
             answer(format!(
-                "{{\"token\": {}, \"expires_at\": {}, \"permissions\": {p}}}",
+                "{{\"token\": {}, \"expires_at\": {}, \"scope\": {}}}",
                 t(),
-                q(FUTURE)
+                q(FUTURE),
+                s()
             )),
         ),
         (
             "an expiry of a number",
-            whole(&t(), "99999999999", &p, &format!("[{e}]")),
+            whole(&t(), "99999999999", &s(), &own),
         ),
-        ("an expiry null", whole(&t(), "null", &p, &format!("[{e}]"))),
+        ("an expiry null", whole(&t(), "null", &s(), &own)),
         (
             "an expiry already past",
-            whole(&t(), &q("2000-01-01T00:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2000-01-01T00:00:00Z"), &s(), &own),
         ),
         (
             "a month thirteen",
-            whole(&t(), &q("2999-13-01T00:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-13-01T00:00:00Z"), &s(), &own),
         ),
         (
             "a February thirtieth",
-            whole(&t(), &q("2999-02-30T00:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-02-30T00:00:00Z"), &s(), &own),
         ),
         (
             "a space for the T",
-            whole(&t(), &q("2999-12-31 23:59:59Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31 23:59:59Z"), &s(), &own),
         ),
         (
             "an offset for the Z",
-            whole(&t(), &q("2999-12-31T23:59:59+00:00"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:59+00:00"), &s(), &own),
         ),
         (
             "an hour twenty four",
-            whole(&t(), &q("2999-12-31T24:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T24:00:00Z"), &s(), &own),
         ),
         (
             "a second sixty",
-            whole(&t(), &q("2999-12-31T23:59:60Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:60Z"), &s(), &own),
         ),
         (
             "a Z left out",
-            whole(&t(), &q("2999-12-31T23:59:59"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:59"), &s(), &own),
         ),
-        (
-            "an expiry of nothing",
-            whole(&t(), &q(""), &p, &format!("[{e}]")),
-        ),
+        ("an expiry of nothing", whole(&t(), &q(""), &s(), &own)),
         (
             "an expiry of a year alone",
-            whole(&t(), &q("2026"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2026"), &s(), &own),
         ),
         (
             "an expiry of a date alone",
-            whole(&t(), &q("2026-12-11"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2026-12-11"), &s(), &own),
         ),
         (
             "an expiry one byte short",
-            whole(&t(), &q("2999-12-31T23:59:5Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:5Z"), &s(), &own),
         ),
         (
-            "an id with a point and no digit",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1.")),
+            "a scope of the writer's word",
+            whole(&t(), &q(FUTURE), &q("full"), &own),
         ),
         (
-            "an id with an exponent and no digit",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1e")),
+            "a scope of the other ask's word",
+            whole(&t(), &q(FUTURE), &q("read"), &own),
         ),
         (
-            "an id with a signed exponent and no digit",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1e+")),
+            "a scope in another case",
+            whole(&t(), &q(FUTURE), &q("Session"), &own),
         ),
         (
-            "an id of a fraction with an exponent",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1.5e3")),
+            "a scope of no table",
+            whole(&t(), &q(FUTURE), &q("everything"), &own),
         ),
         (
-            "a permission of admin",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("\"contents\": \"write\"", "\"contents\": \"admin\"", 1),
-                &format!("[{e}]"),
-            ),
+            "a scope of nothing",
+            whole(&t(), &q(FUTURE), &q(""), &own),
+        ),
+        ("a scope of a number", whole(&t(), &q(FUTURE), "7", &own)),
+        ("a scope null", whole(&t(), &q(FUTURE), "null", &own)),
+        (
+            "a scope of an object",
+            whole(&t(), &q(FUTURE), "{\"x\": \"read\"}", &own),
         ),
         (
-            "a permission not asked",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("{", "{ \"actions\": \"read\",", 1),
-                &format!("[{e}]"),
-            ),
+            "an id of a number",
+            whole(&t(), &q(FUTURE), &s(), &id_of("123456789")),
         ),
-        (
-            "metadata at write",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("\"metadata\": \"read\"", "\"metadata\": \"write\"", 1),
-                &format!("[{e}]"),
-            ),
-        ),
-        (
-            "no permission at all",
-            whole(&t(), &q(FUTURE), "{}", &format!("[{e}]")),
-        ),
-        (
-            "permissions of no object",
-            whole(&t(), &q(FUTURE), "\"read\"", &format!("[{e}]")),
-        ),
-        (
-            "a permission name twice",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("{", "{ \"contents\": \"read\",", 1),
-                &format!("[{e}]"),
-            ),
-        ),
-        ("no repository", whole(&t(), &q(FUTURE), &p, "[]")),
-        (
-            "two repositories",
-            whole(&t(), &q(FUTURE), &p, &format!("[{e}, {e}]")),
-        ),
-        (
-            "a fourth key of a repository",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen("}", ", \"private\": true}", 1)),
-            ),
-        ),
-        (
-            "a repository key twice",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p,
-                &format!(
-                    "[{}]",
-                    e.replacen("\"id\": 123456789", "\"id\": 1, \"id\": 123456789", 1)
-                ),
-            ),
-        ),
-        ("an id of zero", whole(&t(), &q(FUTURE), &p, &one_repo("0"))),
+        ("an id of zero", whole(&t(), &q(FUTURE), &s(), &id_of("0"))),
         (
             "an id of minus five",
-            whole(&t(), &q(FUTURE), &p, &one_repo("-5")),
-        ),
-        (
-            "an id of text",
-            whole(&t(), &q(FUTURE), &p, &one_repo("\"123456789\"")),
+            whole(&t(), &q(FUTURE), &s(), &id_of("-5")),
         ),
         (
             "an id of a fraction",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1.5")),
+            whole(&t(), &q(FUTURE), &s(), &id_of("1.5")),
         ),
         (
-            "a full name of another repository",
+            "an id with a point and no digit",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1.")),
+        ),
+        (
+            "an id with an exponent and no digit",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1e")),
+        ),
+        (
+            "an id with a signed exponent and no digit",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1e+")),
+        ),
+        (
+            "an id of a fraction with an exponent",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1.5e3")),
+        ),
+        (
+            "an id of nothing",
+            whole(&t(), &q(FUTURE), &s(), &id_of("\"\"")),
+        ),
+        (
+            "an id of a space",
+            whole(&t(), &q(FUTURE), &s(), &id_of("\"7 7\"")),
+        ),
+        (
+            "an id not ASCII",
+            whole(&t(), &q(FUTURE), &s(), &id_of("\"s\u{e9}\"")),
+        ),
+        (
+            "no id",
             whole(
                 &t(),
                 &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen(REPO, "someone/web", 1)),
+                &s(),
+                &format!("{{\"name\": \"{REPO}\"}}"),
             ),
         ),
         (
-            "a name that is not the tail",
+            "no name",
             whole(
                 &t(),
                 &q(FUTURE),
-                &p,
-                &format!(
-                    "[{}]",
-                    e.replacen("\"name\": \"web\"", "\"name\": \"site\"", 1)
-                ),
+                &s(),
+                &format!("{{\"id\": \"123456789\"}}"),
             ),
         ),
         (
-            "a full name of two owners",
+            "a third key of a project",
             whole(
                 &t(),
                 &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen(REPO, "acme/x/web", 1)),
+                &s(),
+                &format!("{{\"id\": \"123456789\", \"name\": \"{REPO}\", \"private\": true}}"),
             ),
         ),
         (
-            "a full name with no owner",
+            "an id twice",
             whole(
                 &t(),
                 &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen(REPO, "web", 1)),
+                &s(),
+                &format!("{{\"id\": \"1\", \"id\": \"123456789\", \"name\": \"{REPO}\"}}"),
             ),
         ),
-        ("repositories of no array", whole(&t(), &q(FUTURE), &p, &e)),
+        (
+            "a name of another repository",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &s(),
+                &project(&format!("\"1\""), "\"someone/else\""),
+            ),
+        ),
+        (
+            "a name that is the tail alone",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &s(),
+                &project(&format!("\"1\""), "\"web\""),
+            ),
+        ),
+        (
+            "a name of nothing",
+            whole(
+                &t(),
+                &q(FUTURE),
+                &s(),
+                &project(&format!("\"1\""), "\"\""),
+            ),
+        ),
+        (
+            "a project of no object",
+            whole(&t(), &q(FUTURE), &s(), "\"read\""),
+        ),
+        ("a project null", whole(&t(), &q(FUTURE), &s(), "null")),
+        (
+            "a project of an array",
+            whole(&t(), &q(FUTURE), &s(), &format!("[{own}]")),
+        ),
         ("a body that is no JSON", answer_bytes(FINE, &[], b"no")),
         ("a body of nothing", answer_bytes(FINE, &[], b"")),
         (
@@ -2806,31 +2851,43 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
     }
 }
 
-/// A read-only cycle mints no write: the answer's permissions are read
-/// against the bound asked, and a level above it, at any name, refuses.
+/// The answer may name only the scope the asked bound stands for in
+/// the fixed table: the writer's word and the other ask's word each
+/// refuse, wider or narrower or of no table at all, at either ask.
 #[test]
-fn an_answer_wider_than_the_bound_asked_mints_nothing() {
-    let bound = cycle_bound(true);
-    let wider = mint_body(
-        &format!("\"{TOKEN}\""),
-        &format!("\"{FUTURE}\""),
-        "{ \"contents\": \"write\", \"pull_requests\": \"read\", \"issues\": \"read\", \"metadata\": \"read\" }",
-        &format!("[{{\"id\": 1, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
-    );
-    let f = fake(
-        A,
-        vec![Act::Answer(answer_bytes(FINE, &[], wider.as_bytes()))],
-    );
-    assert_eq!(
-        mint_fault(&f, &bound),
-        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
-        "a write the reading bound does not ask"
-    );
+fn an_answer_that_names_another_scope_mints_nothing() {
+    for (read_only, other) in [
+        (false, "read"),
+        (false, "full"),
+        (false, "cycle"),
+        (true, "session"),
+        (true, "full"),
+        (true, "admin"),
+    ] {
+        let body = mint_body(
+            &format!("\"{TOKEN}\""),
+            &format!("\"{FUTURE}\""),
+            &format!("\"{other}\""),
+            &project(&format!("\"1\""), &format!("\"{REPO}\"")),
+        );
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
+        );
+        assert_eq!(
+            mint_fault(&f, &cycle_bound(read_only)),
+            Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+            "read_only {read_only} answered {other}"
+        );
+    }
 }
 
 /// The upstream's own word names the cause on any status, a whole 200
 /// answer beside it: the header decides before the status and the body,
-/// and the token it would have carried crosses no socket.
+/// and the token it would have carried crosses no socket. `mint` stays
+/// the mint's own cause here, the route's refusal words each stand as
+/// the upstream refusing this destination, and a word the shared table
+/// does not know folds as its catch-all.
 #[test]
 fn the_error_header_names_its_cause_on_any_status() {
     let cases = [
@@ -2841,7 +2898,12 @@ fn the_error_header_names_its_cause_on_any_status() {
         ("timeout", GATEWAY, Cause::Supplier),
         ("a word no one knows", FINE, Cause::Other),
         ("mint", GATEWAY, Cause::MintFailed),
-        ("permissions", DESTINATION, Cause::MintFailed),
+        ("permissions", DESTINATION, Cause::Destination),
+        ("scope", DESTINATION, Cause::Destination),
+        ("code", DESTINATION, Cause::Destination),
+        ("absent", FOUND, Cause::Destination),
+        ("signin", FINE, Cause::Other),
+        ("own-app", FINE, Cause::Other),
     ];
     for (word, status, want) in cases {
         let f = fake(
@@ -3062,12 +3124,20 @@ fn the_error_header_names_its_cause_over_an_answer_that_cannot_be_read() {
 
 /// The contract's words for a mint that did not happen name the mint's
 /// own cause on the mint's route alone: an adapter call of another
-/// class answered with the word `mint` or `permissions` leaves the
-/// host's catch-all, as any word the shared table does not know, and
-/// not a mint failure of a call that mints nothing.
+/// class answered with `mint` or any of the route's other words leaves
+/// the host's catch-all, as any word the shared table does not know,
+/// and not a mint failure of a call that mints nothing.
 #[test]
 fn the_mint_words_name_only_the_mint_route() {
-    for word in ["mint", "permissions"] {
+    for word in [
+        "mint",
+        "permissions",
+        "scope",
+        "absent",
+        "code",
+        "signin",
+        "own-app",
+    ] {
         let act = Act::Answer(answer_bytes(
             UNSERVED,
             &[("tehas-upstream-error", word)],
@@ -3111,13 +3181,15 @@ fn the_mint_dials_only_what_core_resolved() {
     assert_eq!(f.accepts(), 0, "neither asked a connection");
 }
 
-/// A bound that cannot be a header is refused before a socket opens, so
-/// no text of anyone's can ever stand a header up: a name with a comma,
-/// a space, a CR, a capital, forty one bytes or twice; a level that is
-/// neither word; a bound of nothing. Each: unformed, sent no, no
-/// connection, no header made from it.
+/// A bound the fixed table does not name is refused before a socket
+/// opens, so no text of anyone's can ever stand a request up: a name
+/// with a comma, a space, a CR, a capital, forty one bytes or twice; a
+/// level that is neither word; a bound of nothing; a list that only
+/// covers one of the whole lists, one wider than another, the same
+/// pairs out of their order. Each: unformed, sent no, no connection,
+/// no request made from it.
 #[test]
-fn a_bound_that_cannot_be_a_header_is_refused_before_connect() {
+fn a_bound_the_table_does_not_name_is_refused_before_the_socket_opens() {
     for (what, bound) in [
         (
             "a name of a comma and a space",
@@ -3150,6 +3222,41 @@ fn a_bound_that_cannot_be_a_header_is_refused_before_connect() {
             ],
         ),
         ("a bound of nothing", Vec::new()),
+        (
+            "a bound that only covers the cycle's list",
+            vec![
+                ("contents".to_string(), "write".to_string()),
+                ("pull_requests".to_string(), "write".to_string()),
+            ],
+        ),
+        (
+            "a bound wider than the cycle's list",
+            vec![
+                ("contents".to_string(), "write".to_string()),
+                ("pull_requests".to_string(), "write".to_string()),
+                ("issues".to_string(), "read".to_string()),
+                ("metadata".to_string(), "read".to_string()),
+            ],
+        ),
+        (
+            "the reads of the cycle out of their order",
+            vec![
+                ("pull_requests".to_string(), "read".to_string()),
+                ("contents".to_string(), "read".to_string()),
+                ("issues".to_string(), "read".to_string()),
+            ],
+        ),
+        (
+            "the writer's list without its last name",
+            vec![
+                ("contents".to_string(), "write".to_string()),
+                ("issues".to_string(), "write".to_string()),
+                ("pull_requests".to_string(), "write".to_string()),
+                ("metadata".to_string(), "read".to_string()),
+                ("actions".to_string(), "read".to_string()),
+                ("checks".to_string(), "read".to_string()),
+            ],
+        ),
     ] {
         let f = fake(A, vec![fine()]);
         assert_eq!(
@@ -3360,8 +3467,8 @@ fn the_answer_check_never_panics_on_a_malformed_answer() {
         let body = mint_body(
             &format!("\"{TOKEN}\""),
             &format!("\"{expiry}\""),
-            &perms_within(false),
-            &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+            &format!("\"{}\"", scope_word(false)),
+            &project(&format!("\"123456789\""), &format!("\"{REPO}\"")),
         );
         bodies.push(body.into_bytes());
     }
@@ -3397,7 +3504,7 @@ fn before_the_example() -> SystemTime {
 /// writable bound.
 #[test]
 fn the_contract_example_answer_is_accepted() {
-    let example = r#"{"token": "ghs_example", "expires_at": "2026-12-11T13:00:00Z", "permissions": {"contents": "write", "pull_requests": "write", "issues": "read", "metadata": "read"}, "repositories": [{"id": 123456789, "name": "web", "full_name": "acme/web"}]}"#;
+    let example = r#"{"token": "ghs_example", "expires_at": "2026-12-11T13:00:00Z", "scope": "session", "project": {"id": "123456789", "name": "acme/web"}}"#;
     let f = fake(
         A,
         vec![Act::Answer(answer_bytes(FINE, &[], example.as_bytes()))],
@@ -3418,40 +3525,21 @@ fn the_contract_example_answer_is_accepted() {
     assert_eq!(got.until.secs(), 1_796_994_000);
 }
 
-/// The answer's one repository is the factory's own, case apart: the
-/// owner written in another case is the same repository, and the answer
-/// is whole.
+/// The answer's project is the factory's own, case apart: the name
+/// written in another case is the same repository, and the answer is
+/// whole.
 #[test]
 fn an_answer_naming_the_repository_in_another_case_is_accepted() {
     let body = mint_body(
         &format!("\"{TOKEN}\""),
         &format!("\"{FUTURE}\""),
-        &perms_within(false),
-        "[{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"ACME/web\"}]",
+        &format!("\"{}\"", scope_word(false)),
+        &project(&format!("\"123456789\""), "\"ACME/web\""),
     );
     let f = fake(
         A,
         vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
     );
     let got = mint_of(&f, &cycle_bound(false)).expect("case is not difference");
-    assert_eq!(got.secret.expose(), TOKEN);
-}
-
-/// An answer may ask less than the bound asked: levels below the ones
-/// the bound holds are the upstream narrowing its own token, which the
-/// mint takes at any name.
-#[test]
-fn an_answer_below_the_asked_level_is_accepted() {
-    let body = mint_body(
-        &format!("\"{TOKEN}\""),
-        &format!("\"{FUTURE}\""),
-        "{ \"contents\": \"read\", \"pull_requests\": \"read\", \"issues\": \"read\", \"metadata\": \"read\" }",
-        &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
-    );
-    let f = fake(
-        A,
-        vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
-    );
-    let got = mint_of(&f, &cycle_bound(false)).expect("narrower is still within");
     assert_eq!(got.secret.expose(), TOKEN);
 }

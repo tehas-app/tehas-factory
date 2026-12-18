@@ -138,20 +138,27 @@ fn check(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Result<Token, Ca
 
 /// The cause the answer's error header names, on this route alone read
 /// in the contract's own words beside the shared table: `mint` is the
-/// word for an answer the supplier did not give and `permissions` the
-/// word for a bound asked wider than the route takes, so each names
-/// the mint's own cause here. Anywhere else the shared table reads
-/// them as any word it does not know, and a call that mints nothing
-/// is never told of a mint. The header is the wire's, read here as the
-/// gate's edge reads it; these two words are the mint contract's, and
-/// are owned here.
+/// word for an answer the supplier did not give, so it names the
+/// mint's own cause here. The refusals of this route ride the host's
+/// one word for a refusal that stands: `absent` for a project the App
+/// is not installed under, and `permissions`, `scope` and `code` for
+/// an ask the route will not carry; each is the upstream refusing
+/// this destination, not a mint that failed, and each is kept whole in
+/// the cause's own words. Everything else, `signin` and `own-app`
+/// among them, folds through the shared table as any word it knows or
+/// does not, and a call that mints nothing is never told of a mint.
+/// The header is the wire's, read here as the gate's edge reads it;
+/// these words are the mint contract's, and are owned here.
 fn answer_cause(headers: &[(String, String)]) -> Option<Cause> {
     let word = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
         .map(|(_, v)| v.trim().to_ascii_lowercase());
     match word.as_deref() {
-        Some("mint") | Some("permissions") => Some(Cause::MintFailed),
+        Some("mint") => Some(Cause::MintFailed),
+        Some("absent") | Some("permissions") | Some("scope") | Some("code") => {
+            Some(Cause::Destination)
+        }
         _ => Cause::named(headers),
     }
 }
