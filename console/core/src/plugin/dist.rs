@@ -243,6 +243,15 @@ fn literal_of(ty: &str, s: &str) -> bool {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         }
+        // A tag is one whole word: no path crossing, no space, no byte no
+        // word holds, no two dots, and no longer than the route's own cap.
+        "tag" => {
+            plain(s)
+                && s.len() <= 255
+                && !s.contains(['/', ' '])
+                && !s.contains("..")
+                && s.bytes().all(|b| !b.is_ascii_control())
+        }
         _ => plain(s),
     }
 }
