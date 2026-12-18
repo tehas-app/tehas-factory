@@ -59,6 +59,8 @@ The tenth alpha of the 2.2 line. The ninth published no packages, so this one ca
 ### Adopter action
 
 - Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.10`. `latest` never points at a pre-release.
+- Set up the adapter host first: from root's own copy of the platform at this version, run `sudo ./bootstrap.sh plugins <user>`. Without it nothing on GitHub is read, and the plugin gate stops.
+- Where plugins are on, `~/.config/tehas` has to be a folder of the host's user with mode 700, and the App's client id and secret in it plain files with mode 600. The plugin gate refuses a link or anything wider. The files of 2.1 are read under their old names.
 - Nothing has to be renamed now. Rename the settings and the files when it suits you, before 2.3.
 - A host that comes from 1.x with a write in flight may see one comment twice.
 - If you write a plugin, put the types `word`, `client`, `code` and `link` only on a variable whose source is `instance`, `taken` or `holder`, on their own, never in a list and never optional. A table that does otherwise is refused whole.
