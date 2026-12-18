@@ -1603,13 +1603,14 @@ pub enum Held {
         /// than the words beside it, and the variants share one size.
         reach: Box<tehas_ports::Reach>,
     },
-    /// The pin's entry with its reach alone replaced: the credential
-    /// laws stand the published files as they ship, beside a copy of
-    /// the entry's rows cured ahead of the pin move. The routes file,
-    /// the operations and every other word of the entry stay the
+    /// The pin's entry with its reach read from the vetted entry that
+    /// stands beside the checkout: the credential laws stand the
+    /// published files as they ship, over the very entry the vetting
+    /// tool wrote from the pinned release. The routes file, the
+    /// operations and every other word of the entry stay the
     /// release's own (tehas-app/tehas-factory#5533).
     Rig {
-        /// The reach the entry stands under: the marked copy's.
+        /// The reach the entry stands under: the tree's own.
         reach: Box<tehas_ports::Reach>,
     },
 }

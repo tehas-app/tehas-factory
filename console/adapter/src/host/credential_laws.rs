@@ -17,7 +17,7 @@ use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{At, Outcome, Passing, Scope, Secret, Sent};
 
-use super::pinworld_laws::{cured_reach, rig, rig_at, staged, Script, CODE, ORG, REPO as RIG_REPO};
+use super::pinworld_laws::{tree_reach, rig, rig_at, staged, Script, CODE, ORG, REPO as RIG_REPO};
 
 use super::sent_tests::common::{component, temp, Kind};
 use super::table_tests::{comments, corpus_reach, given, load, rest, rest_table, rest_vars, REPO};
@@ -395,7 +395,7 @@ fn the_five_calls_go_under_the_rows_of_the_vetted_entry() {
 #[test]
 fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
     let Some(dir) = staged() else { return };
-    let mut reach = cured_reach();
+    let mut reach = tree_reach();
     let installation = reach
         .exact
         .iter_mut()
@@ -434,7 +434,7 @@ fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
 #[test]
 fn an_entry_that_lacks_the_row_of_one_call_refuses_that_call_alone() {
     let Some(dir) = staged() else { return };
-    let mut reach = cured_reach();
+    let mut reach = tree_reach();
     reach.exact.retain(|r| r.path != "/users/{group}");
     let rig = rig_at(&dir, Script::whole(), reach, RIG_REPO);
     assert_eq!(

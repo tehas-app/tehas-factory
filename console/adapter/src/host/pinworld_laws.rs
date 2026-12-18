@@ -2,11 +2,11 @@
 //! calls, the shipped files read themselves. The component is the one
 //! the pin names, the routes file and the operations the release
 //! carries, the desk the host's own, the gate its gate, and the way out
-//! a wire that answers as the code host answers. The entry stands under
-//! a marked copy of the shipped file whose two credential rows carry the
-//! cures the design and the code host's own description give; the copy
-//! is marked, one law names the rows it cured, and both fall the day the
-//! pin moves. Made-up rows stand nowhere. Each law ends at the final
+//! a wire that answers as the code host answers. The entry is the vetted
+//! entry that stands beside the checkout, the one the vetting tool wrote
+//! from the pinned release: the rig and the files beside it read the
+//! same bytes, and entry and release move or fall together. Made-up rows
+//! stand nowhere. Each law ends at the final
 //! answer of the host, read back as the caller reads it. Without the
 //! staged release every law of the component stands aside, as the
 //! pin-world check stages it.
@@ -27,14 +27,8 @@ use tehas_ports::{self as p, At, Outcome, Secret, Token};
 
 use super::{limits, CredentialDesk, Held, Runtime};
 
-/// The marked copy, read from the crate's own directory: the shipped
-/// entry with the two rows the rig cures, and a `_rig` word naming it.
-const CURED: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/pinworld-entry-cured.json"
-);
-
-/// The shipped entry of this checkout, beside the crate.
+/// The vetted entry of this checkout, beside the crate: the one the
+/// vetting tool wrote from the pinned release, and the rig's own entry.
 const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/plugins-default");
 
 /// The staged release, where the pin-world check put it: None where the
@@ -55,17 +49,13 @@ fn calendar(secs: i64) -> String {
     tehas_ports::events::rfc3339::text(At::new(secs)).expect("the calendar text")
 }
 
-/// The rig's reach: the marked copy's own rows, read as the ports read
-/// an entry's reach.
-pub(super) fn cured_reach() -> tehas_ports::Reach {
-    let bytes = std::fs::read(CURED).expect("the marked copy stands in the crate");
-    let all: serde_json::Value = serde_json::from_slice(&bytes).expect("the copy reads");
-    assert!(
-        all.get("_rig").is_some(),
-        "the copy is marked as the rig's copy, and its word names it"
-    );
+/// The rig's reach: the rows of the vetted entry that stands beside the
+/// checkout, read as the ports read an entry's reach.
+pub(super) fn tree_reach() -> tehas_ports::Reach {
+    let bytes = std::fs::read(SHIPPED).expect("the vetted entry stands beside the crate");
+    let all: serde_json::Value = serde_json::from_slice(&bytes).expect("the entry reads");
     serde_json::from_value(all["entries"][0]["entry"]["reach"].clone())
-        .expect("the copy's reach reads as the ports' reach")
+        .expect("the entry's reach reads as the ports' reach")
 }
 
 /// The requests the wire was handed, in order: the method, the URL and
@@ -288,12 +278,12 @@ impl Script {
 }
 
 /// The desk of a law: the published component, the table of the shipped
-/// files standing under the marked copy's reach, and the wire answering
-/// as the code host answers. The caller's end of the desk's line answers
+/// files standing under the vetted entry beside the checkout, and the
+/// wire answering as the code host answers. The caller's end of the desk's line answers
 /// the holder's two questions; the law ends by dropping the desk, which
 /// closes the line and lets the caller go.
 pub(super) fn rig(dir: &std::path::Path, script: Script) -> Rig {
-    rig_at(dir, script, cured_reach(), REPO)
+    rig_at(dir, script, tree_reach(), REPO)
 }
 
 /// The same rig over the reach `rows` and the instance named `repo`:
@@ -639,90 +629,4 @@ fn no_installation_ends_the_app_installed_nowhere() {
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
-}
-
-/// The copy names its own rows: exactly the installation row, the token
-/// row, the App's own row and the bot's row stand cured against the
-/// shipped file, and no other word of the entry moved. The cures are
-/// the ones the design gives: the installation row takes its grant and
-/// granted alone, the token row answers out of the list the code host
-/// knows, the App's row takes only its login, and the bot's row — the
-/// one reader of the account words — reads the login the App's row took
-/// under the bot's suffix. A cure may rename a row's variable where
-/// the literal places of the path stand equal; nothing else may move.
-/// This law falls the day the pin moves, and the copy goes with it
-/// (tehas-app/tehas-factory#5533).
-#[test]
-fn the_marked_copy_names_the_rows_it_cured() {
-    let shipped: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(SHIPPED).expect("the shipped entry reads"))
-            .expect("the shipped entry is JSON");
-    let copy: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(CURED).expect("the copy reads"))
-            .expect("the copy is JSON");
-    let rows = |all: &serde_json::Value| -> Vec<(String, String, String)> {
-        all["entries"][0]["entry"]["reach"]["exact"]
-            .as_array()
-            .expect("the rows stand")
-            .iter()
-            .map(|r| {
-                (
-                    r["method"].as_str().expect("the verb").to_string(),
-                    r["path"].as_str().expect("the place").to_string(),
-                    serde_json::to_string(r).expect("the row writes"),
-                )
-            })
-            .collect()
-    };
-    let before = rows(&shipped);
-    let after = rows(&copy);
-    assert_eq!(
-        before.len(),
-        after.len(),
-        "the copy stands over the same rows, cured: no row was added or dropped"
-    );
-    // A cure may rename a variable of a path, so the place is held by
-    // its literal parts: cut every `{name}` placeholder out and the
-    // road the row walks must stand equal.
-    let literals = |p: &str| -> String {
-        let mut out = String::new();
-        let mut in_var = false;
-        for c in p.chars() {
-            match c {
-                '{' => in_var = true,
-                '}' => in_var = false,
-                _ if !in_var => out.push(c),
-                _ => {}
-            }
-        }
-        out
-    };
-    let mut cured = Vec::new();
-    for (a, b) in before.iter().zip(&after) {
-        assert_eq!(
-            (a.0.as_str(), literals(&a.1).as_str()),
-            (b.0.as_str(), literals(&b.1).as_str()),
-            "a row's verb or literal place moved, which no cure may do"
-        );
-        if a.2 != b.2 {
-            cured.push(format!("{} {}", a.0, a.1));
-        }
-    }
-    assert_eq!(
-        cured,
-        vec![
-            "GET /repos/{owner}/{name}/installation".to_string(),
-            "POST /app/installations/{grant}/access_tokens".to_string(),
-            "GET /app".to_string(),
-            "GET /users/{account-login}".to_string(),
-        ],
-        "the copy cures the installation row to its grant and granted, the token row into \
-         the list the code host knows, the App's row to its login alone, and the bot's row \
-         to read the login the App took; no other row moved"
-    );
-    let mark = copy.get("_rig").expect("the copy is marked");
-    assert!(
-        mark["cured"].as_array().is_some_and(|a| a.len() == 4),
-        "the mark names the four rows: {mark}"
-    );
 }
