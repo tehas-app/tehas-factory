@@ -61,6 +61,13 @@ struct Inner {
     /// The client that holds. `None` only of the wire that dials
     /// nothing, which holds no host a request could name.
     tls: Option<Arc<ClientConfig>>,
+    /// The port of the shared client's local TLS server, held by the
+    /// law's wire alone: a law that runs a whole streamed exchange
+    /// through [`Wire::send_into`] dials the server of the laws of the
+    /// shared client, which stands on a port of its own. Every other
+    /// wire of this type dials the one port, as `packed` locks.
+    #[cfg(test)]
+    law_port: Option<u16>,
 }
 
 impl Direct {
@@ -107,7 +114,31 @@ impl Direct {
             hosts,
             rows,
             tls: Some(Arc::new(tls()?)),
+            #[cfg(test)]
+            law_port: None,
         })))
+    }
+
+    /// The wire of one law: the hosts as given, the client as the law
+    /// builds it, and the port of the shared client's local TLS server,
+    /// so a law of the streamed road runs a whole exchange through
+    /// [`Wire::send_into`] on this very wire. Every lock of `packed`
+    /// stands untouched; only the dial port and the trust of the
+    /// handshake come from the law, the server holding its certificate
+    /// by pinned keys no shipped root store carries
+    /// (tehas-app/tehas-factory#5526).
+    #[cfg(test)]
+    pub(crate) fn for_laws(hosts: &[(&str, bool)], tls: ClientConfig, port: u16) -> Direct {
+        let mut map = BTreeMap::new();
+        for (host, takes) in hosts {
+            map.insert(host.to_string(), *takes);
+        }
+        Direct(Arc::new(Inner {
+            hosts: map,
+            rows: BTreeMap::new(),
+            tls: Some(Arc::new(tls)),
+            law_port: Some(port),
+        }))
     }
 
     /// The direct wire of the release's own default entry, taken through
@@ -166,6 +197,8 @@ impl Direct {
             hosts: BTreeMap::new(),
             rows: BTreeMap::new(),
             tls: None,
+            #[cfg(test)]
+            law_port: None,
         }))
     }
 
@@ -211,6 +244,8 @@ impl Wire for Direct {
         into: &mut dyn std::io::Write,
     ) -> Result<Incoming, Fault> {
         let (dial, request, addresses) = packed(self, out, true)?;
+        // The streamed road is judged in the road's own faults: no
+        // translation through the plain road's wire errors stands here.
         send::streamed_to(
             &dial,
             request,
@@ -220,7 +255,6 @@ impl Wire for Direct {
             addresses,
             into,
         )
-        .map_err(gone_of)
     }
 
     fn upstream(&self) -> bool {
@@ -279,7 +313,19 @@ fn packed(direct: &Direct, out: &Outgoing<'_>, sink: bool) -> Result<Packed, Fau
         return Err(gone());
     }
     // The addresses are the ones the call brought for this very
-    // name, none of the refused. The host never looks up a name.
+    // name, none of the refused. The host never looks up a name. A
+    // law that names the shared client's local TLS server by its law
+    // port is the one exception to the refused ranges, for that
+    // server stands on loopback, which no peer address of a call of
+    // the real world is; every other lock, the URL, the entry host,
+    // the credential and the Host header, stands tried either way.
+    #[cfg(test)]
+    let addresses = if direct.0.law_port.is_some() {
+        send::dialed(out.resolved, host)
+    } else {
+        dial_list(out.resolved, host)
+    };
+    #[cfg(not(test))]
     let addresses = dial_list(out.resolved, host);
     if addresses.is_empty() {
         return Err(gone());
@@ -287,9 +333,15 @@ fn packed(direct: &Direct, out: &Outgoing<'_>, sink: bool) -> Result<Packed, Fau
     let name = ServerName::try_from(host.to_owned()).map_err(|_| gone())?;
     let tls = direct.0.tls.as_ref().ok_or_else(gone)?;
     let request = head(out, host, sink)?;
+    // The one port, save where a law of the streamed road dials the
+    // shared client's local TLS server in its stead.
+    #[cfg(test)]
+    let port = direct.0.law_port.unwrap_or(HTTPS_PORT);
+    #[cfg(not(test))]
+    let port = HTTPS_PORT;
     let dial = Dial {
         name,
-        port: HTTPS_PORT,
+        port,
         tls: tls.clone(),
     };
     Ok((dial, request, addresses))
