@@ -659,7 +659,7 @@ fn a_component_template_with_a_hyphen_in_a_part_is_refused() {
         rest_vars(
             "things.read",
             "GET",
-            &format!("/repos/{{owner}}/{{repo}}/issues/{name}/comments"),
+            &format!("/repos/{{owner}}/{{repo}}/issues/{{{name}}}/comments"),
             &[],
             &[(name, "number", "adapter")],
         )
