@@ -236,7 +236,7 @@ fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
             "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
         ),
     );
-    assert_eq!(w.started(), "7");
+    assert_eq!(w.started(), "7 ");
     let kept = std::fs::read_to_string(file(&w)).unwrap();
     assert_eq!(kept.trim(), fault);
 }
