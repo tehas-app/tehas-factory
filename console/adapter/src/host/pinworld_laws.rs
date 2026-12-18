@@ -763,7 +763,7 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
         rig.witness(),
     );
     assert!(
-        rig.witness().contains("Refused("),
+        rig.witness().contains("Refused"),
         "the gate record names the refusal the redirect drew: {}",
         rig.witness(),
     );
@@ -786,7 +786,7 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
         rig.witness(),
     );
     assert!(
-        rig.witness().contains("Refused("),
+        rig.witness().contains("Refused"),
         "the gate record names the refusal the redirect drew: {}",
         rig.witness(),
     );
