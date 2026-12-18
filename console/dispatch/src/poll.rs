@@ -1022,6 +1022,20 @@ fn body(
         }
         snap["push_fault"] = if holds { push_fault(home) } else { Value::Null };
     }
+    // Beside the one start the aged fault frees: before its first start, and
+    // only when one stands ready to be made, the poll asks the image once
+    // whether it carries the credential helper a container's git signs with
+    // (tehas-app/tehas-factory#5087). An image older than the host carries
+    // none; a start that signs with it takes the missing file for a refused
+    // push, so without this question every ready issue the poll tried would
+    // lose tehas:running and gain needs-human-attention in turn, for a fault
+    // of the host that builds itself well. None asks nothing yet; the answer,
+    // once taken, stands for the whole poll, and the next poll asks again, so
+    // the starts go on by themselves the moment the image is built. A docker
+    // that cannot answer is no answer and holds nothing, as ever: the
+    // question inside the cycle is the second wall. A dry poll asks nothing.
+    let mut helper_ok: Option<bool> = None;
+    let mut said_helper = false;
     let (said, refused, pins) = crate::pins::settle(home, &snap);
     for l in &said {
         say(l);
@@ -1125,6 +1139,31 @@ fn body(
                 say("wait: an update still owes the sandbox image: the starts wait for the next poll");
             }
             Vec::new()
+        } else {
+            keep
+        };
+        // And a run of starts drops out whole when the image carries no
+        // helper: asked once here, before the first start is applied, the
+        // poll then marks no label and spends no approval, and one line
+        // each poll names the host's cure (tehas-app/tehas-factory#5087).
+        let keep = if starts(a) && !keep.is_empty() && !dry && !settings.image.is_empty() {
+            let holds = *helper_ok.get_or_insert_with(|| {
+                tehas_core::sandbox::image_holds_helper(&settings.image).unwrap_or(true)
+            });
+            if !holds {
+                if !said_helper {
+                    said_helper = true;
+                    say(&format!(
+                        "holding: the sandbox image {} carries no {}: build it with {} or, for an image of your own, put the helper into it: the starts wait for the next poll",
+                        settings.image,
+                        tehas_core::sandbox::CREDENTIAL_HELPER,
+                        home.join("sandbox/build.sh").display()
+                    ));
+                }
+                Vec::new()
+            } else {
+                keep
+            }
         } else {
             keep
         };
