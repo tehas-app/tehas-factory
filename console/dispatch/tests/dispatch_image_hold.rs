@@ -40,6 +40,7 @@ fn two_ready(name: &str) -> (common::World, tehas_adapter_api::serve::Served) {
 fn an_old_image_holds_every_start_of_the_poll_and_says_the_cure_once() {
     let (w, served) = two_ready("hold-old-image");
     w.env("PI_ENSEMBLE_IMAGE", "tehas-sandbox:test");
+    w.fs("fx/image.old", "");
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -68,7 +69,6 @@ fn an_old_image_holds_every_start_of_the_poll_and_says_the_cure_once() {
 fn the_same_poll_with_the_image_built_starts_both_ready_issues() {
     let (w, served) = two_ready("hold-built-image");
     w.env("PI_ENSEMBLE_IMAGE", "tehas-sandbox:test");
-    w.fs("fx/image.helper", "");
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);

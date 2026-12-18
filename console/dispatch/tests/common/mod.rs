@@ -737,10 +737,10 @@ esac"####,
   rm) [ ! -e "$T/fx/orphan-$3" ] || echo "$3" ;;
   run) case "$*" in
       # The poll's question whether the image carries the credential helper
-      # of a container's git: the file answers for itself, standing when
-      # $T/fx/image.helper is there and absent when it is not. Every other
+      # of a container's git: it does, as every image built with this host,
+      # unless the case takes it away with $T/fx/image.old. Every other
       # run is the capability probe, answered from fx/caps.json.
-      *"-x /usr/local/bin/tehas-git-credential"*) [ -e "$T/fx/image.helper" ] || exit 1 ;;
+      *"-x /usr/local/bin/tehas-git-credential"*) [ ! -e "$T/fx/image.old" ] || exit 1 ;;
       *) [ -e "$T/fx/caps.json" ] || exit 1; cat "$T/fx/caps.json" ;;
     esac ;;
 esac"####,
