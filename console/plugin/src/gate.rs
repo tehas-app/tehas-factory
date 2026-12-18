@@ -34,6 +34,7 @@ use path::Route;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
+use tehas_core::plugin::adapter_label;
 use tehas_ports::{Account, Got, Identity, Outcome, SignInCode, Unread, WebLink};
 
 /// A press within this many seconds of the plugin's last is 429.
@@ -554,12 +555,13 @@ impl Gate {
     }
 
     fn github_refusal(&self) -> Response {
+        let who = adapter_label();
         Response::with(
             503,
             "text/html; charset=utf-8",
             page::refusal(
-                "GitHub could not be asked",
-                "GitHub did not answer whether you have access, so you are not let in. Try again in a minute.",
+                &format!("{who} could not be asked"),
+                &format!("{who} did not answer whether you have access, so you are not let in. Try again in a minute."),
             ),
         )
     }
@@ -735,7 +737,8 @@ impl Gate {
                 page::refusal(
                     "No access",
                     &format!(
-                        "The GitHub account {} does not have the access to the factory's repository that this factory's plugins need.",
+                        "The {} account {} does not have the access to the factory's repository that this factory's plugins need.",
+                        adapter_label(),
                         person.login.as_str()
                     ),
                 ),
@@ -1637,9 +1640,10 @@ mod signin {
         assert_eq!(cb.status, 403);
         let page = String::from_utf8(cb.bytes()).unwrap();
         assert!(
-            page.contains(
-                "The GitHub account alice does not have the access to the factory&#39;s repository that this factory&#39;s plugins need."
-            ),
+            page.contains(&format!(
+                "The {} account alice does not have the access to the factory&#39;s repository that this factory&#39;s plugins need.",
+                adapter_label()
+            )),
             "{page}"
         );
         assert!(set(&cb, auth::SESSION).is_none());
