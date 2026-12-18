@@ -30,9 +30,9 @@
 //! back into the release's section of CHANGELOG.md (`--release`'s, else
 //! Unreleased): one line per move under `### Changes`, and `### Held back`.
 //!
-//! scripts/tag-release.sh runs `move` through scripts/pins.sh before it
-//! tags, on the heads that carry that script; a head without it moves
-//! nothing.
+//! tag-release runs the move in its own process through [`carries`] and
+//! [`move_release`] before it tags, on the heads that carry the pinned
+//! tools; a head without them is named as skipped in one line.
 //!
 //! Exit: 0 done; 1 a source could not be read, or a move could not be made
 //! (the tree may then be half moved: the caller throws it away); 64 usage.
@@ -98,6 +98,29 @@ fn usage() -> u8 {
     eprintln!("usage: xtask pins check --root <dir>");
     eprintln!("       xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]");
     64
+}
+
+/// Whether a tree carries the pinned tools this module moves: `present`
+/// answers for one path under the tree. tag-release asks it of its head, in
+/// the worktree and in the commit, and says what it skips when they are out.
+pub fn carries(mut present: impl FnMut(&str) -> bool) -> bool {
+    present("host/versions.env") && present(solid::MAIN_RS)
+}
+
+/// The release's move of the pinned tools in the tree at `root`: the same
+/// move `pins move --root` makes for that release, the lines it prints.
+/// tag-release calls this module itself and proposes a pull request with
+/// the moves; a failed move may have left the tree half moved, and its
+/// caller throws the tree away.
+pub fn move_release(root: &Path, release: &str, pages: &Pages) -> Result<Vec<String>, String> {
+    run(
+        root,
+        Some(release),
+        &Curl {
+            pages,
+            curl: "curl",
+        },
+    )
 }
 
 fn read(path: &Path) -> Result<String, String> {
