@@ -202,12 +202,14 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     has(&section, "`TEHAS_ADAPTER` is its selector");
     has(&section, "the release names as its default");
     has(&section, "does what the line taken out does");
-    // The one name of the default, read from the release's default
-    // entries through the vetting tool's own answer: entries that single
-    // out no one adapter are an error there that says why, so this law
-    // holds the rule to the same source the rule itself reads.
-    let name = tehas_core::plugin::vetted::default_adapter_label(
+    // The one plugin name of the default, read the way the release's own
+    // default_adapter reads it, over the release's entries and its pin:
+    // entries that single out no one adapter are an error there that says
+    // why, so this law holds the rule to the same source the rule itself
+    // reads.
+    let name = tehas_core::features::release_adapter_plugin(
         &fs::read(root().join("api/plugins-default")).unwrap(),
+        &fs::read_to_string(root().join("api/adapter/component.pin")).unwrap(),
     )
     .unwrap_or_else(|why| panic!("the default entries give no one name: {why}"));
     // Choosing the default does what the line taken out does.
@@ -230,6 +232,15 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     let pin = "plugin:github@0123456789abcdef0123456789abcdef01234567";
     let done = valid("TEHAS_ADAPTER", pin);
     assert_eq!(done.rc, 1, "{pin}");
+    // The value is the entry's own word: the label it shows a screen, a
+    // padded name and the prefixed form of a text all refuse, each naming
+    // the one value the setting takes (tehas-app/tehas-factory#5094).
+    for value in ["GitHub", " github", "plugin:github"] {
+        let done = valid("TEHAS_ADAPTER", value);
+        assert_eq!(done.rc, 1, "TEHAS_ADAPTER={value:?}");
+        assert!(done.out.starts_with("expected no value"), "{}", done.out);
+        assert!(done.out.contains(&name), "names the value: {}", done.out);
+    }
     // The pin is named as planned, and growth only adds.
     has(
         &section,

@@ -979,20 +979,22 @@ fn clean_dirs(v: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The release's default entries, compiled in so the selector's rule can
-/// name its one value: the bytes arrive with the binary, no load opens a
-/// file for them.
+/// The release's default entries and its adapter pin, compiled in so the
+/// selector's rule can name its one value: the bytes arrive with the
+/// binary, no load opens a file for them.
 const SELECTED_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+const SELECTED_PIN: &str = include_str!("../../../../api/adapter/component.pin");
 
-/// What a selector says to each value it refuses: the one name of the
-/// default it runs is taken, any other text refuses with a line naming it.
-/// Empty is taken before the entries are read, so a load of an empty
-/// setting never reaches them.
+/// What a selector says to each value it refuses: the one plugin name of
+/// the default it runs is taken, any other text refuses with a line naming
+/// it. The name is the entry's own, not its label for the screen. Empty is
+/// taken before the entries are read, so a load of an empty setting never
+/// reaches them.
 fn selector(v: &str) -> Result<(), String> {
     if v.is_empty() {
         return Ok(());
     }
-    let name = crate::plugin::vetted::default_adapter_label(SELECTED_ENTRIES)?;
+    let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)?;
     if v == name {
         return Ok(());
     }
@@ -1366,9 +1368,11 @@ mod tests {
         assert!(row.when == When::Given && row.default.is_none());
         assert_eq!(words("TEHAS_ADAPTER"), None);
         takes("TEHAS_ADAPTER", "");
-        // The one value is the name the release's default entries carry.
-        let name = crate::plugin::vetted::default_adapter_label(SELECTED_ENTRIES)
+        // The one value is the plugin name the release's default entries
+        // carry, the entry's own word, never the label it shows a screen.
+        let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)
             .expect("the shipped entries name their one adapter");
+        assert_eq!(name, name.to_ascii_lowercase(), "the entry's name, not its label");
         takes("TEHAS_ADAPTER", &name);
         // Any other text refuses, and every refusal names the one value the
         // setting takes. Choosing the default is empty: both run it.
@@ -1381,8 +1385,9 @@ mod tests {
             "built-in",
             "default",
             " ",
-            "github",
+            "GitHub",
             "GitHub ",
+            " github",
             " GitHub",
             "plugin:github",
             "plugin:github@0123456789abcdef0123456789abcdef01234567",

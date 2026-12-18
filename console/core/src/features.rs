@@ -1494,12 +1494,13 @@ mod tests {
         }
         assert!(on_in("adapter", &vars(&[])));
         assert!(on_in("adapter", &vars(&[("TEHAS_ADAPTER", "")])));
-        // Choosing the default does what empty does: the one name of the
-        // default, read from the release's default entries, keeps the
-        // feature on in every build too (tehas-app/tehas-factory#5094).
-        let chosen = crate::plugin::vetted::default_adapter_label(include_bytes!(
-            "../../../api/plugins-default"
-        ))
+        // Choosing the default does what empty does: the one plugin name
+        // of the default, read from the release's default entries and its
+        // pin, keeps the feature on in every build too (tehas-app/tehas-factory#5094).
+        let chosen = release_adapter_plugin(
+            include_bytes!("../../../api/plugins-default"),
+            include_str!("../../../api/adapter/component.pin"),
+        )
         .expect("the release's default entries name their adapter");
         assert!(on_with(
             "adapter",
@@ -1627,9 +1628,10 @@ mod tests {
                 "{value:?}"
             );
         }
-        let chosen = crate::plugin::vetted::default_adapter_label(include_bytes!(
-            "../../../api/plugins-default"
-        ))
+        let chosen = release_adapter_plugin(
+            include_bytes!("../../../api/plugins-default"),
+            include_str!("../../../api/adapter/component.pin"),
+        )
         .expect("the release's default entries name their adapter");
         let get = vars(&[("TEHAS_ADAPTER", chosen.as_str())]);
         assert!(on_with("adapter", &get, false), "release {chosen:?}");

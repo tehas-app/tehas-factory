@@ -456,15 +456,18 @@ fn adapter_refusal(
 /// entries name, so only that plugin at the commit the pin holds is named
 /// here, and the words of a refusal name the setting and what it accepts.
 /// The selector's rule takes the line unset, empty, or naming the release's
-/// default adapter with its one label, and choosing that default does what
-/// empty does (tehas-app/tehas-factory#5094): the label answers as if the
-/// line were not there. This is the row's half of the expand wiring, the
-/// path the load opens beside the rule when the contract step names the
-/// value.
+/// default adapter with its one plugin name, the entry's own word and never
+/// its label, and choosing that default does what empty does
+/// (tehas-app/tehas-factory#5094): the name answers as if the line were not
+/// there. This is the row's half of the expand wiring, the path the load
+/// opens beside the rule when the contract step names the value.
 fn named_refusal(named: &str, name: &str, pin: &AdapterPin) -> Option<String> {
     if named.is_empty()
-        || tehas_core::plugin::vetted::default_adapter_label(RELEASE_DEFAULTS.as_bytes())
-            .is_ok_and(|label| label == named)
+        || tehas_core::features::release_adapter_plugin(
+            RELEASE_DEFAULTS.as_bytes(),
+            RELEASE_PIN,
+        )
+        .is_ok_and(|plugin| plugin == named)
     {
         return None;
     }
@@ -1976,10 +1979,10 @@ mod tests {
         let sum = tehas_core::sum::sha256_hex(bytes);
         let (home, pin) = adapter_home("adapter-builtin-bytes", Some(bytes), &sum);
         let want = "{\"api\":1,\"adapter\":\"github\",\"plugins\":[{\"name\":\"github\",\"kind\":\"adapter\",\"url\":null,\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"tag\":\"v1.0.0-rc.5\",\"asset_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"component_sha256\":\"ca58606aaa70d3a19ee787de5b8a93483818d28feb9ceb2af86f64deab0d24c1\",\"grants\":[],\"state\":\"ready\",\"refusal\":null,\"manifest_sha256\":null,\"package_sha256\":null,\"vetted_serial\":null,\"standing\":\"none\",\"standing_why\":\"the adapter this release pins, which the adapter host runs\",\"last_run\":null,\"tokens_today\":0}]}";
-        // Choosing the default does what empty does: the one name of the
-        // default answers byte for byte as if the line were not there.
-        let chosen = tehas_core::plugin::vetted::default_adapter_label(RELEASE_DEFAULTS.as_bytes())
-            .expect("the release's default entries name their adapter");
+        // Choosing the default does what empty does: the one plugin name
+        // of the default answers byte for byte as if the line were not
+        // there.
+        let chosen = default_adapter().expect("the release's default entries name their adapter");
         for get in [
             vars(&[]),
             vars(&[("TEHAS_ADAPTER", "")]),
