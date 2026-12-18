@@ -2983,7 +2983,7 @@ fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
         &none_table(
             &["{\"operation\": \"assets.read\", \"kind\": \"rest\", \"method\": \"GET\", \
                 \"path\": \"/files/plain\", \"origin\": \"api\", \"keys\": [], \
-                \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}"],
+                \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}".to_string()],
             &[("assets.read", "none", 0, &["assets.read"])],
         ),
         None,

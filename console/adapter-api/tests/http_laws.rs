@@ -4722,6 +4722,31 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
     );
 }
 
+/// The arm reads the row's list of port methods as a word of its own:
+/// the row of the path speaks for the calls it names and for no other,
+/// so a call of the very same shape of path whose port method the row
+/// leaves unnamed — of the same origin, GET, no keys, no body — still
+/// rides bare. The check for the naming is the gate's, not the
+/// component's: the component could spell any call under the path.
+#[test]
+fn the_row_carries_only_the_port_method_it_names() {
+    let mut g = vetted_gate();
+    let mut call = v_call(vec![thread_route(PAGES, vec![])]);
+    call.method = s("files.list");
+    g.begin(call, soon(), None).expect("the call begins");
+    g.request(thread(PAGES)).expect("the un-named call's request goes");
+    assert_eq!(g.wire().seen.len(), 1);
+    assert_eq!(
+        g.wire().seen[0].credential, None,
+        "the row names files.read alone: a call it leaves unnamed rides bare"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint goes out for a call outside the row's naming"
+    );
+}
+
 /// A call of a credentials method in flight stands above the token
 /// row: even where the row of an origin of no credential names its
 /// method and says the factory's word, no token rides this arm for it.
