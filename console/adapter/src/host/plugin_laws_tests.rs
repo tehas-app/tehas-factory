@@ -612,6 +612,7 @@ impl Laws {
             repo: Some(repository.to_string()),
             upstream: None,
             settings_row: false,
+            agent: None,
         };
         let (book, log) = (self.book.clone(), self.log.clone());
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {

@@ -274,6 +274,60 @@ mod tests {
         .is_err());
     }
 
+    /// The agent's uid is a peer on the agent's socket alone: the
+    /// service's check refuses it as every uid that is neither the login
+    /// user nor root, whatever gid it carries and whatever the group
+    /// file says, and its own check admits it and root alone. The
+    /// socket the unit names the agent's uid on is the one place that
+    /// uid opens.
+    #[test]
+    fn the_agents_uid_opens_no_other_socket() {
+        let agent = 4012u32;
+        let want = peer();
+        for gid in [0u32, 2102, 4012] {
+            assert!(
+                accepts(
+                    &Cred { uid: agent, gid },
+                    &want,
+                    "tehas-ad-i:x:2102:tehas-i,tehas-agent"
+                )
+                .is_err(),
+                "the agent's uid is no service peer, gid {gid} notwithstanding"
+            );
+        }
+        let own = Peer::Own { uid: agent };
+        assert_eq!(
+            accepts(
+                &Cred {
+                    uid: agent,
+                    gid: agent
+                },
+                &own,
+                ""
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            accepts(&Cred { uid: 0, gid: 0 }, &own, ""),
+            Ok(()),
+            "root is admitted beside the agent, as on every socket"
+        );
+        for other in [1u32, 999, 2002, 4011, 4013, 65534] {
+            assert!(
+                accepts(
+                    &Cred {
+                        uid: other,
+                        gid: agent
+                    },
+                    &own,
+                    GROUPS
+                )
+                .is_err(),
+                "uid {other} is no agent's peer, its group notwithstanding"
+            );
+        }
+    }
+
     /// A child serves its own account alone: an equal uid is the peer,
     /// root is admitted beside it as DS2's F-WIRE has it, and no other
     /// uid is a peer whatever its group. The group text of the service

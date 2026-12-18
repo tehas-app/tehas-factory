@@ -1,5 +1,7 @@
 //! The five sockets, one per caller, and their fixed port sets (plugin
-//! spec 10.5: "One socket per caller, no confused deputy"). Callers are
+//! spec 10.5: "One socket per caller, no confused deputy"), beside the
+//! agent's socket the host binds in a folder of its own where the unit
+//! names the agent's uid ([`bind_agent`]). Callers are
 //! separated by socket path; each socket serves a fixed set of port
 //! methods, so a program that uses only its own socket, such as the MCP
 //! server or the plugin gate, can't be made to act with another caller's
@@ -25,6 +27,17 @@ pub const NAMES: [&str; 5] = [
     "mcp.sock",
     "plugin-gate.sock",
 ];
+
+/// The agent's socket file, bound not in the socket folder but in the
+/// folder of the agent's own beside it, and only where the unit names
+/// the agent's uid: the host admits that uid and root there alone.
+pub const AGENT_NAME: &str = "agent.sock";
+
+/// The scope words the agent's socket knows, and no others. A frame on
+/// the agent's socket that carries a word outside this list is refused
+/// before any credential of it is read: the host holds the scope, never
+/// the frame text.
+pub const AGENT_SCOPES: [&str; 2] = ["agent", "read"];
 
 /// One caller's socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +191,57 @@ pub fn serves(socket: Socket, port: Port) -> bool {
         // sign-in alone: the desk answers that one call there and turns
         // the other four away, so no other credential crosses the gate.
         Socket::PluginGate => matches!(port, Port::Site | Port::Identity | Port::Credential),
+    }
+}
+
+/// The port set of the agent's socket: the reads the world exports and
+/// their writes, the identity and the board, and no code host writes, no
+/// mint, no credential. The agent reads and writes its own work; it
+/// mints no token and answers none of the credential port's five calls,
+/// on any frame.
+pub fn serves_agent(port: Port) -> bool {
+    matches!(
+        port,
+        Port::Site
+            | Port::Tickets
+            | Port::TicketWrites
+            | Port::Blueprints
+            | Port::BlueprintWrites
+            | Port::CodeHost
+            | Port::Identity
+            | Port::Board
+    )
+}
+
+/// Which socket of the host answers a connection: one of the five caller
+/// sockets, or the agent's own. The socket decides the port set, never
+/// the frame text (10.5). The agent's socket is named by no [`Socket`] a
+/// caller dials: it is the host's, and the peer check, not a path a
+/// caller reaches, says who may stand on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Serve {
+    /// One of the five caller sockets.
+    Caller(Socket),
+    /// The agent's socket, in the folder of the agent's own.
+    Agent,
+}
+
+impl Serve {
+    /// The socket's file name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Serve::Caller(socket) => socket.name(),
+            Serve::Agent => AGENT_NAME,
+        }
+    }
+
+    /// Whether this socket serves `port`: the table of 10.5 for the
+    /// callers, [`serves_agent`] for the agent.
+    pub fn serves(self, port: Port) -> bool {
+        match self {
+            Serve::Caller(socket) => serves(socket, port),
+            Serve::Agent => serves_agent(port),
+        }
     }
 }
 
@@ -411,4 +475,70 @@ fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
         bound.push((socket, listener));
     }
     Ok(Listeners { bound })
+}
+
+/// Binds the agent's socket in the folder of the agent's own, `dir`, the
+/// folder the host holds beside the socket folder. The folder is the
+/// host's: made 0711 here when the unit first names the agent, and
+/// refused when it stands as a link or a file, as a directory its group
+/// or others may write to, or as a directory another account owns. The
+/// file is made 0606: it stands reachable, and the host's peer check
+/// admits the agent's uid and root alone on it, so a connection of any
+/// other account is closed before it reads a frame. As [`bind`], the
+/// file is bound in a stage of the host's own and moved into place, a
+/// stale file is unlinked and a live host's is refused.
+pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
+    let refuse = |why: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} {why}", dir.display()),
+        ))
+    };
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return refuse("is not a directory, and a link is not followed");
+            }
+            if meta.mode() & 0o022 != 0 {
+                return refuse("may be written by its group or by others");
+            }
+        }
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new().mode(0o711).create(dir)?;
+            // The mode is set outright, whatever the umask gave: others
+            // may pass the folder on their way to a path they already
+            // know, and list nothing in it.
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o711))?;
+        }
+        Err(why) => return Err(why),
+    }
+    let path = dir.join(AGENT_NAME);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        // A socket another live host answers is not ours to unlink:
+        // only a file whose process is gone is stale.
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a live host answers {}", path.display()),
+            ));
+        }
+        std::fs::remove_file(&path)?;
+    }
+    let stage = dir.join(".b");
+    if std::fs::symlink_metadata(&stage).is_ok() {
+        std::fs::remove_dir_all(&stage).or_else(|_| std::fs::remove_file(&stage))?;
+    }
+    std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
+    // The stage was made in this folder: if the folder is not the host's
+    // own, the stage is not either, and nothing is bound in it.
+    if std::fs::symlink_metadata(&stage)?.uid() != std::fs::symlink_metadata(dir)?.uid() {
+        let _ = std::fs::remove_dir_all(&stage);
+        return refuse("is not owned by the host's user");
+    }
+    let staged = stage.join("a");
+    let listener = std::os::unix::net::UnixListener::bind(&staged)?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o606))?;
+    std::fs::rename(&staged, &path)?;
+    let _ = std::fs::remove_dir_all(&stage);
+    Ok(listener)
 }
