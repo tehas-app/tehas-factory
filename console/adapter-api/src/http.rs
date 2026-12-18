@@ -1774,6 +1774,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         }
     }
 
+    /// One segment of a carried path, percent decoded as the fill rules
+    /// below decode the very same hop: an escape that is no escape stays
+    /// as it stands, so the carry check and the fill rules read one path
+    /// off the redirect.
+    fn carry_segment(s: &str) -> String {
+        rules::decode(s).unwrap_or_else(|| s.to_string())
+    }
+
     /// Where a redirect from `url` goes, and the routes its path names, if
     /// it may: `https`, a granted origin, the path rules, and a path named
     /// by routes of the call in flight for `method` whose class is `write`.
@@ -1786,15 +1794,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// The hop goes out with the query rebuilt from the pairs checked,
     /// encoded as the host encodes a request's, never as the server
     /// wrote it: text the decoded check does not see, such as a raw
-    /// `;`, never reaches the wire.
-    /// One segment of a carried path, percent decoded as the fill rules
-    /// below decode the very same hop: an escape that is no escape stays
-    /// as it stands, so the carry check and the fill rules read one path
-    /// off the redirect.
-    fn carry_segment(s: &str) -> String {
-        rules::decode(s).unwrap_or_else(|| s.to_string())
-    }
-
+    /// `;`, never reaches the wire. A redirect that arrives at a further
+    /// redirect is judged by this law again upon its own hop: every
+    /// hop re-meets these holds from the top, and a carry earned at
+    /// one hop never stands for the next.
     fn redirect(
         &self,
         url: &Url,
