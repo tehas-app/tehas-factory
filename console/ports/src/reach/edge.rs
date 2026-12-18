@@ -1744,15 +1744,16 @@ mod tests {
         assert!(said.contains("token"), "the debug names what was taken");
     }
 
-    // The laws of the fill (the manager's refusal rule, msg 8529): a
-    // value the host puts into a row must pass the check of the kind
-    // the row declared, an unknown kind is refused, and a value that
-    // goes into a path holds no slash, no question mark, no hash sign,
-    // no percent sign, no backslash and no control character, is never
-    // exactly the folder itself or the one above it, and carries the
-    // literal behind it included. Nothing is encoded on the way: the route check sees the
-    // very bytes that are sent. Each check is the gate's own, called
-    // where it stands in the ports (msg 8621); the law beside
+    // The laws of the fill: a value the host puts into a row must pass
+    // the check of the kind the row declared, an unknown kind is
+    // refused, and a value that goes into a path holds no slash, no
+    // question mark, no hash sign, no percent sign, no backslash and no
+    // control character, is never exactly the folder itself or the one
+    // above it, and carries the literal behind it included. The reason
+    // is the last trusted hop: nothing is encoded on the way, so the
+    // route check must see the very bytes that are sent, and what it
+    // held is what the provider is given. Each check is the gate's own,
+    // called where it stands in the ports; the law beside
     // `each_type_refuses_what_is_outside_it` in `adapter-api` pairs the
     // kind word with the gate's type and says both sides take the same
     // values.
@@ -1961,8 +1962,9 @@ mod tests {
 
     #[test]
     fn a_path_value_holds_no_separator_and_no_percent() {
-        // The five refusals the manager named, on the widest kind: the
-        // slash that would make a second part, the question mark and
+        // The five refusals of the path rule, read first on the widest
+        // kind, where no kind check answers for the bytes: the slash
+        // that would make a second part, the question mark and
         // the hash that would end the path, the percent that would
         // speak an encoded byte, and the control character.
         filled_refused("text(20)", "a/b");
