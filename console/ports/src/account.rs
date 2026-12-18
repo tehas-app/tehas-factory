@@ -1,5 +1,5 @@
 //! Accounts and actors: `Realm`, `Login`, `AccountId`, `Account`, `Actor`,
-//! `Relation`, `Scope`, `Secret`, `Token`, `PersonToken`,
+//! `Relation`, `Scope`, `Secret`, `Token`, `PersonToken`, `Payer`,
 //! `Keyring`, `DeployCredential`, `TokenStore`,
 //! `TokenLock`, `SiteId`, `GrantId`, `Covers`, `Kept`.
 
@@ -224,6 +224,16 @@ new!(PersonToken {
     who: AccountId
 });
 
+/// Who a limit's hold is paid by: the factory, or the one person whose
+/// call took it, so a hold is ever charged to the account that spent it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Payer {
+    /// The factory's own account pays.
+    Factory,
+    /// That person's account pays.
+    Person(AccountId),
+}
+
 /// The caller's store of person and deploy credentials, in memory. The
 /// adapter asks it per handle and keeps the answer no longer than the
 /// handle.
@@ -403,6 +413,17 @@ mod tests {
         assert!(!printed.contains("ghs_not_a_live_token_shape"), "{printed}");
         assert!(printed.contains("42"), "the account it is whose stands");
         assert_eq!(t.who, AccountId::new("42"));
+    }
+
+    /// The payer is the factory or one named person: two payers of one
+    /// account are equal, and the factory pays for no account.
+    #[test]
+    fn a_hold_is_paid_by_the_factory_or_by_that_person() {
+        let person = Payer::Person(AccountId::new("7"));
+        assert_eq!(person.clone(), Payer::Person(AccountId::new("7")));
+        assert_ne!(person, Payer::Person(AccountId::new("8")));
+        assert_ne!(person, Payer::Factory);
+        assert_ne!(Payer::Factory, Payer::Person(AccountId::new("7")));
     }
 
     #[test]
