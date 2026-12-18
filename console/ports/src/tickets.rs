@@ -225,9 +225,24 @@ pub struct Part {
     pub key: Ref<TicketKey>,
     /// It is open.
     pub open: bool,
+    /// Its title; None for a part the reader may not see, as of a
+    /// project outside this one.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Where a person opens it; None where the reader may not see the
+    /// part, as for its `title`.
+    #[serde(default)]
+    pub link: Option<WebLink>,
 }
 
-new!(Part { key: Ref<TicketKey>, open: bool });
+new!(
+    Part {
+        key: Ref<TicketKey>,
+        open: bool
+    },
+    title,
+    link
+);
 
 /// A blocker may be a change where the site lets a ticket wait on one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -599,6 +614,10 @@ pub struct TicketChange {
     pub text: String,
     /// When it closed, if it is closed.
     pub closed: Option<At>,
+    /// Its parts, whole, as `parts` answers them. Past the read's bound
+    /// the whole delta is `Unread(TooLarge)`.
+    #[serde(default)]
+    pub parts: Vec<Part>,
 }
 
 new!(
@@ -606,7 +625,8 @@ new!(
         digest: TicketDigest
     },
     text,
-    closed
+    closed,
+    parts
 );
 
 /// Tickets and notes changed since a cursor, and where to read on from.
@@ -684,12 +704,18 @@ pub struct MarkHeld {
     pub mark: Mark,
     /// The site's id of it, which a rename keeps.
     pub id: MarkId,
+    /// When the mark was made, if the site says. A rename keeps it.
+    #[serde(default)]
+    pub created: Option<At>,
 }
 
-new!(MarkHeld {
-    mark: Mark,
-    id: MarkId
-});
+new!(
+    MarkHeld {
+        mark: Mark,
+        id: MarkId
+    },
+    created
+);
 
 /// The tickets port's reads. A handle is bound to one project, one actor
 /// and one caller name.
