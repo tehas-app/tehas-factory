@@ -1177,9 +1177,10 @@ mod tests {
         // anywhere: the reader holds it to the one bound carrier, so it
         // is read on the carrier row by `the_carried_word_stands_on_the_
         // one_bound_carrier_alone` and takes here only its place in the
-        // vocabulary. The two credential words are read too, and a route
-        // that binds either is refused: each stands in the table only in
-        // `a_table_that_binds_a_taken_value_is_refused` and its holder
+        // vocabulary. The two credential words are read too, and a row
+        // that binds one stands only as a ports' row: each of them
+        // appears on the plain sample only in
+        // `a_taken_value_on_another_route_is_refused` and its holder
         // twin, where the refusal is the point.
         for word in words
             .iter()
