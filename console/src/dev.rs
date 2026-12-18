@@ -754,13 +754,15 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         name: &who.name,
         email: &who.email,
     };
-    let envs = sandbox::env_options_with(
+    let envs = match sandbox::env_options(
         Kind::Session,
         &who_git,
         &sandbox::ensemble(Kind::Session),
         &sandbox::tokens(),
-        Token::App,
-    );
+    ) {
+        Ok(envs) => envs,
+        Err(why) => return undone(format!("tehas dev: {why}, not starting a session")),
+    };
     let paths = Paths {
         tree: &tree,
         host: &tree,
@@ -816,9 +818,7 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         pi: &given.pi,
     };
     let mut run = docker();
-    let status = sandbox::give_token(&mut run, Token::App)
-        .args(line.words())
-        .status();
+    let status = run.args(line.words()).status();
     let rc = status.map_or(127, |s| {
         s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
     });

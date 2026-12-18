@@ -171,7 +171,6 @@ if [ "$1" = image ]; then
   exit
 fi
 printf "%s\n" "$@" >"$T/calls/docker.args.$$"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token"
 prev=""
 for a in "$@"; do
   if [ "$prev" = --cidfile ]; then
@@ -347,8 +346,7 @@ after() { cycle_args | awk -v flag="$1" 'prev == flag { print } { prev = $0 }'; 
 
 # What the cycle's container is given (AGENTS.md rule 4): the variables, by
 # name, and the mounts when it is given nothing of the issue.
-want="GH_TOKEN
-GIT_CONFIG_COUNT
+want="GIT_CONFIG_COUNT
 GIT_CONFIG_KEY_0
 GIT_CONFIG_KEY_1
 GIT_CONFIG_KEY_2

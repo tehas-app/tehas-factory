@@ -78,8 +78,7 @@ pub const PUSH_SAYS: &str = "fatal: could not read from remote repository";
 /// What the cycle's container is given (AGENTS.md rule 4): its variables, by
 /// name, in the order the shell tests list them.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const WANT: &str = "GH_TOKEN
-GIT_CONFIG_COUNT
+pub const WANT: &str = "GIT_CONFIG_COUNT
 GIT_CONFIG_KEY_0
 GIT_CONFIG_KEY_1
 GIT_CONFIG_KEY_2
@@ -280,7 +279,6 @@ if [ "$1" = image ]; then
   exit
 fi
 printf "%s\n" "$@" >"$T/calls/docker.args.$$"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token"
 prev=""
 for a in "$@"; do
   if [ "$prev" = --cidfile ]; then
@@ -1034,6 +1032,7 @@ impl World {
             (TokenDir::Session, "session"),
         ] {
             let dir = home.token_dir(dir);
+            self.home_file(dir.join("user"), "tehas-bot[bot]\n");
             self.home_file(dir.join("token"), format!("ghs_{token}\n"));
             self.home_file(dir.join("token.expires"), format!("{until}\n"));
         }

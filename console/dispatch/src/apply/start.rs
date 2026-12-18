@@ -378,10 +378,10 @@ impl Writer {
     /// Ask the sandbox whether it can push, when the fault of
     /// `state/push-fault.json` has aged out: the dry-run container a cycle's
     /// start runs (`tehas_core::sandbox::push_check`), with the cycle's own
-    /// token, network and git configuration, in a fresh copy of the checkout
-    /// as the cycle's workspace is (`tehas_core::sandbox::clone`), so no
-    /// container is given the host's checkout. The caller reads the file back
-    /// and the rules decide on it.
+    /// network, git configuration and credential folder, in a fresh copy of
+    /// the checkout as the cycle's workspace is (`tehas_core::sandbox::clone`),
+    /// so no container is given the host's checkout. The caller reads the file
+    /// back and the rules decide on it.
     ///
     /// A pass takes the file off. A refusal writes it fresh with git's line, so
     /// the hold starts again. A probe the host could not run records nothing,
@@ -395,8 +395,8 @@ impl Writer {
         if dry {
             return (Vec::new(), true);
         }
-        // The probe hands the App's cycle token to a container: none is
-        // asked where the site is the operator's.
+        // The probe asks a container to sign with the App's cycle
+        // credentials: none is asked where the site is the operator's.
         if !self.gh_on_host {
             let line = "push probe: not run where the site is the operator's: the fault holds";
             return (vec![line.into()], true);
@@ -411,7 +411,7 @@ impl Writer {
         let not_asked = |why: &str| {
             format!("WARN: the sandbox could not be asked whether it can push: {why}: no fault recorded")
         };
-        let (words, token) = match self.push_probe_words(tree) {
+        let words = match self.push_probe_words(tree) {
             Ok(w) => w,
             Err(why) => return (vec![not_asked(&why)], false),
         };
@@ -422,7 +422,7 @@ impl Writer {
             return (vec![not_asked("no place to write the check's log")], false);
         }
         let wait = self.host.push_probe_wait;
-        let said = tehas_core::sandbox::probe_push(&words, token.as_deref(), wait, &log);
+        let said = tehas_core::sandbox::probe_push(&words, wait, &log);
         let _ = std::fs::remove_file(&log);
         if !said.ran {
             return (vec![not_asked(&said.line)], false);
@@ -441,15 +441,12 @@ impl Writer {
         (vec![line], true)
     }
 
-    /// The probe's command and the token it is given as GH_TOKEN, or why the
-    /// host cannot ask. Every reason is a fault of the host, not an answer of
-    /// the sandbox. `tree` is where the copy of the checkout is made.
-    fn push_probe_words(
-        &self,
-        tree: &std::path::Path,
-    ) -> Result<(Vec<String>, Option<String>), String> {
+    /// The probe's command, or why the host cannot ask. Every reason is a
+    /// fault of the host, not an answer of the sandbox. `tree` is where the
+    /// copy of the checkout is made.
+    fn push_probe_words(&self, tree: &std::path::Path) -> Result<Vec<String>, String> {
         if let Some(cmd) = &self.host.push_probe_cmd {
-            return Ok((vec![cmd.clone()], None));
+            return Ok(vec![cmd.clone()]);
         }
         if self.host.image.is_empty() {
             return Err("no sandbox image to ask".into());
@@ -458,9 +455,6 @@ impl Writer {
             return Err("tehas.slice gives a container less than the 10m it needs".into());
         };
         let network = tehas_core::sandbox::network(&self.host.aliases)?;
-        let Some(token) = crate::read::run::read_cycle_token(&self.home, self.bound) else {
-            return Err("no cycle token from the app".into());
-        };
         // A dry run of the default branch's tip, which GitHub already holds,
         // needs no history behind it.
         let tree_s = tree.to_string_lossy().into_owned();
@@ -478,20 +472,27 @@ impl Writer {
             email: "",
         };
         let env =
-            tehas_core::sandbox::env_options(tehas_core::sandbox::Kind::Cycle, &who, &[], &[]);
+            tehas_core::sandbox::env_options(tehas_core::sandbox::Kind::Cycle, &who, &[], &[])?;
+        let credentials = Home::new(&self.home)
+            .token_dir(tehas_core::home::TokenDir::Cycle)
+            .to_string_lossy()
+            .into_owned();
         let mut words = tehas_core::sandbox::push_check(
             &security,
             &tehas_core::sandbox::user(),
             &env,
             &network,
-            &tree_s,
-            &tree_s,
+            &tehas_core::sandbox::CheckMounts {
+                tree: &tree_s,
+                host: &tree_s,
+                credentials: &credentials,
+            },
             &self.host.image,
         );
         // The poll's own docker in place of the bare name. The check never
         // pulls, so the image is the host's own.
         words[0] = self.docker.clone();
-        Ok((words, Some(token)))
+        Ok(words)
     }
 
     /// start_cycles: a run of start actions. The poll's exit status when it

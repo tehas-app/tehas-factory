@@ -12,7 +12,6 @@ n=0
 n=$((n + 1))
 printf "%s\n" "$n" >"$T/docker.n"
 printf "%s\n" "$@" >"$T/calls/docker.args.$n"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token.$n"
 case " $* " in
   *" stop "*) : >"$T/calls/stopped" ;;
   *" /opt/pi-rukas/bin/pi-rukas-headless plan "*)

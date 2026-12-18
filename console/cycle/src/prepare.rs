@@ -468,7 +468,14 @@ pub fn check(c: &Check) -> i32 {
         email: &email,
     };
     let kind = Kind::Cycle;
-    let mut vars = sandbox::env_options(kind, &who, &sandbox::ensemble(kind), &sandbox::tokens());
+    let mut vars =
+        match sandbox::env_options(kind, &who, &sandbox::ensemble(kind), &sandbox::tokens()) {
+            Ok(vars) => vars,
+            Err(why) => {
+                eprintln!("tehas work: {why}, not starting a cycle");
+                return 78;
+            }
+        };
     let hosts = match sandbox::network(&env("PI_ENSEMBLE_HOST_ALIASES")) {
         Ok(hosts) => hosts,
         Err(why) => {
@@ -969,15 +976,23 @@ fn record_fault(home: &Path, line: &str, at: i64) {
 /// in the container. None only when the check ran and passed; else the status
 /// to exit with. A check the host could not run is not a fault of the sandbox:
 /// it records none.
-fn push_check(t: &Tree, state: &Value, tree: &str, preflight: &Path) -> Option<i32> {
+fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path) -> Option<i32> {
     let image = env("PI_ENSEMBLE_IMAGE");
+    let credentials = Home::new(home)
+        .token_dir(tehas_core::home::TokenDir::Cycle)
+        .to_string_lossy()
+        .into_owned();
+    let wd = env("TEHAS_WORK_DIR");
     let words = sandbox::push_check(
         &list(state, "security"),
         &sandbox::user(),
         &list(state, "env"),
         &list(state, "hosts"),
-        &env("TEHAS_WORK_DIR"),
-        tree,
+        &sandbox::CheckMounts {
+            tree: &wd,
+            host: tree,
+            credentials: &credentials,
+        },
         &image,
     );
     // A name that cannot be opened for append is the host's fault, and no check
@@ -1003,7 +1018,7 @@ fn push_check(t: &Tree, state: &Value, tree: &str, preflight: &Path) -> Option<i
         }
     };
     let rc = code(
-        sandbox::give_cycle_token(&mut bounded(10, t.push_wait, &words))
+        bounded(10, t.push_wait, &words)
             .stdout(log)
             .stderr(err)
             .status(),
@@ -1315,7 +1330,7 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         eprintln!("tehas work: could not list the files of {tree}, not starting a cycle");
         return 78;
     };
-    if let Some(rc) = push_check(t, &state, &tree, &preflight) {
+    if let Some(rc) = push_check(t, home, &state, &tree, &preflight) {
         // A check the sandbox refused is the host's fault, not the issue's. One
         // that could not be run at all is not: it wrote no words of its own, and
         // the filesystem fault that stopped it is no refusal of a push.
@@ -2309,7 +2324,13 @@ pub(crate) mod tests {
         // words, with 78 like every other fault of the host: it is not told as a
         // sandbox that refused to push, and it records no push fault (#2227).
         assert_eq!(
-            push_check(&t, &json!({}), "/nonexistent", nowhere),
+            push_check(
+                &t,
+                Path::new("/nonexistent"),
+                &json!({}),
+                "/nonexistent",
+                nowhere
+            ),
             Some(78)
         );
         // The log of a check the host could not run wrote no words of its own,

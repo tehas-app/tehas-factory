@@ -593,12 +593,6 @@ pub fn read_gh_token(home: &Path, bound: Duration) -> Option<String> {
     app_token(home, &[], bound)
 }
 
-/// The App's narrowed token a cycle pushes with, as `tehas work` asks for it:
-/// `tehasbot adapter-token --cycle`.
-pub fn read_cycle_token(home: &Path, bound: Duration) -> Option<String> {
-    app_token(home, &["--cycle"], bound)
-}
-
 fn app_token(home: &Path, words: &[&str], bound: Duration) -> Option<String> {
     let program = home.join("bin/tehasbot").to_string_lossy().into_owned();
     let mut args = vec!["adapter-token".to_string()];

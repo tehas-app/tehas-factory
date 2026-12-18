@@ -656,7 +656,8 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
         &who,
         &sandbox::ensemble(Kind::Turn),
         &sandbox::tokens(),
-    );
+    )
+    .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
     let hosts = sandbox::network(&var("PI_ENSEMBLE_HOST_ALIASES"))
         .map_err(|why| refuse(format!("tehas plan: {why}, not starting a turn")))?;
 

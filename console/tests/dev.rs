@@ -54,8 +54,7 @@ n=0
 [ -e "$T/docker.n" ] && n=$(<"$T/docker.n")
 n=$((n + 1))
 printf "%s\n" "$n" >"$T/docker.n"
-printf "%s\n" "$@" >"$T/calls/docker.args.$n"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token.$n""#;
+printf "%s\n" "$@" >"$T/calls/docker.args.$n""#;
     format!("{DOCKER_HEAD}{body}")
 }
 
@@ -89,7 +88,6 @@ printf "%s\n" "$@" >"$T/calls/docker.args.$n""#;
 const WANT_ENV: &[&str] = &[
     "CARGO_TARGET_DIR",
     "COLORTERM",
-    "GH_TOKEN",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
     "GIT_CONFIG_KEY_1",
@@ -945,10 +943,22 @@ fn exactly_a_cycles_mounts_with_the_clone_and_its_own_target() {
     assert_eq!(count_of(&d.session_args(), "-v"), want.len());
 }
 
+/// No session is given a token by name: the variable that once carried one
+/// stands in no `-e` option, no token value of the host is in the arguments,
+/// and the container's git signs from the session's own credential folder,
+/// mounted read-only at the adapter place.
 #[test]
-fn the_sessions_container_is_given_the_narrowed_token_never_the_apps() {
+fn the_sessions_container_signs_from_its_own_credential_folder_and_no_token_name() {
     let (d, _) = Dev::first("narrowed");
-    assert_eq!(read(d.t().join("calls/docker.token.1")), "ghs_session\n");
+    assert_eq!(d.passed_count("GH_TOKEN"), 0);
+    let args = d.session_args().join("\n");
+    lacks(&args, "test-token");
+    lacks(&args, "ghs_app");
+    let session = d.w.at().token_dir(TokenDir::Session);
+    assert_eq!(
+        d.exactly(&format!("{}:/run/tehas/adapter:ro", session.display())),
+        1
+    );
 }
 
 impl Dev {
@@ -986,10 +996,6 @@ fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "GH_TOKEN is not set");
     assert_eq!(d.containers(), 1);
-    assert_eq!(
-        read(d.t().join("calls/docker.token.1")),
-        format!("{UPSTREAM_SESSION}\n")
-    );
     // The session's own kept directory is the mount: the path comes from
     // `Home::token_dir` alone, never a name the law repeats.
     let session = d.w.at().token_dir(TokenDir::Session);

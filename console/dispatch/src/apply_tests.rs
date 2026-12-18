@@ -737,21 +737,8 @@ fn a_probe_the_host_could_not_run_records_nothing_and_holds_nothing() {
             "tehas.slice gives a container less than the 10m it needs",
         ),
         (
-            "no token",
-            Box::new(|_: &mut World| {}),
-            "no cycle token from the app",
-        ),
-        (
             "no copy of the checkout",
-            Box::new(|t: &mut World| {
-                let bin = t.w.home.join("bin");
-                fs::create_dir_all(&bin).unwrap();
-                tehas_core::testing::write_exe(
-                    bin.join("tehasbot"),
-                    "#!/bin/sh\necho cycle-token-x\n",
-                )
-                .unwrap();
-            }),
+            Box::new(|_: &mut World| {}),
             "the checkout could not be copied for the check",
         ),
     ];
@@ -851,23 +838,18 @@ fn checkout_with_origin(t: &World) {
 }
 
 /// On a host the probe is the cycle's own push check: docker run of the image
-/// with git as its entrypoint, the cycle's git configuration that hands git the
-/// token through gh, and the App's narrowed cycle token as GH_TOKEN by name,
-/// never as an argument. Like the cycle's, it runs in a fresh copy of the
-/// checkout that carries only the remote, never in the host's checkout, and
-/// with the host's own image, never one pulled inside the poll.
+/// with git as its entrypoint, the cycle's git configuration naming the
+/// installed credential helper with the one origin, and the cycle's credential
+/// folder mounted read-only at the adapter place: no token by name and no
+/// token value as an argument, from the client or anywhere. Like the cycle's,
+/// it runs in a fresh copy of the checkout that carries only the remote, never
+/// in the host's checkout, and with the host's own image, never one pulled
+/// inside the poll.
 #[test]
-fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
+fn a_probe_on_a_host_runs_the_cycles_push_check_on_the_cycle_credentials() {
     let mut t = world();
     push_fault_file(&t, OLD);
     checkout_with_origin(&t);
-    let bin = t.w.home.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    tehas_core::testing::write_exe(
-        bin.join("tehasbot"),
-        "#!/bin/sh\n[ \"$*\" = 'adapter-token --cycle' ] && echo cycle-token-x && exit 0\necho app-token-y\n",
-    )
-    .unwrap();
     let seen = t.dir.join("docker.seen");
     let tree_seen = t.dir.join("tree.seen");
     let docker = t.dir.join("docker-probe");
@@ -891,9 +873,12 @@ fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
     assert!(push_fault_of(&t).is_none());
     let seen = fs::read_to_string(&seen).unwrap();
     let words: Vec<&str> = seen.lines().collect();
-    assert_eq!(words[0], "GH_TOKEN=cycle-token-x", "{seen}");
+    // The docker client carries no token, under the name or any other.
+    assert_eq!(words[0], "GH_TOKEN=", "{seen}");
     assert!(
-        !words[1..].iter().any(|w| w.contains("cycle-token-x")),
+        !words
+            .iter()
+            .any(|w| w.contains("token-x") || w.contains("app-token-y")),
         "{seen}"
     );
     let checkout = &t.w.host.checkout;
@@ -906,9 +891,17 @@ fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
     let tree = Home::new(&t.w.home).state(State::PushProbe);
     let tree = tree.to_string_lossy();
     let user = tehas_core::sandbox::user();
+    let credentials = Home::new(&t.w.home)
+        .token_dir(tehas_core::home::TokenDir::Cycle)
+        .to_string_lossy()
+        .into_owned();
     let got: Vec<String> = words[1..]
         .iter()
-        .map(|w| w.replace(tree.as_ref(), "@TREE@").replace(&user, "@USER@"))
+        .map(|w| {
+            w.replace(tree.as_ref(), "@TREE@")
+                .replace(&user, "@USER@")
+                .replace(&credentials, "@CRED@")
+        })
         .collect();
     let want = [
         "run",
@@ -929,8 +922,6 @@ fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
         "-e",
         "HOME=/home/vscode",
         "-e",
-        "GH_TOKEN",
-        "-e",
         "PI_ENSEMBLE_SANDBOX_MODE=1",
         "-e",
         "PI_ENSEMBLE_WORKSPACE_ROOT=@TREE@",
@@ -945,7 +936,7 @@ fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
         "-e",
         "GIT_CONFIG_KEY_1=credential.https://github.com.helper",
         "-e",
-        "GIT_CONFIG_VALUE_1=!gh auth git-credential",
+        "GIT_CONFIG_VALUE_1=/usr/local/bin/tehas-git-credential https://github.com",
         "-e",
         "GIT_CONFIG_KEY_2=user.name",
         "-e",
@@ -960,6 +951,8 @@ fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
         "@TREE@",
         "-v",
         "@TREE@:@TREE@",
+        "-v",
+        "@CRED@:/run/tehas/adapter:ro",
         "--entrypoint",
         "git",
         "tehas-sandbox:test",

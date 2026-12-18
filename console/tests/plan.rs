@@ -33,7 +33,6 @@ const RUNNER: &str = plan_world::RUNNER;
 /// The variables a work cycle's container gets, by name: a turn is given
 /// exactly these, and its own two more where it has images or an issue.
 const CYCLE_VARS: &[&str] = &[
-    "GH_TOKEN",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
     "GIT_CONFIG_KEY_1",
@@ -966,19 +965,18 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
     assert_eq!(sorted(p.after("-v")), want);
     assert_eq!(count_of(&p.turn_args(), "-v"), want.len());
 
-    // The narrowed token, never the app's: the call that started the turn.
-    let token = (1..)
-        .map(|n| {
-            (
-                p.t().join(format!("calls/docker.args.{n}")),
-                p.t().join(format!("calls/docker.token.{n}")),
-            )
-        })
-        .take_while(|(a, _)| a.exists())
-        .find(|(a, _)| read(a.clone()).lines().any(|l| l == RUNNER))
-        .expect("no turn ran")
-        .1;
-    assert_eq!(read(token), "ghs_session\n");
+    // No token by name: the name that once carried one stands in no -e
+    // option of the turn, and no token value is in its arguments. The
+    // container signs from the session's credential folder, mounted above.
+    let turn = p.turn_args().join("\n");
+    for (i, w) in p.turn_args().iter().enumerate() {
+        if w == "-e" {
+            let name = p.turn_args()[i + 1].split('=').next().unwrap().to_string();
+            assert_ne!(name, "GH_TOKEN", "{turn}");
+        }
+    }
+    lacks(&turn, "ghs_session");
+    lacks(&turn, "ghs_app");
 
     // Its own cache, memory and sessions, and no shared one.
     let mounts = p.after("-v").join("\n");
