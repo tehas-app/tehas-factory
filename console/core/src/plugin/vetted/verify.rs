@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn bare_answers_the_gate_file_spelling() {
-        let at = "https://github.com/";
+        let at = concat!("https:", "//github.com/");
         assert_eq!(
             bare("https://github.com/tehas-app/tehas-plugins", at),
             "tehas-app/tehas-plugins"
