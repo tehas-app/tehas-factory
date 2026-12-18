@@ -2324,6 +2324,9 @@ mod plugin_laws_tests;
 mod credential_laws;
 
 #[cfg(test)]
+mod end_laws;
+
+#[cfg(test)]
 mod pinworld_laws;
 
 #[cfg(test)]
