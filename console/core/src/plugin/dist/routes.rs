@@ -147,6 +147,16 @@ pub struct Route {
     pub variables: Vec<Variable>,
 }
 
+impl Route {
+    /// Whose token the route's call carries, as the route itself says.
+    /// The vet asks it of a row the credential ports answer alone: the
+    /// table's methods name no such method, so the route's own word is
+    /// the credential's only witness outside the reader.
+    pub fn credential(&self) -> Credential {
+        self.credential
+    }
+}
+
 words! {
     /// What a route sends: a REST call, a persisted GraphQL operation, or
     /// a write to a sink.
