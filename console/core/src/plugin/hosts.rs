@@ -332,7 +332,7 @@ mod tests {
     ) {
         // The row's own host and the host of its file are plain lower
         // case domains alike (tehas-app/tehas-factory#5087).
-        for bad_host in ["192.168.66.5", "github.com.", "github", "github.com.."] {
+        for bad_host in ["192.0.2.5", "github.com.", "github", "github.com.."] {
             let json = format!(
                 r#"{{"api":1,"git":[{{"host":"{bad_host}","file":"https://raw.example/{{owner}}/{{repo}}/{{commit}}/{{file}}"}}]}}"#
             );
@@ -341,7 +341,7 @@ mod tests {
                 "the row host must be refused: {bad_host}"
             );
         }
-        for bad_authority in ["192.168.66.5", "raw.github.com.", "raw", "raw..github.com"] {
+        for bad_authority in ["192.0.2.5", "raw.github.com.", "raw", "raw..github.com"] {
             let json = format!(
                 r#"{{"api":1,"git":[{{"host":"github.com","file":"https://{bad_authority}/{{owner}}/{{repo}}/{{commit}}/{{file}}"}}]}}"#
             );
