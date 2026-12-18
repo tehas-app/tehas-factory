@@ -202,7 +202,7 @@ fn main() {
         eprintln!("tehas-dispatch: the adapter is not reachable: {why}");
         std::process::exit(78);
     }
-    // The poll has no gh side: with no site kept no port stands for the
+    // The poll has no gh side: with no site kept no port answers the
     // ticket reads, so the poll stops here, as the console stops where no
     // site serves the port, naming the cure. It takes no lock and runs
     // nothing on this road.
@@ -232,7 +232,7 @@ fn main() {
 /// says it where no site serves the tickets port: the cure is to stand up
 /// the operator site of the adapter host.
 fn poll_refusal(site_kept: bool) -> Option<&'static str> {
-    (!site_kept).then(|| {
+    (!site_kept).then_some({
         "no site serves the ticket reads: stand up the operator site of the \
          adapter host, the install of the plugin's host for this instance, \
          and the poll reads and writes through it"
@@ -549,7 +549,7 @@ mod tests {
             .split("fn main(")
             .nth(1)
             .expect("the command's main")
-            .split("/// The site the operator's adapter gave")
+            .split("/// Why the poll stops when the preflight kept no site")
             .next()
             .expect("its body");
         assert_eq!(body.matches("run_poll").count(), 1, "the poll runs once");

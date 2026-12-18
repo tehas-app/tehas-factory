@@ -773,6 +773,7 @@ fn write_new(dir: &OwnedFd, name: &str, text: &str) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
