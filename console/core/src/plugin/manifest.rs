@@ -2490,6 +2490,40 @@ mod tests {
         );
     }
 
+    /// The fetch builds its address from the list it is given, never one
+    /// it keeps: with a made up list of two hosts the second stands and
+    /// github.com finds no address while the list does not name it
+    /// (tehas-app/tehas-factory#5087, the manager's msg 9528).
+    #[test]
+    fn the_fetch_builds_from_the_list_it_is_given_and_not_one_it_keeps() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let two = crate::plugin::hosts::parse(
+            br#"{"api":1,"git":[
+                {"host":"example.org","file":"https://raw.example.org/{owner}/{repo}/{commit}/{file}"},
+                {"host":"example.net","file":"https://raw.example.net/{owner}/{repo}/{commit}/{file}"}
+            ]}"#,
+        )
+        .expect("the made up list of two hosts parses");
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:example.net/o/r@{commit}")).unwrap(),
+                "x.js",
+                &two
+            )
+            .unwrap(),
+            format!("https://raw.example.net/o/r/{commit}/x.js")
+        );
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
+                "x.js",
+                &two
+            )
+            .unwrap_err(),
+            "no address to build for the host github.com"
+        );
+    }
+
     #[test]
     fn an_upstream_whose_owner_or_name_is_a_dot_or_a_double_dot_is_no_upstream() {
         let commit = "a".repeat(40);
