@@ -318,8 +318,8 @@ jobs:
           # default entry from it, refuses an entry the asset does not give,
           # a reach, table, row or document that breaks a law, and ends in
           # same or wider against the base. Wider is not red here: it stands
-          # for an ask of its own with a security read, the same as on the
-          # release desk's runs.
+          # for an ask of its own with a security read, the same as on a
+          # run before a release.
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
             adapter-vet --package "$tgz" --root . --base "origin/${BASE_REF}"
       - name: the full log of a red gate, kept as an artifact
