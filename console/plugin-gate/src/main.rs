@@ -136,31 +136,36 @@ fn client_value(home: &std::path::Path, name: &str) -> Result<String, String> {
     let not_file = || {
         format!("{shown} is no regular file of the host's user alone: make it your own, mode 600")
     };
-    match std::fs::symlink_metadata(&at) {
-        Ok(m) if m.is_file() => {}
-        Ok(_) => return Err(not_file()),
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Err(not_there()),
-        Err(_) => return Err(cannot()),
+    let not_shape = || format!("{shown} is not one line of the App's client");
+    // The family's own read, the one the adapter's credential read uses:
+    // what is looked at is what is opened, the same file answered by its
+    // descriptor (dev and ino compared), never a file behind a link, and
+    // held to the family's bound so no flood rides the read.
+    let (bytes, meta) = match tehas_core::file::read_regular(&at, tehas_core::file::READ_BOUND) {
+        Ok(got) => got,
+        Err(tehas_core::file::ReadError::Io(why)) if why.kind() == std::io::ErrorKind::NotFound => {
+            return Err(not_there())
+        }
+        Err(tehas_core::file::ReadError::Io(_)) => return Err(cannot()),
+        Err(tehas_core::file::ReadError::NotRegular)
+        | Err(tehas_core::file::ReadError::Replaced) => return Err(not_file()),
+        Err(tehas_core::file::ReadError::TooLarge) => return Err(not_shape()),
+    };
+    let own = rustix::process::geteuid().as_raw();
+    if meta.uid() != own || !tight(&meta) {
+        return Err(not_file());
     }
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|f| f.is_dir() && tight(&f)) {
+    // The folder too is of the host's user alone, as the adapter's own
+    // folder rule asks: its own, mode 700, and this uid.
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|f| f.is_dir() && f.uid() == own && tight(&f)) {
         return Err(format!(
             "{folder} is no folder of the host's user alone: make it mode 700"
         ));
     }
-    // The check and the read work on the same open file.
-    let mut file = std::fs::File::open(&at).map_err(|_| cannot())?;
-    let meta = file.metadata().map_err(|_| cannot())?;
-    if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() || !tight(&meta) {
-        return Err(not_file());
-    }
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut file, &mut text).map_err(|_| cannot())?;
+    let text = String::from_utf8(bytes).map_err(|_| not_shape())?;
     let value = text.trim_end_matches('\n');
     if !tehas_core::plugin::is_client_value(value) {
-        return Err(format!(
-            "{} is not one line of the App's client",
-            at.display()
-        ));
+        return Err(not_shape());
     }
     Ok(value.to_string())
 }
