@@ -284,7 +284,7 @@
     },
     {
       "case": "a sink's name of an object",
-      "loads": true,
+      "loads": false,
       "route": {
         "operation": "code_host.download",
         "kind": "sink",
@@ -301,11 +301,12 @@
         "variables": [
           {
             "name": "name",
-            "ty": "label",
-            "source": "adapter"
+            "ty": "text(255)",
+            "source": "argument"
           }
         ]
-      }
+      },
+      "message": "only a persisted operation's variable is the port call's argument"
     },
     {
       "case": "a rest path of a repository by its id from the argument",
@@ -366,7 +367,7 @@
     },
     {
       "case": "a sink's path of a repository by its id from the argument",
-      "loads": true,
+      "loads": false,
       "route": {
         "operation": "code_host.download",
         "kind": "sink",
@@ -384,10 +385,11 @@
           {
             "name": "id",
             "ty": "number",
-            "source": "adapter"
+            "source": "argument"
           }
         ]
-      }
+      },
+      "message": "only a persisted operation's variable is the port call's argument"
     },
     {
       "case": "a rest path of an account by its id from the argument",
@@ -1208,7 +1210,7 @@
     {
       "case": "a sink's first segment from the argument",
       "law": "first",
-      "loads": true,
+      "loads": false,
       "route": {
         "operation": "code_host.download",
         "kind": "sink",
@@ -1226,15 +1228,16 @@
           {
             "name": "a",
             "ty": "label",
-            "source": "adapter"
+            "source": "argument"
           },
           {
             "name": "name",
-            "ty": "label",
-            "source": "adapter"
+            "ty": "text(255)",
+            "source": "argument"
           }
         ]
-      }
+      },
+      "message": "only a persisted operation's variable is the port call's argument"
     },
     {
       "case": "a graphql path's segment from the argument",

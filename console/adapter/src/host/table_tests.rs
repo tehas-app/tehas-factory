@@ -1148,7 +1148,11 @@ fn locators(law: Option<&str>) -> usize {
 /// repository or an account, is refused when it is loaded. A label's name
 /// under the instance's own repository, the instance's own literal path,
 /// the two account reads of the ticket's ask, the account of an id and
-/// the account of a login, a page's keys and a sink's object name load.
+/// the account of a login, a page's keys load. A planned download row
+/// whose path takes a value of source argument is refused at the load,
+/// as every other row: the port call's argument is a persisted
+/// operation's variable alone, and no shipped download row carries one
+/// (tehas-app/tehas-factory#5557).
 #[test]
 fn a_rest_locator_from_the_adapter_is_refused_at_load() {
     assert_eq!(locators(None), 65);
