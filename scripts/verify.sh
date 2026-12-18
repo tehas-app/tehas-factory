@@ -700,6 +700,12 @@ elif ! has cargo; then
   echo "FAIL  $cargo_step (cargo is not installed)"
   failed=1
 fi
+# Both are reaped, but a child that lost its parent keeps its job's group,
+# whichever job finished first: the stop above ends the groups only when the
+# first one failed. Every group that still holds a process is ended here,
+# before it is forgotten, so no step leaves a process behind the gate.
+for g in "${groups[@]}"; do reaped "$g"; done
+[ "${#groups[@]}" = 0 ] || end_groups
 # Both are done: their ids may be another process's from here on, and no
 # job is left to watch this script.
 groups=() roots=()

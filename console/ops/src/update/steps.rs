@@ -301,6 +301,22 @@ pub(crate) fn write_record(home: &Path, lines: &[String]) -> Result<(), ()> {
     Ok(())
 }
 
+/// Take the lines `gone` picks off the record: their step ran, so tehas
+/// update must not run it again. The other lines stay as they were.
+pub(crate) fn take_off(home: &Path, gone: impl Fn(&str) -> bool) -> Result<(), ()> {
+    let lines = read_record(home)?;
+    let rest: Vec<String> = lines.iter().filter(|l| !gone(l)).cloned().collect();
+    if rest.len() == lines.len() {
+        return Ok(());
+    }
+    write_record(home, &rest)
+}
+
+/// Whether this line is a step of the id.
+pub(crate) fn is_id(line: &str, id: &str) -> bool {
+    line_id(line) == id
+}
+
 fn is_units(line: &str) -> bool {
     line.split(' ').next() == Some("units")
 }
@@ -660,6 +676,23 @@ mod tests {
             read_record(&d.0).unwrap(),
             lines(&["sandbox", "renew-dashboard --now"])
         );
+    }
+
+    #[test]
+    fn taking_a_step_off_leaves_the_others_and_the_last_takes_the_record() {
+        let d = dir("take-off");
+        record_lines(
+            &d.0,
+            &lines(&["units tehas-dispatch.timer", "sandbox", "labels"]),
+        )
+        .unwrap();
+        take_off(&d.0, |l| is_id(l, "labels")).unwrap();
+        assert_eq!(
+            read_record(&d.0).unwrap(),
+            lines(&["units tehas-dispatch.timer", "sandbox"])
+        );
+        take_off(&d.0, |_| true).unwrap();
+        assert!(!record_file(&d.0).exists());
     }
 
     #[test]

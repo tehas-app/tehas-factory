@@ -679,6 +679,46 @@ fn follow_ups(
     u8::from(plugins_refused)
 }
 
+/// The owed steps of these ids, run as tehas update runs them and in its
+/// order, each taken off the record once it ran. tehas setup runs with this
+/// the follow-ups its install recorded that it does not do itself. An
+/// unreadable record runs nothing: read_record said so, and tehas update
+/// reports it. Err names the step that failed, which stays owed with the
+/// ones after it.
+pub(crate) fn run_owed(home: &Path, ids: &[&str]) -> Result<(), String> {
+    let host = Host {
+        home: home.to_path_buf(),
+        image: String::new(),
+        from: String::new(),
+    };
+    let mut run = Run {
+        host: &host,
+        file: record_file(home).display().to_string(),
+        built: false,
+    };
+    let Ok(owed) = read_record(home) else {
+        return Ok(());
+    };
+    let picked = sorted(&owed)
+        .into_iter()
+        .filter(|l| ids.iter().any(|id| steps::is_id(l, id)) && steps::valid(l));
+    for line in picked {
+        if !run.step(&line) {
+            return Err(format!(
+                "the follow-up \"{line}\" did not finish; it stays owed in {}, and tehas update --pending runs it",
+                run.file
+            ));
+        }
+        if steps::take_off(home, |l| l == line).is_err() {
+            return Err(format!(
+                "the follow-up \"{line}\" ran but could not be taken off {}",
+                run.file
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `console update finish --plan <file> --install-out <file> --install-err
 /// <file> --install-rc <n>`, by the console install.sh left. --pending runs no
 /// install.sh, so of those it gives only the plan. `fetch` and `check` carry
@@ -747,6 +787,27 @@ pub fn main(given: &[String], fetch: &crate::ListFetch, check: &crate::ListCheck
 mod tests {
     use super::super::testing::dir;
     use super::*;
+
+    #[test]
+    fn setup_runs_only_the_owed_steps_it_names_and_a_failed_one_stays_owed() {
+        let d = dir("run-owed");
+        let home = d.0.path();
+        steps::record_lines(
+            home,
+            &["sandbox".to_string(), "docs --force-recreate".to_string()],
+        )
+        .unwrap();
+        // Nothing of these ids is owed: nothing runs and the record stays.
+        assert_eq!(run_owed(home, &["units", "edge"]), Ok(()));
+        // No docs compose file is installed, so the step fails before it
+        // asks Docker anything, and its line stays.
+        let failed = run_owed(home, &["docs"]).unwrap_err();
+        assert!(failed.contains("docs --force-recreate"));
+        assert_eq!(
+            read_record(home).unwrap(),
+            vec!["sandbox".to_string(), "docs --force-recreate".to_string()]
+        );
+    }
 
     #[test]
     fn a_failed_build_check_is_no_answer_that_something_moved() {

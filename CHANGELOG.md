@@ -236,6 +236,89 @@ The third alpha of the 2.2 line. The GitHub code moves out of the factory into t
 
 - Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.3), since latest never points at a pre-release.
 
+## v2.1.3 (2026-12-17)
+
+The last planned patch of tehas 2.1: the 2.1 line takes critical fixes only after it. It pairs with tehas-industry v2.1.3.
+
+### Changes
+
+- The release installer refuses a staging base that is not an absolute
+  path, and says why, where before the check of the directories above it
+  never ended. A run ended by SIGINT or SIGTERM now removes its staged
+  tree under `/var/lib/tehas-install` and ends with status 130 or 143
+  (#5034).
+- When GitHub gives the host no token, the line now names the repository of `TEHAS_REPO` and says that a rename on GitHub can be the cause, with the setting to change. A repository renamed on GitHub can make the token fail first, and the poll that names the new name never ran, so the line gave no hint of the rename (#5119).
+- `tehas setup` runs the follow-ups its install recorded (unit restarts, the docs and edge containers, the labels, the sandbox image) and takes them off the record, so `install.sh --check` after a fresh setup exits 0 instead of saying `Follow-ups: NOT DONE` until `tehas update --pending` ran. With `--no-build` the sandbox image stays owed, as it is not built (#5144).
+
+### Adopter action
+
+None.
+
+## v2.1.2 (2026-12-17)
+
+The first patch of tehas 2.1. There is no tehas v2.1.1: the 2.1.1 patch was tehas-industry v2.1.1 and Obeya v2.0.0 only, so the fixes made since v2.1.0 come here. It pairs with tehas-industry v2.1.2.
+
+### Changes
+
+- A cycle run by pi-rukas 1.0 shows its step lines in `tehas work` again,
+  and its analytics count the steps by name. The driver wraps each event
+  in a log line; the live view and the analytics now unwrap it, as the
+  cycle always did, so a wrapped step names itself instead of showing
+  nothing and the notice holds the driver's own words. (#4581)
+- A parked issue whose handed-back text ends inside an open code fence now posts its question comment: the park's comment assembly closes the open fence before the markers go in, so the question is no longer refused for an open fence (#4678).
+- An analytics opener that finds the database's write lock held now waits
+  for it and writes its event, the way the open waits for the database's
+  turn. On a busy host an event could be lost before: the opener gave up
+  on a lock held past the five seconds and said only that the database
+  could not be written. It now waits the open's ten seconds of a silent
+  holder, restarting while the holder makes its steps, and the words it
+  gives up with name the write and the wait. (#5017)
+- `TEHAS_ADAPTER=off` and `TEHAS_ADAPTER=0` load as unset again. The 2.0 manual documented `off` as the default, 2.1.0 refused the documented line with 78, and an instance that had copied it ran no command after the update (#5110). A value that names an adapter, and `on` and `1`, still stop every command with 78 that names the setting.
+- On a read-only instance a `gh api` read that carries a header (`-H`, `--header`) or names a host (`--hostname`) now answers, as any other read does. On the host's Rust shim the short `-H` form already read; the long `--header` and `--hostname` forms are what newly read there. The sandbox's shim counted all these calls as writes and answered them with silence, and a reader took the empty answer for data; it reads them as well now (#5110). A call with a method or fields is still refused as a write, whatever headers it carries.
+- `tehas resume` now clears the pause flag behind the pause lock, so an
+  update running beside a resume can no longer leave its hold standing
+  over a host that was just resumed (#5117).
+- `tehas pause` opens the flag's lock read-only when it exists and creates
+  it only when it does not, so a lock left behind by a pause run as root no
+  longer keeps the service account's own pause out with Permission denied
+  (#5117).
+- An update no longer switches to a release whose sandbox image the
+  instance's own `PI_RUKAS_FOLLOW` line cannot build. From 2.1 the sandbox
+  image runs the classic driver as the verb `work-classic`, which pi-rukas
+  has from v0.17.0: a `release:` line older than that gave the host the new
+  programs with no image that could run them, and every issue started was
+  parked. The update now stops before it downloads anything and names the
+  line to set (#5120).
+- While an update still owes the sandbox image, after a build that failed or one a person ran by hand, the dispatcher's line names the command that ends the wait, `tehas update --pending`, and `state/starts.json` gives each issue it held the reason `update-pending`, which `tehas order --json` shows (tehas-app/tehas-factory#5125).
+- On a host whose instance names no adapter upstream, the fetch-only
+  timer of the plugin units now stays off. It woke every 15 minutes and
+  found nothing to do: the fetch reads the signed list from the upstream
+  alone. `bootstrap.sh plugins` enables that timer only where an upstream
+  is named, a run that names none takes out one an earlier run left
+  standing, and the run that names an upstream enables it again with no
+  other step. (#5282)
+- The first update from 2.0 to 2.1 now also stops on a `PI_RUKAS_FOLLOW`
+  line that the 2.1 sandbox image cannot run. That update is run by the
+  2.0 console, which has no check of its own on the line (#5120), so it
+  went on to switch, and the host had the new programs with no image that
+  could run them. The settings check that every update asks of the release
+  it is about to run, before it switches, now refuses a `release:` line
+  older than 0.17 and names the line to set, so the release refuses the
+  line itself, whichever console runs the update (#5292).
+- `scripts/verify.sh --changed` no longer leaves a process of a failed step
+  running after the gate. When the workspace's tests passed first and the
+  shell tests failed after them, a child of the shell tests that had lost
+  its parent kept running, and the gate's own tests then failed on it. Once
+  both long steps are done, the gate now ends every process group of theirs
+  that still holds a process, whichever step finished first.
+
+### Adopter action
+
+If an update stops with `rukas:`, or with `PI_RUKAS_FOLLOW=release:0.16
+follows a line whose newest release is older`, set
+`PI_RUKAS_FOLLOW=release:0.17` in `instance.env`, or drop the line to follow
+the pin the release ships with.
+
 ## v2.1.0 (2026-12-15)
 
 tehas 2.1 lets a program follow a factory as closely as a person can, ships as one signed tarball, and starts its agents faster. GitHub works as in 2.0: every factory keeps the GitHub code built into tehas.

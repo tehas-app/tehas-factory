@@ -7,9 +7,12 @@
 
 #[path = "update/mod.rs"]
 mod common;
+#[path = "releases/old.rs"]
+mod old_host;
 mod releases;
 
 use common::{root, Host, MINIMAL};
+use old_host::{lines, old_home, settings_hold};
 use releases::*;
 use std::path::PathBuf;
 

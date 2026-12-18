@@ -452,14 +452,15 @@ fn adapter_refusal(
 }
 
 /// Why the `TEHAS_ADAPTER` line does not name the adapter this row serves,
-/// None when it names it: the row serves the plugin the release's default
-/// entries name, so only that plugin at the commit the pin holds is named
-/// here, and the words of a refusal name the setting and what it accepts.
-/// The selector's rule still refuses every value at the load: this is the
-/// row's half of the expand wiring, the path the load opens beside the
-/// rule when the contract step names the value.
+/// None when it names it or names nothing: the row serves the plugin the
+/// release's default entries name, so only that plugin at the commit the pin
+/// holds is named here, and the words of a refusal name the setting and what
+/// it accepts. A line that names nothing is read as unset, the words the 2.0
+/// manual wrote for the default among them. The selector's rule still refuses
+/// every value at the load: this is the row's half of the expand wiring, the
+/// path the load opens beside the rule when the contract step names the value.
 fn named_refusal(named: &str, name: &str, pin: &AdapterPin) -> Option<String> {
-    if named.is_empty() {
+    if tehas_core::settings::rules::selector_names_nothing(named) {
         return None;
     }
     match features::adapter_named(named) {

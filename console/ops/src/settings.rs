@@ -29,7 +29,8 @@
 //!
 //! tehas_require_instance_settings: a load as above, then exit 78 with one line
 //! on standard error unless every setting an instance has to set itself is set
-//! and valid. Nothing goes to standard output.
+//! and valid, and a `PI_RUKAS_FOLLOW` the load gives is a line this release's
+//! sandbox image can run. Nothing goes to standard output.
 //!
 //!   console settings required
 //!
@@ -62,6 +63,7 @@ use tehas_core::env_file::{self, Entry};
 use tehas_core::exit;
 use tehas_core::features;
 use tehas_core::jq::{self, J};
+use tehas_core::rukas;
 use tehas_core::sandbox;
 use tehas_core::settings::load::{self, Host, Sourced, Vars};
 use tehas_core::settings::renamed;
@@ -332,10 +334,35 @@ fn run_require(uid: &str, bash: &str) -> u8 {
         say_refused(&start, &vars, &line, bash);
         return exit::SETTINGS;
     }
-    match require(&INSTANCE_SETTINGS, &vars) {
-        Ok(()) => 0,
-        Err(rc) => rc,
+    if let Err(rc) = require(&INSTANCE_SETTINGS, &vars) {
+        return rc;
     }
+    match follow_refusal(&vars) {
+        Some(line) => {
+            eprintln!("{line}");
+            exit::SETTINGS
+        }
+        None => 0,
+    }
+}
+
+/// The line for a loaded `PI_RUKAS_FOLLOW` whose newest release is older than
+/// what this release's sandbox image runs (rukas::FOLLOW_FLOOR): the host
+/// would take this release's programs with no image that can run them. An
+/// update asks `require` of the tree it is about to run before it switches,
+/// so a console that has no such check of its own, as a 2.0 console has
+/// not, is stopped here by the release it would switch to.
+fn follow_refusal(vars: &Vars) -> Option<String> {
+    let follow = vars.text("PI_RUKAS_FOLLOW");
+    if !rukas::follow_below(&follow, rukas::FOLLOW_FLOOR) {
+        return None;
+    }
+    let (major, minor) = rukas::FOLLOW_FLOOR;
+    let dir = vars.text("TEHAS_INSTANCE_DIR");
+    let file = format!("{}/instance.env", if dir.is_empty() { "?" } else { &dir });
+    Some(format!(
+        "tehas: PI_RUKAS_FOLLOW={follow} follows a line whose newest release is older than the v{major}.{minor} the sandbox image of this release runs; set PI_RUKAS_FOLLOW=release:{major}.{minor}, or drop the line to follow the pin this release carries (see {file})"
+    ))
 }
 
 // tehas_require: the first of `names` that is not set, or holds no value of its
@@ -718,6 +745,33 @@ mod tests {
             ]
         );
         assert!(pairs(b"").is_empty());
+    }
+
+    #[test]
+    fn a_follow_line_this_releases_image_cannot_run_is_refused_with_the_line_to_set() {
+        let vars = |follow: &str| {
+            Vars::new([
+                (b"TEHAS_INSTANCE_DIR".to_vec(), b"/srv/inst".to_vec()),
+                (b"PI_RUKAS_FOLLOW".to_vec(), follow.as_bytes().to_vec()),
+            ])
+        };
+        let line = follow_refusal(&vars("release:0.16")).unwrap();
+        assert!(
+            line.starts_with("tehas: PI_RUKAS_FOLLOW=release:0.16 "),
+            "{line}"
+        );
+        assert!(line.contains("set PI_RUKAS_FOLLOW=release:0.17,"), "{line}");
+        assert!(line.ends_with("(see /srv/inst/instance.env)"), "{line}");
+        for stands in [
+            "release:0.17",
+            "release:1.0",
+            "release:0",
+            "release",
+            "branch:x",
+        ] {
+            assert_eq!(follow_refusal(&vars(stands)), None, "{stands}");
+        }
+        assert_eq!(follow_refusal(&Vars::new([])), None);
     }
 
     #[test]

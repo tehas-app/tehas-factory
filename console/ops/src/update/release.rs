@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::home::{Home, State};
+use tehas_core::rukas::{follow_below, FOLLOW_FLOOR};
 use tehas_core::{release, version};
 use tehas_ports::{
     Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, ALL_MAX,
@@ -339,6 +340,30 @@ fn instance_dir() -> String {
         .ok()
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| "?".to_string())
+}
+
+/// What the sandbox image of `version` requires of `PI_RUKAS_FOLLOW`, when
+/// it requires anything: the floor of the line it may follow. A version
+/// before 2.1 runs no `work-classic` and asks nothing; a version this cannot
+/// read asks nothing either.
+fn needs_follow(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let (Ok(major), Ok(minor)) = (
+        parts.next().unwrap_or_default().parse::<u32>(),
+        parts.next().unwrap_or_default().parse::<u32>(),
+    ) else {
+        return None;
+    };
+    (major > 2 || (major == 2 && minor >= 1)).then_some(FOLLOW_FLOOR)
+}
+
+/// The instance's own `PI_RUKAS_FOLLOW` line, when `instance.env` sets one:
+/// the instance is authoritative over the line of versions.env and over the
+/// pin a release carries (src/settings/load.rs).
+fn instance_follow() -> Option<String> {
+    let file = PathBuf::from(instance_dir()).join("instance.env");
+    let text = fs::read_to_string(file).ok()?;
+    tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")
 }
 
 /// TEHAS_RELEASE_REPO, else the repository built into tehas. A versions.env on
@@ -1153,6 +1178,30 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
         plan.tree = current.display().to_string();
         return 0;
     }
+    // An instance that follows a pi-rukas line of its own outranks the pin
+    // the release carries: when that line's newest release is older than
+    // what the target's sandbox image runs, the host would take the target's
+    // programs with no image that can run them, and every issue started
+    // would be parked. Refused before the target is fetched: nothing of this
+    // host has been touched. A console before 2.1 has no such check, so the
+    // target's settings check below refuses the same line again: that is the
+    // one an older console asks before it switches.
+    if let Some(follow) = instance_follow() {
+        if let Some(floor) = needs_follow(&target) {
+            if follow_below(&follow, floor) {
+                tell(&format!(
+                    "rukas: {}/instance.env sets PI_RUKAS_FOLLOW={follow}, whose newest release is older than the v{}.{} a sandbox image of {target} needs; set PI_RUKAS_FOLLOW=release:{}.{} in {}/instance.env, or drop the line to follow the pin {target} carries; nothing was switched",
+                    instance_dir(),
+                    floor.0,
+                    floor.1,
+                    floor.0,
+                    floor.1,
+                    instance_dir()
+                ));
+                return 78;
+            }
+        }
+    }
     let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
@@ -1929,6 +1978,30 @@ mod tests {
         assert_eq!(settings_hold(&d.0, 30), Held::Yes);
         config(&d, "echo 'tehas: TEHAS_NEW_KNOB is not set' >&2; return 78");
         assert_eq!(settings_hold(&d.0, 30), Held::Missing);
+    }
+
+    #[test]
+    fn only_a_version_that_needs_work_classic_asks_for_a_follow_floor() {
+        assert_eq!(needs_follow("v2.1.0"), Some(FOLLOW_FLOOR));
+        assert_eq!(needs_follow("v2.1.0-beta.3"), Some(FOLLOW_FLOOR));
+        assert_eq!(needs_follow("v3.0.0"), Some(FOLLOW_FLOOR));
+        assert_eq!(needs_follow("v2.0.9"), None);
+        assert_eq!(needs_follow("v1.2.0"), None);
+        assert_eq!(needs_follow("nonsense"), None);
+    }
+
+    #[test]
+    fn the_instance_line_is_read_from_its_file_and_nothing_else_takes_part() {
+        let d = dir("instance-follow");
+        env::set_var("TEHAS_INSTANCE_DIR", d.0.join("nope"));
+        assert_eq!(instance_follow(), None);
+        d.file("instance.env", "PI_RUKAS_FOLLOW=release:0.16\nTEHAS_X=1\n");
+        env::set_var("TEHAS_INSTANCE_DIR", d.0.as_ref());
+        assert_eq!(instance_follow().as_deref(), Some("release:0.16"));
+        // A key set to nothing is a key the file did not name.
+        d.file("instance.env", "PI_RUKAS_FOLLOW=\n");
+        assert_eq!(instance_follow(), None);
+        env::remove_var("TEHAS_INSTANCE_DIR");
     }
 
     #[test]
