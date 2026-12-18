@@ -297,10 +297,13 @@ impl Operation {
 
 /// Whether the adapter may give the variable `k` of `op`: never of a
 /// mutation, never by a name that reads as a repository's locator, never
-/// one the document declares an `ID` of at any depth; the search's own
-/// argument, or a value of one of the adapter's scalar types alone. The
-/// gate's one rule, read by `persisted_ok` when a route is made and by
-/// the body reader when a call is made: the same gate, not a copy.
+/// one the document declares an `ID` of at any depth; one of the
+/// operation's own search variables, or a value of one of the adapter's
+/// scalar types alone. The search's argument is the field's word, never
+/// the document's: which names carry a search string the text answers,
+/// held at the making in [`Operation::searches`]. The gate's one rule,
+/// read by `persisted_ok` when a route is made and by the body reader
+/// when a call is made: the same gate, not a copy.
 pub(crate) fn adapter_ok(op: &Operation, reach: Option<&Reach>, k: &str, ty: Type) -> bool {
     if op.kind == Kind::Mutation || super::locator(reach, k) {
         return false;
@@ -311,10 +314,10 @@ pub(crate) fn adapter_ok(op: &Operation, reach: Option<&Reach>, k: &str, ty: Typ
     if declares_id(text) {
         return false;
     }
-    if reach
-        .and_then(|r| r.search.as_ref())
-        .and_then(|s| s.argument.as_deref())
-        == Some(k)
+    if op
+        .searches
+        .as_deref()
+        .is_some_and(|names| names.iter().any(|v| v == k))
     {
         return true;
     }
@@ -337,6 +340,56 @@ pub(crate) fn chosen_names(reach: &Reach, method: &str, template: &str) -> bool 
         .chosen
         .iter()
         .any(|c| c.method == method && rules::overlap(&c.path, template))
+}
+
+/// Whether route `r` is a file tail: a read of no persisted operation
+/// whose last template segment is a variable the adapter fills with
+/// text. A file of a project lies in folders, so its path runs over
+/// segments; the making admits the tail under a root, the fill and the
+/// fit hold every part of it to the segment rules, and the charging
+/// names the route by the whole path. A write never becomes a tail.
+pub(crate) fn file_tail(r: &Route) -> bool {
+    r.method == "GET"
+        && !r.write
+        && r.persisted.is_none()
+        && r.path
+            .split('/')
+            .next_back()
+            .and_then(rules::variable)
+            .is_some_and(|name| {
+                matches!(
+                    r.vars.iter().find(|(k, _)| k == name).map(|(_, v)| v),
+                    Some(Var::Adapter(Type::Text(_)))
+                )
+            })
+}
+
+/// Whether route `r` can name `path`: as the overlap reads two paths,
+/// or, for a file tail, with the path running on: at least as many
+/// segments as the template, every pair before the tail's last as the
+/// overlap pairs them, and no segment of the rest empty. It errs on
+/// the side of overlap, as the overlap itself must: a path another
+/// route names too is charged to both.
+pub(crate) fn names_path(r: &Route, path: &str) -> bool {
+    if rules::overlap(&r.path, path) {
+        return true;
+    }
+    if !file_tail(r) {
+        return false;
+    }
+    let t: Vec<&str> = r.path.split('/').collect();
+    let p: Vec<&str> = path.split('/').collect();
+    let pair = |x: &str, y: &str| match (rules::variable(x), rules::variable(y)) {
+        (None, None) => {
+            x.eq_ignore_ascii_case(y)
+                || rules::decode(x)
+                    .is_some_and(|a| rules::decode(y).is_some_and(|b| a.eq_ignore_ascii_case(&b)))
+        }
+        _ => !x.is_empty() && !y.is_empty(),
+    };
+    p.len() >= t.len()
+        && t[..t.len() - 1].iter().zip(&p).all(|(x, y)| pair(x, y))
+        && p[t.len() - 1..].iter().all(|seg| !seg.is_empty())
 }
 
 /// Whether `template` stands under one of the reach's roots: the root's
@@ -749,7 +802,12 @@ impl Call {
                 match r.vars.iter().find(|(k, _)| k == n).map(|(_, v)| v) {
                     None => return Err(format!("{at}: {n} has no source")),
                     Some(Var::Adapter(ty)) if !rules::segment_type(*ty) => {
-                        return Err(format!("{at}: {n} is not a segment's type"))
+                        let at_tail = file_tail(r)
+                            && r.path.ends_with(&format!("{{{n}}}"))
+                            && reach.is_some_and(|x| under_root(x, &r.path));
+                        if !at_tail {
+                            return Err(format!("{at}: {n} is not a segment's type"));
+                        }
                     }
                     Some(_) => {}
                 }
@@ -771,7 +829,7 @@ impl Call {
                 p.origin == r.origin
                     && p.method == r.method
                     && (p.write, p.idempotent) != (r.write, r.idempotent)
-                    && rules::overlap(&p.path, &r.path)
+                    && (names_path(r, &p.path) || names_path(p, &r.path))
             });
             if let Some(p) = other {
                 return Err(format!(
@@ -783,7 +841,7 @@ impl Call {
                 p.origin == r.origin
                     && p.method == r.method
                     && p.persisted.is_some() != r.persisted.is_some()
-                    && rules::overlap(&p.path, &r.path)
+                    && (names_path(r, &p.path) || names_path(p, &r.path))
             });
             if plain {
                 return Err(format!(
@@ -1009,5 +1067,88 @@ mod tests {
         for r in bad {
             assert!(call(r.clone(), 1).check(&grant).is_err(), "{r:?}");
         }
+    }
+
+    #[test]
+    fn a_file_path_variable_is_made_only_as_the_last_segment_of_a_get_under_a_root() {
+        // A file of a project lies in folders, so one variable may be
+        // the adapter's text: the last segment of a GET under a root of
+        // the reach, of no persisted operation. The middle, the POST,
+        // the route outside a root and the persisted route are each
+        // refused at the making.
+        let o = || {
+            Origin::new(
+                "api",
+                "https://a.example",
+                true,
+                &["GET", "POST"],
+                Body::Bounded(1024),
+            )
+            .unwrap()
+        };
+        let reach = tehas_ports::Reach {
+            roots: vec![tehas_ports::Root {
+                origin: "api".to_string(),
+                path: "/repos/{owner}/{repo}".to_string(),
+                barred: vec![],
+            }],
+            locators: vec![],
+            exact: vec![],
+            chosen: vec![],
+            persisted: None,
+            search: None,
+            authored: None,
+            answers: None,
+            headers: Default::default(),
+        };
+        let grant = Grant::with_reach(vec![o()], &[], &[], reach).unwrap();
+        let text = || {
+            vec![
+                ("owner".to_string(), Var::Adapter(Type::Label)),
+                ("name".to_string(), Var::Adapter(Type::Label)),
+                ("path".to_string(), Var::Adapter(Type::Text(1024))),
+            ]
+        };
+        let file = |method: &str, path: &str| Route {
+            origin: "api".to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
+            vars: text(),
+            query: vec![],
+            body: None,
+            write: false,
+            idempotent: true,
+            persisted: None,
+        };
+        let call = |r: Route| Call {
+            method: "m".to_string(),
+            credential: Credential::Factory,
+            routes: vec![r],
+            writes: 0,
+        };
+        let good = call(file("GET", "/repos/{owner}/{name}/contents/{path}")).check(&grant);
+        assert!(good.is_ok(), "{good:?}");
+        for bad in [
+            "/repos/{owner}/{name}/contents/{path}/raw",
+            "/repos/{owner}/{name}/contents/{path}/",
+            "/sites/{owner}/{name}/files/{path}",
+        ] {
+            assert!(
+                call(file("GET", bad)).check(&grant).is_err(),
+                "{bad} is no last segment under the root"
+            );
+        }
+        assert!(call(file("POST", "/repos/{owner}/{name}/contents/{path}"))
+            .check(&grant)
+            .is_err());
+        let mut persisted = file("GET", "/repos/{owner}/{name}/contents/{path}");
+        persisted.persisted = Some(Operation {
+            name: "Ask".to_string(),
+            kind: Kind::Query,
+            text: "query Ask { ok }".to_string(),
+            searches: Some(vec![]),
+            variables: vec![],
+        });
+        assert!(call(persisted).check(&grant).is_err());
     }
 }

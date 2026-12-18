@@ -144,10 +144,11 @@ pub struct Gate {
     github: Box<dyn GitHub>,
     catalog: Box<dyn Catalog>,
     refresh: Box<dyn Refresh>,
-    /// The sign-in's exchange on the credential port. None: no exchange
-    /// is wired, the release's entry ships no reach yet, and the sign-in
-    /// steps keep the answer of the cut: no one is signed in by a gate
-    /// with no exchange.
+    /// The sign-in's exchange on the credential port. None: the entry
+    /// names no reach, so no exchange is wired and the sign-in steps
+    /// keep the answer of the cut: no one is signed in by a gate with no
+    /// exchange. The release's shipped entry names its reach, so a gate
+    /// of the release is wired.
     exchange: Option<Box<dyn Exchange>>,
     memory: Mutex<Memory>,
 }
@@ -1730,9 +1731,10 @@ mod signin {
 
     #[test]
     fn an_unwired_gate_keeps_the_answer_of_the_cut() {
-        // A release whose entry ships no reach wires no exchange: the
-        // pass answers as it did with the exchange cut, sets no sign-in
-        // cookie, and a code lets no one in.
+        // A release whose entry names no reach wires no exchange (the
+        // shipped entry names its reach): the pass answers as it did
+        // with the exchange cut, sets no sign-in cookie, and a code lets
+        // no one in.
         let dir = TestDir::new("gate-cut");
         let mut books = HashMap::new();
         books.insert(

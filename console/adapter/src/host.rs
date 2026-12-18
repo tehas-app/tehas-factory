@@ -335,7 +335,11 @@ impl CredentialHost for CredentialDesk {
             name: args.name.clone(),
             client: None,
         };
-        let word = format!("credentials.{}", method.word());
+        // The call's one name against the rows: the underscore spelling
+        // of the method, as the rows and the design have it. The frame
+        // word with its dashes is for the frame alone, and no row and
+        // no operation of the table ever reads it.
+        let word = format!("credentials.{}", method.row_word());
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -1641,6 +1645,7 @@ fn laws_release(wasm: &[u8], routes_sha: &str, reach: &tehas_ports::Reach) -> (S
         "origins".to_string(),
         serde_json::to_value(table_tests::laws_origins()).expect("the origins write"),
     );
+    entry["git_root"] = serde_json::Value::Null;
     entry.insert(
         "reach".to_string(),
         serde_json::to_value(reach).expect("the reach writes"),

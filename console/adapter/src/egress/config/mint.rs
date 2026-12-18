@@ -1,9 +1,9 @@
 //! The cycle mint out through the upstream (tehas-factory #4421 G2a):
-//! the one request the host makes of its own, `POST /v1/mint/cycle`
-//! (tehas-industry #1773 part c). It carries no credential and no
-//! idempotency key, dials only the addresses core resolved, follows
-//! nothing, and hands back a token only when the answer is exactly the
-//! four keys the contract gives it.
+//! the one request the host makes of its own, `POST /v2/mint/<scope>`
+//! with no body, the asked scope riding the path (tehas-industry #1773
+//! part c). It carries no credential and no idempotency key, dials only
+//! the addresses core resolved, follows nothing, and hands back a token
+//! only when the answer is exactly the four keys the contract gives it.
 //!
 //! The reading is strict and fails closed. A duplicate key anywhere
 //! refuses the answer, which is why it is read by [`Word`] and not by
@@ -31,7 +31,10 @@ pub(crate) struct Mint<'a> {
     pub(crate) request: Option<[u8; 16]>,
     /// The bound asked of the answer: `name:level` pairs, each name of
     /// lower case letters and underscores once, each level read or
-    /// write, as the caller's table gives them.
+    /// write, as the caller's table gives them. The fixed table of the
+    /// client gives this bound its one scope word, which rides the
+    /// path and is the only scope the answer may name; a bound the
+    /// table does not name is refused before a socket opens.
     pub(crate) bound: &'a [(String, String)],
     /// The addresses core resolved, by name: the only ones dialled.
     pub(crate) resolved: &'a [(String, Vec<IpAddr>)],
@@ -99,7 +102,7 @@ fn check(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Result<Token, Ca
     };
     // Exactly the contract's four keys, each once: a fifth, a missing
     // one or a duplicate refuses, whatever else the answer holds.
-    let wanted = ["expires_at", "permissions", "repositories", "token"];
+    let wanted = ["expires_at", "project", "scope", "token"];
     if !named_as(&keys_of(&top), &wanted) {
         return Err(Cause::MintFailed);
     }
@@ -117,12 +120,17 @@ fn check(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Result<Token, Ca
         _ => None,
     }
     .ok_or(Cause::MintFailed)?;
-    match got("permissions") {
-        Some(Word::Object(perms)) if within(perms, ask.bound) => {}
+    // The scope is the one the asked bound stands for in the fixed
+    // table: the very word the request carried on its path, and no
+    // other. The bound passed the table before the socket opened, so
+    // its word is one the table names.
+    let asked = super::send::scope_of(Some(ask.bound)).ok_or(Cause::MintFailed)?;
+    match got("scope") {
+        Some(Word::Text(word)) if word == asked => {}
         _ => return Err(Cause::MintFailed),
     }
-    match got("repositories") {
-        Some(Word::Array(list)) if is_repository(list, ask.repository) => {}
+    match got("project") {
+        Some(Word::Object(project)) if is_project(project, ask.repository) => {}
         _ => return Err(Cause::MintFailed),
     }
     Ok(Token::new(Secret::new(secret), At::new(until)))
@@ -130,20 +138,27 @@ fn check(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Result<Token, Ca
 
 /// The cause the answer's error header names, on this route alone read
 /// in the contract's own words beside the shared table: `mint` is the
-/// word for an answer the supplier did not give and `permissions` the
-/// word for a bound asked wider than the route takes, so each names
-/// the mint's own cause here. Anywhere else the shared table reads
-/// them as any word it does not know, and a call that mints nothing
-/// is never told of a mint. The header is the wire's, read here as the
-/// gate's edge reads it; these two words are the mint contract's, and
-/// are owned here.
+/// word for an answer the supplier did not give, so it names the
+/// mint's own cause here. The refusals of this route ride the host's
+/// one word for a refusal that stands: `absent` for a project the App
+/// is not installed under, and `permissions`, `scope` and `code` for
+/// an ask the route will not carry; each is the upstream refusing
+/// this destination, not a mint that failed, and each is kept whole in
+/// the cause's own words. Everything else, `signin` and `own-app`
+/// among them, folds through the shared table as any word it knows or
+/// does not, and a call that mints nothing is never told of a mint.
+/// The header is the wire's, read here as the gate's edge reads it;
+/// these words are the mint contract's, and are owned here.
 fn answer_cause(headers: &[(String, String)]) -> Option<Cause> {
     let word = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
         .map(|(_, v)| v.trim().to_ascii_lowercase());
     match word.as_deref() {
-        Some("mint") | Some("permissions") => Some(Cause::MintFailed),
+        Some("mint") => Some(Cause::MintFailed),
+        Some("absent") | Some("permissions") | Some("scope") | Some("code") => {
+            Some(Cause::Destination)
+        }
         _ => Cause::named(headers),
     }
 }
@@ -160,11 +175,11 @@ fn named_as(keys: &[&str], wanted: &[&str]) -> bool {
     keys.len() == wanted.len() && wanted.iter().all(|w| keys.iter().any(|k| k == w))
 }
 
-/// Whether a token's text is one: not empty, and every byte printable
-/// ASCII beside it, so no space, no CR, no LF and no non-ASCII byte
-/// ever crosses the socket as a token.
+/// Whether a token's text is one: not empty, and visible ASCII beside
+/// it, so no space, no CR, no LF and no non-ASCII byte ever crosses the
+/// socket as a token.
 fn is_token(secret: &str) -> bool {
-    !secret.is_empty() && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    is_visible(secret)
 }
 
 /// The seconds of a `YYYY-MM-DDTHH:MM:SSZ`, its parts read as the
@@ -230,62 +245,31 @@ fn days_from_civil(year: u32, month: u32, day: u32) -> i64 {
     era * 146097 + day_of_era as i64 - 719468
 }
 
-/// Whether the answer's permissions ask no more than the bound asked:
-/// each name one the bound holds at that level or lower, or `metadata`
-/// at read beside it. `metadata` is the upstream's own addition, and it
-/// is taken at read alone: a write, an unasked name or a level the
-/// bound's table does not know (`admin`, a number, a null) refuses.
-fn within(perms: &[(String, Word)], bound: &[(String, String)]) -> bool {
-    let rank = |level: &str| match level {
-        "read" => 1,
-        "write" => 2,
-        _ => 0,
-    };
-    let names = keys_of(perms);
-    !perms.is_empty()
-        && names.len() == names.iter().collect::<std::collections::HashSet<_>>().len()
-        && perms.iter().all(|(name, level)| {
-            let Word::Text(level) = level else {
-                return false;
-            };
-            match bound.iter().find(|(asked, _)| asked == name) {
-                Some((_, asked)) => {
-                    let (level, asked) = (rank(level), rank(asked));
-                    level != 0 && asked != 0 && level <= asked
-                }
-                None => name == "metadata" && level == "read",
-            }
-        })
-}
-
-/// Whether the answer's repositories name the factory's own repository
-/// and nothing else: one entry, of exactly `id`, `name` and `full_name`,
-/// the id a positive number, and the full name this name under one
-/// owner, equal to the factory's own repository in any case.
-fn is_repository(list: &[Word], repository: Option<&str>) -> bool {
-    let Some(Word::Object(entry)) = list.first().filter(|_| list.len() == 1) else {
-        return false;
-    };
-    let wanted = ["full_name", "id", "name"];
-    if !named_as(&keys_of(entry), &wanted) {
+/// Whether the answer's project is the factory's own and nothing else:
+/// of exactly `id` and `name`, the id visible ASCII text (a JSON
+/// number is no id), and the name the factory's own repository in any
+/// case. A host that knows no repository can be told none.
+fn is_project(project: &[(String, Word)], repository: Option<&str>) -> bool {
+    let wanted = ["id", "name"];
+    if !named_as(&keys_of(project), &wanted) {
         return false;
     }
-    let got = |name: &str| entry.iter().find(|(k, _)| k == name).map(|(_, v)| v);
-    let (id, name, full) = match (got("id"), got("name"), got("full_name")) {
-        (Some(Word::Number(Number::Pos(id))), Some(Word::Text(name)), Some(Word::Text(full))) => {
-            (Some(*id), name, full)
-        }
+    let got = |name: &str| project.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    let (id, name) = match (got("id"), got("name")) {
+        (Some(Word::Text(id)), Some(Word::Text(name))) => (id, name),
         _ => return false,
     };
     let Some(repository) = repository.filter(|r| !r.is_empty()) else {
         return false;
     };
-    id.is_some_and(|id| id > 0)
-        && full.matches('/').count() == 1
-        && full
-            .rsplit_once('/')
-            .is_some_and(|(owner, tail)| !owner.is_empty() && tail == name)
-        && full.eq_ignore_ascii_case(repository)
+    is_visible(id) && name.eq_ignore_ascii_case(repository)
+}
+
+/// Whether `text` is visible ASCII: not empty, and every byte printable
+/// ASCII beside it, so no space, no CR, no LF and no non-ASCII byte
+/// ever crosses the socket as one of the answer's parts.
+fn is_visible(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
 /// The strict JSON reader, shared with the credential edge: it moved to

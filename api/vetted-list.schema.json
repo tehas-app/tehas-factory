@@ -378,8 +378,8 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 32,
-                                "pattern": "^(code|link|client|scope|word|number|text|bigid|login)(\\(\\d{1,5}\\))?(\\?)?$",
-                                "description": "The kind, one of the contract words: code, link, client, scope (the $defs beside), word, number, text with a bound, bigid and login."
+                                "pattern": "^(code|link|client|scope|word|number|text|bigid|login|tag)(\\(\\d{1,5}\\))?(\\?)?$",
+                                "description": "The kind, one of the contract words: code, link, client, scope (the $defs beside), word, number, text with a bound, bigid, login and tag."
                               },
                               "source": {
                                 "enum": [
@@ -849,6 +849,45 @@
                           "type": "string",
                           "pattern": "^/[!-~]*$",
                           "maxLength": 256
+                        },
+                        "carried": {
+                          "description": "The carrier of the figure this write takes from the answer of the read it names, as the reach reads it: the figure of the write's path, the read it comes from, the field of that answer, and the two arguments that name the same item on each side. At most one carrier stands in a reach, as at most one path row stands in the table.",
+                          "type": "object",
+                          "required": [
+                            "variable",
+                            "read",
+                            "field",
+                            "read_arg",
+                            "write_arg"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "variable": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "read": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
+                              "maxLength": 128
+                            },
+                            "field": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "read_arg": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "write_arg": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            }
+                          }
                         }
                       }
                     }

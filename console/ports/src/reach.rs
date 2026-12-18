@@ -701,10 +701,16 @@ fn is_credentials(m: &str) -> bool {
 
 /// Whether a row is one of the credential rows: of credential `app` or
 /// `taken`, holding a `holder` or `taken` variable, or reading an
-/// answer (H15).
+/// answer (H15). A row of credential `none` that answers the credential
+/// ports and nothing else is one too, as the question whether a name is
+/// a group: it asks no credential, and it takes no value of the
+/// component's, as none of these rows does.
 fn is_credential_row(row: &Exact) -> bool {
     row.credential == Class::App
         || row.credential == Class::Taken
+        || (row.credential == Class::None
+            && !row.methods.is_empty()
+            && row.methods.iter().all(|m| is_credentials(m)))
         || row
             .vars
             .values()
@@ -781,8 +787,24 @@ impl Reach {
         }
         for (a, x) in self.exact.iter().enumerate() {
             for b in self.exact.iter().skip(a + 1) {
-                if x.method == b.method && x.path == b.path {
-                    return Err(format!("two rows are one route: {} {}", x.method, x.path));
+                if x.origin == b.origin && x.method == b.method && x.path == b.path {
+                    // Rows of one place stand side by side when their
+                    // methods are apart, the read of the standing beside
+                    // the read of the assignable, and the same place under
+                    // another credential. A call finds its row by its
+                    // method, so one method rides one row of a place
+                    // alone, whatever the credentials of the two.
+                    if let Some(m) = x.methods.iter().find(|m| b.methods.contains(m)) {
+                        return Err(format!(
+                            "{m}: two rows of one place name it, and one method rides one row alone: {} {}",
+                            x.method, x.path
+                        ));
+                    }
+                    // Two rows that name no method and are equal in all
+                    // else are one row written twice.
+                    if x == b {
+                        return Err(format!("two rows are one route: {} {}", x.method, x.path));
+                    }
                 }
             }
         }

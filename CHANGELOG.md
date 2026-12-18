@@ -19,9 +19,56 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.10 (2026-12-18)
+
+The tenth alpha of the 2.2 line. The ninth published no packages, so this one carries its changes too. The built-in GitHub code host is gone, the factory runs on the github plugin v2.0.0-alpha.10, and the public names that said GitHub say adapter now. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The built-in GitHub code host is gone. What read it reads the operator's adapter host (tehas-app/tehas-factory#5448)
+- The factory runs on the github plugin v2.0.0-alpha.10, and its entry carries the name people see. The adapter host starts on the published package, and a test proves it (tehas-app/tehas-factory#5070)
+- The public names take the adapter's name: `tehas github` is `tehas adapter`, `tehasbot github-token` is `tehasbot adapter-token`, the settings `TEHAS_GITHUB_*` are `TEHAS_ADAPTER_*`, and the files `github-app.*` of the config folder are `adapter-app.*`. Every old name is read until 2.3, with one notice that names the new one. Where both stand, the new name wins (tehas-app/tehas-factory#5183)
+- `tehas github writes` ends with exit 1 and says why: the factory keeps no list of those writes any more (tehas-app/tehas-factory#5183)
+- `checks.adapter` of the health report carries the failed calls of the last ten minutes, which stood in `checks.github`. A health file of an older release is still read (tehas-app/tehas-factory#5184)
+- The last poll in `tehas api --json` gains an `adapter` figure, the calls made through the adapter. Its `gh` figure counts them too, as before (tehas-app/tehas-factory#5185)
+- `tehas plan` files a plan through the operator's adapter host, and its answer shows what it filed on any code host (tehas-app/tehas-factory#5448)
+- `tehas update` carries a pause set on the control issue again, through the adapter host. A host without one updates nothing (tehas-app/tehas-factory#5448)
+- `tehas refresh --pr` reads the pull request and its issue through the adapter (tehas-app/tehas-factory#5062)
+- The installation makes the labels and records the user ids through the adapter, where the host carries its program (tehas-app/tehas-factory#5235)
+- The console reads the newest release through the adapter host, so its update page shows it again (tehas-app/tehas-factory#5218)
+- The dispatcher no longer settles what a 1.x host left in its journal. A row with no write to read stays open, and each poll says so (tehas-app/tehas-factory#5063)
+- The adapter host can hold a socket for an agent that runs as a user of its own. Nothing sets it up yet (tehas-app/tehas-factory#5238)
+- The adapter host refuses the code host's remote where the setting `TEHAS_REPO` names no repository (tehas-app/tehas-factory#5412)
+- Every credential call goes through the credential port, the sign in of the plugin gate among them (tehas-app/tehas-factory#5179, tehas-app/tehas-factory#5230)
+- The plugin gate takes the App's client files only as a file and folder of the host's user alone (tehas-app/tehas-factory#5473)
+- For plugins: a plugin must export the credential interface, and one built before that is refused. The site answers which items a text names, which project a remote belongs to, the address of a page, whether a text holds a marker, and the address to write a commit author from (tehas-app/tehas-factory#5223)
+- For plugins: a route table can name the site's own words for the kinds of history events, and the host refuses a kind it does not name (tehas-app/tehas-factory#5391, tehas-app/tehas-factory#5458)
+- For plugins: a route table can name the values the host fills in for a sign in, `word`, `client`, `code` and `link`. The host loads such a route and never lets the plugin send it (tehas-app/tehas-factory#5070)
+- For plugins: the manifest can name a kit, what the plugin brings into the container. Nothing packs or installs one yet (tehas-app/tehas-factory#5201)
+- In a checkout, `cargo xtask adapter-vet` writes the entry of the adapter from its released package, `cargo xtask adapter-fetch` gets the pinned files, and the pins task reads releases and tags again (tehas-app/tehas-factory#5177, tehas-app/tehas-factory#5199, tehas-app/tehas-factory#5444)
+
+### Known issues
+
+- Signing in and every other credential call are refused: the plugin does not serve them yet.
+- Where no adapter host serves the tickets, `tehas start` cannot approve an open issue or withdraw an approval. It stops and starts nothing (tehas-app/tehas-factory#5079).
+- `tehas update` on a host that already runs this alpha cannot download the next release through the adapter host: the host refuses the address GitHub sends the download on to. Install the next one from its package by hand. Coming from 2.1 is not affected (tehas-app/tehas-factory#5526).
+- A first install does not carry over a pause set on the old control issue. Pause the host by hand after it (tehas-app/tehas-factory#5079).
+- Where the adapter's program is not installed, a fresh install does not make the `tehas:ready` label. Make it by hand before the first issue is labelled (tehas-app/tehas-factory#5181).
+- Where it is not installed, `tehas refresh --pr` stops with exit 78 and says what it needs (tehas-app/tehas-factory#5062).
+
+### Adopter action
+
+- Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.10`. `latest` never points at a pre-release.
+- Set up the adapter host first: from root's own copy of the platform at this version, run `sudo ./bootstrap.sh plugins <user>`. Without it nothing on GitHub is read, and the plugin gate stops.
+- Where plugins are on, `~/.config/tehas` has to be a folder of the host's user with mode 700, and the App's client id and secret in it plain files with mode 600. The plugin gate refuses a link or anything wider. The files of 2.1 are read under their old names.
+- Nothing has to be renamed now. Rename the settings and the files when it suits you, before 2.3.
+- A host that comes from 1.x with a write in flight may see one comment twice.
+- If you write a plugin, put the types `word`, `client`, `code` and `link` only on a variable whose source is `instance`, `taken` or `holder`, on their own, never in a list and never optional. A table that does otherwise is refused whole.
+- If you pin a new adapter release in a checkout, let `cargo xtask adapter-vet --write` write the entry and the pin. Do not type them.
+
 ## v2.2.0-alpha.9 (2026-12-18)
 
-The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the factory: filing a plan and the pause carried by an update now go through the operator's adapter host, the route table reads the credential words the plugin writes, and every credential call goes through the credential port. For test hosts only: interfaces may still change between alphas.
+The ninth alpha of the 2.2 line. It published no packages: its changes stand in the tenth alpha. The built-in GitHub code host is gone from the factory: filing a plan and the pause carried by an update now go through the operator's adapter host, the route table reads the credential words the plugin writes, and every credential call goes through the credential port. For test hosts only: interfaces may still change between alphas.
 
 ### Changes
 
@@ -44,7 +91,7 @@ The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the 
 
 ### Adopter action
 
-- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.9), since latest never points at a pre-release.
+- Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.9`. `latest` never points at a pre-release.
 
 ## v2.2.0-alpha.8 (2026-12-17)
 

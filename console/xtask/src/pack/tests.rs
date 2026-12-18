@@ -1449,6 +1449,138 @@ fn operations_the_host_would_refuse_are_refused_by_the_pack() {
     assert!(!t.path("out").exists());
 }
 
+/// The kit of these tests: program forge under `dist/kit/` and its `kit.json`.
+fn kit_files() -> (String, String) {
+    let program = "#!/bin/sh\necho the kit's forge\n";
+    let json = format!(
+        "{{\"kit\":1,\"programs\":[{{\"name\":\"forge\",\"path\":\"dist/kit/bin/forge\",\"sha256\":\"{}\"}}],\"tools\":[],\"env_prefixes\":[\"FORGE_\"]}}\n",
+        sha(program.as_bytes())
+    );
+    (json, program.to_string())
+}
+
+impl Tree {
+    /// The tree of a component whose release entry names the kit of
+    /// [`kit_files`]: the folder beside the console and the kit fields.
+    fn with_kit() -> Tree {
+        let t = Tree::with_component(OF_THE_WORLD);
+        let (json, program) = kit_files();
+        t.file("kit/kit.json", &json);
+        t.file("kit/bin/forge", &program);
+        let text = fs::read_to_string(t.path("tree/api/plugins-default")).unwrap();
+        let kit_sha = sha(json.as_bytes());
+        // The entry may say both fields already, empty: they are set, so
+        // neither stands twice.
+        let mut held: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for e in held["entries"].as_array_mut().unwrap() {
+            if e["entry"]["routes_sha256"].is_string() {
+                e["entry"]["kit_sha256"] = serde_json::json!(kit_sha);
+                e["entry"]["kit_names"] = serde_json::json!(["forge"]);
+            }
+        }
+        t.file("tree/api/plugins-default", &held.to_string());
+        t
+    }
+
+    /// A pack with the adapter's parts, the kit folder, and `more`.
+    fn pack_kit(&self, more: &[&str]) -> Result<Packed, Fail> {
+        let kit = self.path("kit").display().to_string();
+        let mut v = vec!["--kit", kit.as_str()];
+        v.extend(more);
+        self.pack_adapter(&v)
+    }
+}
+
+#[test]
+fn the_kit_goes_beside_its_component_in_the_release() {
+    let t = Tree::with_kit();
+    let (json, program) = kit_files();
+    let p = t.pack_kit(&[]).unwrap();
+    let list = t.listing(&p.tarball);
+    for want in [
+        "tehas-factory-v9.9.9/libexec/adapter/kit/",
+        "tehas-factory-v9.9.9/libexec/adapter/kit/kit.json",
+        "tehas-factory-v9.9.9/libexec/adapter/kit/bin/",
+        "tehas-factory-v9.9.9/libexec/adapter/kit/bin/forge",
+    ] {
+        assert!(list.contains(&want.to_string()), "{want} in {list:?}");
+    }
+    assert_eq!(t.unpacked(&p.tarball, "libexec/adapter/kit/kit.json"), json);
+    assert_eq!(
+        t.unpacked(&p.tarball, "libexec/adapter/kit/bin/forge"),
+        program
+    );
+}
+
+#[test]
+fn a_kit_one_byte_off_the_entry_hash_is_refused() {
+    let t = Tree::with_kit();
+    let (json, _) = kit_files();
+    fs::write(t.path("kit/kit.json"), json.replace("forge", "frge")).unwrap();
+    let (c, msg) = code(t.pack_kit(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.contains("is not the kit"), "{msg}");
+    assert!(!t.path("out").exists());
+}
+
+#[test]
+fn an_entry_of_no_kit_packs_none_and_a_kit_it_does_not_name_is_refused() {
+    // The entry is compiled-neutral: no kit named, none packed; a folder
+    // given anyway is refused.
+    let t = Tree::with_component(OF_THE_WORLD);
+    let p = t.pack_adapter(&[]).unwrap();
+    let list = t.listing(&p.tarball);
+    assert!(
+        !list.iter().any(|m| m.contains("libexec/adapter/kit")),
+        "no kit in {list:?}"
+    );
+    let (json, program) = kit_files();
+    t.file("kit/kit.json", &json);
+    t.file("kit/bin/forge", &program);
+    let (c, msg) = code(t.pack_kit(&[]));
+    assert_eq!(c, 64, "{msg}");
+    assert!(msg.contains("names none"), "{msg}");
+}
+
+#[test]
+fn the_kit_travels_with_its_component_and_the_entry_and_argument_agree() {
+    let t = Tree::with_kit();
+    assert_eq!(run_args(&["v1.0.0", "out", "--kit", "kit"]).kit, "kit");
+    assert_eq!(run_args(&["v1.0.0", "out"]).kit, "");
+    let kit = t.path("kit").display().to_string();
+    let (c, msg) = code(t.pack(&["--kit", kit.as_str()]));
+    assert_eq!(c, 64, "{msg}");
+    assert!(msg.contains("--kit needs --component"), "{msg}");
+    let (c, msg) = code(t.pack_adapter(&[]));
+    assert_eq!(c, 64, "{msg}");
+    assert!(msg.contains("names a kit"), "{msg}");
+    let missing = t.path("nowhere").display().to_string();
+    let (c, msg) = code(t.pack_adapter(&["--kit", missing.as_str()]));
+    assert_eq!(c, 64, "{msg}");
+    assert!(msg.contains("no kit folder with a kit.json"), "{msg}");
+}
+
+#[test]
+fn a_kit_member_too_deep_for_a_tar_header_is_refused() {
+    let t = Tree::with_kit();
+    t.file(&format!("kit/bin/{}", "d".repeat(46)), "#!/bin/sh\n");
+    let (c, msg) = code(t.pack_kit(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.contains("below the top folder"), "{msg}");
+    // The refusal comes while the stage fills: out stands empty.
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_kit_holding_a_link_is_refused_by_name() {
+    let t = Tree::with_kit();
+    std::os::unix::fs::symlink(t.path("kit/kit.json"), t.path("kit/bin/other")).unwrap();
+    let (c, msg) = code(t.pack_kit(&[]));
+    assert_eq!(c, 1, "{msg}");
+    assert!(msg.contains("no file and no directory"), "{msg}");
+    assert_eq!(fs::read_dir(t.path("out")).unwrap().count(), 0);
+}
+
 /// The text of the checkout's fetch command: what the workflow's component
 /// job calls, and what holds the checks of the fetched package.
 fn adapter_fetch_src() -> String {
