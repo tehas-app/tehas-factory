@@ -667,7 +667,7 @@ mod tests {
             self_keys: vec!["mine".to_string()],
             stub_keys: vec!["stub".to_string()],
             bare_keys: vec!["bare".to_string()],
-            connection: vec!["pageInfo".to_string(), "edges".to_string()],
+            connection: vec!["nextPart".to_string(), "edges".to_string()],
             items: "nodes".to_string(),
             linked: vec!["beside".to_string()],
             cut: None,
