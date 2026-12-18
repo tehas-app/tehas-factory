@@ -1,15 +1,17 @@
-//! The GitHub calls that failed lately, kept on the host so health can name an
-//! outage: `state/adapter-failures`, one line `<unix second>\t<line>` for each
-//! read the poll, `tehasbot status` or `tehas tidy` could not make. The line is
-//! a fixed one in our words for the kind of failure ([`line`]), never gh's
-//! text: the program's own log keeps that.
+//! The calls to the adapter that failed lately, kept on the host so health
+//! can name an outage: `state/adapter-failures`, one line
+//! `<unix second>\t<line>` for each read the poll, `tehasbot status` or
+//! `tehas tidy` could not make. The line is a fixed one in our words for the
+//! kind of failure, named from the typed answer of the ports ([`line_of`]) or
+//! by a caller that knows the kind ([`note_label`]), and never the site's
+//! text: no words are read back into a class, and the program's own log
+//! keeps the text.
 //!
 //! Writing is best effort: a record that cannot be written changes nothing in
 //! the program that failed its call. The file is cut back to the lines of the
 //! last `WINDOW` once it is over `KEEP_BYTES`.
 
 use crate::home::{Home, State};
-use crate::retry::Fault;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -26,54 +28,35 @@ pub fn path(home: &Path) -> PathBuf {
     Home::new(home).state(State::GithubFailures)
 }
 
-/// The line the health check shows for a kind of failure.
-pub fn line(fault: Fault) -> &'static str {
-    match fault {
-        Fault::Limit => "GitHub's rate limit was reached",
-        Fault::Server => "GitHub failed with a server error",
-        Fault::Refused => "GitHub refused the call",
-        Fault::Slow => "GitHub did not answer in time",
-        Fault::Down => "GitHub could not be reached",
-        Fault::Unread => "GitHub's answer could not be read",
-        Fault::Other => "a call to GitHub failed",
-    }
-}
-
 /// The line the health check shows for a kind a ports answer names, read
-/// from the answer's parts, never from its words. The classes are its own,
-/// not those `line` gives for a logged line: a missing item, a signed-out
-/// actor and a lost write are the request's own, and the record shows them
-/// as an answer that could not be read; a `Broken` answer takes the server
-/// line on purpose, though `Outcome::sites_fault` calls it the request's
-/// own, and `Other` is the words classifier's, which no answer gives.
+/// from the answer's parts, never from its words. The classes are its own:
+/// a missing item, a signed-out actor and a lost write are the request's
+/// own, and the record shows them as an answer that could not be read; a
+/// `Broken` answer takes the server line on purpose, though
+/// `Outcome::sites_fault` calls it the request's own.
 /// [`tehas_ports::Outcome::line`] is the report's line, which says more.
 pub fn line_of(outcome: &tehas_ports::Outcome) -> &'static str {
     use tehas_ports::{Outcome, Passing};
     match outcome {
-        Outcome::Spent { .. } => "GitHub's rate limit was reached",
+        Outcome::Spent { .. } => "the adapter's rate limit was reached",
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => "GitHub did not answer in time",
+        } => "the adapter did not answer in time",
         Outcome::Unavailable {
             why: Passing::Unreachable,
             ..
-        } => "GitHub could not be reached",
-        Outcome::Unavailable { .. } => "GitHub failed with a server error",
-        Outcome::Forbidden | Outcome::Refused(_) => "GitHub refused the call",
-        _ => "GitHub's answer could not be read",
+        } => "the adapter could not be reached",
+        Outcome::Unavailable { .. } => "the adapter failed with a server error",
+        Outcome::Forbidden | Outcome::Refused(_) => "the adapter refused the call",
+        _ => "the adapter's answer could not be read",
     }
 }
 
-/// Keep one failed call at `now`, of the kind the logged line `said` names
-/// (`retry::fault_of`).
-pub fn note(home: &Path, now: i64, said: &str) {
-    append(home, now, line(crate::retry::fault_of(said)));
-}
-
 /// Keep one failed call at `now` whose kind the caller already knows, named
-/// as `line` names it: a read through the ports knows the class of a failure
-/// without words, and records the class rather than class the line it logs.
+/// as [`line_of`] names a kind: a read through the ports knows the class of
+/// a failure without words, and records the class rather than class the line
+/// it logs.
 pub fn note_label(home: &Path, now: i64, label: &str) {
     append(home, now, label);
 }
@@ -160,26 +143,17 @@ mod tests {
     #[test]
     fn the_window_counts_the_failures_of_the_last_ten_minutes() {
         let h = home("window");
-        note(
-            &h,
-            1000,
-            "ERROR: the read of the queue failed: no such host",
-        );
-        note(
-            &h,
-            1500,
-            "WARN status: the read of the issues failed: no such host",
-        );
-        note(&h, 1590, "WARN: tidy: the search failed: timed out");
+        note_label(&h, 1000, "the adapter could not be reached");
+        note_label(&h, 1500, "the adapter could not be reached");
+        note_label(&h, 1590, "the adapter did not answer in time");
         let r = recent(&h, 1600);
         assert_eq!(r.count, 2, "the one of 600 s and more ago is out");
-        assert_eq!(r.last, Some((1590, "GitHub did not answer in time".into())));
-        assert!(!r.outage());
-        note(
-            &h,
-            1595,
-            "ERROR: the read of the issues failed: unexpected EOF",
+        assert_eq!(
+            r.last,
+            Some((1590, "the adapter did not answer in time".into()))
         );
+        assert!(!r.outage());
+        note_label(&h, 1595, "the adapter's answer could not be read");
         assert!(recent(&h, 1600).outage());
     }
 
@@ -189,36 +163,67 @@ mod tests {
         assert_eq!(recent(&h, 1000), Recent::default());
     }
 
+    /// The fixed line of each kind, as the record holds it.
+    const KIND_LINES: [&str; 6] = [
+        "the adapter's rate limit was reached",
+        "the adapter failed with a server error",
+        "the adapter refused the call",
+        "the adapter could not be reached",
+        "the adapter did not answer in time",
+        "the adapter's answer could not be read",
+    ];
+
     #[test]
-    fn the_file_keeps_a_fixed_line_per_kind_and_none_of_ghs_words() {
+    fn the_file_keeps_a_fixed_line_per_kind_and_no_words_of_the_failing_call() {
         let h = home("kinds");
-        let said = [
-            "WARN: tidy: the search failed: secondary rate limit",
-            "ERROR: the read of the queue failed: HTTP 502 (tried 2 times)",
-            "ERROR: the read of the issues failed: HTTP 404 at api.example.test",
-            "WARN status: the read of the issues failed: connection reset",
-            "ERROR: the read of the queue failed: its answer could not be read",
-            "WARN status: the read of the issues failed\nforged 999\tline",
-        ];
-        for (i, l) in said.iter().enumerate() {
-            note(&h, 1000 + i as i64, l);
+        for (i, l) in KIND_LINES.iter().enumerate() {
+            note_label(&h, 1000 + i as i64, l);
         }
         let text = fs::read_to_string(path(&h)).unwrap();
         let kept: Vec<&str> = text
             .lines()
             .map(|l| l.split_once('\t').unwrap().1)
             .collect();
-        assert_eq!(
-            kept,
-            [
-                "GitHub's rate limit was reached",
-                "GitHub failed with a server error",
-                "GitHub refused the call",
-                "GitHub could not be reached",
-                "GitHub's answer could not be read",
-                "a call to GitHub failed",
-            ]
-        );
+        assert_eq!(kept, KIND_LINES);
+    }
+
+    #[test]
+    fn no_line_of_the_record_names_a_provider() {
+        // Every kind reaches the record as one fixed line of 3.3's table,
+        // whether the caller came through the ports or named the kind it
+        // already knew: no line of the record names a provider.
+        use tehas_ports::{Outcome, Passing, Pool, Refusal, Sent, Unread};
+        let h = home("provider");
+        for o in [
+            Outcome::Spent {
+                pool: Pool::Writes,
+                until: tehas_ports::At::new(1000),
+            },
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            },
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            Outcome::Unavailable {
+                why: Passing::Server,
+                sent: Sent::Maybe,
+            },
+            Outcome::Forbidden,
+            Outcome::Refused(Refusal::NotMergeable),
+            Outcome::Unread(Unread::Malformed),
+        ] {
+            note_outcome(&h, 1000, &o);
+        }
+        for l in KIND_LINES {
+            note_label(&h, 1001, l);
+        }
+        let text = fs::read_to_string(path(&h)).unwrap();
+        let low = text.to_ascii_lowercase();
+        assert!(!low.contains("github"), "{text}");
+        assert!(!low.contains("gh "), "{text}");
     }
 
     #[test]
@@ -231,51 +236,51 @@ mod tests {
                     pool: Pool::Calls,
                     until: tehas_ports::At::new(1500),
                 },
-                "GitHub's rate limit was reached",
+                "the adapter's rate limit was reached",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Timeout,
                     sent: Sent::No,
                 },
-                "GitHub did not answer in time",
+                "the adapter did not answer in time",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Unreachable,
                     sent: Sent::Maybe,
                 },
-                "GitHub could not be reached",
+                "the adapter could not be reached",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Server,
                     sent: Sent::Maybe,
                 },
-                "GitHub failed with a server error",
+                "the adapter failed with a server error",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Broken,
                     sent: Sent::No,
                 },
-                "GitHub failed with a server error",
+                "the adapter failed with a server error",
             ),
-            (Outcome::Forbidden, "GitHub refused the call"),
+            (Outcome::Forbidden, "the adapter refused the call"),
             (
                 Outcome::Refused(Refusal::NotMergeable),
-                "GitHub refused the call",
+                "the adapter refused the call",
             ),
-            (Outcome::NotFound, "GitHub's answer could not be read"),
+            (Outcome::NotFound, "the adapter's answer could not be read"),
             (
                 Outcome::Unread(Unread::Malformed),
-                "GitHub's answer could not be read",
+                "the adapter's answer could not be read",
             ),
             (
                 Outcome::Conflict(tehas_ports::Lost::Changed),
-                "GitHub's answer could not be read",
+                "the adapter's answer could not be read",
             ),
-            (Outcome::SignedOut, "GitHub's answer could not be read"),
+            (Outcome::SignedOut, "the adapter's answer could not be read"),
         ];
         for (i, (o, _)) in answers.iter().enumerate() {
             note_outcome(&h, 1000 + i as i64, o);
@@ -303,50 +308,50 @@ mod tests {
                     pool: Pool::Calls,
                     until: tehas_ports::At::new(0),
                 },
-                "GitHub's rate limit was reached",
+                "the adapter's rate limit was reached",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Timeout,
                     sent: Sent::No,
                 },
-                "GitHub did not answer in time",
+                "the adapter did not answer in time",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Unreachable,
                     sent: Sent::Maybe,
                 },
-                "GitHub could not be reached",
+                "the adapter could not be reached",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Server,
                     sent: Sent::Maybe,
                 },
-                "GitHub failed with a server error",
+                "the adapter failed with a server error",
             ),
             (
                 Outcome::Unavailable {
                     why: Passing::Broken,
                     sent: Sent::No,
                 },
-                "GitHub failed with a server error",
+                "the adapter failed with a server error",
             ),
-            (Outcome::Forbidden, "GitHub refused the call"),
+            (Outcome::Forbidden, "the adapter refused the call"),
             (
                 Outcome::Refused(Refusal::Invalid),
-                "GitHub refused the call",
+                "the adapter refused the call",
             ),
-            (Outcome::NotFound, "GitHub's answer could not be read"),
-            (Outcome::SignedOut, "GitHub's answer could not be read"),
+            (Outcome::NotFound, "the adapter's answer could not be read"),
+            (Outcome::SignedOut, "the adapter's answer could not be read"),
             (
                 Outcome::Conflict(tehas_ports::Lost::Changed),
-                "GitHub's answer could not be read",
+                "the adapter's answer could not be read",
             ),
             (
                 Outcome::Unread(Unread::Malformed),
-                "GitHub's answer could not be read",
+                "the adapter's answer could not be read",
             ),
         ];
         for (o, want) in kinds {
@@ -355,26 +360,9 @@ mod tests {
     }
 
     #[test]
-    fn the_line_and_githubs_fault_read_a_failure_alike() {
-        use crate::retry::{fault_of, githubs_fault};
-        let git = "fatal: unable to access: The requested URL returned error: 502";
-        assert_eq!(fault_of(git), Fault::Server);
-        assert!(githubs_fault(git));
-        let slow = "WARN status: the read of the issues failed: time out";
-        assert_eq!(fault_of(slow), Fault::Slow);
-        assert!(githubs_fault(slow));
-        for said in [
-            "ERROR: the read of the issues failed",
-            "its answer could not be read",
-        ] {
-            assert!(!githubs_fault(said), "{said}");
-        }
-    }
-
-    #[test]
     fn a_damaged_line_is_skipped() {
         let h = home("clean");
-        note(&h, 1000, "ERROR: x");
+        note_label(&h, 1000, "the adapter refused the call");
         fs::write(
             path(&h),
             fs::read_to_string(path(&h)).unwrap() + "garbage\nnope\tx\n",
@@ -382,7 +370,7 @@ mod tests {
         .unwrap();
         let r = recent(&h, 1000);
         assert_eq!(r.count, 1);
-        assert_eq!(r.last.unwrap().1, "a call to GitHub failed");
+        assert_eq!(r.last.unwrap().1, "the adapter refused the call");
     }
 
     #[test]
@@ -390,8 +378,8 @@ mod tests {
         let h = home("cut");
         let old = format!("1\t{}\n", "x".repeat(200)).repeat(400);
         fs::write(path(&h), old).unwrap();
-        note(&h, 10_000, "ERROR: the read of the issues failed");
+        note_label(&h, 10_000, "the adapter failed with a server error");
         let text = fs::read_to_string(path(&h)).unwrap();
-        assert_eq!(text, "10000\ta call to GitHub failed\n");
+        assert_eq!(text, "10000\tthe adapter failed with a server error\n");
     }
 }

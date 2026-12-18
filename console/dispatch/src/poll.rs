@@ -59,12 +59,19 @@ pub fn status_due(home: &Path, now: i64) -> bool {
     made.is_none_or(|made| now.saturating_sub(made) >= STATUS_AGE)
 }
 
-/// A GitHub read the poll could not make: its line in the log, and on the
-/// host's record of failed calls that health counts (tehas_core::github_fails).
+/// An adapter read the poll could not make: its line in the log, and on the
+/// host's record of failed calls that health counts (tehas_core::github_fails)
+/// as the answer that could not be read. A read that cannot be typed has no
+/// class to name: the record holds the one fixed line for what could not be
+/// read, so health keeps its window; the words of the log line name no class.
 fn failed_read(home: &Path, dry: bool, line: &str) {
     say(line);
     if !dry {
-        tehas_core::github_fails::note(home, tehas_core::time::now(), line);
+        tehas_core::github_fails::note_label(
+            home,
+            tehas_core::time::now(),
+            "the adapter's answer could not be read",
+        );
     }
 }
 
@@ -2115,9 +2122,13 @@ mod tests {
         // A GitHub-side failure the host saw, untried and inside its hour:
         // the step wants this issue.
         let at = tehas_core::time::now() - 60;
+        let site_failed = tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        };
         let rec = tehas_core::end_fault::EndFault {
             host: true,
-            ..tehas_core::end_fault::EndFault::new(7, 1, "push", "connection reset", at)
+            ..tehas_core::end_fault::EndFault::of_outcome(7, 1, "push", &site_failed, at)
         };
         tehas_core::end_fault::write(&home, &rec).unwrap();
         let settings = Settings::parse(&json!({}));
