@@ -2547,7 +2547,7 @@ mod tests {
             refused(&at("git.example"), &got),
             [format!(
                 "dist/vendor/lib: upstream \"git:git.example/o/r@{}…\" names the host git.example, and the release names none but github.com",
-                &commit[..28]
+                &commit[..27]
             )]
         );
     }
