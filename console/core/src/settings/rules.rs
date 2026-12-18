@@ -1372,7 +1372,11 @@ mod tests {
         // carry, the entry's own word, never the label it shows a screen.
         let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)
             .expect("the shipped entries name their one adapter");
-        assert_eq!(name, name.to_ascii_lowercase(), "the entry's name, not its label");
+        assert_eq!(
+            name,
+            name.to_ascii_lowercase(),
+            "the entry's name, not its label"
+        );
         takes("TEHAS_ADAPTER", &name);
         // Any other text refuses, and every refusal names the one value the
         // setting takes. Choosing the default is empty: both run it.

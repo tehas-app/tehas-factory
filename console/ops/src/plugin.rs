@@ -463,11 +463,8 @@ fn adapter_refusal(
 /// opens beside the rule when the contract step names the value.
 fn named_refusal(named: &str, name: &str, pin: &AdapterPin) -> Option<String> {
     if named.is_empty()
-        || tehas_core::features::release_adapter_plugin(
-            RELEASE_DEFAULTS.as_bytes(),
-            RELEASE_PIN,
-        )
-        .is_ok_and(|plugin| plugin == named)
+        || tehas_core::features::release_adapter_plugin(RELEASE_DEFAULTS.as_bytes(), RELEASE_PIN)
+            .is_ok_and(|plugin| plugin == named)
     {
         return None;
     }
