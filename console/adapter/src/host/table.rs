@@ -89,6 +89,9 @@ const PLACEHOLDER: &str = "tehas";
 type Values<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
 
 /// Where a variable of a route takes its value at a port call's entry.
+/// Where the value comes from the call, `turns` holds the table's words
+/// rows for the variable, empty where it has none; [`turn_words`] and
+/// [`turn_one`] read them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Fill {
     /// Fixed when the table was loaded: the component's, held to its type.
@@ -98,12 +101,12 @@ enum Fill {
     Instance(String),
     /// The port call's argument of the variable's name; `null` where the
     /// table's ty takes a null.
-    Argument { null: bool },
+    Argument { null: bool, turns: Vec<(String, String)> },
     /// The port call's list argument of the variable's name; `null` where
     /// the table's ty takes a null and the call gives none.
-    Arguments { null: bool },
+    Arguments { null: bool, turns: Vec<(String, String)> },
     /// The port call's typed intent, its field of the variable's name.
-    Intent,
+    Intent { turns: Vec<(String, String)> },
 }
 
 /// One route of the table as the gate takes it, its variables filled by
@@ -378,11 +381,12 @@ impl Table {
     }
 
     /// The call port method `method` begins the gate with, each variable
-    /// filled from `args`, the call's typed values. A route whose value the
-    /// call does not give is left out of the call, so its request is
-    /// refused as one off the call's routes: the instance's word among
-    /// them, where the host was told no repository. None for a method the
-    /// table routes nothing of.
+    /// filled from `args`, the call's typed values, its words turned by
+    /// the table's rows where the variable has them. A route whose value
+    /// the call does not give, or whose word no row names, is left out of
+    /// the call, so its request is refused as one off the call's routes:
+    /// the instance's word among them, where the host was told no
+    /// repository. None for a method the table routes nothing of.
     fn call(&self, method: &str, args: Values<'_>) -> Option<Call> {
         let m = self.methods.get(method)?;
         let routes = m
@@ -420,8 +424,9 @@ fn whole(method: &str, m: &Routed) -> Call {
 }
 
 /// Route `p` with each variable filled from `args` and the instance's
-/// `repository`, or None where the call, or the instance, does not give
-/// one of them.
+/// `repository`, the call's own words turned by the table's rows where
+/// the variable has them, or None where the call, or the instance, does
+/// not give one of them, or gives a word no row names.
 fn filled(p: &Planned, args: Values<'_>, repository: Option<&str>) -> Option<Route> {
     let mut route = p.route.clone();
     for ((name, var), fill) in route.vars.iter_mut().zip(&p.fills) {
@@ -434,27 +439,59 @@ fn filled(p: &Planned, args: Values<'_>, repository: Option<&str>) -> Option<Rou
                 let own = instance_word(word, repository, false).ok()?;
                 Var::Instance(own)
             }
-            (Fill::Argument { null }, Var::Argument(ty, _)) => {
+            (Fill::Argument { null, turns }, Var::Argument(ty, _)) => {
                 let mut given = args(name).unwrap_or_default();
                 match (given.pop(), given.is_empty(), null) {
-                    (Some(v), true, _) => Var::Argument(*ty, Some(v)),
+                    (Some(v), true, _) => Var::Argument(*ty, Some(turn_one(&v, turns)?)),
                     (None, _, true) => Var::Argument(*ty, None),
                     _ => return None,
                 }
             }
-            (Fill::Arguments { null }, Var::Arguments(ty, _)) => match (args(name), null) {
-                (Some(given), _) => Var::Arguments(*ty, given),
-                (None, true) => Var::Argument(*ty, None),
-                (None, false) => return None,
-            },
-            (Fill::Intent, Var::Intent(_)) => match args(name)?.as_slice() {
-                [v] => Var::Intent(v.clone()),
+            (Fill::Arguments { null, turns }, Var::Arguments(ty, _)) => {
+                match (args(name), null) {
+                    (Some(given), _) => Var::Arguments(*ty, turn_words(&given, turns)?),
+                    (None, true) => Var::Argument(*ty, None),
+                    (None, false) => return None,
+                }
+            }
+            (Fill::Intent { turns }, Var::Intent(_)) => match args(name)?.as_slice() {
+                [v] => Var::Intent(turn_one(v, turns)?),
                 _ => return None,
             },
             _ => return None,
         };
     }
     Some(route)
+}
+
+/// The site's words for the caller's `given`, by the variable's rows, in
+/// the table's order: None where a given word names no row, so the route
+/// is left out of the call. A variable of no rows fills verbatim.
+fn turn_words(given: &[String], turns: &[(String, String)]) -> Option<Vec<String>> {
+    if turns.is_empty() {
+        return Some(given.to_vec());
+    }
+    given
+        .iter()
+        .all(|g| turns.iter().any(|(k, _)| k == g))
+        .then(|| {
+            turns
+                .iter()
+                .filter(|(k, _)| given.iter().any(|g| g == k))
+                .map(|(_, w)| w.clone())
+                .collect()
+        })
+}
+
+/// The site's word of the caller's single word, by its row: None where
+/// none names it, or where more than one does.
+fn turn_one(given: &str, turns: &[(String, String)]) -> Option<String> {
+    if turns.is_empty() {
+        return Some(given.to_string());
+    }
+    let mut words = turns.iter().filter(|(k, _)| k == given).map(|(_, w)| w.clone());
+    let word = words.next()?;
+    words.next().is_none().then_some(word)
 }
 
 fn kind_of(t: operations::OperationType) -> Kind {
@@ -804,17 +841,24 @@ fn planned_of(
     let mut fills = Vec::new();
     for v in &r.variables {
         let (ty, null, list) = typed(&v.ty)?;
+        let turns: Vec<(String, String)> = v
+            .words
+            .iter()
+            .map(|w| (w.kind.clone(), w.word.clone()))
+            .collect();
         let (var, fill) = match (v.source, persisted, list) {
             (routes::Source::Instance, _, false) => (
                 Var::Instance(instance_word(&v.name, repository, true)?),
                 Fill::Instance(v.name.clone()),
             ),
-            (routes::Source::Argument, true, false) => {
-                (Var::Argument(ty, None), Fill::Argument { null })
-            }
-            (routes::Source::Argument, true, true) => {
-                (Var::Arguments(ty, Vec::new()), Fill::Arguments { null })
-            }
+            (routes::Source::Argument, true, false) => (
+                Var::Argument(ty, None),
+                Fill::Argument { null, turns },
+            ),
+            (routes::Source::Argument, true, true) => (
+                Var::Arguments(ty, Vec::new()),
+                Fill::Arguments { null, turns },
+            ),
             // A variable of a route of no persisted operation is not the
             // port call's argument: the call's argument is the persisted
             // operation's variable alone. The component gives the value,
@@ -848,7 +892,9 @@ fn planned_of(
             (routes::Source::Holder, _, _) => {
                 return Err(format!("{}: a holder value stands in no route", v.name))
             }
-            (routes::Source::Intent, _, false) => (Var::Intent(String::new()), Fill::Intent),
+            (routes::Source::Intent, _, false) => {
+                (Var::Intent(String::new()), Fill::Intent { turns })
+            }
             (_, _, true) => return Err(format!("{}: a list the gate cannot fill", v.name)),
         };
         vars.push((v.name.clone(), var));

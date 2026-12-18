@@ -1006,7 +1006,7 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
 /// never here; this only reads the word that carries it.
 fn exit_of(done: &finish::Finished) -> i32 {
     if done.why == finish::run::REFUSED_REMOTE {
-        78
+        tehas_core::exit::SETTINGS as i32
     } else {
         1
     }
