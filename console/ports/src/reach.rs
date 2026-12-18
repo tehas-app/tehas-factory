@@ -976,8 +976,9 @@ impl Reach {
             return Vec::new();
         };
         // The query is told apart at its ampersands first: each key is
-        // decoded and judged, and a value need only decode cleanly, so
-        // an escape can never forge a key out of a value.
+        // decoded and judged, and each value too, keeping its
+        // semicolon as data, so an escape can never forge a key out of
+        // a value.
         let raw_query = asked.query.unwrap_or("");
         if raw_query.contains(';') {
             return Vec::new();
@@ -991,7 +992,9 @@ impl Reach {
             let (Some(k), Some(v)) = (percent(k), percent(v)) else {
                 return Vec::new();
             };
-            let _ = v;
+            if !value_free(&v) {
+                return Vec::new();
+            }
             if !decoded_free(&k) {
                 return Vec::new();
             }
@@ -1840,8 +1843,7 @@ fn root_fills(root: &Root, path: &str, repo: &str) -> bool {
         return false;
     }
     let held = |s: &str| {
-        root.barred.iter().any(|w| w.eq_ignore_ascii_case(s))
-            || s.eq_ignore_ascii_case(template[0])
+        root.barred.iter().any(|w| w.eq_ignore_ascii_case(s)) || s.eq_ignore_ascii_case(template[0])
     };
     template.iter().zip(&given).all(|(t, g)| {
         match t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
@@ -2197,16 +2199,27 @@ fn percent(path: &str) -> Option<String> {
 }
 
 /// The bytes the request itself may carry in a path, a key or a value:
-/// the wires visible alphabet, without its space and without its
-/// backslash. What an escape brings is judged beside, decoded.
+/// the wires visible alphabet, without its space, its backslash, and
+/// the two marks that open a query or a fragment. What an escape brings
+/// is judged beside, decoded.
 fn wire_free(s: &str) -> bool {
-    s.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'\\')
+    s.bytes()
+        .all(|b| (0x21..=0x7e).contains(&b) && !matches!(b, b'\\' | b'?' | b'#'))
 }
 
 /// What no decoded path or key holds: a control byte or NUL, a
 /// backslash, a percent a second encoding let in, and a semicolon.
+/// The control check reads the character, so an escaped C1 byte is
+/// taken as the control it is.
 fn decoded_free(s: &str) -> bool {
-    !s.contains(['\\', '%', ';']) && s.bytes().all(|b| !b.is_ascii_control())
+    !s.contains(['\\', '%', ';']) && s.chars().all(|c| !c.is_control())
+}
+
+/// What no decoded value holds: a control byte or NUL, a backslash, a
+/// percent a second encoding let in, and a slash. A semicolon is data
+/// inside a value: the receiver splits the query before it decodes.
+fn value_free(s: &str) -> bool {
+    !s.contains(['\\', '%', '/']) && s.chars().all(|c| !c.is_control())
 }
 
 /// The path with its dot segments taken at their word: `.` gone, `..`
