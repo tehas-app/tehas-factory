@@ -279,6 +279,10 @@ const ADAPTER_BODY: usize = 4096;
 /// byte for a while ends by the wire's silence rule.
 pub const SINK_CALL_CAP: Duration = Duration::from_secs(600);
 
+/// The most bytes of the encoded query a hop carries on keys its route
+/// does not list, of the store's signed address (tehas-app/tehas-factory#5526).
+pub const SIGNED_QUERY: usize = 8 << 10;
+
 /// The stream one sink hop's 200 answer is cut into, with the port's own
 /// bound on its bytes. The bytes are the caller's: what reached `into`
 /// stays written, and a hop cut short is the answer's end, not a undoing.
@@ -1628,7 +1632,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 hops += 1;
                 let next = (hops <= self.limits.redirects
                     && matches!(method.as_str(), "GET" | "HEAD"))
-                .then(|| self.redirect(&url, &method, &incoming.headers, write))
+                .then(|| {
+                    self.redirect(
+                        &url,
+                        &method,
+                        &incoming.headers,
+                        write,
+                        sink.is_some(),
+                    )
+                })
                 .flatten();
                 let Some((next, to)) = next else {
                     self.refuse_last(Rule::Redirect);
@@ -1728,17 +1740,19 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// redirect never changes what a request is charged to. One of those
     /// routes must also hold the target as it holds a request: its path
     /// filled by the fill rules (the host's values equal, the adapter's
-    /// typed) and its query on the route's keys, typed, each once. The hop
-    /// goes out with the query rebuilt from the pairs checked, encoded as
-    /// the host encodes a request's, never as the server wrote it: text the
-    /// decoded check does not see, such as a raw `;`, never reaches the
-    /// wire.
+    /// typed) and its query on the route's keys, typed, each once, save
+    /// the one case of [`SIGNED_QUERY`] (tehas-app/tehas-factory#5526).
+    /// The hop goes out with the query rebuilt from the pairs checked,
+    /// encoded as the host encodes a request's, never as the server
+    /// wrote it: text the decoded check does not see, such as a raw
+    /// `;`, never reaches the wire.
     fn redirect(
         &self,
         url: &Url,
         method: &str,
         headers: &[(String, String)],
         write: bool,
+        sink: bool,
     ) -> Option<(Url, Hit)> {
         let to = headers
             .iter()
@@ -1748,9 +1762,44 @@ impl<W: Wire, K: Keys> Gate<W, K> {
         let f = self.call.as_ref()?;
         let hit = Hit::of(&f.call.routes, &origin.id, method, next.path())?;
         let query: Vec<(String, String)> = next.query_pairs().into_owned().collect();
+        // The one case a hop may carry keys its route does not list: a
+        // store's signed download address, followed onward from the
+        // supplier (tehas-app/tehas-factory#5526). The target origin
+        // carries no credential and the request carries none; the route
+        // there is a read of a call of no credential word and the hop
+        // is a sink; and no row of another credential word stands at
+        // the place. The holds are of every hop alike, and the first
+        // request of an unlisted key stays refused by the Query rule.
+        let carried = sink
+            && !origin.credential
+            && !write
+            && f.credential.is_none()
+            && f.call.credential == Credential::None
+            && self.grant.reach().is_none_or(|reach| {
+                reach.exact.iter().all(|r| {
+                    r.origin != origin.id
+                        || r.method != method
+                        || r.path != next.path()
+                        || r.credential == tehas_ports::Class::None
+                })
+            });
+        if query.is_empty() {
+            next.set_query(None);
+        } else {
+            next.query_pairs_mut().clear().extend_pairs(&query);
+        }
         let filled = hit.routes.iter().map(|i| &f.call.routes[*i]).any(|r| {
+            let unlisted = carried
+                && query
+                    .iter()
+                    .any(|(k, _)| !r.query.iter().any(|(q, _)| q == k));
+            let holds = unlisted
+                && !r.write
+                && rules::query_listed(&r.query, &query)
+                && rules::query_once(&query)
+                && next.query().is_some_and(|q| q.len() <= SIGNED_QUERY);
             rules::fits(&r.path, &r.vars, next.path())
-                && rules::query_ok(&r.query, &query)
+                && (holds || rules::query_ok(&r.query, &query))
                 && unheld(
                     self.repository.as_deref(),
                     self.grant.reach(),
@@ -1766,11 +1815,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             && rules::path_ok(next.path())
             && hit.write == write
             && filled;
-        if query.is_empty() {
-            next.set_query(None);
-        } else {
-            next.query_pairs_mut().clear().extend_pairs(&query);
-        }
         ok.then_some((next, hit))
     }
 
