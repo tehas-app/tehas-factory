@@ -61,6 +61,13 @@ struct Inner {
     /// The client that holds. `None` only of the wire that dials
     /// nothing, which holds no host a request could name.
     tls: Option<Arc<ClientConfig>>,
+    /// The port of the shared client's local TLS server, held by the
+    /// law's wire alone: a law that runs a whole streamed exchange
+    /// through [`Wire::send_into`] dials the server of the laws of the
+    /// shared client, which stands on a port of its own. Every other
+    /// wire of this type dials the one port, as `packed` locks.
+    #[cfg(test)]
+    law_port: Option<u16>,
 }
 
 impl Direct {
@@ -107,7 +114,31 @@ impl Direct {
             hosts,
             rows,
             tls: Some(Arc::new(tls()?)),
+            #[cfg(test)]
+            law_port: None,
         })))
+    }
+
+    /// The wire of one law: the hosts as given, the client as the law
+    /// builds it, and the port of the shared client's local TLS server,
+    /// so a law of the streamed road runs a whole exchange through
+    /// [`Wire::send_into`] on this very wire. Every lock of `packed`
+    /// stands untouched; only the dial port and the trust of the
+    /// handshake come from the law, the server holding its certificate
+    /// by pinned keys no shipped root store carries
+    /// (tehas-app/tehas-factory#5526).
+    #[cfg(test)]
+    pub(crate) fn for_laws(hosts: &[(&str, bool)], tls: ClientConfig, port: u16) -> Direct {
+        let mut map = BTreeMap::new();
+        for (host, takes) in hosts {
+            map.insert(host.to_string(), *takes);
+        }
+        Direct(Arc::new(Inner {
+            hosts: map,
+            rows: BTreeMap::new(),
+            tls: Some(Arc::new(tls)),
+            law_port: Some(port),
+        }))
     }
 
     /// The direct wire of the release's own default entry, taken through
@@ -166,6 +197,8 @@ impl Direct {
             hosts: BTreeMap::new(),
             rows: BTreeMap::new(),
             tls: None,
+            #[cfg(test)]
+            law_port: None,
         }))
     }
 
@@ -188,63 +221,130 @@ impl Direct {
 
 impl Wire for Direct {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
-        // Nothing of a direct request can be blamed on an upstream that
-        // never spoke: every refusal before the socket is the service
-        // unavailable and nothing sent.
-        let gone = || Fault::Unavailable(Sent::No);
-        // The URL: https, the one port, no user, no fragment, and a
-        // host of the entry. The gate has matched it to a granted
-        // origin; this is the entry's own second lock.
-        let url = out.url;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.port(), None | Some(HTTPS_PORT))
-        {
-            return Err(gone());
-        }
-        let host = url.host_str().ok_or_else(gone)?;
-        let Some(&takes) = self.0.hosts.get(host) else {
-            return Err(gone());
-        };
-        // A credential goes to a host of the entry that takes one, and
-        // to no other. The one road onto a host that takes none is the
-        // factory's hop on a row of the entry itself: the gate has
-        // decided the call and the row beside it, the wire asks the
-        // same shape as its own second lock, the literal comparison of
-        // the instance words the braces name being the gate's work and
-        // staying there, and everything else is gone, with nothing sent
-        // (tehas-app/tehas-factory#5515).
-        if out.credential.is_some() && !takes && !self.row_asks(out, host) {
-            return Err(gone());
-        }
-        // The addresses are the ones the call brought for this very
-        // name, none of the refused. The host never looks up a name.
-        let addresses = dial_list(out.resolved, host);
-        if addresses.is_empty() {
-            return Err(gone());
-        }
-        let name = ServerName::try_from(host.to_owned()).map_err(|_| gone())?;
-        let tls = self.0.tls.as_ref().ok_or_else(gone)?;
-        let request = head(out, host)?;
-        let dial = Dial {
-            name,
-            port: HTTPS_PORT,
-            tls: tls.clone(),
-        };
+        let (dial, request, addresses) = packed(self, out, false)?;
         // One connection, one exchange, the connection dropped with it;
         // redirects come back for the gate to follow or refuse.
-        send::answered(&dial, request, out.deadline, out.answer, addresses).map_err(|why| match why
-        {
-            Fault::Upstream(sent, _) => Fault::Unavailable(sent),
-            why => why,
-        })
+        send::answered(&dial, request, out.deadline, out.answer, addresses).map_err(gone_of)
+    }
+
+    /// A sink's request: the very locks of `send`, then the shared
+    /// streamed read both wires run. The package a release update
+    /// downloads is far past the answer cap the whole read holds itself
+    /// to, so the direct road streams: the body of a 200 goes into the
+    /// caller's writer as its frames come, bounded by the `limit` the
+    /// caller names, which is the size the row expects, beside the
+    /// silence bound and the call's deadline on the read. The request of
+    /// a sink asks identity encoding, as the upstream's sink request
+    /// does; a peer that gzips anyway is read whole and inflated under
+    /// the answer cap, never under the caller's limit.
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        let (dial, request, addresses) = packed(self, out, true)?;
+        // The streamed road is judged in the road's own faults: no
+        // translation through the plain road's wire errors stands here.
+        send::streamed_to(
+            &dial,
+            request,
+            out.deadline,
+            out.answer,
+            limit,
+            addresses,
+            into,
+        )
     }
 
     fn upstream(&self) -> bool {
         false
     }
+}
+
+/// Nothing of a direct request can be blamed on an upstream that never
+/// spoke: every fault of the exchange reads as the service unavailable.
+fn gone_of(why: Fault) -> Fault {
+    match why {
+        Fault::Upstream(sent, _) => Fault::Unavailable(sent),
+        why => why,
+    }
+}
+
+/// What the locks hand the exchange once they hold: the dial, the formed
+/// request and the addresses to try, named once so the law of the type
+/// stays readable.
+type Packed = (Dial, Request<Full<Bytes>>, Vec<IpAddr>);
+
+/// Every lock of one request, run before a socket opens, and what the
+/// exchange needs once they hold: the dial, the formed request and the
+/// addresses to try. `send` and `send_into` lock alike through here, so
+/// no sink's request slips past a lock the plain one meets. `sink`
+/// forms the request as a streamed download wants it: the bytes it is
+/// given asked for plain, so the stream that reaches the writer is the
+/// file's own.
+fn packed(direct: &Direct, out: &Outgoing<'_>, sink: bool) -> Result<Packed, Fault> {
+    // The URL: https, the one port, no user, no fragment, and a
+    // host of the entry. The gate has matched it to a granted
+    // origin; this is the entry's own second lock.
+    let gone = || Fault::Unavailable(Sent::No);
+    let url = out.url;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.port(), None | Some(HTTPS_PORT))
+    {
+        return Err(gone());
+    }
+    let host = url.host_str().ok_or_else(gone)?;
+    let Some(&takes) = direct.0.hosts.get(host) else {
+        return Err(gone());
+    };
+    // A credential goes to a host of the entry that takes one, and
+    // to no other. The one road onto a host that takes none is the
+    // factory's hop on a row of the entry itself: the gate has
+    // decided the call and the row beside it, the wire asks the
+    // same shape as its own second lock, the literal comparison of
+    // the instance words the braces name being the gate's work and
+    // staying there, and everything else is gone, with nothing sent
+    // (tehas-app/tehas-factory#5515).
+    if out.credential.is_some() && !takes && !direct.row_asks(out, host) {
+        return Err(gone());
+    }
+    // The addresses are the ones the call brought for this very
+    // name, none of the refused. The host never looks up a name. A
+    // law that names the shared client's local TLS server by its law
+    // port is the one exception to the refused ranges, for that
+    // server stands on loopback, which no peer address of a call of
+    // the real world is; every other lock, the URL, the entry host,
+    // the credential and the Host header, stands tried either way.
+    #[cfg(test)]
+    let addresses = if direct.0.law_port.is_some() {
+        send::dialed(out.resolved, host)
+    } else {
+        dial_list(out.resolved, host)
+    };
+    #[cfg(not(test))]
+    let addresses = dial_list(out.resolved, host);
+    if addresses.is_empty() {
+        return Err(gone());
+    }
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| gone())?;
+    let tls = direct.0.tls.as_ref().ok_or_else(gone)?;
+    let request = head(out, host, sink)?;
+    // The one port, save where a law of the streamed road dials the
+    // shared client's local TLS server in its stead.
+    #[cfg(test)]
+    let port = direct.0.law_port.unwrap_or(HTTPS_PORT);
+    #[cfg(not(test))]
+    let port = HTTPS_PORT;
+    let dial = Dial {
+        name,
+        port,
+        tls: tls.clone(),
+    };
+    Ok((dial, request, addresses))
 }
 
 /// The rows a factory token may ride out on, from the same vetted
@@ -314,7 +414,7 @@ fn tls() -> Result<ClientConfig, String> {
 /// none was named, and the credential of a host that takes one, marked
 /// sensitive. Nothing of the upstream's framing goes out: no
 /// `Tehas-*` header, no class and no wrapped target.
-fn head(out: &Outgoing<'_>, host: &str) -> Result<Request<Full<Bytes>>, Fault> {
+fn head(out: &Outgoing<'_>, host: &str, sink: bool) -> Result<Request<Full<Bytes>>, Fault> {
     let gone = || Fault::Unavailable(Sent::No);
     let method = match out.method {
         "GET" => Method::GET,
@@ -358,9 +458,12 @@ fn head(out: &Outgoing<'_>, host: &str) -> Result<Request<Full<Bytes>>, Fault> {
         headers.append(name, value(text)?);
     }
     headers.append(hyper::header::HOST, value(host)?);
+    // A sink asks for the bytes it is given plain, as the upstream's
+    // sink request does: the stream that reaches the writer is then the
+    // file's own. A plain request takes gzip, as ever.
     headers.append(
         hyper::header::ACCEPT_ENCODING,
-        HeaderValue::from_static("gzip"),
+        HeaderValue::from_static(if sink { "identity" } else { "gzip" }),
     );
     if !agent {
         headers.append(
@@ -521,6 +624,75 @@ mod tests {
     fn dialed_at() -> &'static [IpAddr] {
         const AT: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))];
         &AT
+    }
+
+    /// `call_as` on the sink's road: the very request handed to
+    /// `send_into`, under a row's size, into a writer the law reads
+    /// back. A refusal before the socket answers alike on both roads;
+    /// the laws below hold the two to the same answers shape for shape.
+    fn call_into(
+        wire: &Direct,
+        method: &str,
+        url: &str,
+        credential: Option<&Token>,
+        class: Credential,
+        deadline: Instant,
+        resolved: &[(&str, &[IpAddr])],
+    ) -> Result<Incoming, Fault> {
+        let url = Url::parse(url).expect("a url");
+        let resolved: Vec<(String, Vec<IpAddr>)> = resolved
+            .iter()
+            .map(|(name, at)| (name.to_string(), at.to_vec()))
+            .collect();
+        let out = outgoing(method, &url, credential, class, deadline, &resolved);
+        let mut wire = wire.clone();
+        let mut into: Vec<u8> = Vec::new();
+        wire.send_into(&out, 1 << 20, &mut into)
+    }
+
+    /// The sink's road meets the plain road's locks alike: every shape
+    /// that sends nothing and answers `Sent::No` on the plain road
+    /// answers so on the sink's, with the writer left empty, so no
+    /// streamed request slips a token past the row lock (5515, 5526).
+    #[test]
+    fn the_sink_road_meets_the_plain_road_locks_alike() {
+        let wire = rows_wire();
+        let gone = Some(Fault::Unavailable(Sent::No));
+        let shapes: [(&str, &str); 4] = [
+            ("GET", "https://web.example/user-attachments/assets/7?x=1"),
+            ("POST", "https://web.example/user-attachments/assets/7"),
+            ("GET", "https://mirror.example/user-attachments/assets/7"),
+            ("GET", "https://web.example/user-attachments/assets/7/extra"),
+        ];
+        for (method, url) in shapes {
+            let host = url
+                .split('/')
+                .nth(2)
+                .expect("the law's urls name their host")
+                .to_string();
+            let sink = call_into(
+                &wire,
+                method,
+                url,
+                Some(&token()),
+                Credential::Factory,
+                spent(),
+                &[(host.as_str(), dialed_at())],
+            )
+            .err();
+            let plain = call_as(
+                &wire,
+                method,
+                url,
+                Some(&token()),
+                Credential::Factory,
+                spent(),
+                &[(host.as_str(), dialed_at())],
+            )
+            .err();
+            assert_eq!(sink, gone, "{method} {url}: the sink road must refuse");
+            assert_eq!(sink, plain, "{method} {url}: the two roads refuse alike");
+        }
     }
 
     /// The release's pin commit, another commit, and a digest of the
@@ -901,7 +1073,7 @@ mod tests {
         let t = token();
         let none: Vec<(String, Vec<IpAddr>)> = Vec::new();
         let riding = outgoing("GET", &row, Some(&t), Credential::Factory, spent(), &none);
-        let request = head(&riding, "web.example").expect("the riding request builds");
+        let request = head(&riding, "web.example", false).expect("the riding request builds");
         let auth = request
             .headers()
             .get(hyper::header::AUTHORIZATION)
@@ -912,6 +1084,7 @@ mod tests {
             "Bearer and the token, on the riding request"
         );
         assert!(auth.is_sensitive(), "the token leaves marked sensitive");
+        let wire = rows_wire();
         for (method, url, host) in [
             (
                 "GET",
@@ -936,13 +1109,31 @@ mod tests {
         ] {
             let url = Url::parse(url).expect("a url");
             let bare = outgoing(method, &url, None, Credential::None, spent(), &none);
-            let request = head(&bare, host).expect("the bare shape of the row builds");
+            let request = head(&bare, host, false).expect("the bare shape of the row builds");
             assert!(
                 request
                     .headers()
                     .get(hyper::header::AUTHORIZATION)
                     .is_none(),
                 "no Authorization on the bare shape of {url}"
+            );
+            // The same shape with a held credential, sent through the
+            // gate: the lock is the only thing between the token and
+            // the writer, so its refusal is the claim, and a spent
+            // hour tells a lost lock (Timeout) from the lock's own.
+            assert_eq!(
+                call_as(
+                    &wire,
+                    method,
+                    url.as_str(),
+                    Some(&t),
+                    Credential::None,
+                    spent(),
+                    &[(host, dialed_at())]
+                )
+                .err(),
+                Some(Fault::Unavailable(Sent::No)),
+                "the held token never reaches the header writer through {url}"
             );
         }
     }
@@ -1038,7 +1229,7 @@ mod tests {
                 wire.row_asks(&riding, host),
                 "the shipped row takes the token for the factory's call"
             );
-            let request = head(&riding, host).expect("the shipped row's request builds");
+            let request = head(&riding, host, false).expect("the shipped row's request builds");
             let auth = request
                 .headers()
                 .get(hyper::header::AUTHORIZATION)
@@ -1065,9 +1256,26 @@ mod tests {
                 Some(Fault::Unavailable(Sent::No)),
                 "the token never leaves for the download host of {template}"
             );
+            // And bare of class: the lock owes the token its road only
+            // to the factory's hop, so a held token that claims no
+            // class dies at the same lock, with nothing sent.
+            assert_eq!(
+                call_as(
+                    &wire,
+                    "GET",
+                    &url,
+                    Some(&token()),
+                    Credential::None,
+                    spent(),
+                    &[(host.as_str(), dialed_at())]
+                )
+                .err(),
+                Some(Fault::Unavailable(Sent::No)),
+                "the token never leaves for the download host of {template}, bare of class as much as claiming the factory's call"
+            );
             let parsed = Url::parse(&url).expect("the download row fills to a url");
             let bare = outgoing("GET", &parsed, None, Credential::None, spent(), &none);
-            let request = head(&bare, host).expect("the bare download request builds");
+            let request = head(&bare, host, false).expect("the bare download request builds");
             assert!(
                 request
                     .headers()
@@ -1338,8 +1546,8 @@ mod tests {
             wire.row_asks(&out, "web.example"),
             "the wire's own lock takes the call the gate sent"
         );
-        let request =
-            head(&out, "web.example").expect("the wire builds the request the dialing takes");
+        let request = head(&out, "web.example", false)
+            .expect("the wire builds the request the dialing takes");
         assert_eq!(
             request
                 .headers()

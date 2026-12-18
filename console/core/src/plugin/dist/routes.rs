@@ -135,10 +135,13 @@ pub struct Route {
     pub(crate) pools: Vec<Pool>,
     /// Whose token the route's call carries, as the route itself says.
     pub(crate) credential: Credential,
-    /// The media type the route asks for.
-    pub(crate) accept: Option<String>,
-    /// The table's word for how large an answer is.
-    pub(crate) expect_size: Option<String>,
+    /// The media type the route asks for. Public beside `path` and
+    /// `method`: the host walls its downloads by the words the row
+    /// itself names (tehas-app/tehas-factory#5557).
+    pub accept: Option<String>,
+    /// The table's word for how large an answer is. Public beside
+    /// `accept`, for the same wall.
+    pub expect_size: Option<String>,
     /// The table's word for how far the route pages.
     pub(crate) limit: Option<String>,
     /// What the route waits for, when the table gives it a `when`.
