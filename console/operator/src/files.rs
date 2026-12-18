@@ -2073,7 +2073,13 @@ mod tests {
         // levels deep. A listing that kept a descriptor per level
         // would hold 1500 at once and starve the process of them; the
         // port reads each directory whole before entering any child,
-        // so a few stand open at a time.
+        // so a few stand open at a time. The law counts only what the
+        // listing itself can hold: a descriptor stands in the number
+        // when the `/proc/self/fd` link leads into this test's own
+        // directory. The rest of the process belongs to the tests
+        // running beside this one, whose sockets and files are no
+        // answer to this question and used to make it fail on their
+        // account.
         let keep = tempfile::tempdir().expect("a place for the run");
         let out = keep.path().join("once/out");
         fs::create_dir_all(&out).expect("the run's out");
@@ -2084,13 +2090,18 @@ mod tests {
         fs::create_dir_all(&chain).expect("the deep chain");
         fs::write(chain.join("bottom"), b"deep").expect("a file at the bottom");
         let mut files = port(Roots::new(out));
-        let base = open_descriptors();
+        let own = keep.path().to_path_buf();
+        let base = own_descriptors(&own);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (s, p) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&peak));
+        let (s, p, o) = (
+            std::sync::Arc::clone(&stop),
+            std::sync::Arc::clone(&peak),
+            own.clone(),
+        );
         let poller = std::thread::spawn(move || {
             while !s.load(std::sync::atomic::Ordering::Relaxed) {
-                p.fetch_max(open_descriptors(), std::sync::atomic::Ordering::Relaxed);
+                p.fetch_max(own_descriptors(&o), std::sync::atomic::Ordering::Relaxed);
                 std::thread::sleep(std::time::Duration::from_micros(50));
             }
         });
@@ -2106,9 +2117,22 @@ mod tests {
         assert!(held <= 64, "the listing held {held} descriptors at once");
     }
 
-    fn open_descriptors() -> usize {
+    /// The descriptors of the process whose `/proc/self/fd` link leads
+    /// into `under`: what one law's own directory holds, and nothing
+    /// of the sockets and files the tests beside it stand open. The
+    /// reader's own descriptor of `/proc/self/fd` leads to
+    /// `/proc/self/fd` and never into `under`, so counting says nothing
+    /// about the counter.
+    fn own_descriptors(under: &Path) -> usize {
         fs::read_dir("/proc/self/fd")
-            .map(|read| read.count())
+            .map(|read| {
+                read.flatten()
+                    .filter(|entry| {
+                        fs::read_link(entry.path())
+                            .is_ok_and(|target| target.starts_with(under))
+                    })
+                    .count()
+            })
             .expect("the process says how many descriptors stand open")
     }
 
