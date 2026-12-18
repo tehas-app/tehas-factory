@@ -505,10 +505,8 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     if let Some(t) = c.get("title_sha256").filter(|t| !t.is_null()) {
         out["title_sha256"] = t.clone();
     }
-    for k in ["driver", "driver_by"] {
-        if let Some(d) = input.get(k).filter(|d| !d.is_null()) {
-            out[k] = d.clone();
-        }
+    if let Some(d) = input.get("driver").filter(|d| !d.is_null()) {
+        out["driver"] = d.clone();
     }
     if input
         .get("retry_context")
@@ -517,10 +515,7 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     {
         out["retry_context"] = input["retry_context"].clone();
     }
-    if how == tehas_core::grammar::MILLWRIGHT
-        || how == "outage-retry"
-        || how == tehas_core::driver::LEAN_FALLBACK
-    {
+    if how == tehas_core::grammar::MILLWRIGHT || how == "outage-retry" {
         out["rests_on"] = base.clone();
     }
     if how == "refresh" {
