@@ -1123,6 +1123,37 @@ impl Reach {
             if v.ty.is_empty() || !v.ty.chars().all(|c| c.is_ascii_graphic()) {
                 return Err(format!("{at} gives {name} no kind"));
             }
+            if name == "bot" {
+                // The bots own variable stands only as the design
+                // words it: the taken login read under the literal,
+                // on a row of no credential, and only behind a row
+                // of the same method that took that login
+                // (tehas-app/tehas-factory#5533).
+                if v.source != Source::Taken || v.ty != "login" {
+                    return Err(format!(
+                        "{at} fills the bot from what is not the taken login"
+                    ));
+                }
+                if v.after.as_deref() != Some("[bot]") {
+                    return Err(format!("{at} puts no bot literal behind the bot"));
+                }
+                if !matches!(row.credential, Class::None) {
+                    return Err(format!(
+                        "{at} asks the bots place under a credential of its own"
+                    ));
+                }
+                let login_before = self.exact[..n].iter().any(|e| {
+                    e.methods.iter().any(|m| row.methods.contains(m))
+                        && e.answer
+                            .as_ref()
+                            .is_some_and(|a| a.take.contains_key("login"))
+                });
+                if !login_before {
+                    return Err(format!(
+                        "{at} reads a login no earlier row of the method took"
+                    ));
+                }
+            }
             if LOCATORS.contains(&name.as_str()) && v.source != Source::Instance {
                 return Err(format!("{at} fills the locator {name} from elsewhere"));
             }

@@ -425,9 +425,9 @@
       {
        "origin": "api",
        "method": "GET",
-       "path": "/users/{login}",
+       "path": "/users/{bot}",
        "vars": {
-        "login": {
+        "bot": {
          "ty": "login",
          "source": "taken",
          "after": "[bot]"

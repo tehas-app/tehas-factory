@@ -635,13 +635,20 @@ impl Exact {
                     return Err("the call gave no argument for this part");
                 }
             },
-            super::Source::Taken => match t.text(name) {
-                Some(x) => x.to_string(),
-                None => match t.number(name) {
-                    Some(n) => n.to_string(),
-                    None => return Err("the call has taken no value for this part"),
-                },
-            },
+            super::Source::Taken => {
+                // The bots variable reads the login the row before it
+                // took: the pair asks the site for the App account by
+                // its slug, and the same word under the bot literal
+                // names the bots user (tehas-app/tehas-factory#5533).
+                let word = if name == "bot" { "login" } else { name };
+                match t.text(word) {
+                    Some(x) => x.to_string(),
+                    None => match t.number(word) {
+                        Some(n) => n.to_string(),
+                        None => return Err("the call has taken no value for this part"),
+                    },
+                }
+            }
             super::Source::Holder => match v.client.as_ref() {
                 None => return Err("the holder gave no client, and the row is not sent"),
                 Some(c) if matches!(name, "client-id" | "client_id") => c.id.clone(),
@@ -803,20 +810,20 @@ impl Exact {
         // by its own row of the table alone, so a scope never asks
         // more than its table holds (tehas-app/tehas-factory#5533).
         if word == "full" {
-        if let Some(needs) = &self.needs {
-            for (name, level) in needs {
-                let want = match level_rank(&app.levels, level) {
-                    Some(r) => r,
-                    None => return Err("needs names no level of the app".to_string()),
-                };
-                let below = !sent.iter().any(|(n, l)| {
-                    n == name && level_rank(&app.levels, l).is_some_and(|r| r >= want)
-                });
-                if below {
-                    return Err(format!("a write that needs holds is not granted: {name}"));
+            if let Some(needs) = &self.needs {
+                for (name, level) in needs {
+                    let want = match level_rank(&app.levels, level) {
+                        Some(r) => r,
+                        None => return Err("needs names no level of the app".to_string()),
+                    };
+                    let below = !sent.iter().any(|(n, l)| {
+                        n == name && level_rank(&app.levels, l).is_some_and(|r| r >= want)
+                    });
+                    if below {
+                        return Err(format!("a write that needs holds is not granted: {name}"));
+                    }
                 }
             }
-        }
         }
         let list = sent.clone();
         Ok((
@@ -1455,9 +1462,7 @@ mod tests {
             });
             row
         };
-        let body = |token: &str| {
-            json::write(&obj(vec![("token", Word::Text(token.to_string()))]))
-        };
+        let body = |token: &str| json::write(&obj(vec![("token", Word::Text(token.to_string()))]));
         // The same word, the very value: the call stands.
         let mut t = Taken::default();
         row("/app/installations/{grant}/first_tokens")
@@ -2049,6 +2054,134 @@ mod tests {
         );
     }
 
+    // The bot row and its App row before it: the App row takes the
+    // login word alone, and the bot row asks the sites own user for
+    // that login under the bot literal the code host words the Apps
+    // bot by. The variable `bot` never fills from a word of its own
+    // name; the check of the reach admits it as the design words it
+    // and nowhere else, behind a row of the same method that took the
+    // login (tehas-app/tehas-factory#5533).
+
+    /// The App row of the pair: it reads the App and takes the login
+    /// its slug words.
+    fn pair_app_row() -> Exact {
+        Exact {
+            origin: "depot".to_string(),
+            method: "GET".to_string(),
+            path: "/v9/app".to_string(),
+            vars: BTreeMap::new(),
+            keys: text(&[]),
+            body: None,
+            credential: super::super::Class::App,
+            search: None,
+            methods: words(&["credentials.app"]),
+            at: None,
+            answer: Some(super::super::Answer {
+                take: takes(&[("login", &["slug"])]),
+                equal: text(&[]),
+                standings: BTreeMap::new(),
+                show: None,
+            }),
+            app: None,
+            grants: None,
+            needs: None,
+            pages: None,
+            form: None,
+        }
+    }
+
+    /// The bots row of the pair, as the design words it.
+    fn pair_bot_row() -> Exact {
+        let mut v = var("login", super::super::Source::Taken);
+        v.after = Some("[bot]".to_string());
+        let mut vars = BTreeMap::new();
+        vars.insert("bot".to_string(), v);
+        Exact {
+            origin: "depot".to_string(),
+            method: "GET".to_string(),
+            path: "/v9/users/{bot}".to_string(),
+            vars,
+            keys: text(&[]),
+            body: None,
+            credential: super::super::Class::None,
+            search: None,
+            methods: words(&["credentials.app"]),
+            at: None,
+            answer: Some(super::super::Answer {
+                take: takes(&[("account-id", &["id"]), ("account-login", &["login"])]),
+                equal: text(&[]),
+                standings: BTreeMap::new(),
+                show: None,
+            }),
+            app: None,
+            grants: None,
+            needs: None,
+            pages: None,
+            form: None,
+        }
+    }
+
+    #[test]
+    fn the_app_pair_fills_the_bots_place_under_the_literal() {
+        // The pair stands, and the bots place is the taken login with
+        // the literal behind it: the row fills from the word the App
+        // row took, never from a word named bot.
+        let mut r = reach();
+        r.exact.push(pair_app_row());
+        r.exact.push(pair_bot_row());
+        r.check().expect("the app pair stands");
+        let v = values();
+        let out = pair_bot_row()
+            .render(&r, &v, &taken("login", "tehas-factory"))
+            .expect("the bots place fills from the taken login");
+        assert_eq!(out.path, "/v9/users/tehas-factory[bot]");
+    }
+
+    #[test]
+    fn a_bot_without_the_literal_is_refused_at_load() {
+        let mut r = reach();
+        r.exact.push(pair_app_row());
+        let mut row = pair_bot_row();
+        row.vars.get_mut("bot").unwrap().after = None;
+        r.exact.push(row);
+        assert!(r.check().is_err(), "the bot asks without its literal");
+    }
+
+    #[test]
+    fn a_bot_from_another_source_is_refused_at_load() {
+        for source in [
+            super::super::Source::Instance,
+            super::super::Source::Argument,
+        ] {
+            let mut r = reach();
+            r.exact.push(pair_app_row());
+            let mut row = pair_bot_row();
+            row.vars.get_mut("bot").unwrap().source = source;
+            r.exact.push(row);
+            assert!(r.check().is_err(), "the bot fills from {source:?}");
+        }
+    }
+
+    #[test]
+    fn a_bot_with_no_login_taken_before_is_refused_at_load() {
+        // The App row alone does not make the pair: with no earlier
+        // row of the method taking login the bot reads a word none
+        // took, and a login taken under another method is not the pair
+        // either.
+        let mut r = reach();
+        r.exact.push(pair_bot_row());
+        assert!(r.check().is_err(), "the bot reads a login none took");
+        let mut r = reach();
+        let mut other = pair_app_row();
+        other.methods = words(&["credentials.whoami"]);
+        r.exact.push(other);
+        r.exact.push(pair_bot_row());
+        assert!(
+            r.check().is_err(),
+            "the login was taken under another method"
+        );
+    }
+
     #[test]
     fn a_number_is_ten_digits() {
         filled_ok("number", "42");
@@ -2375,7 +2508,10 @@ mod tests {
         for (scope, want) in [
             (Scope::Read, vec!["contents"]),
             (Scope::Files, vec!["contents", "metadata"]),
-            (Scope::Session, vec!["contents", "issues", "pull_requests", "metadata"]),
+            (
+                Scope::Session,
+                vec!["contents", "issues", "pull_requests", "metadata"],
+            ),
         ] {
             let mut v = values();
             v.scope = Some(scope);
@@ -2384,11 +2520,7 @@ mod tests {
             let rendered = token_row()
                 .render(&r, &v, &t)
                 .unwrap_or_else(|why| panic!("{scope:?} mints on its own table: {why}"));
-            let sent: Vec<String> = rendered
-                .perms
-                .iter()
-                .map(|(n, _)| n.clone())
-                .collect();
+            let sent: Vec<String> = rendered.perms.iter().map(|(n, _)| n.clone()).collect();
             assert_eq!(
                 sent,
                 want.iter().map(|w| w.to_string()).collect::<Vec<String>>(),
@@ -2406,9 +2538,10 @@ mod tests {
         let v = values();
         let mut tok = token_row();
         if let Some(answer) = tok.answer.as_mut() {
-            answer
-                .take
-                .insert("lasts".to_string(), vec![Member::Word("expires_in".to_string())]);
+            answer.take.insert(
+                "lasts".to_string(),
+                vec![Member::Word("expires_in".to_string())],
+            );
         }
         let body = |secs: u64| {
             json::write(&obj(vec![
@@ -2458,7 +2591,10 @@ mod tests {
         }
         // None: a row that took no answer at all leaves no end behind.
         let mut t = Taken::default();
-        let b = json::write(&obj(vec![("token", Word::Text("ghs_ABCdef123".to_string()))]));
+        let b = json::write(&obj(vec![(
+            "token",
+            Word::Text("ghs_ABCdef123".to_string()),
+        )]));
         assert_eq!(
             tok.take(
                 &r,
