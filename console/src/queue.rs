@@ -1153,15 +1153,15 @@ mod tests {
                     pool: Pool::Calls,
                     until: At::new(NOW),
                 },
-                "GitHub's rate limit was reached",
+                "the adapter's rate limit was reached",
             ),
             (
                 Fault::Server { applied: false },
-                "GitHub failed with a server error",
+                "the adapter failed with a server error",
             ),
-            (Fault::Timeout, "GitHub did not answer in time"),
-            (Fault::Forbidden, "GitHub refused the call"),
-            (Fault::Malformed, "GitHub's answer could not be read"),
+            (Fault::Timeout, "the adapter did not answer in time"),
+            (Fault::Forbidden, "the adapter refused the call"),
+            (Fault::Malformed, "the adapter's answer could not be read"),
         ];
         for (fault, _) in &faults {
             let site = Faulty::new(FakeSite::new(&World::new()))

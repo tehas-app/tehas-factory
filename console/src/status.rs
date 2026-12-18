@@ -1546,22 +1546,35 @@ mod tests {
     #[test]
     fn a_cycle_waiting_to_be_finished_has_its_next_try_or_why_not() {
         use tehas_core::end_fault::EndFault;
-        let seen = |n, step, err, at| EndFault {
-            host: true,
-            ..EndFault::new(n, 1, step, err, at)
+        use tehas_ports::{Outcome, Passing, Pool, Refusal, Sent};
+        // The records are replanted from typed answers, as the cycle's
+        // report writes them: whose fault a failure was is the answer's,
+        // never read out of words.
+        let site = Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
         };
-        let mut push = seen(7, "push", "HTTP 502: Bad Gateway", NOW - 60);
+        let spent = Outcome::Spent {
+            pool: Pool::Writes,
+            until: tehas_ports::At::new(NOW),
+        };
+        let own = Outcome::Refused(Refusal::Invalid);
+        let seen = |n, step, answer: &Outcome, at| EndFault {
+            host: true,
+            ..EndFault::of_outcome(n, 1, step, answer, at)
+        };
+        let mut push = seen(7, "push", &site, NOW - 60);
         push.tries.push(NOW - 60);
-        let fresh = seen(8, "pr", "HTTP 429", NOW);
-        let own = EndFault::new(9, 1, "pr", "HTTP 422: Validation Failed", NOW);
-        let told = EndFault::new(10, 1, "push", "HTTP 502", NOW);
+        let fresh = seen(8, "pr", &spent, NOW);
+        let request_own = EndFault::of_outcome(9, 1, "pr", &own, NOW);
+        let told = EndFault::of_outcome(10, 1, "push", &site, NOW);
         assert_eq!(
-            end_lines(&[push, fresh, own, told], NOW),
+            end_lines(&[push, fresh, request_own, told], NOW),
             vec![
-                "finish    #7: its push failed on GitHub's side (HTTP 502); the poll tries to finish it in 9 min, 1 of 3 tries made",
-                "finish    #8: its pull request failed on GitHub's side (HTTP 429); the poll finishes it at its next run, 0 of 3 tries made",
-                "finish    #9: its pull request failed by a fault of the request itself (HTTP 422); waits for tehas:finish: the failure was the request's own, not GitHub's, so only tehas:finish finishes it",
-                "finish    #10: its push failed on GitHub's side (HTTP 502); waits for tehas:finish: only the cycle's own result says so, so only tehas:finish finishes it",
+                "finish    #7: its push failed on the code host's side (the site failed; it may have been sent); the poll tries to finish it in 9 min, 1 of 3 tries made",
+                "finish    #8: its pull request failed on the code host's side (the budget is spent until later); the poll finishes it at its next run, 0 of 3 tries made",
+                "finish    #9: its pull request failed by a fault of the request itself (refused: an input is not valid); waits for tehas:finish: the failure was the request's own, not the code host's, so only tehas:finish finishes it",
+                "finish    #10: its push failed on the code host's side (the site failed; it may have been sent); waits for tehas:finish: only the cycle's own result says so, so only tehas:finish finishes it",
             ]
         );
     }

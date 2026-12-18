@@ -2745,7 +2745,7 @@ mod tests {
             said(&r),
             (
                 "warn".into(),
-                "GitHub failed 3 calls in the last 10 min, the last: GitHub failed with a server error".into()
+                "GitHub failed 3 calls in the last 10 min, the last: the adapter failed with a server error".into()
             )
         );
         assert_eq!(
