@@ -1847,6 +1847,39 @@ fn the_bytes_a_path_and_a_query_may_carry_are_judged_whole() {
 }
 
 #[test]
+fn a_value_holds_a_slash_a_percent_and_a_backslash_as_data() {
+    // A value is data, not a path: slash, percent, backslash ride; controls stay refused.
+    let r = reach();
+    let root = "/v9/yards/acme/sheds/widgets";
+    let marks = "/v9/yards/acme/sheds/widgets/marks";
+    let ask = |path, query| Asked {
+        origin: "depot",
+        method: "GET",
+        path,
+        query: Some(query),
+    };
+    let f = |p, q| r.filled(REPO, Class::Factory, &ask(p, q));
+    let row = |q| f(marks, q).iter().any(|x| matches!(x, Fit::Exact(_)));
+    for (query, stands) in [
+        ("state=open/next", true),
+        ("state=open%2Fnext", true),
+        ("state=done%25more", true),
+        ("state=a%5Cb", true),
+        ("state=open%0Anext", false),
+    ] {
+        assert_eq!(
+            f(root, query).contains(&Fit::Root),
+            stands,
+            "a value carries {query} as it should on the root"
+        );
+        assert_eq!(
+            row(query),
+            stands,
+            "the marks row reads {query} as it should"
+        );
+    }
+}
+#[test]
 fn a_name_key_beside_the_repository_root_is_the_labels() {
     // The depot's root with the published pair: the repository segment
     // beside the owner is the name, so the key rule reads it as it reads

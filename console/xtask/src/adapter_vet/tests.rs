@@ -1187,3 +1187,30 @@ fn the_published_root_refuses_a_query_key_that_names_a_project_or_an_account() {
         "the whole word name beside the owner and the repository is the label's"
     );
 }
+
+/// The host writes release names with an escaped slash inside them.
+#[test]
+fn the_published_entry_reads_a_value_that_names_a_release() {
+    let r = shipped_reach();
+    let cls = tehas_ports::Class::Factory;
+    let ask = |path, query| tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path,
+        query: Some(query),
+    };
+    let api = "/repos/acme/widgets";
+    let root = &tehas_ports::Fit::Root;
+    let document = &tehas_ports::Fit::Persisted;
+    let f = |p, q| r.filled(SHIPPED_REPO, cls, &ask(p, q));
+    for (path, query, want) in [
+        (api, "head=acme%3Afix%2Fx", root),
+        (api, "sha=release%2Fv22", root),
+        ("/graphql", "q=repo%3Aacme%2Fwidgets", document),
+    ] {
+        assert!(
+            f(path, query).contains(want),
+            "{query} is data for the host, read whole"
+        );
+    }
+}
