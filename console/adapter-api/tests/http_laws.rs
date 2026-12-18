@@ -4869,15 +4869,13 @@ fn store_route(origin: &str, query: Vec<(String, Type)>) -> Route {
     }
 }
 
-/// The download call of these laws: of no credential word, the asset
-/// read of the api beside the store route of no key listed.
+/// The download call of these laws, as the table has it: of the
+/// factory credential, the asset read of the api beside the store
+/// route of no key listed.
 fn downloads() -> Call {
     call(
-        Credential::None,
-        vec![
-            asset_route("api"),
-            store_route("objects", vec![]),
-        ],
+        Credential::Factory,
+        vec![asset_route("api"), store_route("objects", vec![])],
         0,
     )
 }
@@ -4985,10 +4983,17 @@ fn the_measured_signed_download_address_is_followed_to_its_end() {
     assert_eq!(seen[0].url, "https://api.example.com/assets/9");
     assert_eq!(seen[1].url, location, "the query rode whole to its end");
     assert!(seen[1].url.contains("sp=") && seen[1].url.contains("jwt="), "all four keys");
-    assert!(
-        seen.iter().all(|s| s.credential.is_none()),
-        "a call of no credential carries none"
+    assert_eq!(
+        seen[0].credential.as_deref(),
+        Some(FACTORY),
+        "the download begins with the factory token"
     );
+    assert!(
+        seen[1].credential.is_none(),
+        "the hop to the store carries none of it: {:?}",
+        seen[1].credential
+    );
+    assert_eq!(g.keys_asked(), 1, "no key is asked for the hop");
     assert!(seen.iter().all(|s| s.method == "GET" && s.body.is_none()));
     assert_eq!(g.records().len(), 2, "one record a hop");
 }
@@ -5013,15 +5018,36 @@ fn a_hop_on_to_an_origin_with_a_credential_takes_no_unlisted_query() {
     // uploads origin: the keys are refused.
     let to = signed_location(&SIGNED_PAIRS).replace("objects.example.net", "uploads.example.com");
     let mut g = gate();
-    g.begin(call(Credential::None, routes.clone(), 0), soon(), None)
+    g.begin(call(Credential::Factory, routes.clone(), 0), soon(), None)
         .unwrap();
     assert_eq!(after_send(sink_follow(&mut g, &to)), Rule::Redirect);
     assert_eq!(g.wire().seen.len(), 1, "the hop never left");
     // The very same address of the origin of no credential is followed.
     let mut g = gate();
-    g.begin(call(Credential::None, routes, 0), soon(), None).unwrap();
+    g.begin(call(Credential::Factory, routes, 0), soon(), None).unwrap();
     let a = sink_follow(&mut g, &signed_location(&SIGNED_PAIRS)).expect("the store hop goes");
     assert_eq!(a.status, 200);
+}
+
+#[test]
+fn a_hop_to_the_store_without_a_route_of_the_call_is_refused() {
+    // The store is followed only when the method of the call lists its
+    // route: the hit is of the call's routes alone, and the plugin's
+    // table brings the store path to the download method
+    // (tehas-app/tehas-plugin-github#278).
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![asset_route("api")], 0),
+        soon(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        after_send(sink_follow(&mut g, &signed_location(&SIGNED_PAIRS))),
+        Rule::Redirect,
+        "no route of the call names the store's path"
+    );
+    assert_eq!(g.wire().seen.len(), 1, "only the read went out");
 }
 
 #[test]
@@ -5152,7 +5178,7 @@ fn a_listed_key_of_the_wrong_type_is_still_refused_on_a_hop() {
     // type: of the wrong one it is refused, of its own it passes.
     let wrong = [("page", "abc"), ("sp", "1"), ("sig", "abc")];
     let mut g = gate();
-    g.begin(call(Credential::None, routes.clone(), 0), soon(), None)
+    g.begin(call(Credential::Factory, routes.clone(), 0), soon(), None)
         .unwrap();
     assert_eq!(
         after_send(sink_follow(&mut g, &signed_location(&wrong))),
@@ -5161,7 +5187,7 @@ fn a_listed_key_of_the_wrong_type_is_still_refused_on_a_hop() {
     );
     let right = [("page", "7"), ("sp", "1"), ("sig", "abc")];
     let mut g = gate();
-    g.begin(call(Credential::None, routes, 0), soon(), None).unwrap();
+    g.begin(call(Credential::Factory, routes, 0), soon(), None).unwrap();
     let a = sink_follow(&mut g, &signed_location(&right)).expect("the listed key of its type rides");
     assert_eq!(a.status, 200);
 }
