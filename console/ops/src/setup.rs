@@ -1786,29 +1786,148 @@ fn missing_setting(vars: &Vars) -> Option<String> {
     })
 }
 
-/// TEHAS_ASSIGNEE, when set, is a login GitHub assigns on the repository:
-/// GET repos/{repo}/assignees/{login} answers 204 for one, 404 for others.
-fn unassignable_owner(vars: &Vars) -> Option<String> {
+/// TEHAS_ASSIGNEE, when set, is a login the site assigns on the
+/// repository: the adapter's child host answers it, the same child the
+/// labels ride. The account is read first for its stable id, as the port
+/// means a setting of logins to be read, and the id is then asked whether
+/// it can be assigned. Where no child host stands, the ask refuses and
+/// names what to set up: the run starts no gh, and the hygiene has taken
+/// the person's credentials away, so a gh of the person's would answer 401
+/// to an owner the site assigns.
+fn unassignable_owner(vars: &Vars, upstream: bool, adapter: &Path) -> Option<String> {
+    unassignable_owner_over(vars, upstream, adapter, &open_assignee_child)
+}
+
+/// `unassignable_owner` with the child host's opener given: the laws of
+/// the child road stand their own identity handle in the real opener's
+/// place, as the labels' laws do their write handle.
+fn unassignable_owner_over(
+    vars: &Vars,
+    upstream: bool,
+    adapter: &Path,
+    open: &ChildIdentity<'_>,
+) -> Option<String> {
     let owner = vars.text("TEHAS_ASSIGNEE");
     if owner.is_empty() {
         return None;
     }
-    let repo = vars.text("TEHAS_REPO");
-    // Under the bound of a gh call, as timeout -k holds it: the check runs
-    // under `vars` alone, which the bounded runner does not give.
-    let bound = call::GH_BOUND.as_secs().to_string();
-    let asked = tool(vars, "timeout")
-        .args(["-k", "10", &bound, "gh", "api"])
-        .args([&format!("repos/{repo}/assignees/{owner}"), "--silent"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
     let dir = vars.text("TEHAS_INSTANCE_DIR");
-    (status_of(asked) != 0).then(|| {
-        format!(
-            "TEHAS_ASSIGNEE is not valid: GitHub does not say {owner} can be assigned issues in {repo} (see {dir}/instance.env)"
-        )
-    })
+    let look = |name: &str| {
+        let v = vars.text(name);
+        (!v.is_empty()).then_some(v)
+    };
+    let repo = match look("TEHAS_REPO").and_then(|r| tehas_ports::RepoName::new(r).ok()) {
+        Some(repo) => repo,
+        None => {
+            return Some(format!(
+                "TEHAS_ASSIGNEE cannot be checked: TEHAS_REPO does not name owner/name, so no child host answers it (see {dir}/instance.env)"
+            ));
+        }
+    };
+    if !labels_ride_the_child(&look, adapter) {
+        return Some(format!(
+            "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance; stand up the operator site of the adapter host, the install of the plugin's host for this instance (see {dir}/instance.env)"
+        ));
+    }
+    if upstream {
+        crate::github::give_the_process_the_adapter_socket();
+    }
+    // The token is had the way the ids record has it for its child: the
+    // mint port of the host answers on the upstream road, and on the
+    // direct road a token of the person's own stands, the App's made
+    // where none was given.
+    let token = match crate::ids::give_the_child_the_token(
+        upstream,
+        &mut crate::github::token_env,
+        &mut crate::github::give_gh_the_app,
+        &look,
+    ) {
+        Ok(token) => token,
+        Err(missed) => {
+            return Some(format!(
+                "TEHAS_ASSIGNEE cannot be checked: {why} (see {dir}/instance.env)",
+                why = missed.why
+            ));
+        }
+    };
+    let keys = std::sync::Arc::new(crate::ids::ChildToken::new(&token));
+    let mut who = match open(adapter, &repo, keys) {
+        Ok(who) => who,
+        Err(why) => {
+            return Some(format!(
+                "TEHAS_ASSIGNEE cannot be checked: no child host answers for {repo}: {why} (see {dir}/instance.env)"
+            ));
+        }
+    };
+    let login = tehas_ports::Login::new(&owner);
+    let account = match who.account_by_login(&login) {
+        Ok(account) => account,
+        Err(tehas_ports::Outcome::NotFound) => {
+            return Some(format!(
+                "TEHAS_ASSIGNEE is not valid: the site has no account {owner} to assign issues in {repo} (see {dir}/instance.env)"
+            ));
+        }
+        Err(outcome) => {
+            return Some(format!(
+                "TEHAS_ASSIGNEE cannot be checked: the child host answered {line} to the read of {owner} in {repo} (see {dir}/instance.env)",
+                line = outcome.line()
+            ));
+        }
+    };
+    match account.id.as_ref().map(|id| who.assignable(id)) {
+        None => Some(format!(
+            "TEHAS_ASSIGNEE is not valid: the site has no stable id for {owner} to ask of {repo} (see {dir}/instance.env)"
+        )),
+        Some(Ok(true)) => None,
+        Some(Ok(false)) => Some(format!(
+            "TEHAS_ASSIGNEE is not valid: the site does not say {owner} can be assigned issues in {repo} (see {dir}/instance.env)"
+        )),
+        Some(Err(outcome)) => Some(format!(
+            "TEHAS_ASSIGNEE cannot be checked: the child host answered {line} for {owner} in {repo} (see {dir}/instance.env)",
+            line = outcome.line()
+        )),
+    }
+}
+
+/// The opener of the assignee ask's child host: the shape a law hands its
+/// own identity handle over the ports' fake while the real one execs the
+/// program, as the labels' opener does their writes.
+type ChildIdentity<'a> = dyn Fn(
+        &Path,
+        &tehas_ports::RepoName,
+        std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+    ) -> Result<Box<dyn tehas_ports::Identity + Send>, String>
+    + 'a;
+
+/// The setup's real opener for the assignee ask: the adapter's program as
+/// the child of the instance's repository, bound on the console socket,
+/// its identity port asked as the factory's read, the same child the
+/// labels open for their writes.
+fn open_assignee_child(
+    adapter: &Path,
+    repo: &tehas_ports::RepoName,
+    keys: std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+) -> Result<Box<dyn tehas_ports::Identity + Send>, String> {
+    use tehas_ports::{Actor, Caller, Scope, Site};
+    let child = tehas_adapter_api::child::Child::start(
+        adapter,
+        tehas_adapter_api::sockets::Socket::Console,
+        repo,
+        None,
+    )
+    .map_err(|down| down.why)?;
+    let site: std::sync::Arc<dyn tehas_ports::Site + Send + Sync> = std::sync::Arc::new(
+        child
+            .site(Ok(None), Some(keys), None)
+            .map_err(|down| down.why)?,
+    );
+    HELD_CHILDREN
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "the child holds of the run are closed".to_string())?
+        .push((child, std::sync::Arc::clone(&site)));
+    site.identity(&Actor::Ours(Scope::Read), Caller::new("setup assignee"))
+        .map_err(|outcome| outcome.line().to_string())
 }
 
 fn clone_the_product(vars: &Vars) -> Result<(), Fail> {
@@ -2085,7 +2204,7 @@ type HeldChild = (
 
 /// The children this setup has started: each stands until the run ends,
 /// since dropping one would take its socket away beneath a call still
-/// open. A setup makes one, for the labels.
+/// open. A setup makes one for the labels and one for the assignee ask.
 static HELD_CHILDREN: std::sync::OnceLock<std::sync::Mutex<Vec<HeldChild>>> =
     std::sync::OnceLock::new();
 
@@ -2252,14 +2371,16 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     if upstream {
         the_run_asks_only_the_factory_s_shim(vars)?;
     }
-    // The assignee's ask is the factory's to make, so it runs once the
-    // shim stands: the hygiene has taken the person's credentials away,
-    // and a gh of the person's would answer 401 to an owner GitHub
-    // assigns. Through the shim the ask carries a minted token, and a
-    // valid TEHAS_ASSIGNEE no longer stops a fresh upstream run before
-    // the install. It still runs before the clone, as the shell's law
-    // holds it.
-    if let Some(line) = unassignable_owner(vars) {
+    // The assignee's ask is the factory's to make through the adapter's
+    // child host, the same child the labels ride: the run starts no gh,
+    // so the ask carries the factory's own word, minted through the host
+    // on the upstream road and the App's on the direct one. A gh of the
+    // person's would answer 401 to an owner the site assigns, the hygiene
+    // having taken their credentials away. A valid TEHAS_ASSIGNEE no
+    // longer stops a fresh upstream run before the install on the strength
+    // of the shim: the child host answers now. It still runs before the
+    // clone, as the shell's law holds it.
+    if let Some(line) = unassignable_owner(vars, upstream, &libexec.join("tehas-adapter")) {
         eprintln!("tehas: {line}");
         return Err(Stop(78));
     }
@@ -4931,6 +5052,109 @@ mod tests {
             said_lines().iter().any(|l| l.contains("TEHAS_REPO")),
             "the owed setting is named: {:?}",
             said_lines()
+        );
+    }
+
+    /// The assignee ask rides the labels' child: the child host reads the
+    /// owner's login for its stable id and the id is asked whether it can
+    /// be assigned, and the setup takes the owner when it says yes.
+    #[test]
+    fn an_owner_the_child_host_assigns_is_taken() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{AccountKind, Standing};
+        let d = scratch("assignee-child");
+        let (mut vars, adapter) = child_tree(&d);
+        vars.set("TEHAS_ASSIGNEE", "alice");
+        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+        let world = World::new()
+            .with_account("alice", AccountKind::Person, Standing::Write)
+            .assignable("alice", true);
+        let site = FakeSite::new(&world);
+        let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = opened.clone();
+        assert_eq!(
+            unassignable_owner_over(&vars, false, &adapter, &|adapter, repo, keys| {
+                assert!(
+                    adapter.is_file(),
+                    "the run opens the program of its own tree"
+                );
+                assert!(keys.lend().is_some(), "the child is lent the run's token");
+                asked.lock().unwrap().push(repo.as_str().to_string());
+                use tehas_ports::Site;
+                site.identity(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+                    tehas_ports::Caller::new("test"),
+                )
+                .map_err(|why| why.line().to_string())
+            }),
+            None,
+            "the owner the site assigns is taken"
+        );
+        assert_eq!(
+            opened.lock().unwrap().as_slice(),
+            ["acme/widget"],
+            "the ask is of the instance's repository"
+        );
+    }
+
+    /// An owner the child host does not assign is refused with the setup's
+    /// own words: the ask is the site's, the line is the setup's.
+    #[test]
+    fn an_owner_the_child_host_does_not_assign_is_refused() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{AccountKind, Standing};
+        let d = scratch("assignee-child-no");
+        let (mut vars, adapter) = child_tree(&d);
+        vars.set("TEHAS_ASSIGNEE", "dave");
+        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+        let world = World::new()
+            .with_account("dave", AccountKind::Person, Standing::Read)
+            .assignable("dave", false);
+        let site = FakeSite::new(&world);
+        let line = unassignable_owner_over(&vars, false, &adapter, &|_, _, _| {
+            use tehas_ports::Site;
+            site.identity(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+                tehas_ports::Caller::new("test"),
+            )
+            .map_err(|why| why.line().to_string())
+        })
+        .expect("an unassignable owner is refused");
+        assert!(
+            line.starts_with(
+                "TEHAS_ASSIGNEE is not valid: the site does not say dave can be assigned issues in acme/widget"
+            ),
+            "the refusal says what the site said: {line}"
+        );
+        assert!(
+            line.contains("instance.env"),
+            "the refusal names where to look: {line}"
+        );
+    }
+
+    /// Where no adapter host stands the ask refuses without opening a
+    /// child and without starting the person's gh: the refusal names the
+    /// operator site to stand up.
+    #[test]
+    fn with_no_child_host_the_assignee_ask_refuses_and_names_what_to_stand_up() {
+        let d = scratch("assignee-no-child");
+        let (mut vars, _) = child_tree(&d);
+        vars.set("TEHAS_ASSIGNEE", "alice");
+        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+        let missing = d.join("no-libexec/tehas-adapter");
+        let line = unassignable_owner_over(&vars, false, &missing, &|_, _, _| {
+            panic!("no child is opened where none stands")
+        })
+        .expect("the ask that cannot run refuses");
+        assert!(
+            line.starts_with(
+                "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance"
+            ),
+            "the refusal says no host stands: {line}"
+        );
+        assert!(
+            line.contains("instance.env"),
+            "the refusal names where to set it up: {line}"
         );
     }
 
