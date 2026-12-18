@@ -370,6 +370,25 @@ impl Rig {
     pub(super) fn handed(&self) -> Handed {
         self.seen.lock().expect("one lock").clone()
     }
+
+    /// One call ended at the answer a law asked for. A fall panics
+    /// with the end it gave, every request the gate recorded with its
+    /// decision and rule, and the words the rows took: a rig that says
+    /// only Refused(Invalid) costs an hour each time, so the evidence
+    /// rides the panic for good (the managers rule, msg 9875,
+    /// tehas-app/tehas-factory#5533).
+    pub(super) fn ended(&self, what: &str, got: Result<Item, Outcome>) -> Item {
+        match got {
+            Ok(item) => item,
+            Err(why) => panic!("{what}: {why:?}; {}", self.witness()),
+        }
+    }
+
+    /// The evidence of the last call, in one line: the gate records
+    /// with their rules and the taken words (tehas-app/tehas-factory#5533).
+    pub(super) fn witness(&self) -> String {
+        self.d.witness()
+    }
 }
 
 /// The App's facts, ended whole: the component answers the facts, the
@@ -379,9 +398,10 @@ impl Rig {
 fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
     let Some(dir) = staged() else { return };
     let rig = rig(&dir, Script::whole());
-    let got = rig
-        .call(Method::App, None, None, None, None)
-        .expect("the app ends");
+    let got = rig.ended(
+        "the app ends",
+        rig.call(Method::App, None, None, None, None),
+    );
     let facts = cred::of_app(&got).expect("the caller reads the facts back");
     assert_eq!(
         facts.account.login.as_str(),
@@ -426,9 +446,12 @@ fn the_installed_list_answer_ends_the_app_not_unread() {
     let rig = rig(&dir, script);
     let got = rig.call(Method::App, None, None, None, None);
     if let Err(Outcome::Unread(why)) = &got {
-        panic!("a list answer of the row that takes nothing is no unread of {why:?}");
+        panic!(
+            "a list answer of the row that takes nothing is no unread of {why:?}; {}",
+            rig.witness()
+        );
     }
-    let got = got.expect("the app ends over a list answer");
+    let got = rig.ended("the app ends over a list answer", got);
     let facts = cred::of_app(&got).expect("the caller reads the facts back");
     assert_eq!(
         facts.account.login.as_str(),
@@ -491,9 +514,10 @@ fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
     let Some(dir) = staged() else { return };
     let rig = rig(&dir, Script::whole());
     let secs = now_secs();
-    let got = rig
-        .call(Method::Mint, Some(p::Scope::Files), None, None, None)
-        .expect("the mint ends");
+    let got = rig.ended(
+        "the mint ends",
+        rig.call(Method::Mint, Some(p::Scope::Files), None, None, None),
+    );
     let minted = cred::of_mint(&got).expect("the caller reads the mint back");
     assert_eq!(minted.token.secret.expose(), "ghs_m1nt-t0k3n");
     assert!(
@@ -537,9 +561,10 @@ fn an_equal_that_refuses_ends_the_mint_unread() {
     let Some(dir) = staged() else { return };
     // First: the same rig mints well, whole.
     let well = rig(&dir, Script::whole());
-    let got = well
-        .call(Method::Mint, Some(p::Scope::Files), None, None, None)
-        .expect("the rig mints well before any word of it is broken");
+    let got = well.ended(
+        "the rig mints well before any word of it is broken",
+        well.call(Method::Mint, Some(p::Scope::Files), None, None, None),
+    );
     let minted = cred::of_mint(&got).expect("the caller reads the mint back");
     assert_eq!(minted.token.secret.expose(), "ghs_m1nt-t0k3n");
     drop(well.d);
@@ -576,15 +601,16 @@ fn the_sign_in_ends_with_the_person_behind_their_token() {
     let Some(dir) = staged() else { return };
     let rig = rig(&dir, Script::whole());
     let secs = now_secs();
-    let got = rig
-        .call(
+    let got = rig.ended(
+        "the sign-in ends",
+        rig.call(
             Method::SignedIn,
             None,
             None,
             Some(Secret::new(CODE.to_string())),
             Some("https://tehas.app/back".to_string()),
-        )
-        .expect("the sign-in ends");
+        ),
+    );
     let signed = cred::of_signed_in(&got).expect("the caller reads the person back");
     assert_eq!(signed.account.login.as_str(), "tehas-person");
     assert_eq!(signed.account.id.as_ref().map(|i| i.as_str()), Some("77"));
@@ -614,15 +640,16 @@ fn the_sign_in_ends_with_the_person_behind_their_token() {
 fn the_made_app_ends_with_its_key_and_its_client() {
     let Some(dir) = staged() else { return };
     let rig = rig(&dir, Script::whole());
-    let got = rig
-        .call(
+    let got = rig.ended(
+        "the made app ends",
+        rig.call(
             Method::AppMade,
             None,
             None,
             Some(Secret::new(CODE.to_string())),
             None,
-        )
-        .expect("the made app ends");
+        ),
+    );
     let made = cred::of_app_made(&got).expect("the caller reads the app back");
     assert_eq!(
         made.app, "500",

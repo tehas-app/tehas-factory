@@ -277,6 +277,12 @@ pub struct CredentialDesk {
     rt: Arc<Runtime>,
     way: Option<Way>,
     settings_row: bool,
+    /// The evidence of the last call, told in words: every request the
+    /// gate recorded with its decision and rule, and the words the rows
+    /// took. The laws of the rig end their panics with it, for good: a
+    /// rig that says only Refused(Invalid) costs an hour each time
+    /// (the managers rule, tehas-app/tehas-factory#5533).
+    witness: std::sync::Mutex<String>,
     /// The wire a law scripts, made fresh for each pass of the desk:
     /// the credential laws run the desk over a wire that answers as
     /// the code host answers, through the very mount the settings' way
@@ -294,9 +300,18 @@ impl CredentialDesk {
             rt,
             way,
             settings_row,
+            witness: std::sync::Mutex::new(String::new()),
             #[cfg(test)]
             test_wire: None,
         }
+    }
+
+    /// The evidence of the last call, for the panics of the rig laws:
+    /// the gate records with their rules and the taken words, as one
+    /// line (tehas-app/tehas-factory#5533).
+    #[cfg(test)]
+    pub(super) fn witness(&self) -> String {
+        self.witness.lock().expect("one lock").clone()
     }
 
     /// The desk of the credential laws: the same desk, the same path,
@@ -314,6 +329,7 @@ impl CredentialDesk {
             rt,
             way: None,
             settings_row,
+            witness: std::sync::Mutex::new(String::new()),
             test_wire: Some(Box::new(make)),
         }
     }
@@ -420,6 +436,9 @@ impl CredentialHost for CredentialDesk {
                 });
             }
         };
+        // The two instants a falling law asks for: the opening and the
+        // answer, so a slow law says where its seconds went (msg 9878).
+        let began = Instant::now();
         if !adapter.with_data_mut(|d| d.enter_credential(&word, values, end)) {
             return Err(p::Outcome::Refused(p::Refusal::Unsupported));
         }
@@ -443,6 +462,25 @@ impl CredentialHost for CredentialDesk {
             // sent alike: with none of them the component asked
             // nothing of the wire.
             let asked = !d.gate.records().is_empty();
+            // The same evidence, told in words for the laws panic, the
+            // rule of a refused request and the taken words among them
+            // (tehas-app/tehas-factory#5533).
+            let lines: Vec<String> = d
+                .gate
+                .records()
+                .iter()
+                .map(|r| format!("{} {} {} {:?}", r.origin, r.method, r.path, r.decision))
+                .collect();
+            let told = match d.gate.credential_taken() {
+                Some(t) => format!("{t:?}"),
+                None => "nothing".to_string(),
+            };
+            *self.witness.lock().expect("one lock") = format!(
+                "the gate: [{}] | the taken: {} | the answer came {:?} after the opening",
+                lines.join(" ; "),
+                told,
+                began.elapsed(),
+            );
             let got = credential_item(
                 method,
                 answer,
