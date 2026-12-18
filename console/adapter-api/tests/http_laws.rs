@@ -4252,7 +4252,15 @@ fn v_row(
 fn vetted_reach() -> tehas_ports::Reach {
     use tehas_ports::Class;
     tehas_ports::Reach {
-        roots: vec![],
+        // The grant names between one and four roots: the laws' rows
+        // ride the origin of no credential, so the one root stands on
+        // the credentialed origin, where no request of these laws
+        // travels and no row of theirs can hide under it.
+        roots: vec![tehas_ports::Root {
+            origin: s("api"),
+            path: s("/boards"),
+            barred: vec![],
+        }],
         locators: vec![],
         exact: vec![
             v_row("/boards/{board}/threads/{id}", Class::Factory, &["files.read"], true),
