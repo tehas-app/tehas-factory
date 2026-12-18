@@ -1466,10 +1466,6 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         base_at.clear();
     }
 
-    // A refresh lean finished answers 0 with a handoff: it merged the base
-    // into the pull request, ran its checks and pushed. Nothing landed, and
-    // no review ran, so there is no cap and no word on one.
-    let continued = lean && rc == 0 && status == "handoff" && !refreshed.is_empty();
     let mut parked_now = false;
     let mut never_ran = false;
     let died_with_open_pr = log_words
@@ -1590,6 +1586,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         },
     };
     let mut rc = f.rc;
+    // A refresh lean finished answers 0 with a handoff: it merged the base
+    // into the pull request, ran its checks and pushed. Nothing landed, and
+    // no review ran, so there is no cap and no word on one.
+    let continued = lean && rc == 0 && status == "handoff" && !refreshed.is_empty();
     // The word the end of a start that never ran carries. The park's reason and
     // the summary keep the status below, unless tehas has its own word for the
     // refusal, which wins: lean-refused, or plugin-files-changed for an exit 4.
