@@ -516,3 +516,6 @@ field vetted-list.plugins[].vetted.reach.exact[].pages.sign-in
 field vetted-list.plugins[].vetted.reach.exact[].pages.sign-in.origin
 field vetted-list.plugins[].vetted.reach.exact[].pages.sign-in.path
 field vetted-list.plugins[].vetted.reach.exact[].pages.sign-in.query
+field adapter-routes.routes[].variables[].words
+field adapter-routes.routes[].variables[].words[].kind
+field adapter-routes.routes[].variables[].words[].word
