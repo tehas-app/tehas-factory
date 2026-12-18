@@ -33,11 +33,21 @@
 //! unlike the rows of `hostfns`, none of theirs spawns onto a deadline
 //! thread. Each counts itself against the run's cap of host calls when it
 //! makes a call; a refusal answered before a call is made counts nothing.
+//!
+//! A run keeps each module it compiled, by the name in its ask ([`Entries`]
+//! is the key set): a repeated `wasm.load` or `run.module` of one name
+//! compiles nothing, and the run's children use the same kept set. The
+//! kept set ends with the run. Compiles themselves are capped across all
+//! runs at [`MODULE_COMPILES_MAX`] at once ([`ModuleCompiles`]): a run
+//! whose compile finds no place waits for one, but never past its own
+//! time, and starts no compile when none is left. A run can pass its
+//! time by at most one module compile, the one whose place it held.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tehas_core::plugin::door::ModuleBytes;
 use tehas_plugin_api::bindings::tehas::plugin::run::Exit;
@@ -108,6 +118,115 @@ impl Entries {
                 .map(|m| (m.name.clone(), m.bytes.clone()))
                 .collect(),
         ))
+    }
+}
+
+/// The most module compiles this operator may have running at once,
+/// across all runs: room for two runs to come up at once, and the bound
+/// on what any number of loading runs can hold in Cranelift's hands at
+/// one moment. A run whose compile finds no place waits for one, but
+/// never past its own time: a run can pass its time by at most one
+/// module compile, the one whose place it held when its time came.
+pub(crate) const MODULE_COMPILES_MAX: usize = 2;
+
+/// The module compiles of one operator: the places under
+/// [`MODULE_COMPILES_MAX`], the count of compiles it has done, and the
+/// laws' stand-in for a slow machine. A place frees on every way out of
+/// a compile, a panic among them, and a waiting run wakes on the
+/// [`Condvar`] the moment one frees; no waiting is a polling loop.
+#[derive(Default)]
+pub(crate) struct ModuleCompiles {
+    at: Mutex<usize>,
+    freed: Condvar,
+    compiled: AtomicUsize,
+    peak: AtomicUsize,
+    delay: AtomicU64,
+}
+
+/// One compile's place in the caps: freed when the compile ends,
+/// however it ended, which is what holds [`MODULE_COMPILES_MAX`] past
+/// the panic of a compile that never answered.
+pub(crate) struct ModulePlace<'a> {
+    set: &'a ModuleCompiles,
+}
+
+impl Drop for ModulePlace<'_> {
+    fn drop(&mut self) {
+        let mut at = self.set.at.lock().unwrap_or_else(PoisonError::into_inner);
+        *at -= 1;
+        self.set.freed.notify_all();
+    }
+}
+
+impl ModuleCompiles {
+    /// Take the place of one module compile, waiting for one to free
+    /// no longer than `left`, the time left to the asking run: None
+    /// when the run is out of time, or goes out of time while it
+    /// waits, so a run that has no time left starts no compile.
+    pub(crate) fn take(&self, left: Duration) -> Option<ModulePlace<'_>> {
+        let mut at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
+        let ends = Instant::now() + left;
+        while *at >= MODULE_COMPILES_MAX {
+            let now = Instant::now();
+            if now >= ends {
+                return None;
+            }
+            let (guard, wait) = self
+                .freed
+                .wait_timeout(at, ends - now)
+                .unwrap_or_else(PoisonError::into_inner);
+            at = guard;
+            if wait.timed_out() && Instant::now() >= ends {
+                return None;
+            }
+        }
+        // The clock is read again before the compile starts: none left,
+        // no compile. This is the bound of the one compile a run may
+        // pass its time by: the one whose place it held.
+        if Instant::now() >= ends {
+            return None;
+        }
+        *at += 1;
+        self.peak.fetch_max(*at, Ordering::Relaxed);
+        Some(ModulePlace { set: self })
+    }
+
+    /// A compile of these places has ended well.
+    pub(crate) fn note_compiled(&self) {
+        self.compiled.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many compiles have ended well: the number the laws read to
+    /// see a repeated load compiled nothing.
+    pub(crate) fn compiled(&self) -> usize {
+        self.compiled.load(Ordering::Relaxed)
+    }
+
+    /// How many compiles stand in flight now: the number the laws of
+    /// the cap read.
+    pub(crate) fn in_flight(&self) -> usize {
+        *self.at.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The most compiles ever seen in flight at one moment: the counter
+    /// the law of the cap reads, so no sleep is its proof.
+    pub(crate) fn peak(&self) -> usize {
+        self.peak.load(Ordering::Relaxed)
+    }
+
+    /// The law's stand-in for a slow machine: every fresh compile waits
+    /// this long before `Module::new`, holding its place the while. No
+    /// row of an instance waits: a door of an instance carries no delay.
+    pub(crate) fn stand_in(&self) {
+        let wait = self.delay.load(Ordering::Relaxed);
+        if wait > 0 {
+            std::thread::sleep(Duration::from_nanos(wait));
+        }
+    }
+
+    /// Set the stand-in delay, for a law.
+    pub(crate) fn set_delay(&self, at: Duration) {
+        self.delay.store(at.as_nanos() as u64, Ordering::Relaxed);
     }
 }
 
@@ -305,14 +424,38 @@ pub fn add_wasm<P: Log + 'static>(
                 return Ok((Err(why),));
             }
             let engine = store.engine().clone();
-            let module = match Module::new(&engine, bytes) {
-                Ok(module) => module,
-                Err(why) => {
-                    budget.give_module_back();
-                    return Ok((Err(Error::Refused(format!(
-                        "wasm.load: the module {name} does not compile: {why}"
-                    ))),));
-                }
+            // The run keeps every module it compiled, by the name the
+            // ask gave it: a repeated load of one name compiles
+            // nothing. The budget is unchanged: a load that reuses a
+            // kept module still took its module place, its call and
+            // its memory above.
+            let compiles = store.data().module_compiles();
+            let module = match store.data().held_module(&name) {
+                Some(module) => module,
+                None => match compiles.take(store.data().time_left()) {
+                    Some(_place) => {
+                        compiles.stand_in();
+                        match Module::new(&engine, bytes) {
+                            Ok(module) => {
+                                compiles.note_compiled();
+                                store.data_mut().keep_module(&name, &module);
+                                module
+                            }
+                            Err(why) => {
+                                budget.give_module_back();
+                                return Ok((Err(Error::Refused(format!(
+                                    "wasm.load: the module {name} does not compile: {why}"
+                                ))),));
+                            }
+                        }
+                    }
+                    None => {
+                        budget.give_module_back();
+                        return Ok((Err(Error::Timeout(format!(
+                            "wasm.load: the module {name} had no time left to compile"
+                        ))),));
+                    }
+                },
             };
             let sink = Sink::new();
             let given = match core_imports(&mut store, &module, Out::Log { sink: sink.clone() }) {
@@ -520,14 +663,38 @@ pub fn add_run<P: Log + 'static>(
                 return Ok((Err(why),));
             }
             let engine = store.engine().clone();
-            let module = match Module::new(&engine, bytes) {
-                Ok(module) => module,
-                Err(why) => {
-                    budget.give_module_back();
-                    return Ok((Err(Error::Refused(format!(
-                        "run.module: the module {name} does not compile: {why}"
-                    ))),));
-                }
+            // The run's kept set is the load's own: a `run.module`
+            // program of a name the run has already compiled starts
+            // from that compile, and instantiates its own instance of
+            // it as always. The budget is unchanged: the program still
+            // took its module place, its call and its memory above.
+            let compiles = store.data().module_compiles();
+            let module = match store.data().held_module(&name) {
+                Some(module) => module,
+                None => match compiles.take(store.data().time_left()) {
+                    Some(_place) => {
+                        compiles.stand_in();
+                        match Module::new(&engine, bytes) {
+                            Ok(module) => {
+                                compiles.note_compiled();
+                                store.data_mut().keep_module(&name, &module);
+                                module
+                            }
+                            Err(why) => {
+                                budget.give_module_back();
+                                return Ok((Err(Error::Refused(format!(
+                                    "run.module: the module {name} does not compile: {why}"
+                                ))),));
+                            }
+                        }
+                    }
+                    None => {
+                        budget.give_module_back();
+                        return Ok((Err(Error::Timeout(format!(
+                            "run.module: the module {name} had no time left to compile"
+                        ))),));
+                    }
+                },
             };
             // The program's own store: a `proc_exit` is a trap, and a
             // trap on the run's store would end the run itself. The
