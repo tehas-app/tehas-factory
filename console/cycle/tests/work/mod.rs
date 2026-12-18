@@ -279,6 +279,15 @@ if [ "$1" = image ]; then
   exit
 fi
 printf "%s\n" "$@" >"$T/calls/docker.args.$$"
+printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
+# The start's question to the image about its credential helper: recorded,
+# and $T/helper.absent makes the image answer that it lacks the file
+# (tehas-app/tehas-factory#5087).
+case " $* " in
+  *"-x /usr/local/bin/tehas-git-credential "*)
+    [ ! -e "$T/helper.absent" ] || exit 1
+    exit 0 ;;
+esac
 prev=""
 for a in "$@"; do
   if [ "$prev" = --cidfile ]; then
@@ -1266,9 +1275,13 @@ impl World {
         self.docker_call(&["set -e"])
     }
 
-    /// The words of the docker call that checks the push before the cycle.
+    /// The words of the docker call that checks the push before the cycle:
+    /// the one that pushes the preflight refspec, found by what it is, not
+    /// by its place. The helper question of the start asks the image with
+    /// its own `--entrypoint test` run (tehas-app/tehas-factory#5087), and
+    /// stands before the check; the refspec line belongs to the check alone.
     pub fn preflight_args(&self) -> Vec<String> {
-        self.docker_call(&["--entrypoint"])
+        self.docker_call(&["HEAD:refs/heads/tehas-preflight"])
     }
 
     /// The values that follow `flag` in the cycle's words, e.g. every -v.
