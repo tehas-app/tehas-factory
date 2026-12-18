@@ -613,148 +613,20 @@ fn app_token(home: &Path, words: &[&str], bound: Duration) -> Option<String> {
 }
 
 /// A gh call that failed: what the bash's gh_json says for it.
-///
-/// `ran` is the answer behind the words when there was one. The rule of `retry`
-/// is asked of that answer and never of the line, so the chunk of `gh_all` and
-/// the single call of `gh` class the same bytes the same way, and a body that
-/// echoes a status can forge a line and not a decision. A `GhFail` with no answer
-/// was never a call the rule could class - a write turned away, or the answer of a
-/// worker that never came back - and so owes no retry.
 pub struct GhFail {
     /// What the poll logs for the failed read.
     pub line: String,
-    /// The answer the words came from, kept for the rule of `retry`. Read by
-    /// reference where the retry decision is made, so nothing needs to copy it;
-    /// `Ran` holds no `Clone` and `core/src/call.rs` is out of scope here.
-    pub ran: Option<Ran>,
 }
 
 impl GhFail {
-    /// A failure the poll made before a process ran, so there is nothing for the
-    /// rule to class and nothing to retry.
+    /// A failure the poll made before a process ran: a write turned away, or a
+    /// read refused, with no answer behind the words.
     fn words(line: String) -> GhFail {
-        GhFail { line, ran: None }
-    }
-
-    /// The line of a chunk's failure: the call's `word` and gh's own words of the
-    /// answer, in the one shape the poll logs. The serial path's line is made by
-    /// `line` too, so both say the same thing about a failed read. The answer is
-    /// taken by value because the chunk is done with it and the failure owns it.
-    fn chunk(word: &str, r: Ran) -> GhFail {
-        let note = Note {
-            first_err: why_of(&r),
-            attempts: 1,
-            stopped: None,
-        };
-        GhFail {
-            line: line(word, &note),
-            ran: Some(r),
-        }
-    }
-
-    /// Whether the rule of `retry` owes this read another process: the answer
-    /// said a 5xx, or a bare 403, or was cut off at its bound. An answerless
-    /// failure was never a call the rule could class.
-    fn owed(&self) -> bool {
-        self.ran.as_ref().is_some_and(super::retry::owed_a_retry)
+        GhFail { line }
     }
 }
 
 impl Calls {
-    /// Several reads of gh side by side, each answer as `gh` gives it.
-    pub fn gh_all(&mut self, calls: &[Vec<String>]) -> Vec<Result<Value, GhFail>> {
-        let bound = self.bound;
-        let run_gh = self.run_gh;
-        let Some(gh) = self.gh.clone() else {
-            return calls
-                .iter()
-                .map(|args| Err(no_gh(&failed_word(args))))
-                .collect();
-        };
-        // The token, owned, so each spawned call holds its own view of it and
-        // the borrow of self ends here.
-        let token = self.gh_token.clone();
-        let mut out: Vec<Result<Value, GhFail>> = Vec::new();
-        for chunk in calls.chunks(8) {
-            let answers: Vec<Result<Value, GhFail>> = std::thread::scope(|s| {
-                let handles: Vec<_> = chunk
-                    .iter()
-                    .map(|args| {
-                        let gh = gh.clone();
-                        let token = token.clone();
-                        s.spawn(move || {
-                            let word = failed_word(args);
-                            if !gh_reads(args) {
-                                // No process ran, so the rule has no answer to
-                                // class and the read owes no retry.
-                                return Err(GhFail::words(format!(
-                                    "{word}: refused, it is no read"
-                                )));
-                            }
-                            let extra = gh_env(token.as_deref());
-                            // The chunk runs the read once, as it always did, on
-                            // this thread: a read the chunk could not answer is
-                            // tried again serially on the main thread below, so
-                            // no retry of a gh read ever runs on a thread.
-                            let r = run_gh(&gh, args, bound, &extra);
-                            // An exit of 0 whose answer could not be read is a
-                            // failure owed a retry, not an empty answer.
-                            if answered(&r) {
-                                Ok(parse(&r.out))
-                            } else {
-                                Err(GhFail::chunk(&word, r))
-                            }
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    // A worker that died leaves no answer for the rule to class,
-                    // so the slot says the words it always said and is not tried
-                    // again: nothing was read, and no retry is owed to a thread
-                    // that did not return.
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| Err(GhFail::words("ERROR: gh failed".into())))
-                    })
-                    .collect()
-            });
-            self.gh_count += chunk.len() as u32;
-            out.extend(answers);
-        }
-        // What the chunk could not answer is asked again one at a time, on this
-        // thread, while the rule of `retry` and the poll's budget allow - of the
-        // answer the chunk got, exactly as `Calls::gh` asks it of its own. A read
-        // that answers nothing the second time keeps the answer the chunk had,
-        // which is the words the poll had before the retry existed. A read that
-        // was refused outright is not asked again at all: the rule owes a retry to
-        // a bad minute, not to a refusal, and a second process of the same refusal
-        // would cost the poll one call for nothing.
-        let policy = self.retry.clone();
-        for (args, slot) in calls.iter().zip(out.iter_mut()) {
-            let owed = match slot {
-                Ok(_) => false,
-                Err(f) => f.owed(),
-            };
-            let word = failed_word(args);
-            if !owed || !gh_reads(args) {
-                continue;
-            }
-            // The chunk's own call is already counted, so only the retries after
-            // it are new processes of the poll, and a read GitHub refused outright
-            // never reaches this line at all.
-            let extra = gh_env(self.gh_token.as_deref());
-            let outcome = policy.read(&word, &mut || (self.run_gh)(&gh, args, bound, &extra));
-            self.gh_count += outcome.attempts.saturating_sub(1);
-            if answered(&outcome.ran) {
-                // A bad minute the retry cleared leaves no line: the poll reads
-                // the answer and nothing of the outage.
-                *slot = Ok(parse(&outcome.ran.out));
-            }
-        }
-        out
-    }
-
     /// gh's answer as JSON, Err with the line the poll logs.
     pub fn gh(&mut self, args: &[&str]) -> Result<Value, GhFail> {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -775,10 +647,7 @@ impl Calls {
         // an empty answer as gh's own.
         if !answered(&outcome.ran) {
             let line = line(&word, &Note::of(&outcome, &outcome.ran));
-            return Err(GhFail {
-                line,
-                ran: Some(outcome.ran),
-            });
+            return Err(GhFail { line });
         }
         Ok(parse(&outcome.ran.out))
     }
@@ -1464,20 +1333,6 @@ printf '[{{"number":1}}]\n'
         lost()
     }
 
-    /// A gh whose first answer is lost and whose every later one is read. Its
-    /// count is its own, so no other case moves it.
-    static UNREAD_ONCE: AtomicU64 = AtomicU64::new(0);
-    fn unread_once(_: &str, _: &[String], _: Duration, _: &[(&str, &str)]) -> Ran {
-        if UNREAD_ONCE.fetch_add(1, Ordering::SeqCst) == 0 {
-            return lost();
-        }
-        Ran {
-            out: "[{\"number\":1}]".into(),
-            unread: false,
-            ..lost()
-        }
-    }
-
     #[test]
     fn a_read_whose_answer_is_never_read_fails_and_says_so() {
         // Every attempt exits 0 and none is read: the rule tries it to its cap,
@@ -1498,47 +1353,6 @@ printf '[{{"number":1}}]\n'
         );
         assert!(err.line.contains("tried 2 times"), "{}", err.line);
         assert_eq!(calls.retry.taken(), vec![err.line.clone()]);
-
-        // The parallel path gives the same failure for the same answer.
-        let mut calls = Calls::idle(STUB_BOUND, "store".into());
-        calls.run_gh = always_unread;
-        let got = calls.gh_all(&[a(&["api", "rate_limit"])]);
-        let err = match &got[..] {
-            [Err(f)] => f,
-            [Ok(v)] => panic!("an answer that could not be read is no answer: {v}"),
-            other => panic!("one read, not {}", other.len()),
-        };
-        assert!(
-            err.line.contains("its answer could not be read"),
-            "{}",
-            err.line
-        );
-    }
-
-    #[test]
-    fn a_chunk_read_whose_answer_was_lost_is_asked_again() {
-        // The chunk's read exits 0 and is not read: before this it was taken
-        // for an empty answer and never asked again.
-        let _measured = measured();
-        let _tokens = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        UNREAD_ONCE.store(0, Ordering::SeqCst);
-        let mut calls = Calls::idle(STUB_BOUND, "store".into());
-        calls.run_gh = unread_once;
-        let got = calls.gh_all(&[a(&["api", "rate_limit"])]);
-        match &got[..] {
-            [Ok(v)] => assert_eq!(v, &json!([{"number": 1}])),
-            [Err(f)] => panic!("the retry's answer, not {}", f.line),
-            other => panic!("one read, not {}", other.len()),
-        }
-        assert_eq!(
-            UNREAD_ONCE.load(Ordering::SeqCst),
-            2,
-            "the chunk's read and one more"
-        );
-        assert!(
-            calls.retry.taken().is_empty(),
-            "a cleared read leaves no line"
-        );
     }
 
     /// A gh that must never run.
@@ -1546,8 +1360,7 @@ printf '[{{"number":1}}]\n'
         panic!("gh ran with no gh side: {args:?}")
     }
 
-    /// Calls with no gh side run no gh, count none and fail every gh read,
-    /// one at a time or side by side.
+    /// Calls with no gh side run no gh, count none and fail every gh read.
     #[test]
     fn calls_without_gh_run_none_and_count_none() {
         let mut calls = Calls::idle(STUB_BOUND, "store".into());
@@ -1559,20 +1372,7 @@ printf '[{{"number":1}}]\n'
             "{}",
             one.line
         );
-        assert!(one.ran.is_none());
-        let all = calls.gh_all(&[a(&["api", "rate_limit"]), a(&["api", "repos"])]);
-        assert!(all.iter().all(Result::is_err));
         assert_eq!(calls.gh_count, 0);
         assert!(calls.retry.taken().is_empty());
-    }
-
-    /// A read of fewer than two words with no gh side fails; it never
-    /// indexes past the words it was given.
-    #[test]
-    fn a_short_read_with_no_gh_fails_and_does_not_panic() {
-        let mut calls = Calls::idle(STUB_BOUND, "store".into());
-        (calls.gh, calls.run_gh) = (None, unreached);
-        let all = calls.gh_all(&[a(&["api"]), Vec::new()]);
-        assert_eq!(all.iter().filter(|r| r.is_err()).count(), 2);
     }
 }

@@ -48,8 +48,6 @@ const GH: &str = r####"gh_graphql() {
         [ ! -e "$T/closed.json" ] || { cat "$T/closed.json"; exit 0; }
       fi
       [ ! -e "$T/shipped-down" ] || exit 1; cat "$T/shipped.json" ;;
-    *closingIssuesReferences*) cat "$T/tickets-page.json" 2>/dev/null || exit 1 ;;
-    *subIssues*) [ ! -e "$T/epics-down" ] || exit 1; cat "$T/epics-page.json" ;;
     *"first: 0) { issueCount }"*) [ ! -e "$T/count-down" ] || exit 1
       cat "$T/count.json" ;;
     # The bounded search of the watched issues in work, oldest filed first.
@@ -146,9 +144,7 @@ const RESET: &[&str] = &[
     "closed-marks.json",
     "events-next",
     "count-down",
-    "epics-down",
     "issues-down",
-    "tickets-page.json",
     "home/tehas/live",
     "home/tehas/state",
     "home/tehas/current",
@@ -304,6 +300,10 @@ pub struct World {
     /// variable `Served::env` names and the directory it points at. Every
     /// later run of this host is answered by the served fake.
     serving: RefCell<Option<(String, PathBuf)>>,
+    /// What the world owes on its way out: guards the rig helpers attach
+    /// when they hold something of the world's in a place that outlives it,
+    /// such as the served preview of the preview rig's own table (#5480).
+    end_guards: RefCell<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -354,6 +354,7 @@ impl World {
             always: RefCell::new(vec![]),
             site: Site::new(),
             serving: RefCell::new(None),
+            end_guards: RefCell::new(Vec::new()),
         };
         for name in tehas_core::testing::DENIED {
             let text = format!(
@@ -401,7 +402,6 @@ impl World {
                 let _ = fs::remove_file(&p);
             }
         }
-        self.epics_page(&[]);
         self.shipped(&[]);
         self.shipped_count(0);
         self.env.borrow_mut().clear();
@@ -461,6 +461,14 @@ impl World {
     /// The scratch root, `$T` of the stubs.
     pub fn t(&self) -> &Path {
         &self.t
+    }
+
+    /// What the world owes on its way out: a helper that holds something
+    /// the world made in a place that outlives the world attaches its let-go
+    /// here, and the world runs it first when it goes, on the panicking
+    /// path as on the passing one (#5480).
+    pub fn on_end(&self, f: impl FnOnce() + Send + 'static) {
+        self.end_guards.borrow_mut().push(Box::new(f));
     }
 
     /// The console of this build, which every run is given as TEHAS_CONSOLE.
@@ -838,7 +846,12 @@ impl World {
         // accounts standing to write, so the mark writes of a run reach
         // the ledger instead of being refused.
         let world = served_world();
-        for rel in ["issues-page.json", "closed-marks.json", "shipped.json"] {
+        for rel in [
+            "issues-page.json",
+            "closed-marks.json",
+            "shipped.json",
+            "tickets-page.json",
+        ] {
             if let Ok(text) = fs::read_to_string(self.t.join(rel)) {
                 mirror_page(&world, &text);
             }
@@ -1054,18 +1067,6 @@ impl World {
     /// `acme/widget` (GitHub's id 7001).
     pub fn shipped(&self, nodes: &[String]) {
         self.fx("shipped.json", &closed_page(nodes));
-    }
-
-    /// The one page of open issues the read of the epics answers, from
-    /// `tests/fixtures/epics-page.json`.
-    pub fn epics_page(&self, nodes: &[String]) {
-        self.fx(
-            "epics-page.json",
-            &render(
-                include_str!("../fixtures/epics-page.json"),
-                &[("@NODES@", &nodes.join(","))],
-            ),
-        );
     }
 
     /// The total of the closed issues labelled tehas:shipped.
@@ -1770,6 +1771,7 @@ fn mirror_page(world: &FakeWorld, text: &str) {
             .pointer("/closes/nodes/0/closer/merged")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let text = node.get("body").and_then(Value::as_str).unwrap_or("");
         let mut marks: Vec<Mark> = Vec::new();
         if let Some(ls) = node.pointer("/labels/nodes").and_then(Value::as_array) {
             for l in ls {
@@ -1783,7 +1785,7 @@ fn mirror_page(world: &FakeWorld, text: &str) {
             }
         }
         world.clone().ticket(n, |t| {
-            let mut t = t.title(title);
+            let mut t = t.title(title).text(text);
             for m in marks {
                 t = t.mark(m);
             }
@@ -1806,6 +1808,15 @@ fn mirror_page(world: &FakeWorld, text: &str) {
 
 impl Drop for World {
     fn drop(&mut self) {
+        // First, whatever else the drop goes on to: the helpers attach
+        // their let-goes here when they hold something the world made in a
+        // place that outlives the world, and a run that passed must leave
+        // the temporary directory empty. Run before the panicking branch
+        // too, so the failing case gives its holds back as the passing one
+        // does (#5480).
+        for guard in std::mem::take(&mut *self.end_guards.borrow_mut()) {
+            guard();
+        }
         if std::thread::panicking() {
             self.print_stub_log();
             return;

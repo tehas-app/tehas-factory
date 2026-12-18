@@ -212,6 +212,24 @@ pub fn release_routes_sha256(
     defaults: &[u8],
     component_sha: &str,
 ) -> Result<(String, Option<tehas_ports::Reach>), String> {
+    let entry = release_entry(pin, defaults, component_sha)?;
+    let routes_sha256 = entry
+        .routes_sha256
+        .clone()
+        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())?;
+    Ok((routes_sha256, entry.reach.clone()))
+}
+
+/// The vetted entry of the release's pin and default entries, taken through
+/// [`crate::plugin::vetted::take_release_default`] and held to both: one
+/// release, the pin's component named by the entry and installed. The packer
+/// holds its kit to the entry's `kit_sha256` through this, refusing with the
+/// same words as a route table.
+pub fn release_entry(
+    pin: &str,
+    defaults: &[u8],
+    component_sha: &str,
+) -> Result<crate::plugin::vetted::Entry, String> {
     let pinned = AdapterPin::parse(pin)
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
     let read = crate::plugin::vetted::parse_defaults(defaults)
@@ -241,7 +259,7 @@ pub fn release_routes_sha256(
         TakeRefusal::Discard(d) =>
             format!("the release's default entry is refused from the vetted list: {d}"),
     })?;
-    let entry = &taken.entry;
+    let entry = taken.entry;
     if entry.commit != pinned.commit {
         return Err(
             "the release's adapter pin and its default entry name another commit".to_string(),
@@ -263,11 +281,7 @@ pub fn release_routes_sha256(
     if component_sha != pinned.component {
         return Err("the component's sha256 is not the one this release pins".to_string());
     }
-    let routes_sha256 = entry
-        .routes_sha256
-        .clone()
-        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())?;
-    Ok((routes_sha256, entry.reach.clone()))
+    Ok(entry)
 }
 
 /// Why an install from a checkout leaves the adapter out while it is on, as

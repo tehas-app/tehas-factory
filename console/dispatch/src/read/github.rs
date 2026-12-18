@@ -1,10 +1,9 @@
-//! What a snapshot asks of GitHub: the marks on closed issues and pull
-//! requests, and the reads the bash makes of one issue at a time, in the
-//! shapes the bash dispatcher read them. The queue's own page moved onto the
-//! ports (`read::board`, `read::build::queue`); what is left here shapes
-//! what the board's answer already holds.
+//! The page's shapes the rules read: the issue records, the label-event
+//! guard and the failed-read marker. The reads themselves are on the ports
+//! (`read::board`, `read::build::queue`); what is left here shapes what the
+//! board's answer already holds.
 
-use super::run::{Calls, GhFail};
+use super::run::GhFail;
 use serde_json::{json, Map, Value};
 use tehas_core::events::{Events, RAW_BODY};
 
@@ -20,23 +19,6 @@ use tehas_core::events::{Events, RAW_BODY};
 /// `console/dispatch/src/finish.rs`, `console/cycle/src/report.rs`,
 /// `console/ops/src/stop.rs` and `console/ops/src/tidy.rs` name it in their commands: a rename has to reach this constant and those sites. The test below ties it to the guard's exemption; the queue's read asks for it through the ports, as `Mark::State(State::Running)`.
 pub const RUNNING: &str = "tehas:running";
-
-/// What the refresh rule reads of a pull request and of the issue it closes.
-macro_rules! pull_fields {
-    () => {
-        r#"number url isDraft isCrossRepository headRefOid baseRefName baseRefOid mergeable
-        author { login ...on User { databaseId } ...on Bot { databaseId } } headRepository { nameWithOwner } labels(first: 50) { nodes { name } }
-        closingIssuesReferences(first: 5) { totalCount nodes { number state labels(first: 50) { nodes { name } }
-          closedByPullRequestsReferences(first: 10) { nodes { number state } } } }"#
-    };
-}
-
-const PULL: &str = concat!(
-    r#"query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-      pullRequest(number: $number) { state "#,
-    pull_fields!(),
-    " } } }"
-);
 
 /// The page's field of an issue's label and title events, and the field of
 /// when an issue or an event was made: named once, for the parse here and the
@@ -68,11 +50,6 @@ pub struct Queue {
     /// The repository's `tehas:` labels with their ids, as `crate::pins`
     /// compares them with the ids it pinned, or None.
     pub labels: Option<Value>,
-}
-
-fn split(repo: &str) -> (String, String) {
-    let (o, n) = repo.split_once('/').unwrap_or((repo, ""));
-    (format!("owner={o}"), format!("name={n}"))
 }
 
 /// The label events of an issue as the REST events list gives them.
@@ -273,58 +250,9 @@ pub fn failed_read(f: &GhFail) -> Value {
     json!({"failed": true, "line": f.line})
 }
 
-/// One pull request as a refresh reads it: .data.repository.pullRequest.
-pub fn pull(calls: &mut Calls, repo: &str, pr: u64) -> Value {
-    let (owner, name) = split(repo);
-    let num = format!("number={pr}");
-    let query = format!("query={PULL}");
-    match calls.gh(&[
-        "api", "graphql", "-F", &owner, "-F", &name, "-F", &num, "-f", &query,
-    ]) {
-        Ok(v) => v
-            .pointer("/data/repository/pullRequest")
-            .cloned()
-            .unwrap_or(Value::Null),
-        Err(f) => failed_read(&f),
-    }
-}
-
-/// A list gh answers, or {"failed": true}.
-pub fn list(calls: &mut Calls, args: &[&str]) -> Value {
-    calls.gh(args).unwrap_or_else(|_| json!({"failed": true}))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_one_pull_request_asks_the_refresh_rules_fields() {
-        let fields = pull_fields!();
-        assert!(PULL.contains(&format!("{{ state {fields} }}")));
-        let args = [
-            "api".to_string(),
-            "graphql".to_string(),
-            "-F".to_string(),
-            "owner=a".to_string(),
-            "-f".to_string(),
-            format!("query={PULL}"),
-        ];
-        assert!(crate::read::run::gh_reads(&args));
-    }
-
-    #[test]
-    fn every_account_a_query_reads_comes_with_its_user_id() {
-        // tehas_core::accounts counts a listed login only with its recorded id.
-        let with_id = "{ login ...on User { databaseId } ...on Bot { databaseId } }";
-        let q = PULL.to_string();
-        assert_eq!(
-            q.matches("login").count(),
-            q.matches(with_id).count(),
-            "{q}"
-        );
-        assert!(q.contains(with_id), "{q}");
-    }
 
     #[test]
     fn an_issue_names_its_epic() {

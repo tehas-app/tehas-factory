@@ -52,8 +52,50 @@ const AGENT: &str = "tehas-adapter";
 /// The longest port method the upstream is told of.
 const CALL_MAX: usize = 128;
 
-/// The longest permission name of a bound.
-const PERMISSION_MAX: usize = 40;
+/// The whole bounds this client's fixed table names, each with the one
+/// scope word its request carries. A bound is taken pair for pair, in
+/// order: a list that only covers one of these, or whose nearest this
+/// one is, is not it. The writer's bound, the cycle's two and the
+/// adapter's reads are the only bounds the road knows; the table stands
+/// here whole so the refusals can read it too.
+const SCOPES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "full",
+        &[
+            ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ],
+    ),
+    (
+        "session",
+        &[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read"),
+        ],
+    ),
+    (
+        "read",
+        &[
+            ("contents", "read"),
+            ("pull_requests", "read"),
+            ("issues", "read"),
+        ],
+    ),
+    (
+        "read",
+        &[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+        ],
+    ),
+];
 
 /// How long a streamed file may hold its peace before the read is cut:
 /// a file that sends no byte for this long is a dead connection, not a
@@ -653,7 +695,7 @@ fn head(
         // (tehas-app/tehas-factory#5179).
         Credential::App | Credential::Taken => return Err(unformed()),
     };
-    let mut target = format!("/v1/{class}/{host}{path}");
+    let mut target = format!("/v2/{class}/{host}{path}");
     if let Some(query) = url.query() {
         target.push('?');
         target.push_str(query);
@@ -681,9 +723,12 @@ fn head(
     let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
     let mut own = stamped_headers(inner, *id, secs)?;
     own.push(("tehas-port-method", value(call)?));
+    // The scope word rides the adapter class alone: a person's call and
+    // a call of no credential carry no scope, and a bound the fixed
+    // table does not name is refused here, before a socket opens.
     if out.class == Credential::Factory {
-        let bound = permissions(out.bound).ok_or_else(unformed)?;
-        own.push(("tehas-permissions", value(&bound)?));
+        let scope = scope_of(out.bound).ok_or_else(unformed)?;
+        own.push(("tehas-scope", value(scope)?));
     }
     if let Some(token) = out.credential {
         let token = token.secret.expose();
@@ -791,27 +836,27 @@ pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fau
 }
 
 /// The mint's request: the same name, authority, deadline header and
-/// header order as any other request of this client, its own path and
-/// its `Tehas-Permissions` of the bound asked. No `Authorization`, no
-/// `Idempotency-Key`, no port method: the mint is the host's own
-/// request, not a port call, and nothing in it crosses further.
+/// header order as any other request of this client, and its own path,
+/// which carries the asked scope as its last part. The scope is the
+/// fixed table's word for the bound the caller handed: a bound the
+/// table does not name is refused before a socket opens, and nothing
+/// of the bound leaves as words of its own. No scope header, no
+/// `Tehas-Permissions`, no `Authorization`, no `Idempotency-Key`, no
+/// port method: the mint is the host's own request, not a port call,
+/// and nothing in it crosses further.
 fn mint_head(
     inner: &Inner,
     ask: &Mint<'_>,
     now: SystemTime,
 ) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
-    let uri: Uri = "/v1/mint/cycle".parse().map_err(|_| unformed())?;
+    let scope = scope_of(Some(ask.bound)).ok_or_else(unformed)?;
+    let uri: Uri = format!("/v2/mint/{scope}")
+        .parse()
+        .map_err(|_| unformed())?;
     let id = ask.request.ok_or_else(unformed)?;
     let secs = deadline_secs(ask.until, now)?;
-    // The bound goes out as the client's own formatter reads it: an
-    // ill-formed name or level, or a name that came twice, refuses the
-    // request before a socket opens, so no header is ever made from
-    // text that could carry one.
-    let bound = permissions(Some(ask.bound)).ok_or_else(unformed)?;
-    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
-    let mut own = stamped_headers(inner, id, secs)?;
-    own.push(("tehas-permissions", value(&bound)?));
+    let own = stamped_headers(inner, id, secs)?;
     let mut request = Request::builder()
         .method(Method::POST)
         .uri(uri)
@@ -826,22 +871,23 @@ fn mint_head(
     Ok(request)
 }
 
-/// The `Tehas-Permissions` of an adapter's request: the bound core sent,
-/// `name:level` pairs split by one space in core's order, each name of
-/// lower case letters and underscores once, each level read or write.
-fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
+/// The scope word the fixed table gives `bound`: the word whose whole
+/// list `bound` equals pair for pair, in order. None is a bound the
+/// table does not name, which is a refusal, never a guess: the client
+/// never sends a scope for a bound that only covers one of the lists,
+/// and never the nearest one.
+pub(crate) fn scope_of(bound: Option<&[(String, String)]>) -> Option<&'static str> {
     let bound = bound.filter(|b| !b.is_empty())?;
-    let mut pairs: Vec<String> = Vec::with_capacity(bound.len());
-    for (at, (name, level)) in bound.iter().enumerate() {
-        let named = (1..=PERMISSION_MAX).contains(&name.len())
-            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        let twice = bound[..at].iter().any(|(n, _)| n == name);
-        if !named || twice || !matches!(level.as_str(), "read" | "write") {
-            return None;
-        }
-        pairs.push(format!("{name}:{level}"));
-    }
-    Some(pairs.join(" "))
+    SCOPES
+        .iter()
+        .find(|(_, list)| {
+            list.len() == bound.len()
+                && list
+                    .iter()
+                    .zip(bound.iter())
+                    .all(|((name, level), (asked, got))| name == asked && level == got)
+        })
+        .map(|(word, _)| *word)
 }
 
 /// An adapter header's name, as the wire sends it: an RFC 9110 token,

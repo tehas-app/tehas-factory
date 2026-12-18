@@ -272,15 +272,42 @@ smoke_image() { # <image> <what the uid tag names then>
 }
 
 stamp=$(date -u +%y%m%d-%H%M)
+# The kit of the installed release: the folder the pack laid beside the
+# component (console/xtask/src/pack.rs), handed as a context of its own. Its
+# hash is read from the release's vetted ENTRY (console sandbox kit-hash),
+# never from the folder the build is about to check: the image is then held to
+# the release, not to itself. An entry naming a kit whose folder holds none,
+# or naming none with a folder standing, is a refusal. A release of no kit
+# gets an empty context and hash.
+kit_dir=${TEHAS_HOME:-$HOME/tehas}/libexec/adapter/kit
+kit_left=""
+if ! kit_hash=$("$console" sandbox kit-hash); then
+  echo "sandbox: the release's vetted entry does not answer for its kit" >&2
+  exit 1
+fi
+if [ -f "$kit_dir/kit.json" ]; then
+  if [ -z "$kit_hash" ]; then
+    echo "sandbox: the release names no kit and the folder holds one" >&2
+    exit 1
+  fi
+elif [ -n "$kit_hash" ]; then
+  echo "sandbox: the release names a kit and the folder holds none" >&2
+  exit 1
+else
+  kit_left=$(mktemp -d)
+  kit_dir=$kit_left
+fi
 # The copy docker is handed, written from the tracked file just before the build
 # so the two cannot drift. Only once it stands does the name belong to this run:
 # the trap takes back what this run put there and nothing that stood before it.
 "$console" sandbox stage "$here" || exit 1
-trap 'rm -f -- "$uid_recipe"' EXIT HUP INT TERM
+trap 'rm -f -- "$uid_recipe"; rm -rf -- "${kit_left:-}"' EXIT HUP INT TERM
 docker build \
   --build-arg PI_RUKAS_IMAGE="$base" \
   --build-arg PI_RUKAS_COMMIT="$head" \
   --build-arg TEHAS_UID="$uid" \
+  --build-arg KIT_SHA256="$kit_hash" \
+  --build-context kit="$kit_dir" \
   --build-arg SHELLCHECK_VERSION="$SHELLCHECK_VERSION" \
   --build-arg SHELLCHECK_SHA256="$SHELLCHECK_SHA256" \
   --build-arg JQ_VERSION="$JQ_VERSION" \

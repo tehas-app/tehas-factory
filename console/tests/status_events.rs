@@ -181,14 +181,6 @@ impl Ev {
         match self.fault.borrow().as_ref() {
             Some(arm) => {
                 self.w.serve_with(world, arm);
-                // `serve_with` takes the stub gh away; the epics graphql is
-                // still a read the ports do not answer, so the stub stands
-                // again for it.
-                self.w.gh_stub(
-                    r#"case "$*" in
-  *subIssues*) cat "$T/epics-page.json" ;;
-esac"#,
-                );
             }
             None => {
                 self.w.serve_keeping_gh(world);
