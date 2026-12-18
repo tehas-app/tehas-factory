@@ -494,48 +494,84 @@ impl CredentialHost for CredentialDesk {
                 &project,
                 args.scope,
             );
-            d.gate.end();
+            // Whether a request of the call has left the gate for the
+            // wire: its answer came, or the gate refused a hop after it,
+            // or the wire failed past its first byte. Once one left, no
+            // end of the call says that nothing was sent
+            // (tehas-app/tehas-factory#5533).
+            let out = d.gate.records().iter().any(|r| match &r.decision {
+                Decision::Answered | Decision::RefusedAfterSend(_) => true,
+                Decision::Failed(
+                    Fault::Timeout(Sent::Maybe)
+                    | Fault::Unavailable(Sent::Maybe)
+                    | Fault::Upstream(Sent::Maybe, _),
+                ) => true,
+                _ => false,
+            });
+            let end = credential_end(method, got, own, unread, refused, gate_refused, asked, out);
             if host_read && !asked {
-                // The component entered the call and answered it
-                // without asking the wire one thing: no row could
-                // have taken a word, and the call ends in the hosts
-                // own clear word, never as an unread answer. The one
-                // line tells the cause where the outcome cannot
+                // The one line tells the cause where the outcome cannot
                 // (tehas-app/tehas-factory#5533).
                 eprintln!(
                     "adapter[{}]: {}: the plugin asked for nothing",
                     self.rt.instance,
                     method.word()
                 );
-                return Err(own.unwrap_or(p::Outcome::Refused(p::Refusal::ReadOnly)));
             }
-            if refused {
-                // The code host refused the call at its own edge, a
-                // 200 of the exchange with an error word and no
-                // token: the sign-in ends forbidden, as the design
-                // has a refused code end. The gate keeps the call
-                // unread as the fail-closed first; the sites own no
-                // stands above it, else this end were unreachable
-                // (tehas-app/tehas-factory#5533).
-                return Err(p::Outcome::Forbidden);
-            }
-            if unread {
-                // An answer the row would not take stands above every
-                // other reading: fail closed, unread.
-                return Err(p::Outcome::Unread(p::Unread::Inconsistent));
-            }
-            if host_read && own.is_some() && gate_refused {
-                // The gate refused a request of this call before it
-                // left: a row of it never answered and took nothing,
-                // and the plugin told its own word at the end of the
-                // call. The call ends as the refusal the plugin
-                // reports, never as the unread of rows that never
-                // answered (tehas-app/tehas-factory#5533).
-                return Err(own.unwrap());
-            }
-            got
+            end
         })
     }
+}
+
+/// The end of one credential call, read off the values of the call alone
+/// with no component and no wire in the room: what the rows gave (`got`),
+/// the word the export itself gave (`own`), and the readings the gate
+/// made of the call. The unread of a call that would not take an answer,
+/// and the code hosts own refusal, stand where they stood. Each
+/// credential call has its own instance and its own gate, so no call
+/// here meets a value of another (tehas-app/tehas-factory#5533).
+fn credential_end(
+    method: Method,
+    got: Result<Item, p::Outcome>,
+    own: Option<p::Outcome>,
+    unread: bool,
+    refused: bool,
+    gate_refused: bool,
+    asked: bool,
+    out: bool,
+) -> Result<Item, p::Outcome> {
+    let host_read = matches!(method, Method::Mint | Method::SignedIn | Method::AppMade);
+    if host_read && !asked {
+        // The component entered the call and answered it without asking
+        // the wire one thing: no row could have taken a word, and the
+        // call ends in the hosts own clear word, never as an unread
+        // answer (tehas-app/tehas-factory#5533).
+        return Err(own.unwrap_or(p::Outcome::Refused(p::Refusal::ReadOnly)));
+    }
+    if refused {
+        // The code host refused the call at its own edge, a 200 of the
+        // exchange with an error word and no token: the sign-in ends
+        // forbidden, as the design has a refused code end. The gate
+        // keeps the call unread as the fail-closed first; the sites own
+        // no stands above it, else this end were unreachable
+        // (tehas-app/tehas-factory#5533).
+        return Err(p::Outcome::Forbidden);
+    }
+    if unread {
+        // An answer the row would not take stands above every other
+        // reading: fail closed, unread.
+        return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+    }
+    if host_read && own.is_some() && gate_refused {
+        // The gate refused a request of this call before it left: a row
+        // of it never answered and took nothing, and the plugin told its
+        // own word at the end of the call. The call ends as the refusal
+        // the plugin reports, never as the unread of rows that never
+        // answered (tehas-app/tehas-factory#5533).
+        let _ = out;
+        return Err(own.unwrap());
+    }
+    got
 }
 
 /// The end's item of one credential call. The `app` and `is-group`
