@@ -966,14 +966,16 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
     lacks(&r.out, "next:");
     assert_eq!(h.owed_steps(), "");
     // The labels are made in the instance's repository through the site:
-    // the one prepare the drained command asks, and no direct make of a
-    // label. Which labels a prepare covers is of the adapter and of the
-    // command's own laws.
+    // each row of the table the site does not hold yet is the tickets
+    // port's one `ensure_mark` the drained command asks, and no direct
+    // make of a label. Which rows the command brings is its own law.
     lacks(&h.calls("gh"), "label create");
     let wrote = site.wrote();
     assert!(
-        wrote.contains(&tehas_ports::Write::Prepare),
-        "no prepare reached the site: {wrote:?}"
+        wrote
+            .iter()
+            .any(|w| matches!(w, tehas_ports::Write::EnsureMark(_))),
+        "no ensure_mark reached the site: {wrote:?}"
     );
     // Nothing of the host's real /etc or /usr/local/bin was read.
     lacks(&r.out, "Login:");
@@ -1078,7 +1080,6 @@ if [ "$2" = is-active ]; then echo active; fi"#,
     h.systemctl_active();
     h.gh(&gh_for_labels());
     let _site = h.serve_site(&site_world());
-    let _ = fs::remove_file(h.join("label-reads"));
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
