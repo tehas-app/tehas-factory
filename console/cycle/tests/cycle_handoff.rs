@@ -1,14 +1,18 @@
 //! The runner's output, a handoff with or without a pull request, the park
-//! comment and the usage posted.
+//! comment and the usage posted. The reports draw on the ports' fake; the
+//! cycles that ran are launched on the same fake served, with no gh on the
+//! PATH.
 
 mod common;
 
-use common::{count_lines, has, issue_answer, lacks, through, twin, World};
+use common::{count_lines, has, issue_answer, lacks, through, World};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
-use tehas_ports::fake::{CodeHostOp, Fault, Faulty, Op};
-use tehas_ports::Refusal;
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
+use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Fault, Faulty, Op, World as FakeWorld};
+use tehas_ports::{At, ChangeState, Refusal};
 
 const PR9: &str = "https://github.com/acme/widget/pull/9";
 
@@ -26,6 +30,57 @@ fn beside(w: &World, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}{ext}", w.workdir().display()))
 }
 
+/// #7 and its merged change, as the served site holds them: a cycle of that
+/// branch has ended as merged. The site's clock reads ahead of the host's,
+/// so the end of the change counts as an end while the cycle ran.
+fn merged_world(branch: &str) -> FakeWorld {
+    let at = At::new(tehas_core::time::now() + 120);
+    FakeWorld::new()
+        .on_clock(Clock::new(at))
+        .ticket(7, |t| t.title("Install.sh checks the instance env"))
+        .change(9, branch, |c| {
+            c.body("Fixes #7").state(ChangeState::Merged {
+                at,
+                by: None,
+                commit: None,
+            })
+        })
+}
+
+/// #7 and its open change on `branch`, as the served site holds them.
+fn open_world(branch: &str) -> FakeWorld {
+    FakeWorld::new()
+        .ticket(7, |t| t.title("Install.sh checks the instance env"))
+        .change(9, branch, |c| c.body("Fixes #7"))
+}
+
+/// Everything the site took from the launched report, one write per line.
+fn dump(world: &FakeWorld) -> String {
+    world
+        .wrote()
+        .into_iter()
+        .map(|x| format!("{:?}", x.what))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The cycles that ran: launched with the served fake answering their calls,
+/// the recorder of a denial standing where the gh on the PATH would be.
+fn serve(w: &mut World, world: &FakeWorld) -> (Served, Arc<Faulty<FakeSite>>) {
+    let site = Arc::new(Faulty::new(FakeSite::new(world)));
+    let served = Served::temp(site.clone()).expect("the sockets bind");
+    let (name, dir) = served.env();
+    w.env(name, &dir.to_string_lossy());
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    fs::create_dir_all(w.home.join("libexec")).unwrap();
+    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    let recorder =
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
+    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
+    (served, site)
+}
+
 #[test]
 fn a_cycle_that_never_ran_and_holds_no_approval_record_says_that_and_asks_for_a_fresh_one() {
     let w = World::new("ho-noappr");
@@ -40,19 +95,20 @@ fn a_cycle_that_never_ran_and_holds_no_approval_record_says_that_and_asks_for_a_
 
 #[test]
 fn an_images_directory_under_a_directory_tehas_work_did_not_mark_is_left_alone() {
-    let w = World::new("ho-images-unmarked");
+    let mut w = World::new("ho-images-unmarked");
     w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
     fs::create_dir_all(beside(&w, ".images")).unwrap();
+    let (_served, _site) = serve(&mut w, &merged_world("feature/x"));
     w.run7();
     assert!(beside(&w, ".images").exists());
 }
 
 #[test]
 fn a_state_directory_under_a_directory_tehas_work_did_not_mark_is_left_alone() {
-    let w = World::new("ho-state-unmarked");
+    let mut w = World::new("ho-state-unmarked");
     w.ended("merged", "done", "feature/x", "");
     fs::create_dir_all(beside(&w, ".state/cache")).unwrap();
+    let (_served, _site) = serve(&mut w, &merged_world("feature/x"));
     w.run7();
     assert!(beside(&w, ".state").exists());
 }
@@ -83,25 +139,25 @@ fn a_review_whose_round_cap_left_findings_open_is_parked_though_its_cap_is_a_wai
 
 #[test]
 fn a_waiting_merge_with_no_progress_to_read_is_parked() {
-    let (_, _, said) = twin("ho-noprog", |w| {
-        w.ended("handoff", "ci", "feature/x", "");
-        w.touch("no-progress");
-        pr9(w);
-    });
+    let w = World::new("ho-noprog");
+    w.ended("handoff", "ci", "feature/x", "");
+    w.touch("no-progress");
+    pr9(&w);
+    let said = w.report_said();
     lacks(&said, "State(AwaitingMerge)");
     has(&said, "mark State(NeedsPerson)");
 }
 
 #[test]
 fn an_issue_that_carries_needs_human_attention_at_the_end_is_not_also_labelled_awaiting_merge() {
-    let (_, _, said) = twin("ho-nha", |w| {
-        w.ended("handoff", "ci", "feature/x", "");
-        pr9(w);
-        w.fx(
-            "issue-7.json",
-            &issue_answer(7, r#"{"labels":[{"name":"needs-human-attention"}]}"#),
-        );
-    });
+    let w = World::new("ho-nha");
+    w.ended("handoff", "ci", "feature/x", "");
+    pr9(&w);
+    w.fx(
+        "issue-7.json",
+        &issue_answer(7, r#"{"labels":[{"name":"needs-human-attention"}]}"#),
+    );
+    let said = w.report_said();
     lacks(&said, "State(AwaitingMerge)");
     has(&said, "mark State(NeedsPerson)");
 }
@@ -155,13 +211,13 @@ fn a_park_s_handoff_names_no_work_command_a_host_cannot_run() {
 
 #[test]
 fn a_waiting_merge_posts_pi_rukass_handoff_on_the_pull_request_with_the_usage() {
-    let (_, _, said) = twin("ho-merge-handoff", |w| {
-        w.ended("handoff", "ci", "feature/x", "");
-        w.entry(|e| {
-            e["handoff"] = json!({"channel": "host", "body": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\n## Ready to merge"})
-        });
-        pr9(w);
+    let w = World::new("ho-merge-handoff");
+    w.ended("handoff", "ci", "feature/x", "");
+    w.entry(|e| {
+        e["handoff"] = json!({"channel": "host", "body": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\n## Ready to merge"})
     });
+    pr9(&w);
+    let said = w.report_said();
     has(&said, "mark State(AwaitingMerge)");
     has(&said, "change 9 comment: <!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\nTehas cycle for #7");
     has(&said, "## Ready to merge");
@@ -187,15 +243,14 @@ fn a_cycle_that_reached_its_deadline_says_so_and_an_intent_park_says_its_reason(
 
 #[test]
 fn the_token_usage_per_role_is_posted_on_the_pull_request_with_the_results_totals() {
-    let (_, _, said) = twin("ho-usage", |w| {
-        w.ended("handoff", "commit-pr", "feature/x", "");
-        w.entry(|e| {
-            e["usage"] =
-                json!({"turns": 4, "input": 35, "output": 11, "cacheRead": 1, "dispatches": 3})
-        });
-        w.progress(json!({"roles": [{"role": "developer", "dispatches": 2, "turns": 3, "input": 30, "output": 10, "cacheRead": 1}], "reason": "", "reviewHeld": false}));
-        pr9(w);
+    let w = World::new("ho-usage");
+    w.ended("handoff", "commit-pr", "feature/x", "");
+    w.entry(|e| {
+        e["usage"] = json!({"turns": 4, "input": 35, "output": 11, "cacheRead": 1, "dispatches": 3})
     });
+    w.progress(json!({"roles": [{"role": "developer", "dispatches": 2, "turns": 3, "input": 30, "output": 10, "cacheRead": 1}], "reason": "", "reviewHeld": false}));
+    pr9(&w);
+    let said = w.report_said();
     has(&said, "| developer | 2 | 3 | 30 | 10 | 1 |");
     has(&said, "| **total, all dispatches** | 3 | 4 | 35 | 11 | 1 |");
 }
@@ -219,11 +274,19 @@ const REFRESH_UNMARK: &str = "change 9 unmark State(Refreshing)";
 
 #[test]
 fn a_cycle_that_is_no_refresh_leaves_the_labels_of_pull_requests_alone() {
-    let w = World::new("ho-norefresh");
+    let mut w = World::new("ho-norefresh");
     w.ended("handoff", "commit-pr", "feature/x", "");
-    pr9(&w);
+    let world = open_world("feature/x");
+    let (_served, site) = serve(&mut w, &world);
     w.run7();
-    lacks(&w.gh(), "tehas:refreshing");
+    let asked = site.asked();
+    let unmarks = asked
+        .iter()
+        .filter(|a| matches!(a.op, Op::CodeHost(CodeHostOp::UnmarkChange)))
+        .count();
+    assert_eq!(unmarks, 0, "a label was taken off a change");
+    let posted = dump(&world);
+    lacks(&posted, "tehas:refreshing");
 }
 
 #[test]

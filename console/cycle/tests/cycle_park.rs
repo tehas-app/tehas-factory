@@ -3,14 +3,59 @@
 
 mod common;
 
-use common::{count_lines, has, issue_answer, lacks, said, site_of, through, twin, Tried, World};
+use common::{count_lines, has, issue_answer, lacks, said, site_of, through, Tried, World};
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
 use tehas_cycle::end_failed::Failure;
-use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp};
-use tehas_ports::{LastAttemptMarker, Marker, Outcome, Refusal};
+use tehas_ports::fake::{
+    BlueprintsOp, Clock, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld,
+};
+use tehas_ports::{At, LastAttemptMarker, Marker, Outcome, Refusal};
+
+/// The cycles that ran: launched with the served fake answering their calls,
+/// the recorder of a denial standing where the gh on the PATH would be.
+fn serve(w: &mut World, world: &FakeWorld) -> (Served, Arc<Faulty<FakeSite>>) {
+    let site = Arc::new(Faulty::new(FakeSite::new(world)));
+    let served = Served::temp(site.clone()).expect("the sockets bind");
+    let (name, dir) = served.env();
+    w.env(name, &dir.to_string_lossy());
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    fs::create_dir_all(w.home.join("libexec")).unwrap();
+    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    let recorder =
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
+    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
+    (served, site)
+}
+
+/// #7 as the site holds it: running, with a change of the bot on `branch`
+/// and another of its own, as the cases' site holds them.
+fn plain_world(branch: &str) -> FakeWorld {
+    FakeWorld::new()
+        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .ticket(7, |t| {
+            t.title("Install.sh checks the instance env")
+                .mark(tehas_ports::Mark::State(tehas_ports::State::Running))
+        })
+        .change(9, branch, |c| c.body("Fixes #7"))
+        .change(347, "feature/issue-7-b", |c| c.body("Fixes #7"))
+}
+
+/// What a launched report wrote to the site, all of it: the note and
+/// comment bodies and the marks, one write per line.
+fn dump(world: &FakeWorld) -> String {
+    world
+        .wrote()
+        .into_iter()
+        .map(|x| format!("{:?}", x.what))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 const OUTAGE: &str = r#"{"kind":"dispatch-failed-provider","step":"adversarial","at":2,"providerMessage":"Connection error."}"#;
 const LOG: &str = r#"echo "{}" >"$TEHAS_HOME/logs/work-7-261011-120000.jsonl""#;
@@ -299,13 +344,14 @@ fn a_handoff_that_reached_no_comment_is_said_in_the_log() {
 
 #[test]
 fn a_cycle_with_no_handoff_warns_of_no_lost_handoff() {
-    let w = World::new("park-nohandoff");
+    let mut w = World::new("park-nohandoff");
     capped(
         &w,
         "step-failed:develop",
         r#"{"kind":"dispatch-failed","at":2,"errorTail":"exit 1"}"#,
     );
     w.work(LOG);
+    let (_served, _site) = serve(&mut w, &plain_world("feature/issue-7-x"));
     let r = w.run7();
     lacks(&r.out, "reached no comment");
 }
@@ -428,13 +474,13 @@ fn a_provider_outage_says_so_in_the_marker_with_the_kind_of_its_failure() {
 
 #[test]
 fn a_cycle_that_left_a_pull_request_leaves_no_park_on_record_and_an_earlier_one_is_not_current() {
-    let w = World::new("park-pr");
+    let mut w = World::new("park-pr");
     // An earlier attempt parked by an outage, with its question on record.
     w.t_ended("alice", "approved", &["--provider", "--parked"]);
     w.t_park("provider-outage", "4001", &[]);
     assert_eq!(park_of(&w, &["automatic", "question"]), json!([true, 4001]));
     w.ended("handoff", "commit-pr", "feature/x", "");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    let (_served, _site) = serve(&mut w, &plain_world("feature/x"));
     w.run7();
     assert_eq!(w.park(), Value::Null);
     assert_eq!(
@@ -445,7 +491,8 @@ fn a_cycle_that_left_a_pull_request_leaves_no_park_on_record_and_an_earlier_one_
 
 #[test]
 fn a_cycle_that_stops_asks_what_to_do_next_with_boxes() {
-    let (_, _, said) = twin("park-boxes", |_| {});
+    let w = World::new("park-boxes");
+    let said = w.report_said();
     has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
     // The question's mark is a write of its own, after the park's.
     has(&said, "mark State(NeedsPerson)\nnote: ");
@@ -513,7 +560,8 @@ fn a_question_whose_id_is_no_number_is_not_on_record_and_nothing_more_is_said() 
 
 #[test]
 fn the_body_of_the_question_goes_when_it_is_posted() {
-    let w = World::new("park-body-goes");
+    let mut w = World::new("park-body-goes");
+    let (_served, _site) = serve(&mut w, &plain_world("feature/issue-7-a"));
     w.run7();
     let left = w
         .files(&w.home.join("tmp"))
@@ -610,11 +658,17 @@ fn a_question_github_answered_with_a_5xx_that_no_read_settles_is_not_posted_agai
 
 #[test]
 fn an_outage_park_the_store_would_not_take_does_not_say_tehas_starts_it_again() {
-    let (w, _, said) = twin("park-outage-busy", |w| {
-        capped(w, "step-failed:adversarial", OUTAGE);
-        from_unit(w, "approved", 1_760_000_000, &[]);
-        w.store_answers("park", 1, "store: busy #7: the database is locked", 0);
-    });
+    let mut w = World::new("park-outage-busy");
+    capped(&w, "step-failed:adversarial", OUTAGE);
+    from_unit(&mut w, "approved", 1_760_000_000, &[]);
+    w.store_answers("park", 1, "store: busy #7: the database is locked", 0);
+    // The park record is refused by the store; the writes still reach the
+    // site, so the park text is read off what the site took. No change of
+    // the bot carries this cycle's branch: the handoff has no pull request.
+    let world = plain_world("feature/issue-7-a");
+    let (_served, _site) = serve(&mut w, &world);
+    w.run7();
+    let said = dump(&world);
     has(&said, "Tehas cycle parked by a provider outage");
     lacks(&said, "starts it again once");
     has(
@@ -702,7 +756,9 @@ fn reduced_on_the_pull_request_path(w: &mut World) {
 
 #[test]
 fn what_the_result_says_is_reduced_before_it_is_posted_on_the_pull_request_path() {
-    let (_, _, said) = twin("park-pr-reduced", reduced_on_the_pull_request_path);
+    let mut w = World::new("park-pr-reduced");
+    reduced_on_the_pull_request_path(&mut w);
+    let said = w.report_said();
     has(
         &said,
         "status `handoff`, last step `step--tehasquestionkindparkissue7turn1---xx`",
@@ -748,11 +804,11 @@ fn a_handoff_that_the_runner_did_not_exit_as_one_does_not_reach_the_pull_request
 
 #[test]
 fn a_clarification_handoff_with_a_pull_request_is_waiting_for_a_merge_as_any_handoff_is() {
-    let (_, _, said) = twin("park-rc11", |w| {
-        w.ended("handoff", "explore", "feature/x", "");
-        w.fx("rc", "11\n");
-        w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
-    });
+    let w = World::new("park-rc11");
+    w.ended("handoff", "explore", "feature/x", "");
+    w.fx("rc", "11\n");
+    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    let said = w.report_said();
     has(&said, "mark State(AwaitingMerge)");
 }
 
@@ -765,10 +821,10 @@ fn a_string_in_place_of_every_usage_number_is_not_posted_on_either_path() {
             e["usage"] = json!({"dispatches": sly, "turns": sly, "input": sly, "output": sly, "cacheRead": sly})
         });
     };
-    let (_, _, said) = twin("park-sly-all", |w| {
-        sly(w);
-        w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
-    });
+    let mut w = World::new("park-sly-all");
+    sly(&mut w);
+    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    let said = w.report_said();
     lacks(&said, "<!--");
     assert_eq!(boxes_in(&said), 0);
     has(&said, "| planner | 2 | 0 | 7 | 0 | 0 |");
@@ -783,10 +839,10 @@ fn a_string_in_place_of_every_usage_number_is_not_posted_on_either_path() {
 
 #[test]
 fn a_usage_number_that_is_not_a_number_counts_as_nothing_on_the_pull_request_path() {
-    let (_, _, said) = twin("park-sly-pr", |w| {
-        sly_usage(w);
-        w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
-    });
+    let w = World::new("park-sly-pr");
+    sly_usage(&w);
+    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    let said = w.report_said();
     has(&said, "change 9 comment: ");
     lacks(&said, "<!--");
     assert_eq!(boxes_in(&said), 0);
@@ -828,10 +884,13 @@ fn and_in_the_comment_that_is_used_when_the_question_cannot_be_posted() {
 
 #[test]
 fn a_78_on_a_classic_start_stays_a_stopped_cycle_with_its_approval_on_record() {
-    let (w, _, said) = twin("park-78-classic", |w| {
-        w.fx("rc", "78\n");
-        from_unit(w, "approved", NEW_YEAR, &[]);
-    });
+    let mut w = World::new("park-78-classic");
+    w.fx("rc", "78\n");
+    from_unit(&mut w, "approved", NEW_YEAR, &[]);
+    let world = plain_world("feature/issue-7-a");
+    let (_served, _site) = serve(&mut w, &world);
+    w.run7();
+    let said = dump(&world);
     has(&said, "stopped without a pull request");
     lacks(&said, "tehas:lean");
     assert_eq!(approval(&w)["current"]["by"], "alice");
@@ -840,10 +899,13 @@ fn a_78_on_a_classic_start_stays_a_stopped_cycle_with_its_approval_on_record() {
 #[test]
 fn a_78_on_a_lean_start_that_tehas_work_did_not_say_was_leans_is_a_stopped_cycle_with_its_approval_on_record(
 ) {
-    let (w, _, said) = twin("park-78-lean", |w| {
-        lean_refused(w);
-        fs::remove_file(w.fx.join("work.sh")).unwrap();
-    });
+    let mut w = World::new("park-78-lean");
+    lean_refused(&mut w);
+    fs::remove_file(w.fx.join("work.sh")).unwrap();
+    let world = plain_world("feature/issue-7-a");
+    let (_served, _site) = serve(&mut w, &world);
+    w.run7();
+    let said = dump(&world);
     has(&said, "stopped without a pull request");
     lacks(&said, "tehas:lean");
     assert_eq!(approval(&w)["current"]["by"], "alice");
@@ -894,7 +956,7 @@ fn a_cycle_that_ran_keeps_its_approval_record() {
     let mut w = World::new("park-ran-keeps");
     from_unit(&mut w, "approved", NEW_YEAR, &[]);
     w.ended("handoff", "commit-pr", "feature/x", "");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    let (_served, _site) = serve(&mut w, &plain_world("feature/x"));
     w.run7();
     let a = approval(&w);
     assert_eq!(
