@@ -1,5 +1,8 @@
-//! apply, against stubs of gh, the store and docker that write down each
-//! call and fail the ones a test names.
+//! apply, on the ports' fake provider: reads and writes go to the fake
+//! site, the store and docker answer from stubs that write down each call
+//! and fail the ones a test names, and the only gh in the world is the
+//! denied recorder: a law that runs it fails at its read and at the world's
+//! Drop.
 
 use super::*;
 use crate::poll::End;
@@ -10,8 +13,8 @@ use std::sync::{Arc, Mutex, Weak};
 use tehas_core::plan::REFUSED;
 use tehas_core::testdir::TestDir;
 
-/// A stub answers each call, writes `<name> <args>` and its standard input
-/// to calls.log, and exits 1 when a line of fail-<name> is in its args. When
+/// A stub answers each call, writes `<name> <args>` to calls.log, and exits
+/// 1 when a line of fail-<name> is in its args. When
 /// want-token-<name> names a file, the stub says one word on that file of the
 /// world if it ran with a token; the word is the only thing it writes, so a
 /// test can count the processes that were given one without any part of a
@@ -21,7 +24,6 @@ const STUB: &str = r#"#!/bin/bash
 d=$(dirname "$0")
 name=$(basename "$0")
 input=""
-case $name in gh) input=$(cat) ;; esac
 printf '%s %s%s\n' "$name" "$*" "${input:+ <<< $input}" >>"$d/calls.log"
 if [ -f "$d/want-token-$name" ] && [ -n "${TEHAS_GH_TOKEN:-}" ]; then
   printf 'token\n' >>"$d/$(cat "$d/want-token-$name")"
@@ -36,7 +38,7 @@ if [ -f "$d/fail-$name" ]; then
     [ "$w" != "$line" ] || w=busy
     case "$* $input" in *"$p"*)
       case "$p" in slow*) sleep "$(cat "$d/slow" 2>/dev/null || echo 5)" ;; esac
-      case "$*" in *DELETE*) echo "gh: Not Found (HTTP 404)" >&2 ;; *) echo "store: $w: stub" >&2 ;; esac
+      echo "store: $w: stub" >&2
       case $w in absent | unreadable) exit 78 ;; esac
       exit 1 ;;
     esac
@@ -77,19 +79,6 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
-  "gh api") case "$*" in *"-X POST"*/comments*) echo 99 ;; esac
-    case "$2" in
-      repos/*/issues/[0-9]*) case "$2" in
-          */comments*) ;;
-          */events*) f=${2#*/issues/}; cat "$d/events-${f%%/*}" 2>/dev/null || echo '{}' ;;
-          */sub_issues*) f=${2#*/issues/}; cat "$d/sub-issues-${f%%/*}" 2>/dev/null || echo '[]' ;;
-          *) f=${2#*/issues/}; if [ -f "$d/issue-$f" ]; then cat "$d/issue-$f"; else echo '{"id":555}'; fi ;;
-        esac ;;
-    esac
-    case "$2" in
-      */issues/[0-9]*/comments*) f=${2#*/issues/}; f=$d/comments-${f%%/*}
-        if [ -f "$f" ]; then cat "$f"; else cat "$d/comments" 2>/dev/null || echo '[]'; fi ;;
-    esac ;;
   "git -C") case "$3" in
       status) cat "$d/dirty" 2>/dev/null ;;
       rev-parse) echo "abc1234" ;;
@@ -355,6 +344,22 @@ fn reads_faulty_ops(
     });
 }
 
+/// The reads of the ports from a faultless site holding `world`, the wrapper
+/// kept: its `asked` log is how a case says a read it forbids was never
+/// made of the site.
+fn reads_watch(
+    t: &mut World,
+    world: &tehas_ports::fake::World,
+) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite> {
+    let faulty = tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(world));
+    let writes = t.w.ports.take().unwrap().writes;
+    t.w.ports = Some(Handles {
+        writes,
+        ..site_handles(&faulty)
+    });
+    faulty
+}
+
 /// The line of a mark put on (`on`) or taken off issue `n`.
 fn marked(n: u64, label: &str, on: bool) -> String {
     let (ticket, mark) = (key(n), mark(label));
@@ -391,7 +396,6 @@ pub(super) fn world() -> World {
     };
     let stub = held.join("stub");
     for name in [
-        "gh",
         "store",
         "docker",
         "start",
@@ -404,6 +408,13 @@ pub(super) fn world() -> World {
     ] {
         std::os::unix::fs::symlink(&stub, dir.join(name)).unwrap();
     }
+    // The only gh of the world: the denied recorder, never a stub. A law
+    // that runs it fails at its own read and at the world's Drop.
+    tehas_core::testing::write_exe(
+        dir.join("gh"),
+        "#!/bin/bash\nd=$(dirname \"$0\")\nprintf '%s %s\\n' gh \"$*\" >>\"$d/denied\"\nprintf '%s\\n' 'no stub stands in for gh' >&2\nexit 97\n",
+    )
+    .unwrap();
     let s = |n: &str| dir.join(n).to_string_lossy().into_owned();
     let heard = Arc::new(Mutex::new(Vec::new()));
     let h = Arc::clone(&heard);
@@ -506,7 +517,27 @@ pub(super) fn world() -> World {
     }
 }
 
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        self.denied_nothing();
+    }
+}
+
 impl World {
+    /// The denied recorder holds no line: no law of this file asks GitHub.
+    /// The law that means to prove it says so itself; the rest rest on the
+    /// world's Drop, as the harness of `tests/common` does.
+    fn denied_nothing(&self) {
+        let said = fs::read_to_string(self.dir.join("denied")).unwrap_or_default();
+        assert!(
+            !said.lines().any(|l| !l.is_empty()),
+            "the denied recorder spoke: {said}"
+        );
+    }
+
     fn fail(&self, name: &str, pattern: &str) {
         let p = self.dir.join(format!("fail-{name}"));
         let mut s = fs::read_to_string(&p).unwrap_or_default();
@@ -572,7 +603,7 @@ impl World {
         self.lines_of("calls.log")
     }
 
-    /// The gh and docker calls, without the journal's.
+    /// The docker calls and the ports' writes, without the journal's.
     fn writes(&self) -> Vec<String> {
         self.calls()
             .into_iter()
@@ -1525,11 +1556,7 @@ fn a_comment_whose_text_holds_an_untyped_marker_is_not_posted() {
         vec!["WARN: the comment on #7 holds a marker of ours with none typed beside it, so it was not posted"]
     );
     let w = t.writes();
-    assert!(
-        !w.iter()
-            .any(|c| c.starts_with("send ") || c.starts_with("gh ")),
-        "{w:?}"
-    );
+    assert!(!w.iter().any(|c| c.starts_with("send ")), "{w:?}");
 }
 
 /// The finish's reply: its marker typed beside its text, through the port
@@ -1558,7 +1585,7 @@ fn a_marked_text_given_its_markers_never_reaches_gh() {
     assert_eq!(a.log, vec!["WARN: comment on #7 failed"]);
     let w = t.writes();
     assert_eq!(w, vec![note_marked(7, &body, reply.markers.clone())]);
-    assert!(!t.calls().iter().any(|c| c.starts_with("gh ")), "{w:?}");
+    t.denied_nothing();
 }
 
 #[test]
@@ -3426,9 +3453,9 @@ fn a_unit_that_did_not_start_is_stopped_when_its_approval_stays() {
     let mut t = world();
     t.w.host.start_wait = Duration::from_millis(200);
     t.fail("store", "--undo|conflict");
-    fs::write(t.dir.join("fail-start"), "x\n").unwrap();
-    t.w.host.start_cmd = Some(t.dir.join("gh").to_string_lossy().into_owned());
-    t.fail("gh", "7");
+    let start_ok = t.dir.join("start-ok");
+    tehas_core::testing::write_exe(&start_ok, "#!/bin/sh\nexit 0\n").unwrap();
+    t.w.host.start_cmd = Some(start_ok.to_string_lossy().into_owned());
     t.w.host.stop_cmd = Some(t.dir.join("status").to_string_lossy().into_owned());
     let a = t.apply(json!([start_of(8, "approved")]));
     assert!(!a.log.iter().any(|l| l.starts_with("WARN: could not stop")));
@@ -4642,7 +4669,6 @@ fn a_plan_chosen_for_its_issue_is_written_onto_it_and_ends_the_session() {
 /// asked for, which none of the checks of #1210 refuses. `plan_clear` writes
 /// the draft's own text, not the document's, so this is the text a case that
 /// reaches the write must hold.
-const PLAN_LABELLED: &str = "2026-10-01T00:00:00Z";
 /// A line of a plan that says something of the issue, which no check of
 /// #1210 refuses. The stub of the world records a body given on standard
 /// input as one line of its log per line of the text, so a case that names
@@ -4667,19 +4693,13 @@ fn plan_draft() -> String {
 const LABEL_OFF: &str = "--remove-label tehas:question --remove-label tehas:planning --remove-label tehas:plan --remove-label needs-human-attention --add-label tehas:ready";
 
 /// The poll a drafted plan with no open points ends in, up to the store's
-/// `clear`: a session of `by`, its `tehas:plan` by `labeller`, the issue open
-/// and the draft kept.
-fn clear_plan(t: &mut World, session: Value, labeller: &str) {
-    clear_draft(
-        t,
-        session,
-        labeller,
-        &json!({"title": PLAN_TITLE, "spec": PLAN_BODY}),
-    );
+/// `clear`: a session of `by`, the issue open and the draft kept.
+fn clear_plan(t: &mut World, session: Value) {
+    clear_draft(t, session, &json!({"title": PLAN_TITLE, "spec": PLAN_BODY}));
 }
 
 /// The same poll with some other draft kept beside the session.
-fn clear_draft(t: &mut World, session: Value, labeller: &str, draft: &Value) {
+fn clear_draft(t: &mut World, session: Value, draft: &Value) {
     plan_row(t, session);
     turn_ended(
         t,
@@ -4691,15 +4711,9 @@ fn clear_draft(t: &mut World, session: Value, labeller: &str, draft: &Value) {
     let keep = t.dir.join("works/tehas-work-plan-7.keep");
     fs::create_dir_all(&keep).unwrap();
     fs::write(keep.join("draft.json"), draft.to_string()).unwrap();
-    fs::write(
-        t.dir.join("events-7"),
-        json!([{"event": "labeled", "label": {"name": "tehas:plan"},
-            "actor": {"login": labeller}, "created_at": PLAN_LABELLED}])
-        .to_string(),
-    )
-    .unwrap();
     // The issue as the tickets port reads it for the plan: open, its title
-    // and its text what `made` and the sum read.
+    // and its text what `made` and the sum read. The event that says who put
+    // the planning mark on is the judged read's, of `credits_with`.
     reads_issue(t, 7, |i| i.title("search").text("make it fast"));
 }
 
@@ -4747,7 +4761,7 @@ fn asks(t: &World) {
 #[test]
 fn a_plan_with_no_open_points_from_an_allowed_account_updates_and_starts() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     let a = t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
     assert!(
@@ -4801,7 +4815,6 @@ fn a_plan_with_no_open_points_goes_on_masked_and_its_sum_binds_the_masked_text()
     clear_draft(
         &mut t,
         alices_session(),
-        "alice",
         &json!({"title": title, "spec": body}),
     );
     t.apply(json!([{"plan_collect": 7}]));
@@ -4873,7 +4886,7 @@ fn a_ticked_plan_is_written_masked_with_its_title_cut_to_what_github_holds() {
 #[test]
 fn the_plan_goes_on_with_the_issues_words_folded_as_the_tick_does() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.apply(json!([{"plan_collect": 7}]));
     let all = fs::read_to_string(t.dir.join("calls.log")).unwrap();
     assert!(
@@ -4893,7 +4906,7 @@ const SPEC_BLOCK: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 #[test]
 fn an_issue_s_spec_block_survives_the_plan_and_is_in_the_sum_the_ready_must_match() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     // The issue on the tickets port, with the block at the top of its text.
     reads_issue(&mut t, 7, |i| {
         i.title("search")
@@ -4939,7 +4952,6 @@ fn a_plan_that_links_a_new_attachment_is_refused_whether_or_not_the_block_links_
     clear_draft(
         &mut t,
         alices_session(),
-        "alice",
         &json!({"title": PLAN_TITLE,
                 "spec": format!("{PLAN_BODY}\n\nSee {added}")}),
     );
@@ -4957,7 +4969,7 @@ fn a_plan_that_links_a_new_attachment_is_refused_whether_or_not_the_block_links_
 #[test]
 fn a_plan_that_could_not_be_written_is_written_by_the_next_poll_on_the_same_terms() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.fail("send", "EditTicket");
     let a = t.apply(json!([{"plan_collect": 7}]));
     assert!(a.log.iter().any(|l| l.contains("could not be written")));
@@ -4989,7 +5001,6 @@ fn a_masked_or_cut_plan_that_could_not_be_written_is_written_by_the_next_poll() 
         clear_draft(
             &mut t,
             alices_session(),
-            "alice",
             &json!({"title": title, "spec": spec}),
         );
         t.fail("send", "EditTicket");
@@ -5007,7 +5018,7 @@ fn a_masked_or_cut_plan_that_could_not_be_written_is_written_by_the_next_poll() 
 #[test]
 fn a_plan_with_open_points_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     turn_ended(
         &t,
         7,
@@ -5026,7 +5037,7 @@ fn a_refine_session_asks_whatever_its_outcome_says() {
     let mut t = world();
     let mut row = alices_session();
     row["label"] = json!("tehas:refine");
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5036,7 +5047,7 @@ fn an_automatic_session_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["auto"] = json!(true);
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5047,14 +5058,14 @@ fn the_millwrights_tehas_plan_asks_even_on_the_list() {
     t.w.host.allowed.push("mill-bot".into());
     let mut row = alices_session();
     row["by"] = json!("mill-bot");
-    clear_plan(&mut t, row, "mill-bot");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     let mut t = world();
     t.w.host.allowed.push("mill-bot".into());
     let mut row = alices_session();
     row["by"] = json!("mill-bot[bot]");
-    clear_plan(&mut t, row, "mill-bot[bot]");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5065,7 +5076,7 @@ fn a_plan_the_millwright_answered_for_asks() {
     let mut row = alices_session();
     row["answers"] = json!([{"turn": 1, "by": "alice", "millwright": false},
         {"turn": 2, "by": "mill-bot", "millwright": true}]);
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5075,7 +5086,7 @@ fn an_account_outside_the_list_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["by"] = json!("mallory");
-    clear_plan(&mut t, row, "mallory");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5083,7 +5094,7 @@ fn an_account_outside_the_list_asks() {
 #[test]
 fn a_session_the_label_events_do_not_bear_out_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "mallory");
+    clear_plan(&mut t, alices_session());
     // The judged read of the label events credits another account's plan.
     t.w.credits = Some(credits_with(PlanProof::By("mallory")));
     t.apply(json!([{"plan_collect": 7}]));
@@ -5096,30 +5107,30 @@ fn an_unknown_labeller_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["by"] = Value::Null;
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // No event on the issue at all.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::None));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // An event that names nobody.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::NoAccount));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // An answer that is no list of events.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::Unread));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // Events that could not be read.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::Unread));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5132,7 +5143,7 @@ fn an_unknown_labeller_asks() {
 #[test]
 fn the_kept_plan_record_names_the_event_the_credits_credit() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.apply(json!([{"plan_collect": 7}]));
     let record: Value = serde_json::from_str(&fs::read_to_string(the_record(&t)).unwrap()).unwrap();
     assert_eq!(record["by"], "alice");
@@ -5145,7 +5156,7 @@ fn the_kept_plan_record_names_the_event_the_credits_credit() {
 #[test]
 fn a_credit_that_names_no_event_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::NoEventId));
     let a = t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5164,7 +5175,7 @@ fn a_credit_that_names_no_event_asks() {
 #[test]
 fn a_label_list_not_read_whole_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::NoLabels));
     let a = t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5184,7 +5195,7 @@ fn a_label_list_not_read_whole_asks() {
 #[test]
 fn a_plan_retry_asks_the_credit_again() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.fail("send", "EditTicket");
     let a = t.apply(json!([{"plan_collect": 7}]));
     assert!(
@@ -5238,7 +5249,7 @@ fn an_issue_that_cannot_be_read_or_is_not_waiting_asks() {
     // says, as `plan_clear`'s own guard stays for the race between the two.
     {
         let mut t = world();
-        clear_plan(&mut t, alices_session(), "alice");
+        clear_plan(&mut t, alices_session());
         reads_issue(&mut t, 7, approved);
         t.apply(json!([{"plan_collect": 7}]));
         asks(&t);
@@ -5249,7 +5260,7 @@ fn an_issue_that_cannot_be_read_or_is_not_waiting_asks() {
     // on the reads, set after the clear's own `reads_issue`.
     for fault in [Fault::Unreachable, Fault::Server { applied: false }] {
         let mut t = world();
-        clear_plan(&mut t, alices_session(), "alice");
+        clear_plan(&mut t, alices_session());
         let faulty =
             tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(&open_issues()))
                 .on(tehas_ports::fake::Op::Tickets(TicketsOp::Ticket), fault);
@@ -5266,7 +5277,7 @@ fn an_issue_that_cannot_be_read_or_is_not_waiting_asks() {
 #[test]
 fn a_draft_that_is_gone_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     fs::remove_file(t.dir.join("works/tehas-work-plan-7.keep/draft.json")).unwrap();
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5299,7 +5310,7 @@ fn a_turn_that_ends_after_its_issue_was_closed_is_dropped_and_its_session_closed
     // person closed it, and posted its plan, its open points and its boxes, and
     // put tehas:question back for the tidy to take off again.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     issue_state(&mut t, false);
     let a = t.apply(json!([{"plan_collect": 7}]));
     posts_nothing_of_itself(&t);
@@ -5355,7 +5366,7 @@ fn a_turn_that_ends_while_its_issue_is_open_posts_as_before() {
     // The other side of the same read: an open issue answers OPEN and the turn
     // of the case above is posted whole.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     issue_state(&mut t, true);
     turn_ended(
         &t,
@@ -5489,7 +5500,6 @@ fn a_clear_plan_that_fails_the_check_asks_and_starts_nothing() {
         clear_draft(
             &mut t,
             alices_session(),
-            "alice",
             &json!({"title": title, "spec": spec}),
         );
         // What a refused plan must not do, made to fail if it is ever tried:
@@ -5621,10 +5631,6 @@ fn a_refused_draft_is_refused_once_however_often_the_poll_comes_back() {
         .unwrap();
     let second = &w[second..];
     assert!(!second.iter().any(|c| noted(c, Some(7))), "{w:?}");
-    assert!(
-        !second.iter().any(|c| c.starts_with("gh api -X POST")),
-        "{w:?}"
-    );
     assert!(!a.log.iter().any(|l| l.contains(REFUSED)), "{:?}", a.log);
     assert!(!edited(&w, 7), "{w:?}");
 }
@@ -5640,7 +5646,6 @@ fn a_clear_refusal_whose_outcome_cannot_be_kept_posts_it_once() {
     clear_draft(
         &mut t,
         alices_session(),
-        "alice",
         &json!({"title": REFUSED_TITLE, "spec": PLAN_BODY}),
     );
     let file = Home::new(&t.w.home).plan_file(7, ".out");
@@ -5818,7 +5823,7 @@ fn a_chosen_draft_that_passes_the_check_is_written_as_it_was() {
 #[test]
 fn a_plan_that_links_an_attachment_the_issue_did_not_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     let link = "https://github.com/user-attachments/assets/abc";
     fs::write(
         t.dir.join("works/tehas-work-plan-7.keep/draft.json"),
@@ -5835,7 +5840,7 @@ fn a_plan_that_links_an_attachment_the_issue_did_not_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["brief"] = json!(format!("# search\n\nLook: {link}\n"));
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     fs::write(
         t.dir.join("works/tehas-work-plan-7.keep/draft.json"),
         json!({"title": "t", "spec": format!("See {link} there")}).to_string(),
@@ -6161,7 +6166,7 @@ fn a_question_already_posted_is_not_posted_again() {
     .unwrap();
     assert!(t.apply(json!([{"plan_post": 7}])).log.is_empty());
     let w = t.writes();
-    assert!(!w.iter().any(|c| c.contains("/comments")));
+    assert!(!w.iter().any(|c| noted(c, None)), "{w:?}");
     assert!(w.contains(&"store plan-end 7 --posted".to_string()));
     // A record the store will not update after the post is said, and the
     // labels wait for the next poll.
@@ -7167,11 +7172,12 @@ fn settled(t: &World) -> Vec<String> {
 }
 
 /// An open label-add row of the journal, aimed at its issue and asking its
-/// label: `state` 'intended' carries no attempted time, as the store leaves it.
+/// label: `state` 'intended' carries no attempted time, as the store leaves
+/// it. A row that wants a read of its write carries `args.write`, as the
+/// send of the ports keeps it; these rows name none, and ask for no read.
 fn open_label_add(id: u64, issue: u64, state: &str) -> Value {
     let mut row = json!({"id": id, "kind": "label-add", "issue": issue, "state": state,
-        "intended_at": 990,
-        "args": {"gh": ["issue", "edit", issue.to_string(), "--repo", "r", "--add-label", "tehas:running"]}});
+        "intended_at": 990});
     if state != "intended" {
         row["attempted_at"] = json!(991);
     }
@@ -7190,11 +7196,7 @@ fn a_poll_the_store_would_not_begin_still_settles_the_journal_it_holds() {
         r#"{"api":1,"verb":"poll-begin","ok":true}"#,
     )
     .unwrap();
-    left_open(
-        &t,
-        json!([{"id": 3, "kind": "label-add", "issue": 7, "state": "intended", "intended_at": 990,
-         "args": {"gh": ["issue", "edit", "7", "--repo", "r", "--add-label", "tehas:running"]}}]),
-    );
+    left_open(&t, json!([open_label_add(3, 7, "intended")]));
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(
@@ -7305,10 +7307,10 @@ fn a_poll_whose_row_the_store_would_not_begin_says_it_once() {
         vec!["WARN: the state store began no poll row, so no write was made"]
     );
     // Two asks, one per action: the label of each is refused and its comment
-    // never asked for. No record and no gh call anywhere.
+    // never asked for. No record, and the denied recorder stayed silent.
     assert_eq!(t.writes(), vec!["store poll-begin", "store poll-begin"]);
     assert!(!t.calls().iter().any(|l| l.starts_with("store journal-")));
-    assert!(!t.calls().iter().any(|l| l.starts_with("gh ")));
+    t.denied_nothing();
     assert_eq!(t.w.poll_at, 0);
 }
 
@@ -7506,8 +7508,9 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
         .insert("kind".into(), json!(12));
     // A row whose state is not text is not 'intended', so a time is asked of
     // it: the WARN says so, and the row is left open with no read made of it
-    // at all. Its issue is answered by the stub, so were the guard to let it
-    // through it would be settled from that read.
+    // at all. The site answers a read of its issue with the mark these rows
+    // want, so were the guard to let one through it would be settled from
+    // that read.
     let mut numeric_state = open_label_add(10, 7, "intended");
     numeric_state
         .as_object_mut()
@@ -7531,13 +7534,9 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
             numeric_state_and_time
         ]),
     );
-    // The stub answers a read of issue 0 with the label the rows want, so a
+    // The site answers a read of issue 7 with the mark the rows want, so a
     // row that fell through the guard would be settled from it.
-    fs::write(
-        t.dir.join("issue-0"),
-        r#"{"labels":[{"name":"tehas:running"}]}"#,
-    )
-    .unwrap();
+    let site = reads_watch(&mut t, &ports_world());
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
@@ -7557,24 +7556,15 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
         "WARN: the journal's  action label-add is malformed (attempted_at is not a positive integer; id 11, #7); it is left open for a person to settle with store journal-settle --action N",
     ]);
     // Nothing of a malformed row was read or settled: an arm of the guard
-    // that let one through would have read its issue, and the stub answers
-    // issues 0 and 7 with the labels these rows want, so a read of either
-    // would settle it. The only row settled is the intended one whose kind is
-    // not text: it is well formed.
+    // that let one through would have read its issue, and the site answers a
+    // read with the mark these rows want, so a read of either would settle
+    // it. The only row settled is the intended one whose kind is not text:
+    // it is well formed.
     assert_eq!(settled(&t), ["store journal-settle --action 8 --abandoned"]);
     assert!(
-        !t.calls()
-            .iter()
-            .any(|c| c.starts_with("gh api repos/example-owner/example-product/issues/0")),
+        site.asked().is_empty(),
         "a malformed action was read: {:?}",
-        t.calls()
-    );
-    assert!(
-        !t.calls()
-            .iter()
-            .any(|c| c.starts_with("gh api repos/example-owner/example-product/issues/7")),
-        "a malformed action was read: {:?}",
-        t.calls()
+        site.asked()
     );
 }
 
@@ -7585,6 +7575,9 @@ fn an_intended_action_is_asked_for_no_time() {
     // reads each one makes, are the ones the older test settles.
     let mut t = world();
     left_open(&t, json!([open_label_add(3, 7, "intended")]));
+    // The site is watched: a row the guard let through as well formed makes
+    // no read of it, so its `asked` log must stay empty.
+    let site = reads_watch(&mut t, &ports_world());
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
@@ -7592,9 +7585,9 @@ fn an_intended_action_is_asked_for_no_time() {
     ]);
     assert_eq!(settled(&t), ["store journal-settle --action 3 --abandoned"]);
     assert!(
-        !t.calls().iter().any(|c| c.starts_with("gh api")),
+        site.asked().is_empty(),
         "an intended action was read: {:?}",
-        t.calls()
+        site.asked()
     );
 }
 
@@ -7616,12 +7609,11 @@ fn a_write_row_of_the_ports_is_never_settled_by_a_1x_read() {
     ];
     for (i, kind) in words.iter().enumerate() {
         let mut t = world();
-        t.w.ports = Some(handles(&ports_world()));
-        fs::write(
-            t.dir.join("issue-7"),
-            r#"{"number": 7, "state": "closed", "labels": [], "body": "Replaces #1"}"#,
-        )
-        .unwrap();
+        // Issue 7 of the ports' fake, running: a read of it would tell the
+        // rows of these kinds a story none of their writes asks. A row of
+        // the ports is read by its write alone, and a write no rule knows is
+        // never read at all.
+        let site = reads_watch(&mut t, &ports_world());
         let id = i as u64 + 3;
         left_open(
             &t,
@@ -7643,7 +7635,7 @@ fn a_write_row_of_the_ports_is_never_settled_by_a_1x_read() {
             ["store journal-settle --action 99 --abandoned"],
             "{kind}"
         );
-        assert!(!t.calls().iter().any(|c| c.starts_with("gh ")), "{kind}");
+        assert!(site.asked().is_empty(), "{kind}: the site was read");
     }
 }
 
@@ -7728,7 +7720,8 @@ fn a_write_row_of_the_ports_is_settled_by_the_read_its_kind_names() {
             "store journal-settle --action 4 --abandoned",
         ]
     );
-    assert!(!t.calls().iter().any(|c| c.starts_with("gh ")));
+    // The settle read the site through the ports and asked no gh.
+    t.denied_nothing();
     // The write found there is not sent again this poll.
     let key = looked_key(7, &json!(on));
     assert!(matches!(t.w.looked.get(&key), Some(Looked::Done(_))));
@@ -7820,7 +7813,7 @@ fn an_open_action_of_a_cycle_whose_lock_is_held_is_left_alone() {
     t.w.settle(1000, &mut log);
     assert!(log.is_empty(), "{log:?}");
     assert!(settled(&t).is_empty());
-    assert!(!t.calls().iter().any(|c| c.starts_with("gh ")));
+    t.denied_nothing();
     // The cycle is gone: its rows are read as any other's.
     drop(held);
     t.w.settle(1000, &mut log);
@@ -8254,7 +8247,7 @@ mod resilience {
     fn a_plan_whose_issue_cannot_be_read_is_not_written() {
         for fault in read_faults() {
             let mut t = world();
-            clear_plan(&mut t, alices_session(), "alice");
+            clear_plan(&mut t, alices_session());
             // After the clear's own reads, which shape the ports: the fault
             // has to be the last word on the reads of this poll.
             reads_faulted(&mut t, Op::Tickets(TicketsOp::Several), fault);
