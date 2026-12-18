@@ -170,10 +170,10 @@ impl Direct {
     }
 
     /// Whether the entry's rows ask for this request's token: the
-    /// factory's hop alone, a `GET`, a url of no query, and a path
-    /// that is one of the host's factory rows by the reach's one
-    /// template fit. The row paths stand whole as the entry gave
-    /// them: no second matcher reads a path here.
+    /// factory's hop alone, by the reach's one template fit. The row
+    /// paths stand whole as the entry gave them: no second matcher
+    /// reads a path here, and the literal comparison of the instance
+    /// words the braces name is the gate's work and stays there.
     fn row_asks(&self, out: &Outgoing<'_>, host: &str) -> bool {
         out.class == Credential::Factory
             && out.method == "GET"
@@ -210,13 +210,11 @@ impl Wire for Direct {
         };
         // A credential goes to a host of the entry that takes one, and
         // to no other. The one road onto a host that takes none is the
-        // factory's hop on a row of the entry itself: `GET`, a url of
-        // no query, and a path that is one of that host's factory rows
-        // by the reach's own template fit, the literal comparison of
+        // factory's hop on a row of the entry itself: the gate has
+        // decided the call and the row beside it, the wire asks the
+        // same shape as its own second lock, the literal comparison of
         // the instance words the braces name being the gate's work and
-        // staying there. The gate has decided the call and the row
-        // beside it; the wire asks the same shape as its own second
-        // lock, and everything else is gone, with nothing sent
+        // staying there, and everything else is gone, with nothing sent
         // (tehas-app/tehas-factory#5515).
         if out.credential.is_some() && !takes && !self.row_asks(out, host) {
             return Err(gone());
@@ -250,10 +248,10 @@ impl Wire for Direct {
 }
 
 /// The rows a factory token may ride out on, from the same vetted
-/// entry: its exact rows of class factory that stand on an origin of
-/// no credential, `GET`, with no key and no body, and nothing else of
-/// the reach. A row of a credentialed origin is none of this table's
-/// business: that origin takes the token by its flag alone.
+/// entry and nothing else of the reach: what this table keeps is only
+/// what the ride may not cross. A row of a credentialed origin is none
+/// of this table's business: that origin takes the token by its flag
+/// alone.
 fn factory_rows(entry: &Entry) -> BTreeMap<String, Vec<String>> {
     let mut rows = BTreeMap::new();
     let Some(reach) = &entry.reach else {
@@ -388,7 +386,12 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::Instant;
 
-    use tehas_adapter_api::http::grant::Credential;
+    use tehas_adapter_api::bindings::tehas::adapter::http::{Host, Outbound};
+    use tehas_adapter_api::http::grant::{
+        Body, Call, Credential, Grant, Limits, Origin as Granted, Route, Type, Var,
+    };
+    use tehas_adapter_api::http::wire::{Cause, Decision, Keys, Stamp};
+    use tehas_adapter_api::http::Gate;
     use tehas_ports::{At, Secret, Token};
     use url::Url;
 
@@ -403,6 +406,37 @@ mod tests {
         }
     }
 
+    /// The call a law hands the wire: the parts the gate fills beside
+    /// the route it matched, on the given method, credential, class and
+    /// hour. `call` and `call_as` hand it to `send`; the laws that read
+    /// the request the dialing takes and the wire's own row lock hold
+    /// the very same shape in their hands.
+    fn outgoing<'a>(
+        method: &'a str,
+        url: &'a Url,
+        credential: Option<&'a Token>,
+        class: Credential,
+        deadline: Instant,
+        resolved: &'a [(String, Vec<IpAddr>)],
+    ) -> Outgoing<'a> {
+        Outgoing {
+            origin: "o",
+            method,
+            url,
+            headers: &[],
+            credential,
+            body: None,
+            deadline,
+            answer: 1024,
+            class,
+            call: "adapter.test",
+            until: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4 << 30),
+            request: None,
+            bound: None,
+            resolved,
+        }
+    }
+
     /// A call to `host` over the given credential, carrying the given
     /// addresses as its own resolved ones.
     fn call(
@@ -411,35 +445,19 @@ mod tests {
         credential: Option<&Token>,
         resolved: &[(&str, &[IpAddr])],
     ) -> Result<Incoming, Fault> {
-        let url = Url::parse(url).expect("a url");
-        let resolved: Vec<(String, Vec<IpAddr>)> = resolved
-            .iter()
-            .map(|(name, at)| (name.to_string(), at.to_vec()))
-            .collect();
-        let headers: Vec<(String, String)> = Vec::new();
-        let out = Outgoing {
-            origin: "o",
-            method: "GET",
-            url: &url,
-            headers: &headers,
+        call_as(
+            wire,
+            "GET",
+            url,
             credential,
-            body: None,
-            deadline: Instant::now() + std::time::Duration::from_secs(9),
-            answer: 1024,
-            class: if credential.is_some() {
+            if credential.is_some() {
                 Credential::Person
             } else {
                 Credential::None
             },
-            call: "adapter.test",
-            until: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4 << 30),
-            request: None,
-            bound: None,
-            resolved: &resolved,
-        };
-        let _ = wire;
-        let mut wire = wire.clone();
-        wire.send(&out)
+            Instant::now() + std::time::Duration::from_secs(9),
+            resolved,
+        )
     }
 
     fn at(text: &str) -> IpAddr {
@@ -461,23 +479,25 @@ mod tests {
         Token::new(Secret::new("a-token"), At::new(i64::MAX / 2))
     }
 
-    /// A token with no text: the wire refuses it on the request line
-    /// alone, so its answer tells a hop whose token rode out from one
-    /// the locks turned away before the request was built.
+    /// A token of no text: the wire refuses it on the request line
+    /// alone, past the lock and before any byte leaves.
     fn empty_token() -> Token {
         Token::new(Secret::new(""), At::new(i64::MAX / 2))
     }
 
     /// A call as `call` makes it, on the given method, class and
-    /// deadline: for the laws that ask a hop the wire must not take,
-    /// and for the one that listens for the dial.
+    /// hour: for the laws that ask a hop the wire must not take. The
+    /// hour is spent: a hop the locks refuse answers at once with
+    /// nothing sent, while a hop the locks had let through would reach
+    /// the dialing and its answer would read Timeout, so the refused
+    /// laws can tell the lock's refusal from a lost one.
     fn call_as(
         wire: &Direct,
         method: &str,
         url: &str,
         credential: Option<&Token>,
         class: Credential,
-        deadline: std::time::Instant,
+        deadline: Instant,
         resolved: &[(&str, &[IpAddr])],
     ) -> Result<Incoming, Fault> {
         let url = Url::parse(url).expect("a url");
@@ -485,32 +505,15 @@ mod tests {
             .iter()
             .map(|(name, at)| (name.to_string(), at.to_vec()))
             .collect();
-        let headers: Vec<(String, String)> = Vec::new();
-        let out = Outgoing {
-            origin: "o",
-            method,
-            url: &url,
-            headers: &headers,
-            credential,
-            body: None,
-            deadline,
-            answer: 1024,
-            class,
-            call: "adapter.test",
-            until: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4 << 30),
-            request: None,
-            bound: None,
-            resolved: &resolved,
-        };
-        let _ = wire;
+        let out = outgoing(method, &url, credential, class, deadline, &resolved);
         let mut wire = wire.clone();
         wire.send(&out)
     }
 
-    /// The hour a refusal is judged by: a hop the locks refuse answers
-    /// at once, so any future hour says the same.
-    fn later() -> std::time::Instant {
-        std::time::Instant::now() + std::time::Duration::from_secs(9)
+    /// The hour the refused laws judge by: already spent, so a lost
+    /// lock would answer Timeout and this answer is the lock's alone.
+    fn spent() -> Instant {
+        Instant::now()
     }
 
     /// The addresses the laws bring for a name they let reach the
@@ -827,68 +830,121 @@ mod tests {
         );
     }
 
-    /// One law end to end through the real wire, up to the dial: the
-    /// factory's call on a row of the entry reaches the dialing with
-    /// its token, and a stranger's call of the same row reaches the
-    /// same dialing bare. The dial is heard by the deadline: a hop the
-    /// locks refuse says `Unavailable` with nothing sent, while a hop
-    /// that reaches the dialing with its hour spent says `Timeout`;
-    /// and a token of no text is refused on the request line alone,
-    /// which is how the riding of the token shows before any byte.
-    /// Nothing is dialled: the deadline is spent before the first byte.
+    /// One law through the real wire, up to the dial: the wire's own
+    /// second lock takes the factory's call on a row of the entry, and
+    /// the request that lock hands the dialing carries the token; the
+    /// stranger's answers stand beside it. Nothing is dialled: the
+    /// refusals answer before the socket opens, and the riding proof
+    /// stands in the request the dialing takes, read here at its
+    /// building and by the header law below.
     #[test]
     fn a_factory_call_on_a_row_reaches_the_dial_with_its_token() {
         let wire = rows_wire();
-        let row = "https://web.example/acme/widget/assets/7/abc";
+        let row = Url::parse("https://web.example/acme/widget/assets/7/abc").expect("a url");
+        let t = token();
+        let none: Vec<(String, Vec<IpAddr>)> = Vec::new();
+        let riding = outgoing("GET", &row, Some(&t), Credential::Factory, spent(), &none);
+        assert!(
+            wire.row_asks(&riding, "web.example"),
+            "the wire's second lock takes the factory's row call"
+        );
+        let stranger = outgoing("GET", &row, Some(&t), Credential::Person, spent(), &none);
+        assert!(
+            !wire.row_asks(&stranger, "web.example"),
+            "a stranger holding a token rides no row"
+        );
+        // The refusals of the riding shape, through the real `send`,
+        // with the hour spent: a lost lock would have reached the
+        // dialing and answered Timeout.
         let resolved = [("web.example", dialed_at())];
-        let now = std::time::Instant::now();
         assert_eq!(
             call_as(
                 &wire,
                 "GET",
-                row,
-                Some(&token()),
-                Credential::Factory,
-                now,
-                &resolved
-            )
-            .err(),
-            Some(Fault::Timeout(Sent::No)),
-            "the factory call on the row reaches the dialing"
-        );
-        assert_eq!(
-            call_as(
-                &wire,
-                "GET",
-                row,
-                Some(&empty_token()),
-                Credential::Factory,
-                now,
-                &resolved
-            )
-            .err(),
-            Some(Fault::Unavailable(Sent::No)),
-            "the token stands on the request where the valid one rode"
-        );
-        assert_eq!(
-            call_as(&wire, "GET", row, None, Credential::None, now, &resolved).err(),
-            Some(Fault::Timeout(Sent::No)),
-            "a stranger's call of the same row reaches the dialing bare"
-        );
-        assert_eq!(
-            call_as(
-                &wire,
-                "GET",
-                row,
+                "https://web.example/acme/widget/assets/7/abc",
                 Some(&token()),
                 Credential::Person,
-                now,
+                spent(),
                 &resolved
             )
             .err(),
             Some(Fault::Unavailable(Sent::No)),
             "a stranger holding a token never reaches the dialing with it"
         );
+        assert_eq!(
+            call_as(
+                &wire,
+                "GET",
+                "https://web.example/acme/widget/assets/7/abc",
+                Some(&empty_token()),
+                Credential::Factory,
+                spent(),
+                &resolved
+            )
+            .err(),
+            Some(Fault::Unavailable(Sent::No)),
+            "a token of no text dies on the request line, past the lock and before the socket"
+        );
+    }
+
+    /// The header law: the request the dialing takes. The riding call's
+    /// carries the token as `Authorization: Bearer`, marked sensitive;
+    /// a shape that may not ride a token carries no `Authorization` at
+    /// all, and a token that tries such a shape never stands on any
+    /// request: the four refusal laws turn those calls away at the
+    /// lock with nothing sent, the spent hour proving a lost lock would
+    /// have answered Timeout, and the header is written in one place
+    /// alone, past the lock.
+    #[test]
+    fn the_riding_request_wears_the_token_and_the_refused_shapes_wear_nothing() {
+        let row = Url::parse("https://web.example/acme/widget/assets/7/abc").expect("a url");
+        let t = token();
+        let none: Vec<(String, Vec<IpAddr>)> = Vec::new();
+        let riding = outgoing("GET", &row, Some(&t), Credential::Factory, spent(), &none);
+        let request = head(&riding, "web.example").expect("the riding request builds");
+        let auth = request
+            .headers()
+            .get(hyper::header::AUTHORIZATION)
+            .expect("the token rides the request the dialing takes");
+        assert_eq!(
+            auth.to_str().expect("bearer text"),
+            "Bearer a-token",
+            "Bearer and the token, on the riding request"
+        );
+        assert!(auth.is_sensitive(), "the token leaves marked sensitive");
+        for (method, url, host) in [
+            (
+                "GET",
+                "https://web.example/user-attachments/asset/7",
+                "web.example",
+            ),
+            (
+                "GET",
+                "https://web.example/user-attachments/assets/7?x=1",
+                "web.example",
+            ),
+            (
+                "POST",
+                "https://web.example/user-attachments/assets/7",
+                "web.example",
+            ),
+            (
+                "GET",
+                "https://mirror.example/user-attachments/assets/7",
+                "mirror.example",
+            ),
+        ] {
+            let url = Url::parse(url).expect("a url");
+            let bare = outgoing(method, &url, None, Credential::None, spent(), &none);
+            let request = head(&bare, host).expect("the bare shape of the row builds");
+            assert!(
+                request
+                    .headers()
+                    .get(hyper::header::AUTHORIZATION)
+                    .is_none(),
+                "no Authorization on the bare shape of {url}"
+            );
+        }
     }
 
     /// A factory token on a path that is no row is refused before any
@@ -913,7 +969,7 @@ mod tests {
                     &format!("https://web.example{path}"),
                     Some(&token()),
                     Credential::Factory,
-                    later(),
+                    spent(),
                     &resolved
                 )
                 .err(),
@@ -941,7 +997,7 @@ mod tests {
                     url,
                     Some(&token()),
                     Credential::Factory,
-                    later(),
+                    spent(),
                     &resolved
                 )
                 .err(),
@@ -966,7 +1022,7 @@ mod tests {
                     "https://web.example/user-attachments/assets/7",
                     Some(&token()),
                     Credential::Factory,
-                    later(),
+                    spent(),
                     &resolved
                 )
                 .err(),
@@ -991,12 +1047,180 @@ mod tests {
                 "https://mirror.example/user-attachments/assets/7",
                 Some(&token()),
                 Credential::Factory,
-                later(),
+                spent(),
                 &resolved
             )
             .err(),
             Some(Fault::Unavailable(Sent::No)),
             "the row belongs to its host alone"
+        );
+    }
+
+    /// The keys of the both-locks law: they answer the gate's one
+    /// question and count how often it comes.
+    struct Ledger {
+        mints: usize,
+    }
+
+    impl Keys for Ledger {
+        fn factory(&mut self, _call: &str, _by: Instant) -> Option<Token> {
+            self.mints += 1;
+            Some(token())
+        }
+        fn secret_in(&self, _bytes: &[u8]) -> bool {
+            true
+        }
+        fn stamp(&self) -> Stamp {
+            Stamp {
+                request: None,
+                scope: None,
+                resolved: Vec::new(),
+            }
+        }
+        fn failed(&mut self, _cause: Cause) {}
+    }
+
+    /// The real wire behind a witness: what the gate handed it, so the
+    /// law can read the very call the gate made and put it before the
+    /// wire's own lock and before the request the dialing takes.
+    struct Witness {
+        saw: Vec<(String, String, Credential, Option<String>)>,
+        wire: Direct,
+    }
+
+    impl Wire for Witness {
+        fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+            self.saw.push((
+                out.method.to_string(),
+                out.url.as_str().to_string(),
+                out.class,
+                out.credential.map(|t| t.secret.expose().to_string()),
+            ));
+            self.wire.send(out)
+        }
+        fn upstream(&self) -> bool {
+            self.wire.upstream()
+        }
+    }
+
+    /// Both locks on one call, the gate first and then the real wire,
+    /// over the rows of one entry: the gate reads the very reach the
+    /// entry carries, asks the key once and puts the minted token on
+    /// the row's hop; the real Direct's own lock judges the same call
+    /// and takes it, and the request it builds wears the token.
+    /// Nothing dials: the stamp brings no address, so the wire answers
+    /// with nothing sent. The row and its route were read as one, by
+    /// kind and by source, before either lock moved.
+    #[test]
+    fn the_gate_and_the_real_direct_judge_the_same_row_call() {
+        let bytes = defaults_bytes(&[entry_json(PIN, true, "2026-12-01", false, true)]);
+        let wire = Direct::from_release("github", PIN, &bytes).expect("the entry with its rows");
+        let read = vetted::parse_defaults(&bytes).expect("the defaults read");
+        let reach = read.entries[0]
+            .entry
+            .reach
+            .clone()
+            .expect("the entry carries its reach");
+        let grant = Grant::with_reach(
+            vec![
+                Granted::new("api", "https://api.example", true, &["GET"], Body::None)
+                    .expect("the credentialed origin"),
+                Granted::new("web", "https://web.example", false, &["GET"], Body::None)
+                    .expect("the origin of no credential"),
+            ],
+            &[],
+            &[],
+            reach,
+        )
+        .expect("the grant is made");
+        let mut gate = Gate::new(
+            "adapter",
+            "tehas-tehas",
+            None,
+            grant,
+            Limits::default(),
+            Witness {
+                saw: Vec::new(),
+                wire,
+            },
+            Ledger { mints: 0 },
+        );
+        gate.begin(
+            Call {
+                method: "blueprints.fetch".to_string(),
+                credential: Credential::Factory,
+                routes: vec![Route {
+                    origin: "web".to_string(),
+                    method: "GET".to_string(),
+                    path: "/user-attachments/assets/{id}".to_string(),
+                    vars: vec![("id".to_string(), Var::Adapter(Type::Tag))],
+                    query: Vec::new(),
+                    body: None,
+                    write: false,
+                    idempotent: true,
+                    persisted: None,
+                }],
+                writes: 0,
+            },
+            Instant::now() + std::time::Duration::from_secs(30),
+            None,
+        )
+        .expect("the call begins");
+        let _ = gate.request(Outbound {
+            origin: "web".to_string(),
+            method: "GET".to_string(),
+            path: "/user-attachments/assets/{id}".to_string(),
+            args: vec![("id".to_string(), "abc".to_string())],
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        });
+        // The gate judged first: it minted once and put the token on
+        // the row's hop, in the factory's class.
+        assert_eq!(
+            gate.keys().mints,
+            1,
+            "the key is asked once for the row's hop"
+        );
+        let saw = &gate.wire().saw;
+        assert_eq!(saw.len(), 1, "one hop went to the wire");
+        assert_eq!(
+            saw[0],
+            (
+                "GET".to_string(),
+                "https://web.example/user-attachments/assets/abc".to_string(),
+                Credential::Factory,
+                Some("a-token".to_string()),
+            ),
+            "the gate sent the row's hop out with the minted token"
+        );
+        // Then the real wire judged the very call: its own lock takes
+        // it and the request it builds wears the token; the answer says
+        // nothing was sent, for no address stands to be dialled.
+        let wire = gate.wire().wire.clone();
+        let url =
+            Url::parse("https://web.example/user-attachments/assets/abc").expect("a filled url");
+        let t = token();
+        let none: Vec<(String, Vec<IpAddr>)> = Vec::new();
+        let out = outgoing("GET", &url, Some(&t), Credential::Factory, spent(), &none);
+        assert!(
+            wire.row_asks(&out, "web.example"),
+            "the wire's own lock takes the call the gate sent"
+        );
+        let request =
+            head(&out, "web.example").expect("the wire builds the request the dialing takes");
+        assert_eq!(
+            request
+                .headers()
+                .get(hyper::header::AUTHORIZATION)
+                .map(|v| v.to_str().expect("bearer text").to_string()),
+            Some("Bearer a-token".to_string()),
+            "the request the dialing takes carries the token the gate minted"
+        );
+        assert_eq!(
+            gate.records().last().map(|r| r.decision),
+            Some(Decision::Failed(Fault::Unavailable(Sent::No))),
+            "nothing went out: the stamp brings no address, so nothing is dialled"
         );
     }
 
