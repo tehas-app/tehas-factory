@@ -1444,3 +1444,91 @@ fn a_download_answer_longer_than_the_row_expects_leaves_no_file() {
         "the request went on the row's path with the word the component gave"
     );
 }
+
+/// The five credential calls on the published entry, not a fixture: the
+/// host's desk asks each of the five over the entry the release ships,
+/// and none is refused at the entry for want of a row — the published
+/// entry carries the rows that name them, and the calls run on them.
+/// Without the plan from the rows every one of them dies refused, for
+/// the published table names no method of the five (tehas-app/tehas-factory#5533).
+#[test]
+fn the_published_entry_plans_the_five_credential_calls() {
+    use super::CredentialDesk;
+    use tehas_adapter_api::credential::{Args, CredentialHost, Method};
+    use tehas_adapter_api::sockets::Socket;
+    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
+        return;
+    };
+    let wasm = std::path::Path::new(&dir).join("adapter.wasm");
+    let rt = Runtime::open_held(
+        &wasm,
+        "i",
+        &[],
+        Some("tehas-app/tehas-factory"),
+        Held::Pinned {
+            pin: COMPONENT_PIN.to_string(),
+            defaults: DEFAULT_ENTRIES.to_vec(),
+        },
+    )
+    .expect("the engine starts");
+    assert!(
+        rt.held().is_none(),
+        "the published component starts the host"
+    );
+    let d = CredentialDesk::new(Arc::new(rt), None, false);
+    let args = Args {
+        scope: None,
+        name: None,
+        code: None,
+        back: None,
+    };
+    for method in [
+        Method::App,
+        Method::IsGroup,
+        Method::Mint,
+        Method::SignedIn,
+        Method::AppMade,
+    ] {
+        let ended = d.credential(
+            Socket::Cycle,
+            method,
+            &args,
+            None,
+            None,
+            &Desk::new(limits().renew),
+        );
+        assert!(
+            !matches!(
+                ended,
+                Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported))
+            ),
+            "the published entry carries the rows of {}: it is planned, not refused at the entry. {ended:?}",
+            method.word()
+        );
+    }
+}
+
+/// The methods of the published table stay closed over the five: the
+/// installed routes file names no method of a credentials word, so the
+/// rows of the vetted entry answer the five to the host's desk alone,
+/// and nothing of the published component can plan one of them
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_published_table_names_no_credential_call() {
+    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
+        return;
+    };
+    let bytes = std::fs::read(std::path::Path::new(&dir).join("dist/routes.json"))
+        .expect("the published routes file is staged");
+    let all: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("the published routes file reads");
+    let methods = all["methods"]
+        .as_object()
+        .expect("the table's methods stand as a map");
+    for name in methods.keys() {
+        assert!(
+            !name.starts_with("credentials."),
+            "the published table names a credential call: {name}"
+        );
+    }
+}

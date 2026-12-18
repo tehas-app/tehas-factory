@@ -320,10 +320,34 @@ impl Table {
                     methods.push(&p.route.method);
                 }
             }
+            // The origins of the credential rows are granted with
+            // their caps: the rows of the credential ports are loaded
+            // into no call and planned by no method, so an origin that
+            // stands under such rows alone would fall away here with
+            // no methods, and a row with a body would meet no body the
+            // origin may carry. The rows' own methods join the
+            // methods, and a row with a body caps its origin as a
+            // rest write does (tehas-app/tehas-factory#5533).
+            let mut bodies: Vec<Option<u32>> = on.iter().map(|p| p.route.body).collect();
+            for row in entry.reach.exact.iter().filter(|r| {
+                r.origin == o.id
+                    && r.methods.iter().any(|m| {
+                        cred::Method::ALL
+                            .iter()
+                            .any(|mm| *m == format!("credentials.{}", mm.row_word()))
+                    })
+            }) {
+                if !methods.contains(&row.method.as_str()) {
+                    methods.push(row.method.as_str());
+                }
+                if row.body.is_some() {
+                    bodies.push(Some(REST_WRITE_BODY));
+                }
+            }
             if methods.is_empty() {
                 continue;
             }
-            let body = origin_body(on.iter().map(|p| p.route.body));
+            let body = origin_body(bodies);
             let url = format!("https://{}", o.host);
             let credential = o.credential != routes::Credential::None;
             origins.push(
@@ -437,6 +461,71 @@ impl Table {
             credential: m.credential,
             routes,
             writes: m.writes,
+        })
+    }
+
+    /// The plan of one credential call of the credential ports, from the
+    /// rows of the vetted entry alone: the exact rows of the reach whose
+    /// methods name the call, held to one call of that word alone. The
+    /// table's methods stay closed over the five: no route of the
+    /// installed adapter's file plans a credential call, and a call no
+    /// row of the entry answers is refused at the entry, so no row ever
+    /// answers for another call (tehas-app/tehas-factory#5533). The
+    /// gate renders the row from the call's armed values: the route names
+    /// the place only, its path standing as the row's own template, of
+    /// the entry's grammar — held at the acceptance of the entry and
+    /// never read again as a template the adapter speaks. The gate holds
+    /// such a route by the row itself, against the very row of the
+    /// reach (the gate's `Call::check_entry`); a row that will not plan,
+    /// a body the origin cannot carry among it, refuses the whole call,
+    /// never drops one row in silence.
+    fn credential_call(&self, name: &str) -> Option<Call> {
+        let reach = self.reach.as_ref()?;
+        let mut routes: Vec<Route> = Vec::new();
+        for row in reach
+            .exact
+            .iter()
+            .filter(|r| r.methods.iter().any(|m| m == name))
+        {
+            let body = match &row.body {
+                None => None,
+                Some(_) => match self
+                    .origins
+                    .iter()
+                    .find(|o| o.id == row.origin)
+                    .map(|o| o.body)?
+                {
+                    Body::Bounded(n) => Some(n),
+                    Body::None => return None,
+                },
+            };
+            let write = matches!(row.method.as_str(), "POST" | "PATCH" | "PUT" | "DELETE");
+            routes.push(Route {
+                origin: row.origin.clone(),
+                method: row.method.clone(),
+                path: row.path.clone(),
+                vars: Vec::new(),
+                query: Vec::new(),
+                body,
+                write,
+                idempotent: !write,
+                persisted: None,
+            });
+        }
+        if routes.is_empty() {
+            return None;
+        }
+        let writes = routes
+            .iter()
+            .filter(|r| r.write)
+            .count()
+            .try_into()
+            .ok()?;
+        Some(Call {
+            method: name.to_string(),
+            credential: Credential::None,
+            routes,
+            writes,
         })
     }
 }

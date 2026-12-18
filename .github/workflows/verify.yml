@@ -298,8 +298,8 @@ jobs:
             exit 0
           fi
           changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
-          if ! grep -qE '^api/adapter/|^api/plugins-default$|^console/adapter-api/.*\.wit$|^console/ports/src/reach' <<<"$changed"; then
-            echo "no world file, interface declaration, default entry, reach code or pin line in the change: the hold stands down"
+          if ! grep -qE '^api/adapter/|^api/plugins-default$|^console/adapter-api/.*\.wit$|^console/adapter-api/|^console/adapter/|^console/ports/src/reach' <<<"$changed"; then
+            echo "no world file, interface declaration, default entry, adapter host or reach code, or pin line in the change: the hold stands down"
             exit 0
           fi
           pin=api/adapter/component.pin
@@ -327,6 +327,22 @@ jobs:
           # run before a release.
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
             adapter-vet --package "$tgz" --root . --base "origin/${BASE_REF}"
+          # The laws of the rig ride the fetched package, beside the hold:
+          # with the staged release the component starts the host for real
+          # and every law ends at a final answer, the credential calls of
+          # the port among them. The component stands at the stage root
+          # with the route table and the operations in the dist beside it,
+          # as the release carries them; the entry is the vetted one that
+          # stands beside the checkout, the same bytes the vetting tool
+          # just read. One script runs them for both gates and names the
+          # five laws of the credential calls, so a law absent from the
+          # run is a fault, not a pass
+          # (tehas-app/tehas-factory#5533).
+          stage=$dir/host-start
+          mkdir -p "$stage/dist"
+          cp "$dir/dist/wasm/adapter.wasm" "$stage/adapter.wasm"
+          cp "$dir/dist/routes.json" "$dir/dist/operations.json" "$stage/dist/"
+          bash scripts/pinworld-laws.sh "$stage"
       - name: the full log of a red gate, kept as an artifact
         # A red check prints only the tail of each task; the script keeps the
         # whole lines of every task in one log and names its file on its last

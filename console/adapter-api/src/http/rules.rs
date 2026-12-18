@@ -496,8 +496,8 @@ mod tests {
             ),
             (
                 Type::Login,
-                &["octo-cat", "app[bot]"],
-                &["-a", "a-", "a--b", "", &"a".repeat(40)],
+                &["octo-cat", "app[bot]", "name_company", "name_company[bot]"],
+                &["-a", "a-", "a--b", "_a", "a_", "a__b", "", &"a".repeat(40)],
             ),
             (
                 Type::Datetime,
@@ -563,7 +563,17 @@ mod tests {
             (
                 "login",
                 Type::Login,
-                &["octo-cat", "app[bot]", "-a", "a--b", &"a".repeat(40)],
+                &[
+                    "octo-cat",
+                    "app[bot]",
+                    "name_company",
+                    "_a",
+                    "a_",
+                    "a__b",
+                    "-a",
+                    "a--b",
+                    &"a".repeat(40),
+                ],
             ),
             (
                 "datetime",
