@@ -1839,7 +1839,8 @@ fn the_bytes_a_path_and_a_query_may_carry_are_judged_whole() {
         query: None,
     };
     assert!(
-        !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Persisted),
+        !r.filled(REPO, Class::Factory, &asked)
+            .contains(&Fit::Persisted),
         "the document reads no semicolon either"
     );
 }

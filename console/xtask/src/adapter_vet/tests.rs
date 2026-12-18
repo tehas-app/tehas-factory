@@ -1032,8 +1032,8 @@ const SHIPPED_REPO: &str = "acme/widgets";
 /// the same list the vet itself reads.
 fn shipped_reach() -> tehas_ports::Reach {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bytes = std::fs::read(root.join("api/plugins-default"))
-        .expect("the checkout's vetted list reads");
+    let bytes =
+        std::fs::read(root.join("api/plugins-default")).expect("the checkout's vetted list reads");
     let defaults = parse_defaults(&bytes).expect("the checkout's vetted list parses");
     defaults
         .entries
@@ -1146,10 +1146,7 @@ fn the_published_entry_reads_the_names_a_release_can_hold() {
         "/repos/acme/widgets/contents/a\u{1}b",
         "/repos/acme/widgets/contents/café.md",
     ] {
-        assert!(
-            !published_root_stands(&r, path),
-            "{path} stands on nothing"
-        );
+        assert!(!published_root_stands(&r, path), "{path} stands on nothing");
     }
 }
 
