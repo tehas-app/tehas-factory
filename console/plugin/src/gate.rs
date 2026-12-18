@@ -686,6 +686,14 @@ impl Gate {
         )
     }
 
+    /// The callback's stale 403, the spent flow's cookie cleared as on the
+    /// refusals.
+    fn signin_stale(&self) -> Response {
+        let mut r = self.stale();
+        r.add("Set-Cookie", &auth::clear_cookie(auth::SIGNIN));
+        r
+    }
+
     /// The provider's callback: the flow this browser started, the person
     /// behind its code as the credential port's one `signed_in` call
     /// answers it, and their access. The call carries the gate's own
@@ -697,7 +705,7 @@ impl Gate {
         let code = path::query(&req.target, "code").unwrap_or_default();
         let nonce = auth::cookie(&req.headers, auth::SIGNIN);
         let Some(flow) = lock(&self.memory).finish(&state, nonce.as_deref(), now) else {
-            return self.stale();
+            return self.signin_stale();
         };
         let good = !code.is_empty()
             && code.len() <= 128
@@ -705,7 +713,7 @@ impl Gate {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         if !good {
-            return self.stale();
+            return self.signin_stale();
         }
         let Some(exchange) = self.exchange.as_ref() else {
             return self.signin_refusal();
@@ -1687,6 +1695,37 @@ mod signin {
         assert!(body.contains("This sign-in is used or too old"), "{body}");
         let (codes, _, _, _) = f.trader.asked();
         assert_eq!(codes, vec!["good".to_string()], "bad code, no exchange");
+    }
+
+    #[test]
+    fn a_stale_flow_page_clears_the_sign_in_cookie() {
+        // The answered once flow is spent: its stale page clears the cookie.
+        let f = fixture();
+        let (github, signin, _) = begin(&f, P, T0);
+        let back = format!("/_auth/callback?code=good&state={}", q(&github, "state"));
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 303, "the flow traded the first time");
+        let again = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(again.status, 403, "the spent flow answers stale");
+        assert_eq!(set(&again, auth::SIGNIN), Some(String::new()));
+    }
+
+    #[test]
+    fn a_wrong_shaped_code_stale_page_clears_the_sign_in_cookie() {
+        // A code of no provider's shape is stale: its flow is spent, cleared.
+        let f = fixture();
+        let (github, signin, _) = begin(&f, P, T0);
+        let state = q(&github, "state");
+        let back = format!("/_auth/callback?code=bad code!&state={state}");
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 403, "bytes no provider hands are stale");
+        assert_eq!(set(&cb, auth::SIGNIN), Some(String::new()));
     }
 
     #[test]
