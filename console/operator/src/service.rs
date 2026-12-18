@@ -585,6 +585,19 @@ impl Service {
         self.compiles.late_len()
     }
 
+    /// How many compiles this door has begun, refused ones among them:
+    /// the number the laws read to see a failing component compiled
+    /// once and the asks since then compiled nothing.
+    pub fn attempts(&self) -> usize {
+        self.compiles.tried()
+    }
+
+    /// How many failed compiles this door remembers: the bound the law
+    /// of the failure memory reads.
+    pub fn failures(&self) -> usize {
+        self.compiles.failed_len()
+    }
+
     /// The law's slow-compile stand-in: every fresh compile of this
     /// door's cache waits `at` first, so a law can stand a compile
     /// longer than a run's time and read what the ask does around it.
@@ -753,7 +766,12 @@ impl Service {
                 //
                 // The caps on compiles in flight (H2, and the polls'
                 // side of G3): at most one compile of one component's
-                // bytes and two in all. A compile whose place is taken
+                // bytes, one of one plugin's, and two in all. A
+                // component the compile refused answers its next ask
+                // from the cache's failure memory at once, with no
+                // place and nothing compiled, so plugins of failing
+                // components cannot hold the cache busy for the rest.
+                // A compile whose place is taken
                 // says so at once, from its thread, as the ask's thread
                 // is barely started: the ask is answered busy, the gate
                 // holds as it holds on a taken place, fails closed, and
@@ -787,8 +805,9 @@ impl Service {
                     let engine = self.engine();
                     let records = ask.cache.as_slice();
                     let late_entry = late.as_ref();
+                    let plugin = ask.plugin.as_str();
                     scope.spawn(move || {
-                        let made = compiles.component(engine, bytes, records, late_entry);
+                        let made = compiles.component(engine, plugin, bytes, records, late_entry);
                         if said.load(Ordering::SeqCst) {
                             if let Ok((_, Some(entry))) = &made {
                                 // Stored past its ask's answer: keep
