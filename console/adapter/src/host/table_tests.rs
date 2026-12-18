@@ -2989,7 +2989,7 @@ fn none_rest(operation: &str, path: &str, credential: &str) -> String {
          \"credential\": \"{credential}\", \"variables\": [{{\"name\": \"owner\", \"ty\": \
          \"login\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"login\", \
          \"source\": \"instance\"}}, {{\"name\": \"no\", \"ty\": \"number\", \"source\": \
-         \"argument\"}}]}}"
+         \"adapter\"}}]}}"
     )
 }
 
@@ -3012,7 +3012,7 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
         &[
             ("owner", "login", "instance"),
             ("repo", "login", "instance"),
-            ("no", "number", "argument"),
+            ("no", "number", "adapter"),
         ],
     ));
     load_at(
@@ -3053,7 +3053,7 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
         &[
             ("owner", "login", "instance"),
             ("repo", "login", "instance"),
-            ("no", "number", "argument"),
+            ("no", "number", "adapter"),
         ],
     ));
     let why = match load_at(
@@ -3084,7 +3084,7 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
         &[
             ("owner", "login", "instance"),
             ("repo", "login", "instance"),
-            ("no", "number", "argument"),
+            ("no", "number", "adapter"),
         ],
     ));
     let why = match load_at(
