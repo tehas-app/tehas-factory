@@ -488,6 +488,19 @@ fn open_child(
     Ok(std::sync::Arc::new(site))
 }
 
+/// What a child record carries along: the home whose libexec holds the
+/// adapter's program, the logins to record and the accepts they stand under,
+/// whether the road runs upstream, the environment words read, and the
+/// opener the law hands its own site with.
+struct Carried<'a> {
+    home: &'a Path,
+    logins: &'a [String],
+    accept: &'a [String],
+    upstream: bool,
+    look: &'a dyn Fn(&str) -> Option<String>,
+    open: &'a ChildOpener<'a>,
+}
+
 /// `record` asked of the adapter's child host: the program of the home's
 /// own libexec bound for the instance's repository, the factory's token
 /// lent with each call, and the identity port asked for every login. The
@@ -496,21 +509,15 @@ fn open_child(
 /// that is no repository, and an answer that carries no id each stop the
 /// record with its own line and nothing written; a mint that cannot be had
 /// ends it as the gh road ends it.
-#[allow(clippy::too_many_arguments)]
 fn record_over_child(
-    home: &Path,
-    logins: &[String],
-    accept: &[String],
+    carried: &Carried<'_>,
     first: &mut dyn FnMut() -> u8,
-    upstream: bool,
     give: &mut dyn FnMut(bool) -> Result<String, Missed>,
-    look: &dyn Fn(&str) -> Option<String>,
-    open: &ChildOpener<'_>,
 ) -> Ended {
-    if upstream {
+    if carried.upstream {
         crate::github::give_the_process_the_adapter_socket();
     }
-    let token = match give(upstream) {
+    let token = match give(carried.upstream) {
         Ok(token) => token,
         Err(missed) => {
             eprintln!("tehas: ids record: {}", missed.why);
@@ -523,7 +530,7 @@ fn record_over_child(
             };
         }
     };
-    let repo = match look("TEHAS_REPO")
+    let repo = match (carried.look)("TEHAS_REPO")
         .filter(|r| !r.is_empty())
         .and_then(|r| RepoName::new(r).ok())
     {
@@ -539,9 +546,9 @@ fn record_over_child(
     if rc != 0 {
         return Ended::Status(rc);
     }
-    let program = home.join("libexec").join("tehas-adapter");
+    let program = carried.home.join("libexec").join("tehas-adapter");
     let keys = std::sync::Arc::new(ChildToken::new(&token));
-    let site = match open(&program, &repo, keys) {
+    let site = match (carried.open)(&program, &repo, keys) {
         Ok(site) => site,
         Err(why) => {
             eprintln!(
@@ -562,9 +569,12 @@ fn record_over_child(
             return Ended::Status(78);
         }
     };
-    Ended::Status(record_in(home, logins, accept, &mut |l| {
-        ask_the_child(&mut *who, l)
-    }))
+    Ended::Status(record_in(
+        carried.home,
+        carried.logins,
+        carried.accept,
+        &mut |l| ask_the_child(&mut *who, l),
+    ))
 }
 
 /// The file written whole, in the one form tehas writes: the code host's
@@ -703,11 +713,15 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
     // under the suites' stub.
     if asks_the_child(Path::new(&home)) {
         return record_over_child(
-            Path::new(&home),
-            &logins,
-            accept,
+            &Carried {
+                home: Path::new(&home),
+                logins: &logins,
+                accept,
+                upstream,
+                look: &tehas_core::features::env_lookup,
+                open: &open_child,
+            },
             first,
-            upstream,
             &mut |up| {
                 give_the_child_the_token(
                     up,
@@ -716,8 +730,6 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
                     &tehas_core::features::env_lookup,
                 )
             },
-            &tehas_core::features::env_lookup,
-            &open_child,
         );
     }
     // The socket directory is the host's word for the login user,
@@ -1667,41 +1679,43 @@ mod tests {
     ) -> Ended {
         let site_held = site;
         record_over_child(
-            h,
-            &logins
-                .iter()
-                .map(|s| s.to_string())
-                .collect::<Vec<String>>(),
-            &[],
+            &Carried {
+                home: h,
+                logins: &logins
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<String>>(),
+                accept: &[],
+                upstream: false,
+                look: &|n| {
+                    if n == "TEHAS_REPO" {
+                        Some("acme/widget".to_string())
+                    } else {
+                        None
+                    }
+                },
+                open: &|program, repo, keys| {
+                    r.events.lock().unwrap().push("child".to_string());
+                    assert_eq!(program.file_name().unwrap(), "tehas-adapter");
+                    assert!(
+                        program.starts_with(h),
+                        "the child is the program of the home's own libexec"
+                    );
+                    assert!(
+                        keys.lend().is_some(),
+                        "the child is lent the factory's token"
+                    );
+                    r.opens.lock().unwrap().push(repo.as_str().to_string());
+                    Ok(site_held.clone())
+                },
+            },
             &mut || {
                 r.events.lock().unwrap().push("first".to_string());
                 0
             },
-            false,
             &mut |_| {
                 r.events.lock().unwrap().push("token".to_string());
                 Ok("tok".to_string())
-            },
-            &|n| {
-                if n == "TEHAS_REPO" {
-                    Some("acme/widget".to_string())
-                } else {
-                    None
-                }
-            },
-            &|program, repo, keys| {
-                r.events.lock().unwrap().push("child".to_string());
-                assert_eq!(program.file_name().unwrap(), "tehas-adapter");
-                assert!(
-                    program.starts_with(h),
-                    "the child is the program of the home's own libexec"
-                );
-                assert!(
-                    keys.lend().is_some(),
-                    "the child is lent the factory's token"
-                );
-                r.opens.lock().unwrap().push(repo.as_str().to_string());
-                Ok(site_held.clone())
             },
         )
     }
@@ -1766,17 +1780,19 @@ mod tests {
         let who = Answered::of(&[("alice", Says::Has(1001))]);
         let r = road();
         let ended = record_over_child(
-            &h,
-            &logins(&["alice"]),
-            &[],
+            &Carried {
+                home: &h,
+                logins: &logins(&["alice"]),
+                accept: &[],
+                upstream: false,
+                look: &|n| (n == "TEHAS_REPO").then(|| "acme/widget".to_string()),
+                open: &|_, _, _| Err("the child does not start".to_string()),
+            },
             &mut || 0,
-            false,
             &mut |_| {
                 r.events.lock().unwrap().push("token".to_string());
                 Ok("tok".to_string())
             },
-            &|n| (n == "TEHAS_REPO").then(|| "acme/widget".to_string()),
-            &|_, _, _| Err("the child does not start".to_string()),
         );
         assert_eq!(
             ended,
@@ -1817,14 +1833,16 @@ mod tests {
         let h = home("child-norepo");
         let r = road();
         let ended = record_over_child(
-            &h,
-            &logins(&["alice"]),
-            &[],
+            &Carried {
+                home: &h,
+                logins: &logins(&["alice"]),
+                accept: &[],
+                upstream: false,
+                look: &|_| None,
+                open: &|_, _, _| panic!("no child stands for no repository"),
+            },
             &mut || 0,
-            false,
             &mut |_| Ok("tok".to_string()),
-            &|_| None,
-            &|_, _, _| panic!("no child stands for no repository"),
         );
         assert_eq!(ended, Ended::Status(78));
         assert!(r.opens.lock().unwrap().is_empty());
