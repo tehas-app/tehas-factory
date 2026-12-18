@@ -4312,6 +4312,7 @@ fn no_record_no_told_line_and_no_outcome_carries_a_credential_byte() {
     )
     .as_bytes())));
     let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
     exchange.method = s("POST");
     let took = e.request(exchange).expect("the exchange leaves");
     e.wire_mut()
@@ -4613,6 +4614,7 @@ fn the_sign_in_entry_call_sends_the_requests_of_its_rows() {
     )
     .as_bytes())));
     let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
     exchange.method = s("POST");
     g.request(exchange).expect("the exchange leaves");
     g.wire_mut()
@@ -4677,6 +4679,7 @@ fn an_exchange_that_answers_an_error_with_no_token_ends_forbidden() {
         br#"{"error":"bad_verification_code","error_description":"The code passed was incorrect"}"#,
     )));
     let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.origin = s("web");
     exchange.method = s("POST");
     assert!(
         matches!(
