@@ -1947,7 +1947,7 @@ fn a_row_that_names_the_pair_fills_from_the_instance() {
     let asked = Asked {
         origin: "depot",
         method: "GET",
-        path: "/v9/yards/acme/sheds/widgets/marks",
+        path: "/v9/yards/acme/sheds/marks",
         query: Some("state=open"),
     };
     assert!(
@@ -1957,7 +1957,7 @@ fn a_row_that_names_the_pair_fills_from_the_instance() {
         "the pair in a row fills on the instance"
     );
     let asked = Asked {
-        path: "/v9/yards/acme/sheds/other/marks",
+        path: "/v9/yards/acme/other/marks",
         ..asked
     };
     assert!(
