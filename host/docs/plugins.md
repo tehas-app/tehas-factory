@@ -778,7 +778,9 @@ rules. A host will apply them once it fetches a list.
 Who may sign the list is the release's gate file `api/plugins-signers`,
 its shape `api/plugins-signers.schema.json`, which ships from
 2.1.0-beta.3 on the same terms. It has `api` and `signers`; each signer
-names the `issuer`, the `repository` by `name` and by `id`, the numeric
+names the `issuer`, the web `address` the certificate writes before the
+repository (one https address of one host ending with a slash), the
+`repository` by `name` and by `id`, the numeric
 repository id (1 to 20 digits with no leading zero, as `1468331042`), the
 `workflow` (the repository's own `vet.yml` at
 `refs/heads/main`), the `source_ref` and the `triggers` that may sign, `push` or
