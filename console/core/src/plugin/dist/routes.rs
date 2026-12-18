@@ -678,6 +678,21 @@ pub fn is_ports_row(r: &Route) -> bool {
         .any(|v| matches!(v.source, Source::Taken | Source::Holder))
 }
 
+/// Whether route `r` is one of the credential ports' own, wholly: it
+/// binds a taken figure or a holder value, asks by the App's credential
+/// or a taken one, or names one of the ports' operations. The host
+/// loads such a route and leaves it out of every plan: the ports answer
+/// it from the vetted entry's exact rows alone, and the component's
+/// call never carries it. The fit keeps its narrow question,
+/// [`is_ports_row`]: it passes a naming method over for routes that
+/// bind such a value alone, so a component method naming any other
+/// route of the ports is still refused.
+pub fn is_ports_route(r: &Route) -> bool {
+    is_ports_row(r)
+        || matches!(r.credential, Credential::App | Credential::Taken)
+        || r.operation.starts_with("credentials.")
+}
+
 /// Why `bytes` is not a route table of mapping 1, or None when it is.
 #[cfg(test)]
 pub(crate) fn refused(bytes: &[u8]) -> Option<String> {

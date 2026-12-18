@@ -2718,6 +2718,91 @@ fn a_ports_method_keeps_its_other_route() {
     begins_whole(&t, call);
 }
 
+/// As [`cred_rest`], with `vars` each `(name, ty, source)` beside the
+/// instance's two words.
+fn cred_rest_vars(
+    operation: &str,
+    method: &str,
+    path: &str,
+    credential: &str,
+    vars: &[(&str, &str, &str)],
+) -> String {
+    let mut all: Vec<String> = vec![
+        "{\"name\": \"owner\", \"ty\": \"login\", \"source\": \"instance\"}".to_string(),
+        "{\"name\": \"repo\", \"ty\": \"login\", \"source\": \"instance\"}".to_string(),
+    ];
+    for (n, ty, src) in vars {
+        all.push(format!(
+            "{{\"name\": \"{n}\", \"ty\": \"{ty}\", \"source\": \"{src}\"}}"
+        ));
+    }
+    format!(
+        "{{\"operation\": \"{operation}\", \"kind\": \"rest\", \"method\": \"{method}\", \
+         \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \
+         \"credential\": \"{credential}\", \"variables\": [{}]}}",
+        all.join(", ")
+    )
+}
+
+/// The whole of the credential ports' routes stand: the one asking by
+/// the App's credential with a word the gate has no type of, as the
+/// installation question has it, and the one naming the group question
+/// with the component's word as its argument. The reader admits them,
+/// the instance law and the fit hold them as every other row, and the
+/// host leaves each out of the plan: no call of the component carries
+/// them, the methods of the ports stand, and the ordinary read of the
+/// same operation goes on working beside them.
+#[test]
+fn every_route_of_the_credential_ports_stands_out_of_the_plan() {
+    let mut reach = corpus_reach();
+    let mut app_row = cred_row(lock(), tehas_ports::Class::App);
+    app_row.methods = vec!["credentials.installation".to_string()];
+    reach.exact.push(app_row);
+    let routes = vec![
+        cred_rest_vars(
+            "credentials.installation",
+            "GET",
+            lock(),
+            "app",
+            &[("name", "word", "instance")],
+        ),
+        cred_rest("credentials.installation", "GET", comments(), "none"),
+        cred_rest_vars(
+            "credentials.group",
+            "GET",
+            lock(),
+            "none",
+            &[("who", "login", "argument")],
+        ),
+        cred_rest("credentials.group", "GET", comments(), "none"),
+    ];
+    let table = cred_table(
+        &routes,
+        &[
+            (
+                "credentials.installation",
+                "none",
+                0,
+                &["credentials.installation"],
+            ),
+            ("credentials.group", "none", 0, &["credentials.group"]),
+        ],
+    );
+    let t = loaded_with(&table, None, &reach);
+    for name in ["credentials.installation", "credentials.group"] {
+        let m = t.methods.get(name).expect("the ports' method stands");
+        assert!(
+            m.routes.iter().all(|p| p.route.path != lock()),
+            "{name}: the ports' route stands in no call",
+        );
+    }
+    let call = t
+        .call("credentials.group", &given(&[]))
+        .expect("the ordinary read of the group question answers");
+    assert_eq!(call.routes.len(), 1, "the ordinary route alone");
+    assert_eq!(call.routes[0].path, comments(), "the ordinary read");
+}
+
 /// A rest route of `credential` under the laws' root: the instance's
 /// two words fill the path, and nothing else the route takes.
 fn cred_rest(operation: &str, method: &str, path: &str, credential: &str) -> String {

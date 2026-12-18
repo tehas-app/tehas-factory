@@ -286,17 +286,20 @@ impl Table {
         }
         let mut planned = Vec::new();
         for r in &read.routes().routes {
-            // The credential ports' own rows: the reader has held them
-            // to their five bounds, the instance law and the fit have
+            // The credential ports' own routes, wholly: the one that
+            // binds a taken figure or a holder value, the one that asks
+            // by the App's credential or a taken one, and the one that
+            // names one of the ports' operations. The reader has held
+            // them to their bounds, the instance law and the fit have
             // held them as every other row, and only the vetted entry's
-            // exact rows send them. The host loads such a row and leaves
-            // it out of every call, so the component's call never
+            // exact rows send them. The host loads such a route and
+            // leaves it out of every call, so the component's call never
             // carries a taken figure or a holder value, also where a
             // method names it: the named operation is simply not of the
             // call's routes, and a request for it is refused as one off
             // them. The arms inside `planned_of` keep their own refusal
             // as the second wall for every route that reaches the plan.
-            if routes::is_ports_row(r) {
+            if routes::is_ports_route(r) {
                 continue;
             }
             let p = planned_of(r, &made, repository)
