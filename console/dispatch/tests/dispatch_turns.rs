@@ -73,7 +73,18 @@ fn a_session_whose_record_is_gone_is_not_announced_while_its_labels_cannot_be_re
 #[test]
 fn the_bot_s_login_is_the_one_the_app_kept_and_get_user_is_not_asked() {
     let w = World::new("turns");
+    let s = w.serve(default_world());
     let r = w.poll();
     lacks(&r.out, "the bot's own login could not be read");
-    lacks(&w.gh(), "api user");
+    // Nothing ran, and no call of the identity port stands in the asked
+    // record: the login the app kept is the one the poll used.
+    no_gh_ran(&w);
+    assert!(
+        s.asked()
+            .iter()
+            .all(|c| !matches!(c.op, tehas_ports::fake::Op::Identity(_))),
+        "the poll asked an account of the site: {:?}",
+        s.asked()
+    );
+    drop(s);
 }
