@@ -3912,6 +3912,14 @@ fn cred_route(method: &str, path: &str, body: Option<u32>) -> Route {
 }
 
 fn cred_call(routes: Vec<Route>) -> Call {
+    cred_call_under("credentials.signed_in", routes)
+}
+
+/// The call as the host enters it under one method name: the row of
+/// the call is the row that names it, with no fallback to a row of
+/// another method at the same place, so each law enters under the
+/// method its own row carries.
+fn cred_call_under(method: &str, routes: Vec<Route>) -> Call {
     let writes = routes
         .iter()
         .filter(|r| r.write)
@@ -3919,11 +3927,9 @@ fn cred_call(routes: Vec<Route>) -> Call {
         .try_into()
         .expect("the writes of a call");
     // The method of a call has one name against the rows, with the
-    // underscore, as the rows and the design have it: this is the name
-    // the host enters the call under, and the row of the call is the
-    // row that names it.
+    // underscore, as the rows and the design have it.
     Call {
-        method: s("credentials.signed_in"),
+        method: s(method),
         credential: Credential::None,
         routes,
         writes,
@@ -3959,7 +3965,10 @@ fn cred_last<K: tehas_adapter_api::http::wire::Keys>(g: &Gate<FakeWire, K>) -> D
 fn the_made_row_is_recorded_by_its_template_and_signs_with_the_holders_assertion() {
     let mut g = cred_gate(Some(APP_ASSERTION));
     g.begin(
-        cred_call(vec![cred_route("POST", "/apps/{code}/token", Some(1024))]),
+        cred_call_under(
+            "credentials.app_made",
+            vec![cred_route("POST", "/apps/{code}/token", Some(1024))],
+        ),
         soon(),
         None,
     )
@@ -4008,7 +4017,10 @@ fn the_made_row_is_recorded_by_its_template_and_signs_with_the_holders_assertion
 fn a_holder_with_no_assertion_sends_no_row_that_signs() {
     let mut g = cred_gate(None);
     g.begin(
-        cred_call(vec![cred_route("POST", "/apps/{code}/token", Some(1024))]),
+        cred_call_under(
+            "credentials.app_made",
+            vec![cred_route("POST", "/apps/{code}/token", Some(1024))],
+        ),
         soon(),
         None,
     )
@@ -4016,7 +4028,14 @@ fn a_holder_with_no_assertion_sends_no_row_that_signs() {
     g.arm_credential(cred_values());
     let mut ask = get("/apps/{code}/token", &[]);
     ask.method = s("POST");
-    assert!(g.request(ask).is_err(), "the row is not sent");
+    // The row is found by the call's own method, so the refusal below
+    // is the holder's: a class App row goes only under the holder's
+    // assertion, and this holder has none to give.
+    assert_eq!(
+        g.request(ask),
+        Err(Error::Unavailable(WSent::No)),
+        "the row is held unsent for want of the holder's assertion, not refused at the route"
+    );
     assert!(g.wire().seen.is_empty(), "nothing left the host");
     assert_eq!(
         cred_last(&g),
