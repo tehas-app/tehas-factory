@@ -141,8 +141,10 @@ mod tests {
             (f.step.as_str(), f.github, f.why.as_str(), f.at, f.attempt),
             ("push", false, "returned error: 502", 100, 2)
         );
-        // The host did not see it fail, so the poll does not finish it.
+        // The host did not see it fail, so the sentence names no side and
+        // the poll does not finish it.
         assert!(!f.host);
+        assert_eq!(f.failure(), "its push failed (returned error: 502)");
         assert!(matches!(f.due(101), tehas_core::end_fault::Due::Never(_)));
     }
 

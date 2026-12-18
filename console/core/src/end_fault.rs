@@ -7,8 +7,8 @@
 //! left; the poll adds its tries; `tehas status` reads it. Whose fault a
 //! failure was is never read out of what the failure said: the typed answer
 //! of the ports decides it, in [`EndFault::of_outcome`]. A record made from
-//! the words of the fixed list alone says whose fault none is, and the poll
-//! finishes nothing on one.
+//! the words of the fixed list alone says whose fault none is, its sentence
+//! names no side, and the poll finishes nothing on one.
 //!
 //! Only a push or a pull request that failed on the code host's side, as the host saw
 //! it fail, is finished by the poll: at most `TRIES` tries, at least `APART`
@@ -221,17 +221,21 @@ impl EndFault {
     }
 
     /// The failure in a person's words: `its push failed on the code host's
-    /// side (HTTP 502)`.
+    /// side (HTTP 502)`. Where the host did not see the step fail the
+    /// sentence names no side: the host cannot tell whose fault it was.
     pub fn failure(&self) -> String {
-        let whose = if self.github {
-            "on the code host's side"
-        } else {
-            "by a fault of the request itself"
-        };
         let why = if self.why.is_empty() {
             String::new()
         } else {
             format!(" ({})", crate::text::disarm(&self.why))
+        };
+        if !self.host {
+            return format!("its {} failed{why}", self.step_words());
+        }
+        let whose = if self.github {
+            "on the code host's side"
+        } else {
+            "by a fault of the request itself"
         };
         format!("its {} failed {whose}{why}", self.step_words())
     }
@@ -241,6 +245,13 @@ impl EndFault {
         if !self.stopped.is_empty() {
             return Due::Never(self.stopped.clone());
         }
+        // Whether the host saw the step fail is asked first: a step it did
+        // not see tells nothing of whose fault the failure was.
+        if !self.host {
+            return Due::Never(
+                "the host did not see the step fail, so only tehas:finish finishes it".into(),
+            );
+        }
         if !self.github {
             return Due::Never(
                 "the failure was the request's own, not the code host's, so only tehas:finish finishes it"
@@ -249,11 +260,6 @@ impl EndFault {
         }
         if self.step == "handoff" {
             return Due::Never("a handoff comment that failed leaves nothing to finish".into());
-        }
-        if !self.host {
-            return Due::Never(
-                "only the cycle's own result says so, so only tehas:finish finishes it".into(),
-            );
         }
         if self.tries.len() >= TRIES {
             return Due::Never(format!("{TRIES} tries failed"));
@@ -408,48 +414,12 @@ mod tests {
         assert!(!crate::text::has_marker(&said), "{said}");
     }
 
-    /// Standing red of the classifier cut, named in the cut ledger of the
-    /// record: the words of a failed call name no fault now, so a record
-    /// made from the fixed list alone answers none, as `new` tells. The
-    /// typed laws of `of_outcome` hold whose-fault; this law waits the
-    /// names pass, which retires it.
-    #[test]
-    fn githubs_failures_are_told_apart_from_the_requests_own() {
-        for err in [
-            "HTTP 502: Bad Gateway",
-            "HTTP 503: Service Unavailable",
-            "HTTP 429: Too Many Requests",
-            "HTTP 403: API rate limit exceeded for user",
-            "You have exceeded a secondary rate limit",
-            "fatal: unable to access 'https://github.com/acme/widget/': The requested URL returned error: 502",
-            "Post \"https://api.github.com/graphql\": net/http: request canceled (Client.Timeout exceeded) timed out",
-            "error connecting to api.github.com: dial tcp: connection refused",
-            "read: connection reset by peer",
-            "fatal: unable to access: Could not resolve host: github.com",
-        ] {
-            assert!(rec("push", err).github, "{err} is GitHub's");
-        }
-        for err in [
-            "HTTP 422: Validation Failed",
-            "HTTP 404: Not Found",
-            "HTTP 403: Resource not accessible by integration",
-            "HTTP 401: Bad credentials",
-            "HTTP 502: Bad Gateway\nHTTP 422: Validation Failed",
-            "The requested URL returned error: 403",
-            "! [rejected] HEAD -> feature/issue-7 (non-fast-forward)",
-            "",
-        ] {
-            assert!(!rec("pr", err).github, "{err} is the request's own");
-        }
-    }
-
     #[test]
     fn the_why_holds_only_the_words_of_the_list() {
-        let mut r = rec(
+        let r = seen(
             "push",
             "token ghp_secret in a line\nHTTP 502: Bad Gateway\nHTTP 502 again",
         );
-        r.github = true;
         assert_eq!(r.why, "HTTP 502");
         assert_eq!(
             r.failure(),
@@ -548,7 +518,7 @@ mod tests {
         assert_eq!(
             r.due(1001),
             Due::Never(
-                "only the cycle's own result says so, so only tehas:finish finishes it".into()
+                "the host did not see the step fail, so only tehas:finish finishes it".into()
             )
         );
         assert!(matches!(rec("pr", "HTTP 503").due(1001), Due::Never(_)));
@@ -556,6 +526,49 @@ mod tests {
         let mut v: Value = serde_json::from_str(&seen("push", "HTTP 502").to_json()).unwrap();
         v.as_object_mut().unwrap().remove("host");
         assert!(!EndFault::from_json(&v.to_string()).unwrap().host);
+    }
+
+    /// A record as the cycle's report of a failed end makes it, from the
+    /// words of the result alone: the host did not see the step fail, so the
+    /// sentence names no side and nothing is tried on it.
+    #[test]
+    fn the_sentence_of_a_record_the_host_did_not_see_names_no_side() {
+        let r = EndFault::new(
+            7,
+            2,
+            "push",
+            "git push failed: The requested URL returned error: 502",
+            1000,
+        );
+        assert_eq!(r.failure(), "its push failed (returned error: 502)");
+        assert_eq!(
+            r.due(1001),
+            Due::Never(
+                "the host did not see the step fail, so only tehas:finish finishes it".into()
+            )
+        );
+    }
+
+    /// A handoff the site refused: the host made that write and saw the
+    /// refusal, so the sentence still says the request's own.
+    #[test]
+    fn a_handoff_the_site_refused_still_says_the_requests_own() {
+        use tehas_ports::{Outcome, Refusal};
+        let r = EndFault {
+            host: true,
+            ..EndFault::of_outcome(7, 2, "handoff", &Outcome::Refused(Refusal::Invalid), 1000)
+        };
+        assert_eq!(
+            r.failure(),
+            "its handoff comment failed by a fault of the request itself (refused: an input is not valid)"
+        );
+        assert_eq!(
+            r.due(1001),
+            Due::Never(
+                "the failure was the request's own, not the code host's, so only tehas:finish finishes it"
+                    .into()
+            )
+        );
     }
 
     #[test]

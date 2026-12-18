@@ -1573,8 +1573,8 @@ mod tests {
             vec![
                 "finish    #7: its push failed on the code host's side (the site failed; it may have been sent); the poll tries to finish it in 9 min, 1 of 3 tries made",
                 "finish    #8: its pull request failed on the code host's side (the budget is spent until later); the poll finishes it at its next run, 0 of 3 tries made",
-                "finish    #9: its pull request failed by a fault of the request itself (refused: an input is not valid); waits for tehas:finish: the failure was the request's own, not the code host's, so only tehas:finish finishes it",
-                "finish    #10: its push failed on the code host's side (the site failed; it may have been sent); waits for tehas:finish: only the cycle's own result says so, so only tehas:finish finishes it",
+                "finish    #9: its pull request failed (refused: an input is not valid); waits for tehas:finish: the host did not see the step fail, so only tehas:finish finishes it",
+                "finish    #10: its push failed (the site failed; it may have been sent); waits for tehas:finish: the host did not see the step fail, so only tehas:finish finishes it",
             ]
         );
     }
