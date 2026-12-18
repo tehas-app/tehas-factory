@@ -2969,27 +2969,12 @@ fn none_row(
 /// The empty table of the laws' origin loaded against `reach`: why it
 /// is refused, or None where the rows stand.
 fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
-    // The schema takes one or more routes, so one plain read of no word
-    // stands beside the rows under test, with its own row to carry it:
-    // it speaks for none of the laws and only lets the table load.
-    let mut held = reach.clone();
-    held.exact.push(none_row(
-        "/files/plain",
-        tehas_ports::Class::None,
-        &["assets.read"],
-        &[],
-    ));
     load_at(
-        &none_table(
-            &["{\"operation\": \"assets.read\", \"kind\": \"rest\", \"method\": \"GET\", \
-                \"path\": \"/files/plain\", \"origin\": \"api\", \"keys\": [], \
-                \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}"],
-            &[("assets.read", "none", 0, &["assets.read"])],
-        ),
+        &none_table(&[], &[]),
         None,
         &all_ops(),
         &none_origins(),
-        &held,
+        reach,
         Some(REPO),
     )
     .err()
@@ -3113,10 +3098,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
         Ok(_) => panic!("a row naming another method of the port carries no token for this route"),
         Err(why) => why,
     };
-    // The refusal is the naming of the route, which predates this unit:
-    // no row of the place names the method the route is read by, so the
-    // load refuses the table before any word of the token is asked.
-    assert!(why.contains("gives no row to assets.read"), "{why}");
+    assert!(
+        why.contains("a port method of the route outside the row"),
+        "{why}"
+    );
 }
 
 /// A row of the factory credential on an origin the table gives no
