@@ -688,8 +688,7 @@ fn a_component_template_with_a_hyphen_in_a_part_is_refused() {
 fn the_shipped_entry_speaks_only_words_the_fill_knows() {
     let text = std::fs::read_to_string("../../api/plugins-default")
         .expect("the shipped entry stands beside the laws");
-    let root: serde_json::Value =
-        serde_json::from_str(&text).expect("the shipped entry reads");
+    let root: serde_json::Value = serde_json::from_str(&text).expect("the shipped entry reads");
     let known = ["code", "back", "group"];
     let mut spoken: Vec<String> = Vec::new();
     for entry in root["entries"]
