@@ -4838,7 +4838,7 @@ fn a_second_ask_of_the_mint_token_row_leaves_no_request() {
             (
                 write.clone(),
                 format!(
-                    "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\"}}",
+                    "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository_selection\":\"selected\",\"repositories\":[{{\"full_name\":\"acme/widgets\",\"id\":9}}],\"permissions\":{{\"contents\":\"read\",\"metadata\":\"read\"}}}}",
                     expires_in_an_hour()
                 )
                 .into_bytes(),
