@@ -15,13 +15,16 @@
 //! and [`RUN`]) exist for a test or a development run to stand in for the
 //! bootstrap layout; the units set none of them, and the host's unit
 //! reads no environment file (10.5). [`LOGIN_UID`] is the fifth name and
-//! the one the unit renders in: without it the host has no callers to
-//! serve. The host reads three settings from its environment, the
-//! `Environment=` lines of its unit: the instance's repository,
+//! the one the instance's unit renders in: without it the host has no
+//! callers to serve. The host reads four settings from its environment,
+//! the `Environment=` lines of its unit: the instance's repository,
 //! `TEHAS_REPO`, which the route table's calls name, so a host with a
-//! table and no repository holds the adapter; and the upstream every
+//! table and no repository holds the adapter; the upstream every
 //! request leaves through, `TEHAS_ADAPTER_UPSTREAM`, with its pinned keys,
-//! `TEHAS_ADAPTER_UPSTREAM_SPKI` (`egress::config`). It reads two
+//! `TEHAS_ADAPTER_UPSTREAM_SPKI` (`egress::config`); and the uid of the
+//! agent that has a socket of its own, [`AGENT_UID`], which the unit of
+//! the rows that have one renders in, and whose absence leaves the host
+//! with no agent socket. It reads two
 //! credentials, the upstream's client certificate and its key, from the
 //! directory systemd loads them into, `CREDENTIALS_DIRECTORY`, on the
 //! upstream path alone. A setting of the upstream path that is no UTF-8,
@@ -54,6 +57,11 @@ pub const RUN: &str = "TEHAS_ADAPTER_RUN";
 /// in: the host runs as its own user, with the home and the instance
 /// directory hidden, so this, and not a stat of either, names its callers.
 pub const LOGIN_UID: &str = "TEHAS_ADAPTER_LOGIN_UID";
+/// The uid of the agent that has a socket of its own, `agent.sock`,
+/// which the unit of the rows that have one renders in: the host admits
+/// that uid on the agent's socket alone, and binds the socket nowhere
+/// else and not at all when the setting is absent.
+pub const AGENT_UID: &str = "TEHAS_ADAPTER_AGENT_UID";
 
 /// Where the instance records live on a host.
 const RECORDS: &str = "/etc/tehas/instances";
@@ -101,6 +109,22 @@ pub struct Config {
     /// row's host alone takes a `for` project on a credential call, on
     /// `app` and on a `files` mint alone (tehas-app/tehas-factory#5179).
     pub settings_row: bool,
+    /// The agent's own socket, Some where the unit names the agent's uid
+    /// ([`AGENT_UID`]) and None where it does not: unset, the host binds
+    /// no agent socket anywhere.
+    pub agent: Option<Agent>,
+}
+
+/// The agent's own socket, as the unit's [`AGENT_UID`] names it: the uid
+/// it admits alone, and the folder of its own it stands in, beside the
+/// socket folder and not in it, so the agent never sees the five.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Agent {
+    /// The uid the socket admits, and root beside it: no other account.
+    pub uid: u32,
+    /// The folder the socket is bound in: `agent` under the run
+    /// directory, the sibling of the socket folder.
+    pub dir: PathBuf,
 }
 
 /// The user of the uid `uid`, as `/etc/passwd` text gives it: the name
@@ -233,6 +257,22 @@ pub fn load(
             ));
         }
     };
+    // The agent's own socket is bound where the unit names the agent's
+    // uid and nowhere else: unset, the host has no agent socket; a word
+    // that is no uid stops the host before it binds, fetches or writes
+    // anything, never read as unset (hard rule 2).
+    let agent = match lookup(AGENT_UID) {
+        None => None,
+        Some(word) => {
+            let uid = word.trim().parse::<u32>().map_err(|why| {
+                format!("the {AGENT_UID} {word} the unit gave does not read as a uid: {why}")
+            })?;
+            Some(Agent {
+                uid,
+                dir: run.join("agent"),
+            })
+        }
+    };
     Ok(Config {
         settings_row,
         id,
@@ -243,6 +283,7 @@ pub fn load(
         group_text: group.to_string(),
         repo,
         upstream,
+        agent,
     })
 }
 
@@ -303,16 +344,21 @@ pub fn child(args: &ChildArgs, own_uid: u32) -> Result<Config, String> {
         repo,
         upstream: None,
         settings_row: false,
+        // The child serves the account that started it and its own
+        // socket alone: no unit names an agent to a child.
+        agent: None,
     })
 }
 
 /// [`load`] over the process's environment and the system's own texts.
 pub fn from_env(own_uid: u32) -> Result<Config, String> {
     // A setting of the upstream path that is no UTF-8 stops the host: read
-    // as unset, it would be the direct path. The credentials' directory is
+    // as unset, it would be the direct path. The agent's uid reads the
+    // same way: as unset it would bind no socket, and a host that should
+    // hold one would hold none. The credentials' directory is
     // read on the upstream path alone, where one that is no UTF-8 reads as
     // none and stops the host there.
-    for name in [UPSTREAM, UPSTREAM_SPKI] {
+    for name in [UPSTREAM, UPSTREAM_SPKI, AGENT_UID] {
         if let Err(std::env::VarError::NotUnicode(_)) = std::env::var(name) {
             return Err(format!("{name} is not UTF-8"));
         }
@@ -339,6 +385,9 @@ fn setting(var: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
     }
     value.filter(|v| !v.trim().is_empty())
 }
+
+#[cfg(test)]
+mod agent_tests;
 
 #[cfg(test)]
 mod child_tests;

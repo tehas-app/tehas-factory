@@ -91,7 +91,7 @@ fn bot_of(body: &Body) -> Result<Option<std::num::NonZeroU64>, p::Outcome> {
 /// never the frame text: on a socket that serves no writes only the two
 /// reading words stand, `read` and `files`, and they answer with read
 /// levels alone; any other scope on such a socket is `Forbidden`.
-fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
+fn stamp_of(body: &Body, serve: sockets::Serve) -> Result<Stamp, p::Outcome> {
     let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
     let request = match body.get("request") {
         None => None,
@@ -113,9 +113,23 @@ fn stamp_of(body: &Body, socket: Socket) -> Result<Stamp, p::Outcome> {
         None => Vec::new(),
         Some(item) => resolved_of(&item).ok_or_else(invalid)?,
     };
-    let writes = sockets::serves(socket, Port::TicketWrites);
-    if !writes && scope.is_some_and(|scope| !matches!(scope, p::Scope::Read | p::Scope::Files)) {
-        return Err(p::Outcome::Forbidden);
+    match serve {
+        sockets::Serve::Caller(socket) => {
+            let writes = sockets::serves(socket, Port::TicketWrites);
+            if !writes
+                && scope.is_some_and(|scope| !matches!(scope, p::Scope::Read | p::Scope::Files))
+            {
+                return Err(p::Outcome::Forbidden);
+            }
+        }
+        // The agent's two words are held at the reading of the frame,
+        // before any credential of it is read; the stamp keeps what
+        // passed, and nothing else ever becomes one.
+        sockets::Serve::Agent => {
+            if scope.is_some_and(|scope| !matches!(scope, p::Scope::Agent | p::Scope::Read)) {
+                return Err(p::Outcome::Forbidden);
+            }
+        }
     }
     Ok(Stamp {
         request,
@@ -859,7 +873,7 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
 /// the token of the call in flight, and the handles it opened.
 struct Peer<'a> {
     desk: &'a Desk,
-    socket: Socket,
+    socket: sockets::Serve,
     site: &'a dyn p::Site,
     /// The host's minter for the mint port: some where the host has an
     /// upstream to mint through, none on the direct path, where the port
@@ -955,6 +969,32 @@ impl Peer<'_> {
     /// not read refuses the call before anything runs.
     fn lent(&mut self, call: u64, body: &Body) -> (Answer, Option<Cause>) {
         let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+        // The agent's socket holds its own two laws before anything of
+        // the call is read: it knows the scope words of the agent alone
+        // (or none, as the preflight of `realms` carries none), and it
+        // carries no person's credential at all. A frame that breaks
+        // either is refused here, before the token or the person member
+        // is read and before the desk holds aught.
+        if self.socket == sockets::Serve::Agent {
+            if body.get("person").is_some() {
+                return (Err(p::Outcome::Forbidden), None);
+            }
+            if let Some(item) = body.get("scope") {
+                if !item
+                    .text()
+                    .is_some_and(|word| sockets::AGENT_SCOPES.contains(&word))
+                {
+                    return (Err(p::Outcome::Forbidden), None);
+                }
+            }
+            // A frame of no scope word stands as the `realms` preflight
+            // alone: any other call of no word ends Forbidden here.
+            if body.get("scope").is_none()
+                && (body.text("port"), body.text("method")) != (Some("site"), Some("realms"))
+            {
+                return (Err(p::Outcome::Forbidden), None);
+            }
+        }
         // A call carries one credential: the factory's token, or a
         // person's, never both. A person's is judged whole here, before
         // the desk holds it and before the call is answered.
@@ -1014,7 +1054,7 @@ impl Peer<'_> {
             .and_then(Port::parse)
             .ok_or_else(invalid)?;
         let method = body.text("method").unwrap_or_default();
-        if self.socket != Socket::Console {
+        if self.socket != sockets::Serve::Caller(Socket::Console) {
             return Err(p::Outcome::Forbidden);
         }
         if !serves_person(port.name(), method) {
@@ -1112,7 +1152,7 @@ impl Peer<'_> {
             .text("port")
             .and_then(Port::parse)
             .ok_or(p::Outcome::Refused(p::Refusal::Unsupported))?;
-        if !sockets::serves(self.socket, port) {
+        if !self.socket.serves(port) {
             return Err(p::Outcome::Forbidden);
         }
         let method = body.text("method").unwrap_or_default().to_string();
@@ -1202,6 +1242,11 @@ impl Peer<'_> {
         at: Option<p::At>,
     ) -> Answer {
         let refused = |r| Err(p::Outcome::Refused(r));
+        // The agent's socket holds no answer to the credential port: the
+        // port is not its table's, and the host gives this peer no desk.
+        let sockets::Serve::Caller(socket) = self.socket else {
+            return Err(p::Outcome::Forbidden);
+        };
         let Some(host) = self.credential else {
             return Err(p::Outcome::Forbidden);
         };
@@ -1216,7 +1261,7 @@ impl Peer<'_> {
         self.stamp
             .as_ref()
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
-        host.credential(self.socket, method, &args, body.text("for"), at, self.desk)
+        host.credential(socket, method, &args, body.text("for"), at, self.desk)
             .map(|item| (item, Vec::new()))
     }
 
@@ -1320,6 +1365,22 @@ impl Peer<'_> {
             .get("by")
             .and_then(|by| decode(&by).ok())
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
+        if self.socket == sockets::Serve::Agent {
+            // The host holds the actor of its own socket, word and
+            // actor agreed, no writes for the read actor, before the site.
+            let ours = match by {
+                p::Actor::Ours(scope @ (p::Scope::Agent | p::Scope::Read)) => scope,
+                _ => return Err(p::Outcome::Forbidden),
+            };
+            let word = self.stamp.as_ref().and_then(|s| s.scope);
+            if word.is_some_and(|w| w != ours) {
+                return Err(p::Outcome::Forbidden);
+            }
+            if ours == p::Scope::Read && matches!(port, Port::TicketWrites | Port::BlueprintWrites)
+            {
+                return Err(p::Outcome::Forbidden);
+            }
+        }
         let caller = crate::typed::caller(body.text("caller").unwrap_or_default());
         let view;
         let site: &dyn p::Site = match at {
@@ -1381,6 +1442,35 @@ pub fn answer_with(
 pub fn answer_credentials(
     stream: UnixStream,
     socket: Socket,
+    site: &dyn p::Site,
+    desk: &Desk,
+    mint: Option<&dyn crate::credential::Minter>,
+    credential: Option<&dyn crate::credential::CredentialHost>,
+) {
+    answer_at(
+        stream,
+        sockets::Serve::Caller(socket),
+        site,
+        desk,
+        mint,
+        credential,
+    );
+}
+
+/// Answer one agent connection: the socket the host binds in the folder
+/// of the agent's own where the unit names the agent's uid, and whose
+/// peer check admits that uid and root alone. The connection is given no
+/// minter and no credential answer: the agent's socket serves neither
+/// port, on any frame, and holds no mint or credential material of its
+/// own. The scope words it knows are the agent's two, held before any
+/// credential of a frame is read.
+pub fn answer_agent(stream: UnixStream, site: &dyn p::Site, desk: &Desk) {
+    answer_at(stream, sockets::Serve::Agent, site, desk, None, None);
+}
+
+fn answer_at(
+    stream: UnixStream,
+    socket: sockets::Serve,
     site: &dyn p::Site,
     desk: &Desk,
     mint: Option<&dyn crate::credential::Minter>,
@@ -1799,7 +1889,7 @@ mod tests {
         desk.attach(host);
         let mut peer = Peer {
             desk: &desk,
-            socket: Socket::Dispatch,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
             site,
             minter: None,
             stamp: None,
@@ -1894,7 +1984,7 @@ mod tests {
         desk.attach(host);
         let mut peer = Peer {
             desk: &desk,
-            socket: Socket::Dispatch,
+            socket: sockets::Serve::Caller(Socket::Dispatch),
             site: &site,
             minter: None,
             stamp: None,
@@ -2385,7 +2475,7 @@ mod tests {
     ) -> Peer<'a> {
         Peer {
             desk,
-            socket: Socket::PluginGate,
+            socket: sockets::Serve::Caller(Socket::PluginGate),
             site,
             minter: None,
             credential,
@@ -2471,7 +2561,7 @@ mod tests {
     ) -> (Peer<'a>, u64) {
         let mut peer = Peer {
             desk,
-            socket,
+            socket: sockets::Serve::Caller(socket),
             site,
             minter: None,
             credential: None,
@@ -2553,7 +2643,7 @@ mod tests {
         // A handle opened as the factory: the person's credential has no
         // handle of theirs to ride.
         let mut peer = gate_peer(&site, &desk, None);
-        peer.socket = Socket::Console;
+        peer.socket = sockets::Serve::Caller(Socket::Console);
         let by = crate::typed::encode(&p::Actor::Ours(p::Scope::Full)).expect("the actor crosses");
         let body = Body::map(vec![
             ("by".to_string(), by),
@@ -2681,5 +2771,311 @@ mod tests {
             stub.seen.lock().unwrap().is_empty(),
             "both refusals ran before the host was asked"
         );
+    }
+
+    /// The peer of one agent-socket connection: the host's own socket,
+    /// answered with no minter and no credential desk, as
+    /// [`answer_agent`] gives every agent connection.
+    fn agent_peer<'a>(site: &'a dyn p::Site, desk: &'a Desk) -> Peer<'a> {
+        Peer {
+            desk,
+            socket: sockets::Serve::Agent,
+            site,
+            minter: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: BTreeSet::new(),
+            stream_broke: false,
+        }
+    }
+
+    /// A site frame of `port` and `method`, with `members` beside them.
+    fn agent_body(port: &str, method: &str, members: Vec<(String, Item)>) -> Body {
+        let mut body = vec![
+            ("port".to_string(), Item::Text(port.to_string())),
+            ("method".to_string(), Item::Text(method.to_string())),
+        ];
+        let mut members = members;
+        body.append(&mut members);
+        Body::map(body)
+    }
+
+    /// The socket decides the port set, never the frame: the agent's
+    /// socket serves the settled eight and no other port, and a call of
+    /// an unserved one ends Forbidden before the site sees aught. What
+    /// it serves it answers whole: an open of a tickets handle comes
+    /// back as a handle.
+    #[test]
+    fn the_agents_socket_serves_the_settled_ports_and_no_other() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let settled = [
+            "site",
+            "tickets",
+            "ticket-writes",
+            "blueprints",
+            "blueprint-writes",
+            "code-host",
+            "identity",
+            "board",
+        ];
+        for port in [
+            "site",
+            "tickets",
+            "ticket-writes",
+            "blueprints",
+            "blueprint-writes",
+            "code-host",
+            "code-host-writes",
+            "identity",
+            "board",
+            "mint",
+            "credential",
+        ] {
+            let mut peer = agent_peer(&site, &desk);
+            let before = site.meter().len();
+            let word = ("scope".to_string(), Item::Text("agent".to_string()));
+            let (answer, _) = peer.lent(1, &agent_body(port, "realms", vec![word]));
+            if settled.contains(&port) {
+                assert!(
+                    !matches!(answer, Err(p::Outcome::Forbidden)),
+                    "{port} is one of the agent's ports: {answer:?}"
+                );
+            } else {
+                assert_eq!(
+                    answer.map(|(item, _)| item),
+                    Err(p::Outcome::Forbidden),
+                    "the agent's socket serves no {port}"
+                );
+                assert_eq!(site.meter().len(), before, "the {port} call ran nothing");
+            }
+        }
+        let mut peer = agent_peer(&site, &desk);
+        let by = crate::typed::encode(&p::Actor::Ours(p::Scope::Agent)).expect("the actor crosses");
+        let (answer, _) = peer.lent(
+            2,
+            &agent_body(
+                "tickets",
+                "open",
+                vec![
+                    ("scope".to_string(), Item::Text("agent".to_string())),
+                    ("by".to_string(), by),
+                    ("caller".to_string(), Item::Text("test.serve".to_string())),
+                ],
+            ),
+        );
+        assert!(
+            matches!(answer, Ok((Item::Int(_), _))),
+            "an open on a served port is answered: {answer:?}"
+        );
+    }
+
+    /// The scope words the socket knows are exactly the settled ones:
+    /// the agent's two stand, absence stands (the preflight of `realms`
+    /// stamps nothing, and absence widens nothing), and every other
+    /// word the host knows or does not know ends Forbidden before the
+    /// site sees aught.
+    #[test]
+    fn the_scope_words_of_the_agents_socket_are_the_settled_ones() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body("site", "realms", Vec::new()));
+        assert!(
+            answer.is_ok(),
+            "a frame of no scope word is answered: {answer:?}"
+        );
+        for word in sockets::AGENT_SCOPES {
+            let mut peer = agent_peer(&site, &desk);
+            let (answer, _) = peer.lent(
+                1,
+                &agent_body(
+                    "site",
+                    "realms",
+                    vec![("scope".to_string(), Item::Text(word.to_string()))],
+                ),
+            );
+            assert!(
+                answer.is_ok(),
+                "{word} is one of the agent's two words: {answer:?}"
+            );
+        }
+        for word in [
+            "full",
+            "cycle",
+            "cycle-merge",
+            "session",
+            "files",
+            "zebra",
+            "READ",
+            "",
+        ] {
+            let mut peer = agent_peer(&site, &desk);
+            let before = site.meter().len();
+            let (answer, _) = peer.lent(
+                1,
+                &agent_body(
+                    "site",
+                    "realms",
+                    vec![("scope".to_string(), Item::Text(word.to_string()))],
+                ),
+            );
+            assert_eq!(
+                answer.map(|(item, _)| item),
+                Err(p::Outcome::Forbidden),
+                "the host holds the scope: {word:?} is no agent's word"
+            );
+            assert_eq!(site.meter().len(), before, "the refused word ran nothing");
+        }
+    }
+
+    /// A person's credential is refused on the agent's socket whole,
+    /// before the frame's person member is read: the call is never made,
+    /// the desk never holds the credential, and the refusal names none
+    /// of its material.
+    #[test]
+    fn a_persons_credential_is_refused_on_the_agents_socket_before_anything_runs() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let before = site.meter().len();
+        let frame = agent_body(
+            "identity",
+            "me",
+            vec![
+                ("handle".to_string(), Item::Int(0)),
+                ("person".to_string(), person_member("agent-borrowed")),
+            ],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        let shown = format!("{answer:?}");
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "a person's credential is refused on the agent's socket whole"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+        assert!(
+            desk.person().is_none(),
+            "no credential of the frame was held"
+        );
+        assert!(
+            !shown.contains("agent-borrowed"),
+            "the refusal carries no credential material: {shown}"
+        );
+    }
+
+    /// The agent's connection is given no mint and no credential answer
+    /// by construction: both end as the plain Forbidden of an unserved
+    /// port, not as the direct path's named refusal.
+    #[test]
+    fn the_agents_connection_holds_no_mint_and_no_credential_answer() {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body("mint", "cycle", Vec::new()));
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "no mint stands on the agent's socket"
+        );
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(
+            2,
+            &credential_frame(
+                "is-group",
+                Item::Map(vec![(
+                    "name".to_string(),
+                    Item::Text("tehas-bot".to_string()),
+                )]),
+            ),
+        );
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "no credential call stands on the agent's socket"
+        );
+    }
+    fn agent_open_forbidden(word: Option<&str>, by: &p::Actor, port: &str) {
+        let site = FakeSite::new(&World::same_item());
+        let desk = Desk::new(RENEW);
+        let mut peer = agent_peer(&site, &desk);
+        let before = site.meter().len();
+        let by_item = crate::typed::encode(by).expect("the actor crosses");
+        let mut members = vec![("by".to_string(), by_item)];
+        if let Some(w) = word {
+            members.push(("scope".to_string(), Item::Text(w.to_string())));
+        }
+        let (answer, _) = peer.lent(1, &agent_body(port, "open", members));
+        assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
+        assert_eq!(site.meter().len(), before, "the refused open ran nothing");
+    }
+
+    fn ours(scope: p::Scope) -> p::Actor {
+        p::Actor::Ours(scope)
+    }
+
+    fn person_actor() -> p::Actor {
+        p::Actor::Person(p::PersonKey::new("law-person"))
+    }
+
+    #[test]
+    fn the_full_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Full), "ticket-writes");
+    }
+
+    #[test]
+    fn the_cycle_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Cycle), "ticket-writes");
+    }
+
+    #[test]
+    fn the_cycle_merge_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::CycleMerge), "ticket-writes");
+    }
+
+    #[test]
+    fn the_session_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Session), "ticket-writes");
+    }
+
+    #[test]
+    fn the_files_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Files), "ticket-writes");
+    }
+
+    #[test]
+    fn the_person_actor_opens_nothing_on_the_agents_socket() {
+        agent_open_forbidden(Some("agent"), &person_actor(), "ticket-writes");
+    }
+
+    #[test]
+    fn the_agents_word_and_actor_must_agree() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Agent), "tickets");
+        agent_open_forbidden(Some("agent"), &ours(p::Scope::Read), "tickets");
+    }
+
+    #[test]
+    fn the_read_actor_opens_no_ticket_writes() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "ticket-writes");
+    }
+
+    #[test]
+    fn the_read_actor_opens_no_blueprint_writes() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "blueprint-writes");
+    }
+
+    /// A frame of no scope word is refused outside the realms preflight.
+    #[test]
+    fn the_agents_socket_admits_no_word_but_the_realms_preflight() {
+        agent_open_forbidden(None, &ours(p::Scope::Agent), "ticket-writes");
     }
 }
