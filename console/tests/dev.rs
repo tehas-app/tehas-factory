@@ -17,7 +17,6 @@ mod docker_args;
 
 use common::*;
 use docker_args::*;
-use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -121,20 +120,6 @@ const ENV: &[&str] = &[
     "COLORTERM=truecolor",
     "SECRET_THING=leak",
 ];
-
-/// The answers of the gh of the image cases: the issue's text, and the two
-/// reads of the judged vouch: the timeline that says who applied its last
-/// ready label, and the repository's labels the pins are checked against.
-/// Each reads a fixture the host sets and the case may write again.
-fn attach_gh() -> String {
-    String::from(
-        r##"case "$1 $2" in
-  "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
-  ""##,
-    ) + GH_API_GRAPHQL
-        + r##"") case "$*" in *"number=7"*) cat "$T/fx/timeline.json" ;; *"labels(first: 100"*) cat "$T/fx/marks.json" ;; esac ;;
-esac"##
-}
 
 /// The curl of the image cases: a fetch of an address the case placed in
 /// `$T/fx/net` copies it to the `-o` file and names its type; any other
@@ -614,30 +599,25 @@ exit $?"#,
     }
 
     /// The host an issue's images are read on: the instance gives images and
-    /// names one of its own, gh answers the two reads of issue 7, curl
-    /// serves `$T/fx/net`, and the attachment checker is installed.
+    /// names one of its own, the ports' fake answers the reads of issue 7
+    /// (the case seeds it with `issue_is` and `labelled_by`), curl serves
+    /// `$T/fx/net`, and the attachment checker is installed. No gh stands:
+    /// the denied recorder of the PATH records any run of it.
     fn attach_on(&self) {
         self.again();
         self.slice_good();
         let _ = fs::remove_dir_all(self.t().join("fx"));
         fs::create_dir_all(self.t().join("fx")).unwrap();
-        // The pins pin the ready label, and the timeline and the labels the
-        // judged vouch reads are there, empty: `labelled_by` fills the
-        // timeline of the case.
+        // The pins pin the ready label; the history and the marks the
+        // judged vouch reads are seeded on the fake world by the case.
         write(
             self.w.at().state(State::LabelPins),
             &format!("{}\tLA_act:approve\n", label_of("Act::Approve")),
-        );
-        self.w.fx("fx/timeline.json", &timeline_answer(&[]));
-        self.w.fx(
-            "fx/marks.json",
-            &marks_answer("LA_ready", &label_of("Act::Approve")),
         );
         let _ = fs::remove_file(self.t().join("image.label"));
         let _ = fs::remove_dir_all(self.devs.join("main.images"));
         let _ = fs::remove_file(self.devs.join("main.author"));
         self.w.stub(DOCKER_BIN, &docker());
-        self.w.gh_stub(&attach_gh());
         self.w.stub("curl", CURL_NET);
         self.attach_home();
         self.env(&["GH_TOKEN=test-token"]);
@@ -671,11 +651,8 @@ exit $?"#,
     }
 
     /// Issue 7's text, and who wrote it: as the site holds it, the read
-    /// the checker makes of it, and in the fixture the reads of the vouch
-    /// and of a home without the checker answer from.
+    /// the checker and the judged vouch make of it.
     fn issue_is(&self, body: &str, who: &str) {
-        let v = json!({"number": 7, "body": body, "author_association": who});
-        self.w.fx("fx/issue.json", &format!("{v}\n"));
         let relation = match who {
             "OWNER" => tehas_ports::Relation::Owner,
             "MEMBER" => tehas_ports::Relation::Member,
@@ -687,29 +664,16 @@ exit $?"#,
 
     /// The last tehas:ready on issue 7 was applied by `who`, its actor
     /// carrying the test's user id of the login: the case runs the
-    /// id-matched path, as the gh stub gives a bare login its id.
+    /// id-matched path of the vouch.
     fn labelled_by(&self, who: &str) {
         self.labelled_by_id(who, uid(who));
     }
 
-    /// As `labelled_by`, and the actor carries `databaseId`: `uid(who)` is
+    /// As `labelled_by`, and the actor carries `id`: `uid(who)` is
     /// the one the vouch counts, any other it doubts. The judged read asks
-    /// the site's history: the same application is seeded there, the event
+    /// the site's history: the application is seeded there, the event
     /// and the label named by the site's own ids.
     fn labelled_by_id(&self, who: &str, id: u64) {
-        self.w.fx(
-            "fx/timeline.json",
-            &format!(
-                "{}\n",
-                timeline_answer(&[labelled_event(
-                    who,
-                    json!(id),
-                    "LA_ready",
-                    &label_of("Act::Approve"),
-                    "2026-10-11T00:00:00Z",
-                )])
-            ),
-        );
         let ready = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
         let mut by = tehas_ports::Account::new(
             tehas_ports::Realm::CodeHost,
@@ -1670,7 +1634,7 @@ fn an_issue_on_an_instance_that_gives_no_images_starts_nothing() {
     let r = d.dev(&["--issue", "7"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(d.containers(), 0);
-    assert_eq!(format!("{}{}", d.w.gh(), d.w.calls("curl")), "");
+    assert_eq!(d.w.calls("curl"), "");
 }
 
 #[test]
@@ -1681,7 +1645,7 @@ fn a_fault_stops_before_github_is_called_and_before_anything_is_written() {
     fn nothing_fetched(d: &Dev, r: &Run, rc: i32) {
         assert_eq!(r.rc, rc, "{}", r.out);
         assert_eq!(d.containers(), 0);
-        assert_eq!(format!("{}{}", d.w.gh(), d.w.calls("curl")), "");
+        assert_eq!(d.w.calls("curl"), "");
         assert_eq!(d.devs_with(".images"), Vec::<String>::new());
     }
     let d = Dev::new("fault-before-github");

@@ -79,14 +79,15 @@ use tehas_ports::{
     BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
     ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite, Cites,
     CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId,
-    Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, Identity,
-    InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
-    MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewTicket, OpenWork,
-    Outcome, Part, Passing, PortName, Posted, ProjectId, Proposal, ProposalPart, Proposed, Realm,
-    Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Sent, Site,
-    Standing, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink,
-    Whole, Window, WithCloser, Within, WorkItem,
+    Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, GitRemote, Got, HappenedKind,
+    Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
+    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, Named, NewBlueprint, NewChange,
+    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, ProjectId, ProjectName,
+    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
+    Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
+    TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
+    TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser,
+    Within, WorkItem,
 };
 use url::Url;
 use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
@@ -101,6 +102,8 @@ use crate::cross::{from, to};
 use crate::http::grant;
 
 mod words;
+
+pub use words::spelled_kind_words;
 
 /// What a call that trapped answers. The adapter may have sent its
 /// request before it trapped, so a write is never taken as not sent.
@@ -1127,6 +1130,48 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
         let marker = to::marker(marker);
         self.site_call(|g, s| g.call_marker_text(s, &marker))
             .unwrap_or_default()
+    }
+
+    /// The names the adapter answers are held to the text it was given:
+    /// each `at + len` inside it, on a character's edge, in order, none
+    /// over the next. One name past the rule is no names, and so is a
+    /// call that gave no answer.
+    fn names_in(&self, text: &str) -> Vec<Named> {
+        self.site_call(|g, s| g.call_names_in(s, text))
+            .map(|names| crate::cross::kept_names(names, text))
+            .unwrap_or_default()
+    }
+
+    /// None where the adapter named no project for the remote, or gave no
+    /// answer.
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        self.site_call(|g, s| g.call_project_of(s, &remote.as_str().to_string()))
+            .flatten()
+            .map(ProjectName::new)
+    }
+
+    /// None where the adapter has no such page, its link breaks the
+    /// ports' rule, or it gave no answer.
+    fn page(&self, page: &SitePage) -> Option<WebLink> {
+        let page = to::site_page(page);
+        self.site_call(|g, s| g.call_page(s, &page))
+            .flatten()
+            .and_then(|link| from::web_link(link).ok())
+    }
+
+    /// A call that gave no answer is true: where the site cannot tell,
+    /// the safe side is to hold that the text carries a marker.
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site_call(|g, s| g.call_holds_marker(s, text))
+            .unwrap_or(true)
+    }
+
+    /// None where the adapter has no rule for a commit email, or gave no
+    /// answer.
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        let who = to::account(who);
+        self.site_call(|g, s| g.call_commit_email(s, &who))
+            .flatten()
     }
 
     /// The same pass, its meter and its realms, whose handles stop at

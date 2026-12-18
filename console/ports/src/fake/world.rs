@@ -503,7 +503,15 @@ impl World {
                     at
                 }
             };
-            spec.apply(&mut s, at, self.clock.now());
+            let marks: Vec<Mark> = spec.marks.iter().map(|(m, _)| m.clone()).collect();
+            let now = self.clock.now();
+            spec.apply(&mut s, at, now);
+            // A mark the builder puts is made at the world's time: the
+            // making times sit beside the names, so a held mark can read
+            // its own back.
+            for mark in &marks {
+                s.make_mark(mark, now);
+            }
         }
         self
     }
@@ -971,6 +979,15 @@ impl World {
     /// its id, and every ticket and event that named it names `to`.
     pub fn rename_mark(&self, from: &Mark, to: &Mark) {
         self.lock().rename_mark(from, to);
+    }
+
+    /// Seed the time the marks read answers for when a mark was made, as
+    /// a site that says when its labels were made. The first making of a
+    /// name stands: a prepare, an `ensure_mark` or a spec that makes the
+    /// mark again later keeps the time already recorded, and so does a
+    /// rename.
+    pub fn mark_made(&self, mark: &Mark, at: At) {
+        self.lock().make_mark(mark, at);
     }
 
     /// Say what id the board's read carries for a mark, as a site's

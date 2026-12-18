@@ -22,19 +22,16 @@ use tehas_ports::fake::{Fault, Op, TicketsOp};
 /// labels the run made. GH_CREATED answers the question of when the labels
 /// were made. The node-id read and the missing reads are the shared stub's.
 fn labels_gh() -> String {
-    let none = root().join("test/fixtures/labels-none.json");
-    format!(
+    String::from(
         r#"case "$*" in
-  "api repos/"*/labels/*) n=${{2##*/}}
-    [ -z "${{GH_MADE:-}}" ] || {{
+  "api repos/"*/labels/*) n=${2##*/}
+    [ -z "${GH_MADE:-}" ] || {
       c=$(cat "$T/label-reads" 2>/dev/null || echo 0)
       printf '%s' "$((c+1))" >"$T/label-reads"
-      {{ [ -e "$GH_MADE/$n" ] || [ "$c" -ge 7 ]; }} || exit 1
-    }} ;;
-  *"nodes {{ name color description }}"*) cat '{}' ;;
-  "api "*"-f query="*) [ -z "${{GH_CREATED:-}}" ] || cat "$GH_CREATED" ;;
+      { [ -e "$GH_MADE/$n" ] || [ "$c" -ge 7 ]; } || exit 1
+    } ;;
+  "api "*"-f query="*) [ -z "${GH_CREATED:-}" ] || cat "$GH_CREATED" ;;
 esac"#,
-        none.display()
     )
 }
 

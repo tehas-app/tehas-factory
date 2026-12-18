@@ -910,6 +910,26 @@ impl<S: Site> Site for Faulty<S> {
         self.site.marker_text(marker)
     }
 
+    fn names_in(&self, text: &str) -> Vec<crate::Named> {
+        self.site.names_in(text)
+    }
+
+    fn project_of(&self, remote: &crate::GitRemote) -> Option<crate::ProjectName> {
+        self.site.project_of(remote)
+    }
+
+    fn page(&self, page: &crate::SitePage) -> Option<crate::WebLink> {
+        self.site.page(page)
+    }
+
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site.holds_marker(text)
+    }
+
+    fn commit_email(&self, who: &crate::Account) -> Option<String> {
+        self.site.commit_email(who)
+    }
+
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
         let h = self.site.tickets(by, caller)?;
         Ok(Box::new(self.wrap(h, by, PortName::Tickets)))

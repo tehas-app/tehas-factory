@@ -617,6 +617,7 @@ pub mod to {
         w::MarkHeld {
             mark: mark(&v.mark),
             id: v.id.as_str().to_string(),
+            created: v.created.as_ref().map(|x| x.secs()),
         }
     }
 
@@ -785,6 +786,8 @@ pub mod to {
         w::Part {
             key: ref_ticket_key(&v.key),
             open: v.open,
+            title: v.title.clone(),
+            link: v.link.as_ref().map(|l| l.as_str().to_string()),
         }
     }
 
@@ -997,6 +1000,16 @@ pub mod to {
             digest: ticket_digest(&v.digest),
             text: v.text.clone(),
             closed: v.closed.as_ref().map(|x| x.secs()),
+            parts: v.parts.iter().map(part).collect(),
+        }
+    }
+
+    pub fn site_page(v: &p::SitePage) -> w::SitePage {
+        match v {
+            p::SitePage::Project => w::SitePage::Project,
+            p::SitePage::Tickets(f) => w::SitePage::Tickets(filter(f)),
+            p::SitePage::Unknown => w::SitePage::Unknown,
+            _ => w::SitePage::Unknown,
         }
     }
 
@@ -1856,7 +1869,9 @@ pub mod from {
     }
 
     pub fn mark_held(v: w::MarkHeld) -> p::Got<p::MarkHeld> {
-        Ok(p::MarkHeld::new(mark(v.mark)?, p::MarkId::new(v.id)))
+        let mut out = p::MarkHeld::new(mark(v.mark)?, p::MarkId::new(v.id));
+        out.created = v.created.map(p::At::new);
+        Ok(out)
     }
 
     pub fn marker(v: w::Marker) -> p::Got<p::Marker> {
@@ -2029,7 +2044,32 @@ pub mod from {
     }
 
     pub fn part(v: w::Part) -> p::Got<p::Part> {
-        Ok(p::Part::new(ref_ticket_key(v.key)?, v.open))
+        let mut out = p::Part::new(ref_ticket_key(v.key)?, v.open);
+        out.title = v.title;
+        out.link = v.link.map(web_link).transpose()?;
+        Ok(out)
+    }
+
+    /// One name an answer holds: the item it names, where it stands. The
+    /// batch's own rule, that each name stands inside the text and after
+    /// the last, is the reader's to keep (`cross::kept_names`).
+    pub fn named(v: w::Named) -> p::Got<p::Named> {
+        Ok(p::Named::new(
+            p::ProjectName::new(v.project),
+            v.here,
+            item(v.item)?,
+            web_link(v.link)?,
+            v.at,
+            v.len,
+        ))
+    }
+
+    pub fn site_page(v: w::SitePage) -> p::Got<p::SitePage> {
+        Ok(match v {
+            w::SitePage::Project => p::SitePage::Project,
+            w::SitePage::Tickets(f) => p::SitePage::Tickets(filter(f)?),
+            w::SitePage::Unknown => p::SitePage::Unknown,
+        })
     }
 
     pub fn priority(v: w::Priority) -> p::Got<p::Priority> {
@@ -2248,6 +2288,7 @@ pub mod from {
         let mut out = p::TicketChange::new(ticket_digest(v.digest)?);
         out.text = v.text;
         out.closed = v.closed.map(p::At::new);
+        out.parts = v.parts.into_iter().map(part).collect::<p::Got<Vec<_>>>()?;
         Ok(out)
     }
 
@@ -2434,6 +2475,44 @@ pub mod from {
             w::Within::Everything => p::Within::Everything,
         })
     }
+}
+
+/// What an answer of names a reader keeps: each name's `at + len` stands
+/// inside `text`, at a byte the text splits at, at or after the last
+/// name's end, so the batch is in order and none overlaps the next. One
+/// name past the rule makes the whole answer no names: an answer that
+/// miscounts its own text is trusted nowhere in it.
+pub fn kept(names: Vec<tehas_ports::Named>, text: &str) -> Vec<tehas_ports::Named> {
+    let mut last = 0usize;
+    for n in &names {
+        let at = usize::try_from(n.at).unwrap_or(usize::MAX);
+        let Some(end) = at.checked_add(usize::try_from(n.len).unwrap_or(usize::MAX)) else {
+            return Vec::new();
+        };
+        if end > text.len()
+            || at < last
+            || !text.is_char_boundary(at)
+            || !text.is_char_boundary(end)
+        {
+            return Vec::new();
+        }
+        last = end;
+    }
+    names
+}
+
+/// The world's names, read and kept: a name that does not read, as much
+/// as one past the batch's rule, is the whole answer's fault and names
+/// nothing.
+pub fn kept_names(
+    names: Vec<crate::bindings::tehas::adapter::outcome::Named>,
+    text: &str,
+) -> Vec<tehas_ports::Named> {
+    names
+        .into_iter()
+        .map(from::named)
+        .collect::<Result<Vec<_>, _>>()
+        .map_or_else(|_| Vec::new(), |names| kept(names, text))
 }
 
 #[cfg(test)]
@@ -2840,5 +2919,90 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    /// The fields added beside old ones cross as themselves, empty where
+    /// an older answer held none.
+    #[test]
+    fn the_new_fields_cross_both_ways() {
+        let mut held = p::MarkHeld::new(p::Mark::Epic, p::MarkId::new("m1"));
+        assert_eq!(from::mark_held(to::mark_held(&held)), Ok(held.clone()));
+        held.created = Some(p::At::new(7));
+        assert_eq!(from::mark_held(to::mark_held(&held)), Ok(held));
+        let key = || p::TicketKey::Number(std::num::NonZeroU64::new(2).unwrap());
+        let mut part = p::Part::new(p::Ref::Here(key()), true);
+        assert_eq!(from::part(to::part(&part)), Ok(part.clone()));
+        part.title = Some("a part".into());
+        part.link = Some(p::WebLink::new("https://example.test/o/p/t/2").unwrap());
+        assert_eq!(from::part(to::part(&part)), Ok(part.clone()));
+        let digest = p::TicketDigest::new(
+            key(),
+            p::TicketState::Open,
+            p::At::new(1),
+            p::At::new(2),
+            p::Revision::new("r1"),
+            p::WebLink::new("https://example.test/o/p/t/1").unwrap(),
+        );
+        let mut change = p::TicketChange::new(digest);
+        assert_eq!(
+            from::ticket_change(to::ticket_change(&change)),
+            Ok(change.clone())
+        );
+        change.parts = vec![part];
+        assert_eq!(from::ticket_change(to::ticket_change(&change)), Ok(change));
+        for page in [
+            p::SitePage::Project,
+            p::SitePage::Tickets(p::Filter {
+                open: Some(true),
+                ..Default::default()
+            }),
+            p::SitePage::Unknown,
+        ] {
+            assert_eq!(from::site_page(to::site_page(&page)), Ok(page));
+        }
+    }
+
+    /// A name crosses as itself, and a batch that miscounts its own text
+    /// is no names: past the end, across a character, out of order, or
+    /// with a link that breaks the ports' rule.
+    #[test]
+    fn a_name_crosses_and_a_bad_batch_names_nothing() {
+        let name = || w::Named {
+            project: "acme/b".into(),
+            here: false,
+            item: w::Item::Change("9".into()),
+            link: "https://example.test/acme/b/c/9".into(),
+            at: 5,
+            len: 8,
+        };
+        let kept = p::Named::new(
+            p::ProjectName::new("acme/b"),
+            false,
+            p::Item::Change(p::ChangeNo::new(9).unwrap()),
+            p::WebLink::new("https://example.test/acme/b/c/9").unwrap(),
+            5,
+            8,
+        );
+        let said = "read change 9 here";
+        assert_eq!(super::kept_names(vec![name()], said), vec![kept]);
+        let past = w::Named {
+            at: 12,
+            len: 8,
+            ..name()
+        };
+        assert!(super::kept_names(vec![past], said).is_empty());
+        let split = w::Named {
+            at: 1,
+            len: 1,
+            ..name()
+        };
+        assert!(super::kept_names(vec![split], "a\u{e9} change 9").is_empty());
+        let second = w::Named { at: 10, ..name() };
+        assert!(super::kept_names(vec![name(), second], said).is_empty());
+        let bad_link = w::Named {
+            link: "http://example.test/x".into(),
+            ..name()
+        };
+        assert!(super::kept_names(vec![bad_link], said).is_empty());
     }
 }

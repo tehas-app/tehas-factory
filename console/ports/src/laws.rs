@@ -77,6 +77,47 @@ pub mod tickets {
         Within,
     };
 
+    /// A part of this project reads with its own title and its own
+    /// link: both agree with the digest of the part's own ticket.
+    /// `key` holds `part` as a part; the fixture holds both.
+    pub fn a_part_has_its_own_title(t: &mut dyn Tickets, key: &TicketKey, part: &TicketKey) -> Law {
+        const LAW: &str = "tickets::a_part_has_its_own_title";
+        let parts = got(LAW, "the parts", t.parts(key))?.into_items();
+        let held = match parts.iter().find(|p| p.key == Ref::Here(part.clone())) {
+            Some(p) => p,
+            None => {
+                return super::broken(
+                    LAW,
+                    format!("the parts of {key:?} are {parts:?}, without {part:?}"),
+                )
+            }
+        };
+        let answers = t.several(std::slice::from_ref(part));
+        let digest = match answers.into_iter().next() {
+            Some((_, Ok(d))) => d,
+            Some((_, Err(o))) => {
+                return super::broken(LAW, format!("the part's own read answered {}", o.line()))
+            }
+            None => return super::broken(LAW, "the part was not answered"),
+        };
+        hold(
+            held.title.as_deref() == Some(digest.title.as_str()),
+            LAW,
+            || {
+                format!(
+                    "the part reads titled {:?}, its ticket {:?}",
+                    held.title, digest.title
+                )
+            },
+        )?;
+        hold(held.link.as_ref() == Some(&digest.link), LAW, || {
+            format!(
+                "the part reads linked {:?}, its ticket {:?}",
+                held.link, digest.link
+            )
+        })
+    }
+
     /// A newest-first page against the whole list it is cut from: each
     /// held once and listed, `updated` never rising, none left out newer
     /// than the last held, as many as fit, and `more` exactly when some
@@ -2314,9 +2355,49 @@ pub mod cites {
 pub mod marks {
     use super::{got, hold, Law};
     use crate::{
-        Act, BlueprintNo, BlueprintWrites, Choice, Cite, Mark, MarkName, Outcome, Refusal, Site,
-        State, TicketWrites,
+        Act, BlueprintNo, BlueprintWrites, Bound, Choice, Cite, Mark, MarkHeld, MarkName, Outcome,
+        Refusal, Site, State, TicketWrites,
     };
+
+    /// The marks read keeps a mark's making time across a rename: the
+    /// fixture's spec made `mark` and `marks` answers a time for it, and
+    /// after `rename` renames it to `renamed` on the site the mark
+    /// stands under the new name at the same time. A site that says
+    /// nothing of when a mark was made breaks this law: it is the site's
+    /// own word of the making.
+    pub fn a_mark_keeps_its_time_over_a_rename(
+        h: &mut dyn TicketWrites,
+        mark: &Mark,
+        renamed: &Mark,
+        bound: Bound,
+        rename: &mut dyn FnMut(),
+    ) -> Law {
+        const LAW: &str = "marks::a_mark_keeps_its_time_over_a_rename";
+        let made_at =
+            |marks: &[MarkHeld], m: &Mark| marks.iter().find(|x| x.mark == *m).map(|x| x.created);
+        let before = got(LAW, "the marks", h.marks(bound))?.into_items();
+        let made = match made_at(&before, mark) {
+            Some(Some(at)) => at,
+            other => {
+                return super::broken(
+                    LAW,
+                    format!("{mark:?} is held made at {other:?}, not at a time"),
+                )
+            }
+        };
+        hold(made_at(&before, renamed).is_none(), LAW, || {
+            format!("the site holds {renamed:?} before the rename")
+        })?;
+        rename();
+        let after = got(LAW, "the marks after", h.marks(bound))?.into_items();
+        hold(made_at(&after, mark).is_none(), LAW, || {
+            format!("marks still holds {mark:?} after the rename")
+        })?;
+        let now = made_at(&after, renamed).flatten();
+        hold(now == Some(made), LAW, || {
+            format!("{renamed:?} is made at {now:?} after the rename, {mark:?} stood at {made:?}")
+        })
+    }
 
     /// `prepare_one` makes the one factory mark held: `marks` then names
     /// it, whatever the others; a second call is done too; a project's own
@@ -2439,8 +2520,28 @@ pub mod delta {
 
     use super::{got, hold, Law};
     use crate::{
-        Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, Tickets, ALL_MAX,
+        Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey, Tickets,
+        ALL_MAX,
     };
+
+    /// A ticket in the delta carries its parts, whole: the `parts` of
+    /// its change are the `parts` read of the same ticket, in the same
+    /// order. The fixture holds `key` with at least one part.
+    pub fn a_changed_ticket_has_its_parts(t: &mut dyn Tickets, key: &TicketKey) -> Law {
+        const LAW: &str = "delta::a_changed_ticket_has_its_parts";
+        let delta = got(LAW, "the delta", t.delta(None, ALL_MAX))?;
+        let change = match delta.tickets.iter().find(|c| c.digest.key == *key) {
+            Some(c) => c,
+            None => return super::broken(LAW, format!("the delta holds no change of {key:?}")),
+        };
+        let parts = got(LAW, "the parts", t.parts(key))?.into_items();
+        hold(change.parts == parts, LAW, || {
+            format!(
+                "the delta holds {:?} as the parts of {key:?}, the read holds {parts:?}",
+                change.parts
+            )
+        })
+    }
 
     /// A comment written on a change after a cursor is in the code host's
     /// delta from that cursor, with its change, and in neither the tickets'
@@ -2722,8 +2823,30 @@ pub mod markers {
     use super::{got, hold, Broken, Law};
     use crate::{
         BlueprintNo, BlueprintWrites, Blueprints, Cite, CommentId, Depth, Marker, MarkerEdit,
-        MarkerKind, TicketKey, Tickets, Window, ALL_MAX,
+        MarkerKind, Site, TicketKey, Tickets, Window, ALL_MAX,
     };
+
+    /// A text that stands in one of the site's own writable markers
+    /// reads as holding a marker of ours: `holds_marker` is true for the
+    /// text `Site::marker_text` answers for each. A site that cannot
+    /// tell answers true as ever, so a text is never written out because
+    /// the site was silent.
+    pub fn a_written_marker_is_held(site: &dyn Site, markers: &[Marker]) -> Law {
+        const LAW: &str = "markers::a_written_marker_is_held";
+        for m in markers {
+            if !m.writable() {
+                continue;
+            }
+            let text = site.marker_text(m);
+            if text.is_empty() {
+                continue;
+            }
+            hold(site.holds_marker(&text), LAW, || {
+                format!("{m:?} stands as {text:?}, which the site says holds no marker")
+            })?;
+        }
+        Ok(())
+    }
 
     /// The text a marker law reads, through the handle that reads it.
     pub enum Text<'a> {
@@ -3999,5 +4122,163 @@ pub mod ledger {
         an_unkept_state_is_healthy(l, &on("unkept"))?;
         a_swap_writes_only_on_a_match(l, &on("swap"), now)?;
         failures_are_kept_within_keep_oldest_first(l, &on("failures"), now)
+    }
+}
+
+/// Laws of the pure answers: what a text names, what a remote reads
+/// back to, and what a page answers. They ask nothing of a supplier:
+/// the same text and the same address read the same over the fake as
+/// over a site.
+pub mod named {
+    use super::{got, hold, Law};
+    use crate::{Access, CodeHost, Filter, Item, ProjectName, Site, SitePage, WebLink};
+
+    /// The host of a link: what stands between `https://` and the first
+    /// `/`, `?` or `#`.
+    fn host(link: &WebLink) -> &str {
+        let rest = link
+            .as_str()
+            .strip_prefix("https://")
+            .unwrap_or(link.as_str());
+        rest.split(['/', '?', '#']).next().unwrap_or("")
+    }
+
+    /// An item's own link names that item and nothing else: the whole
+    /// address is the name, of `project`'s `item`, standing from the
+    /// first byte to the last, and `named` answers the same name.
+    pub fn an_items_own_link_names_it(
+        site: &dyn Site,
+        link: &WebLink,
+        project: &ProjectName,
+        item: &Item,
+    ) -> Law {
+        const LAW: &str = "named::an_items_own_link_names_it";
+        let text = link.as_str();
+        let names = site.names_in(text);
+        let name = match names.as_slice() {
+            [one] => one,
+            many => return super::broken(LAW, format!("{text:?} names {many:?}, not one item")),
+        };
+        hold(name.at == 0, LAW, || {
+            format!("{text:?} is named from {}", name.at)
+        })?;
+        hold(
+            usize::try_from(name.len).is_ok_and(|l| l == text.len()),
+            LAW,
+            || format!("{text:?} is named {} bytes long", name.len),
+        )?;
+        hold(&name.project == project, LAW, || {
+            format!("{text:?} names {name:?} of another project")
+        })?;
+        hold(name.here, LAW, || {
+            format!("{text:?} names a project that is not this site's")
+        })?;
+        hold(&name.item == item, LAW, || {
+            format!("{text:?} names {:?}, not {item:?}", name.item)
+        })?;
+        hold(&name.link == link, LAW, || {
+            format!("{text:?} is opened at {:?}", name.link)
+        })?;
+        let whole = crate::named(site, link);
+        hold(whole.as_ref() == Some(name), LAW, || {
+            format!("the whole address reads {whole:?}, the text read {name:?}")
+        })
+    }
+
+    /// The site's own word for an item, held in a sentence, names that
+    /// item: `names_in` answers it once, at the place the cite stands,
+    /// of `project`, and `here` as it is asked.
+    pub fn a_cite_names_its_item(
+        site: &dyn Site,
+        cite: &str,
+        project: &ProjectName,
+        here: bool,
+        item: &Item,
+    ) -> Law {
+        const LAW: &str = "named::a_cite_names_its_item";
+        let text = format!("read {cite} here");
+        let names = site.names_in(&text);
+        let name = match names.as_slice() {
+            [one] => one,
+            many => return super::broken(LAW, format!("{text:?} names {many:?}, not one item")),
+        };
+        hold(name.at as usize == 5, LAW, || {
+            format!("{cite:?} in {text:?} stands at {}, not 5", name.at)
+        })?;
+        hold(
+            usize::try_from(name.len).is_ok_and(|l| l == cite.len()),
+            LAW,
+            || format!("{cite:?} in {text:?} is named {} bytes long", name.len),
+        )?;
+        hold(&name.project == project, LAW, || {
+            format!("{cite:?} in {text:?} names {name:?} of another project")
+        })?;
+        hold(name.here == here, LAW, || {
+            format!(
+                "{cite:?} in {text:?} names it here {}, asked {here}",
+                name.here
+            )
+        })?;
+        hold(&name.item == item, LAW, || {
+            format!("{cite:?} in {text:?} names {:?}, not {item:?}", name.item)
+        })
+    }
+
+    /// A cite inside code names nothing: the site reads the text whole
+    /// and leaves what stands between backticks alone.
+    pub fn nothing_in_code_is_named(site: &dyn Site, cite: &str) -> Law {
+        const LAW: &str = "named::nothing_in_code_is_named";
+        let text = format!("a text with `{cite}` in code");
+        let names = site.names_in(&text);
+        hold(names.is_empty(), LAW, || {
+            format!("{text:?} names {names:?}")
+        })
+    }
+
+    /// A project's own remote, as the code host answers it, reads back
+    /// to that project: `project_of` names the same project the site
+    /// holds. `h` is a handle of `site`'s realm.
+    pub fn the_remote_of_a_project_names_it(
+        site: &dyn Site,
+        h: &mut dyn CodeHost,
+        project: &ProjectName,
+    ) -> Law {
+        const LAW: &str = "named::the_remote_of_a_project_names_it";
+        let remote = got(LAW, "the remote", h.remote(Access::Fetch))?.url;
+        let read = match site.project_of(&remote) {
+            Some(p) => p,
+            None => return super::broken(LAW, format!("{remote:?} reads back to no project")),
+        };
+        hold(&read == project, LAW, || {
+            format!("{remote:?} reads back to {read:?}, not {project:?}")
+        })
+    }
+
+    /// The project's page stands, its ticket list stands on the same
+    /// host, and a page this copy does not know is none: the site
+    /// answers None, never a guess.
+    pub fn a_page_is_on_the_sites_host(site: &dyn Site) -> Law {
+        const LAW: &str = "named::a_page_is_on_the_sites_host";
+        let project = match site.page(&SitePage::Project) {
+            Some(link) => link,
+            None => return super::broken(LAW, "the site has no page of its own"),
+        };
+        let tickets = match site.page(&SitePage::Tickets(Filter::default())) {
+            Some(link) => link,
+            None => return super::broken(LAW, "the site has no page of its tickets"),
+        };
+        hold(host(&project) == host(&tickets), LAW, || {
+            format!(
+                "the project page is on {:?} and the ticket page on {:?}",
+                host(&project),
+                host(&tickets)
+            )
+        })?;
+        hold(site.page(&SitePage::Unknown).is_none(), LAW, || {
+            format!(
+                "a page this copy does not know answers {:?}",
+                site.page(&SitePage::Unknown)
+            )
+        })
     }
 }

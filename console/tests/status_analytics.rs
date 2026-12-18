@@ -21,25 +21,39 @@ const OUTCOMES: &str = "{\"api\":1,\"outcomes\":1,\"file\":\"outcomes.jsonl\",\"
 const ANALYTICS: &str = r#"[ "$1" != sessions ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/sessions.jsonl" >"$3/sessions.jsonl"; }
     [ "$1" != outcomes ] || { mkdir -p "$3" && chmod 700 "$3" && cat "$T/outcomes.jsonl" >"$3/outcomes.jsonl"; }"#;
 
-/// A host as the harness made it, the queue empty as the quiet gh had it,
+/// A host as the harness made it, the queue empty as the quiet site has it,
 /// the stub program and no store.
 fn world(name: &str) -> World {
     let w = World::new(&format!("analytics-{name}"));
     let libexec = w.home.join("libexec");
     fs::remove_dir_all(&libexec).unwrap();
     fs::create_dir(libexec).unwrap();
-    // The built-in cats the page reset() planted, the four issues; the quiet
-    // gh answered the queue empty, so the override keeps the old bytes.
-    w.fx("issues-page.json", &search_page(&[]));
     w.stub_analytics(ANALYTICS);
     w.fx("sessions.jsonl", SESSIONS);
     w.fx("outcomes.jsonl", OUTCOMES);
-    // The drained status asks the operator's site for the queue: an empty
+    // The status asks the operator's site for the queue: an empty
     // repository answers, and the stub gh of the PATH stays for the reads
     // the ports do not answer (the epics graphql).
-    w.epics_page(&[]);
-    w.sites_from_fixtures();
+    let _st = w.serve_keeping_gh(served_world());
     w
+}
+
+/// `serve_with`, keeping the stub gh of the PATH for the epics read the
+/// ports do not yet answer, with `faults` armed on the way to the sockets.
+fn serve_faults(
+    w: &World,
+    site: tehas_ports::fake::World,
+    faults: impl FnOnce(
+        tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
+    ) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
+) -> Stand {
+    let st = w.serve_with(site, faults);
+    w.gh_stub(
+        r#"case "$*" in
+  *subIssues*) cat "$T/epics-page.json" ;;
+esac"#,
+    );
+    st
 }
 
 fn snap(w: &World) -> PathBuf {
@@ -107,17 +121,15 @@ fn a_run_asks_for_the_snapshot_and_the_counts_and_writes_nothing_under_live() {
 fn the_files_are_asked_for_after_the_runs_events_so_they_hold_them() {
     let w = world("events");
     w.status();
-    // The built-in's sort case cats this page and sets the events-next
-    // marker, so the run's closed read follows it; with no closed.json it
-    // takes shipped.json: empty, from reset(), as the page the deleted stub
-    // echoed.
-    w.fx(
-        "issues-page.json",
-        &search_page(&[common::issue(5, "tehas:awaiting-merge", "OPEN")]),
-    );
-    // The drained queue read is the site's: the world is rebuilt from the
-    // page the law has just written, so issue 5 stands in the queue.
-    w.sites_from_fixtures();
+    // Issue 5 joins the queue: the site is stood again with it, so the
+    // run's queue read finds it newly awaiting.
+    let world = served_world();
+    world.clone().ticket(5, |t| {
+        t.title("t")
+            .text("Words.")
+            .mark(typed_mark("tehas:awaiting-merge").expect("a known mark"))
+    });
+    let _st = w.serve_keeping_gh(world);
     let _ = fs::remove_file(w.t().join("calls/analytics"));
     w.status();
     assert_eq!(
@@ -129,7 +141,23 @@ fn the_files_are_asked_for_after_the_runs_events_so_they_hold_them() {
 #[test]
 fn a_run_that_ends_early_because_github_does_not_answer_still_writes_the_snapshot() {
     let w = world("down");
-    w.touch("gh-down");
+    // The site answers nothing: every read of the run fails, and the
+    // snapshot still goes out.
+    let _st = serve_faults(&w, served_world(), |f| {
+        let down = tehas_ports::fake::Fault::Server { applied: false };
+        f.on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::List),
+            down,
+        )
+        .on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::ClosedSince),
+            down,
+        )
+        .on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::Count),
+            down,
+        )
+    });
     let r = w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(read(&snap(&w)), SESSIONS);
@@ -138,13 +166,13 @@ fn a_run_that_ends_early_because_github_does_not_answer_still_writes_the_snapsho
 #[test]
 fn a_run_that_is_told_to_stop_starts_no_read_and_still_writes_the_snapshot() {
     let w = world("stop");
-    // The drained queue read stands on the site: its first call is held at
-    // the gate, and the marker says the read has started. The run is told
-    // to stop there: it starts no read past the one it is in, and the
+    // The queue read stands on the site: its first call is held at the
+    // gate, and the marker says the read has started. The run is told to
+    // stop there: it starts no read past the one it is in, and the
     // snapshot still goes out.
     let gate = tehas_ports::fake::Gate::new();
     let held = gate;
-    w.site_faults(move |f| {
+    let _st = serve_faults(&w, served_world(), move |f| {
         f.on(
             tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::List),
             tehas_ports::fake::Fault::Held(held),
