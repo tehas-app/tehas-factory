@@ -19,9 +19,38 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.10 (2026-12-18)
+
+The tenth alpha of the 2.2 line. The ninth published no packages, so this one carries its changes too. The built-in GitHub code host is gone from the factory, and the factory runs on the github plugin v2.0.0-alpha.8. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The built-in GitHub code host is gone. What read it reads the operator's adapter host (tehas-app/tehas-factory#5448)
+- `tehas plan` files a plan through the operator's adapter host, and its answer shows what it filed on any code host (tehas-app/tehas-factory#5448)
+- `tehas update` carries a pause set on the control issue again, through the adapter host. A host without one updates nothing (tehas-app/tehas-factory#5448)
+- The console reads the newest release through the adapter host, so its update page shows it again (tehas-app/tehas-factory#5218)
+- The factory runs on the github plugin v2.0.0-alpha.8, and its entry carries the name people see (tehas-app/tehas-factory#5070)
+- A plugin must export the credential interface. One built before that is refused (tehas-app/tehas-factory#5223)
+- The site answers which items a text names, which project a remote belongs to, the address of a page, whether a text holds a marker, and the address to write a commit author from (tehas-app/tehas-factory#5223)
+- Every credential call goes through the credential port, the sign in of the plugin gate among them (tehas-app/tehas-factory#5179, tehas-app/tehas-factory#5230)
+- The route table of a plugin can name the site's own words for the kinds of history events (tehas-app/tehas-factory#5391)
+- `cargo xtask adapter-fetch` gives a checkout the pinned plugin files (tehas-app/tehas-factory#5199)
+
+### Known issues
+
+- Signing in and every other credential call are refused: the plugin does not serve them yet.
+- Where no adapter host serves the tickets, `tehas start` cannot approve an open issue or withdraw an approval. It stops and starts nothing (tehas-app/tehas-factory#5079).
+- A first install does not carry over a pause set on the old control issue. Pause the host by hand after it (tehas-app/tehas-factory#5079).
+- A fresh install does not make the `tehas:ready` label. Make it by hand before the first issue is labelled (tehas-app/tehas-factory#5181).
+- In a checkout, the task that checks the pins refuses to read releases and tags (tehas-app/tehas-factory#5444).
+
+### Adopter action
+
+- Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.10`. `latest` never points at a pre-release.
+
 ## v2.2.0-alpha.9 (2026-12-18)
 
-The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the factory: filing a plan and the pause carried by an update now go through the operator's adapter host, the route table reads the credential words the plugin writes, and every credential call goes through the credential port. For test hosts only: interfaces may still change between alphas.
+The ninth alpha of the 2.2 line. It published no packages: its changes stand in the tenth alpha. The built-in GitHub code host is gone from the factory: filing a plan and the pause carried by an update now go through the operator's adapter host, the route table reads the credential words the plugin writes, and every credential call goes through the credential port. For test hosts only: interfaces may still change between alphas.
 
 ### Changes
 
@@ -44,7 +73,7 @@ The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the 
 
 ### Adopter action
 
-- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.9), since latest never points at a pre-release.
+- Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.9`. `latest` never points at a pre-release.
 
 ## v2.2.0-alpha.8 (2026-12-17)
 
