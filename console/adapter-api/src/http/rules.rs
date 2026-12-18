@@ -240,7 +240,7 @@ pub fn query_listed(keys: &[(String, Type)], query: &[(String, String)]) -> bool
     query.iter().all(|(k, v)| {
         keys.iter()
             .find(|(q, _)| q == k)
-            .is_none_or(|(_, t)| typed(v, t))
+            .is_none_or(|(_, t)| typed(v, *t))
     })
 }
 
