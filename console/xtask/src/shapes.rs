@@ -708,7 +708,10 @@ mod tests {
                 block("world adapter imports, grows"),
                 ["outcome", "http", "log", "blobs"]
             );
-            assert_eq!(block("world adapter exports, closed"), ["site"]);
+            assert_eq!(
+                block("world adapter exports, closed"),
+                ["site", "credential"]
+            );
             // http as http.wit gives it, log as log.wit gives it.
             assert!(block("interface http, grows").contains(
                 &"http.request: func(req: http.outbound) -> result<http.answer, http.error>".into()

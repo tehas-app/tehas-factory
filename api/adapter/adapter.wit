@@ -3237,11 +3237,15 @@ interface site {
 }
 
 /// An adapter plugin's world: it exports the site and imports only
-/// what the host gives it.
+/// what the host gives it. The credential interface is the factory's
+/// copy beside this file; the plugin exports it from the first build
+/// and refuses every call of it, never answering a credential call
+/// itself (tehas-factory#3325 fills what it will serve).
 world adapter {
   import outcome;
   import http;
   import log;
   import blobs;
   export site;
+  export credential;
 }
