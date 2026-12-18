@@ -12,26 +12,42 @@
 //! limit, and state/platform-fetch says when it last tried and last
 //! succeeded, so a read that hangs or fails is tried again an hour later
 //! and changes nothing else. The read of the newest published release
-//! stands with no served answer: no call goes out for it, and the answer
-//! last kept in state/platform-newest is what the file shows, until the
-//! follow-up unit brings the read back.
+//! runs on that same beat and reaches GitHub through the plugin alone,
+//! over a child host of the release project (DS4): the answer last kept
+//! in state/platform-newest is what the file shows when no child answers.
 
 use crate::jq::{obj, J};
-use crate::update::release::{prerelease, stale, tag_ok};
+use crate::update::release::{older, prerelease, stale, tag_ok};
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::time;
+use tehas_ports::{Actor, CodeHost, Got, Outcome, Passing, Release, Scope, Sent};
 
 const FETCH_EVERY: i64 = 3600;
 const FETCH_LIMIT: u64 = 60;
+/// How many of the newest releases the read asks for, as its old
+/// `per_page=100` did. The plugin reads every page of the list up to its
+/// own bound of a thousand before it takes these: a project with more
+/// releases than that answers the read `Unread(Cut)` instead, where the
+/// old one-page call kept answering from the first hundred.
+const RECENT: u32 = 100;
+
+/// The handle maker of the release reads: the console's wiring makes the
+/// child host of the closed set and hands its site, with a caller of its
+/// own (DS4 3.1, row 10).
+type Releases<'a> = &'a dyn Fn(&Actor, &str, Duration) -> Got<Box<dyn CodeHost + Send>>;
 
 /// Write live/platform.json, or take it away on a host with no platform.
 pub fn write(home: &Path, live: &Path) {
     match installed(home) {
-        Some(version) if !version.is_empty() => release(home, live, &version),
+        Some(version) if !version.is_empty() => {
+            release(home, live, &version, &crate::wiring::platform_releases)
+        }
         Some(_) => checkout(home, live),
         None => {}
     }
@@ -49,6 +65,62 @@ fn installed(home: &Path) -> Option<String> {
     let text = fs::read(&version).ok()?;
     let text = String::from_utf8_lossy(&text);
     Some(text.lines().next().unwrap_or_default().to_string())
+}
+
+/// The newest of these releases by version, not by date: published
+/// `vX.Y.Z` tags only, no draft and no prerelease. None when the list holds
+/// none, which ends the read as a list that failed.
+fn newest_of(list: &[Release]) -> Option<String> {
+    let mut newest: Option<&str> = None;
+    for release in list {
+        if release.draft || release.prerelease {
+            continue;
+        }
+        let tag = release.tag.as_str();
+        if !tag_ok(tag) || prerelease(tag) {
+            continue;
+        }
+        if newest.is_none_or(|n| !older(tag, n)) {
+            newest = Some(tag);
+        }
+    }
+    newest.map(str::to_string)
+}
+
+/// Whether the factory's answer, to the handle's making or to its call,
+/// sends the read to the anonymous handle: no credential to lend or no
+/// child to run, nothing sent. The rule `tehas update`'s release reads use
+/// (console/ops/src/update/release.rs), here for the host's own read.
+fn anonymous_instead(o: &Outcome) -> bool {
+    matches!(
+        o,
+        Outcome::SignedOut
+            | Outcome::Forbidden
+            | Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            }
+    )
+}
+
+/// The newest published release, or nothing when no child answers or
+/// names none. The factory's handle at read scope asks first, and the
+/// anonymous one answers when that says so: the read goes out as nobody
+/// over the child host, the plugin owning the call (DS4 3.1, row 10).
+fn newest_read(site: Releases<'_>) -> Option<String> {
+    let repo = tehas_core::release::repo()?;
+    let first = NonZeroU32::new(RECENT)?;
+    let ask = |by: Actor| -> Got<Vec<Release>> {
+        let mut host = site(&by, &repo, Duration::from_secs(FETCH_LIMIT))?;
+        host.recent_releases(first).map(|t| t.items)
+    };
+    match ask(Actor::Ours(Scope::Read)) {
+        Ok(list) => newest_of(&list),
+        Err(o) if anonymous_instead(&o) => {
+            ask(Actor::Anonymous).ok().and_then(|list| newest_of(&list))
+        }
+        Err(_) => None,
+    }
 }
 
 /// state/platform-fetch: when a read was last tried and when one last
@@ -92,20 +164,19 @@ fn put(live: &Path, file: &J) {
 }
 
 /// A host that runs a release: the version current points at, the newest
-/// there is, and nothing of a checkout it may still hold. The newest is
-/// what the last answered read kept: the read itself stands with no served
-/// answer now, so no call goes out for it. A cached newest that is no
-/// version, or older than the installed one, or beside an installed
-/// version that is none, goes, and nothing replaces it until the follow-up
-/// unit brings the read back. A prerelease is ahead of the newest release,
-/// so an older newest stays beside one. The commit is the one the release
-/// was built from, from its COMMIT file, and is left out when the release
-/// has none.
-fn release(home: &Path, live: &Path, installed: &str) {
+/// there is, and nothing of a checkout it may still hold. The newest comes
+/// from the read of the plugin over the child host, at most hourly: a
+/// cached newest that is no version, or older than the installed one, or
+/// beside an installed version that is none, goes, and the next read asks
+/// again. A prerelease is ahead of the newest release, so an older newest
+/// stays beside one. The commit is the one the release was built from,
+/// from its COMMIT file, and is left out when the release has none.
+fn release(home: &Path, live: &Path, installed: &str, site: Releases<'_>) {
     let at = Home::new(home);
     let stamp = at.state(State::PlatformFetch);
     let cache = at.state(State::PlatformNewest);
-    let (_, fetched) = stamp_read(&stamp);
+    let now = time::now();
+    let (last, mut fetched) = stamp_read(&stamp);
     let cached = fs::read_to_string(&cache).unwrap_or_default();
     let mut newest = cached.lines().next().unwrap_or_default().to_string();
     if !newest.is_empty()
@@ -114,6 +185,17 @@ fn release(home: &Path, live: &Path, installed: &str) {
     {
         let _ = fs::remove_file(&cache);
         newest.clear();
+    }
+    if now - last >= FETCH_EVERY {
+        // The attempt is remembered first, so a read that hangs or fails is
+        // not tried at every poll.
+        stamp_write(&stamp, now, &fetched);
+        if let Some(got) = newest_read(site) {
+            newest = got;
+            fetched = now.to_string();
+            let _ = fs::write(&cache, format!("{newest}\n"));
+            stamp_write(&stamp, now, &fetched);
+        }
     }
     let mut fields = vec![
         ("generatedAt", J::str(time::iso(time::now()))),
@@ -260,10 +342,10 @@ mod tests {
         let now = time::now();
         fs::write(at.state(State::PlatformFetch), format!("{now} {now}\n")).unwrap();
         fs::write(at.state(State::PlatformNewest), "v0.22.1\n").unwrap();
-        release(&home, &live, "v0.23.0-rc.2");
+        release(&home, &live, "v0.23.0-rc.2", &no_site);
         let file = J::parse(&fs::read_to_string(live.join("platform.json")).unwrap()).unwrap();
         assert_eq!(file.get("newest").as_str(), Some("v0.22.1"));
-        release(&home, &live, "v0.23.0");
+        release(&home, &live, "v0.23.0", &no_site);
         let file = J::parse(&fs::read_to_string(live.join("platform.json")).unwrap()).unwrap();
         assert!(file.get("newest").is_null());
     }
@@ -281,7 +363,7 @@ mod tests {
         fs::write(at.state(State::PlatformFetch), format!("{now} {now}\n")).unwrap();
         let commit = |text: &str| {
             fs::write(home.join("current/COMMIT"), text).unwrap();
-            release(&home, &live, "v1.0.0-alpha.1");
+            release(&home, &live, "v1.0.0-alpha.1", &no_site);
             let file = J::parse(&fs::read_to_string(live.join("platform.json")).unwrap()).unwrap();
             assert_eq!(file.get("release").as_str(), Some("v1.0.0-alpha.1"));
             file.get("commit").as_str().map(str::to_string)
@@ -291,7 +373,7 @@ mod tests {
         assert_eq!(commit("not a commit\n"), None);
         assert_eq!(commit(&sha[..39]), None);
         fs::remove_file(home.join("current/COMMIT")).unwrap();
-        release(&home, &live, "v1.0.0-alpha.1");
+        release(&home, &live, "v1.0.0-alpha.1", &no_site);
         let file = J::parse(&fs::read_to_string(live.join("platform.json")).unwrap()).unwrap();
         assert!(matches!(file.get("commit"), J::Null));
     }
@@ -300,5 +382,129 @@ mod tests {
     fn the_time_of_a_stamp() {
         assert_eq!(time_of("1"), J::str("1970-01-01T00:00:01Z"));
         assert_eq!(time_of(""), J::Null);
+    }
+
+    /// A handle maker no read may answer with: the tests that use it keep
+    /// the fetch inside the hour, so the release is never asked for.
+    fn no_site(_: &Actor, _: &str, _: Duration) -> Got<Box<dyn CodeHost + Send>> {
+        Err(Outcome::Refused(tehas_ports::Refusal::Unsupported))
+    }
+
+    /// The newest is by version, and drafts, prereleases and tags that are
+    /// no version are passed over.
+    #[test]
+    fn the_newest_is_by_version_and_leaves_out_what_is_not_published() {
+        let list = vec![
+            release_of("v0.9.0", false, false),
+            release_of("v0.10.0", false, false),
+            release_of("v0.11.0", true, false),
+            release_of("v0.12.0", false, true),
+            release_of("nightly", false, false),
+            release_of("v0.11.0-rc.1", false, true),
+            // A prerelease is never the newest, flagged or not.
+            release_of("v0.11.0-rc.2", false, false),
+        ];
+        assert_eq!(newest_of(&list).as_deref(), Some("v0.10.0"));
+        assert_eq!(newest_of(&[]), None);
+        // A draft is passed over before its tag is weighed.
+        assert_eq!(newest_of(&[release_of("v9.9.9", true, false)]), None);
+    }
+
+    /// The read of the newest published release asks the factory's handle
+    /// at read scope first, and its answer fills the file, the cache and
+    /// the stamp.
+    #[test]
+    fn a_fresh_read_fills_the_file_the_cache_and_the_stamp() {
+        use tehas_ports::Site;
+        let home = tehas_core::testdir::TestDir::new("read");
+        let at = Home::new(home.to_path_buf());
+        let live = at.live_dir();
+        fs::create_dir_all(at.state_dir()).unwrap();
+        fs::create_dir_all(&live).unwrap();
+        let world = tehas_ports::fake::World::new()
+            .release("v0.10.0", &[])
+            .release("v0.9.0", &[]);
+        let site = |by: &Actor, _: &str, _: Duration| {
+            tehas_ports::fake::FakeSite::new(&world)
+                .code_host(by, tehas_ports::Caller::new("platform"))
+                .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
+        };
+        release(&home, &live, "v0.9.0", &site);
+        let file = J::parse(&fs::read_to_string(live.join("platform.json")).unwrap()).unwrap();
+        assert_eq!(file.get("newest").as_str(), Some("v0.10.0"));
+        assert!(!file.get("fetchedAt").is_null());
+        assert_eq!(
+            fs::read_to_string(at.state(State::PlatformNewest)).unwrap(),
+            "v0.10.0\n"
+        );
+        let (last, fetched) = stamp_read(&at.state(State::PlatformFetch));
+        assert!(last > 0);
+        assert_eq!(fetched, last.to_string());
+    }
+
+    /// A factory try that could lend nothing sends the read to the
+    /// anonymous handle; a failure that may have been sent does not.
+    #[test]
+    fn a_try_that_sent_nothing_falls_to_the_anonymous_handle() {
+        use tehas_ports::Site;
+        let world = tehas_ports::fake::World::new().release("v0.10.0", &[]);
+        let site = |by: &Actor, _: &str, _: Duration| {
+            if *by == Actor::Anonymous {
+                tehas_ports::fake::FakeSite::new(&world)
+                    .code_host(by, tehas_ports::Caller::new("platform"))
+                    .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
+            } else {
+                Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                })
+            }
+        };
+        assert_eq!(newest_read(&site).as_deref(), Some("v0.10.0"));
+        let site = |by: &Actor, _: &str, _: Duration| {
+            if *by == Actor::Anonymous {
+                panic!("a failure that may have been sent does not fall to the anonymous handle")
+            }
+            Err(Outcome::Unavailable {
+                why: Passing::Server,
+                sent: tehas_ports::Sent::Maybe,
+            })
+        };
+        assert_eq!(newest_read(&site), None);
+    }
+
+    /// A child that answers nothing keeps the cached newest: the file
+    /// shows what the last answered read kept, and nothing was owed.
+    #[test]
+    fn a_child_that_answers_nothing_keeps_the_cached_newest() {
+        let home = tehas_core::testdir::TestDir::new("kept");
+        let at = Home::new(home.to_path_buf());
+        let live = at.live_dir();
+        fs::create_dir_all(at.state_dir()).unwrap();
+        fs::create_dir_all(&live).unwrap();
+        fs::write(at.state(State::PlatformNewest), "v0.10.0\n").unwrap();
+        let site = |_: &Actor, _: &str, _: Duration| {
+            Err(Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            })
+        };
+        release(&home, &live, "v0.9.0", &site);
+        let file = J::parse(&fs::read_to_string(live.join("platform.json")).unwrap()).unwrap();
+        assert_eq!(file.get("newest").as_str(), Some("v0.10.0"));
+        // The attempt is remembered, so no read is tried at every poll.
+        let (last, _) = stamp_read(&at.state(State::PlatformFetch));
+        assert!(last > 0);
+    }
+
+    fn release_of(tag: &str, draft: bool, prerelease: bool) -> Release {
+        let mut r = Release::new(
+            tehas_ports::ReleaseId::new(tag),
+            tehas_ports::TagName::new(tag).unwrap(),
+            tehas_ports::WebLink::new("https://example.test/r").unwrap(),
+        );
+        r.draft = draft;
+        r.prerelease = prerelease;
+        r
     }
 }

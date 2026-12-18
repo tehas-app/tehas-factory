@@ -1,7 +1,9 @@
 //! The fixture the adapter host's runtime laws run on: a component of
 //! the world's own WIT under `api/adapter` whose exports the laws ask to
-//! loop, grow, answer or trap, and the short-named temporary directories
-//! the sockets of a served host bind in.
+//! loop, grow, answer or trap, the plain component the neutral host's
+//! laws load, made from the same WIT by the same hand and none of the
+//! adapter's own, and the short-named temporary directories the sockets
+//! of a served host bind in.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -261,6 +263,28 @@ fn laws_ops() -> String {
     serde_json::Value::Object(map).to_string()
 }
 
+/// As [`laws_release`], with the one entry named `plugin`: the naming
+/// law's release, where the default adapter's name travels with the
+/// entry and with nothing else beside it.
+pub fn release_named(wasm: &[u8], plugin: &str) -> (String, Vec<u8>) {
+    let (pin, bytes) = laws_release(wasm);
+    let mut all: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("the rewritten entries are JSON");
+    all["entries"][0]["plugin"] = serde_json::json!(plugin);
+    (pin, all.to_string().into_bytes())
+}
+
+/// The plugin name the release's default entries give the default
+/// adapter, read from the file and named by nothing else.
+pub fn default_name() -> String {
+    let all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    all["entries"][0]["plugin"]
+        .as_str()
+        .expect("the entry names its plugin")
+        .to_string()
+}
+
 pub fn bound(n: u32) -> Bound {
     Bound::new(n).expect("a bound")
 }
@@ -338,6 +362,12 @@ pub enum Kind {
     /// #7 whatever was asked, its link [`LEFT_LINK`] and the rest zeroed.
     /// Every other read traps, so a join that reads a blueprint fails.
     LeftBoard,
+    /// The plain kind, of the fixture that is not the GitHub adapter's:
+    /// `[method]tickets.cite` answers [`PLAIN_ANSWER`], a lone text, and
+    /// every other answer is the site's plain one. It asks nothing, so
+    /// no request shape of the GitHub adapter's and no word of its names
+    /// stands in the component's bytes.
+    Plain,
     /// The naming kind: the site's `configure-instance` records the words
     /// it is given into the module's own memory, `[static]tickets.open`
     /// records the opening of a handle, and `mark-name` answers what was
@@ -500,6 +530,14 @@ pub const PERSISTED: &str = "/api/query";
 /// The path the graphql kind's request is a POST to: the GitHub
 /// adapter's endpoint.
 pub const GRAPHQL: &str = "/graphql";
+
+/// The name the plain component carries in a custom section of the
+/// component: its own name, an entry's plugin named by no word of it.
+pub const PLAIN_NAME: &str = "plain-site";
+
+/// The word the plain component's cite answers: the marker a law reads
+/// back to see the component answering as itself.
+pub const PLAIN_ANSWER: &str = "plain-answer";
 
 fn dir(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -1091,6 +1129,25 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
             .unwrap();
             continue;
         }
+        if f.name == "[method]tickets.cite" && matches!(kind, Kind::Plain) {
+            // The plain component's own word: the cite answers the
+            // marker, a lone text crossing as the place of its pointer
+            // and length, as the site's plain answers do.
+            assert_eq!(export.results.len(), 1, "a lone text crosses as its place");
+            writeln!(data, "(data (i32.const {DATA}) \"{PLAIN_ANSWER}\")").unwrap();
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                 \x20 (local.set $r (call $alloc (i32.const 8)))\n\
+                 \x20 (i32.store (local.get $r) (i32.const {DATA}))\n\
+                 \x20 (i32.store offset=4 (local.get $r) (i32.const {}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+                PLAIN_ANSWER.len(),
+            )
+            .unwrap();
+            continue;
+        }
         let persisted = match (kind, f.name.as_str()) {
             (Kind::Persisted(op), "[method]tickets.what-is" | "[method]tickets.count") => {
                 Some((*op, PERSISTED))
@@ -1349,6 +1406,51 @@ fn unname(text: &str) -> String {
         text = text.replace(piece, "");
     }
     text
+}
+
+/// The bytes of the fixture that is not the GitHub adapter's: the same
+/// world's WIT as [`component`], the [`Kind::Plain`] answers whose cite
+/// names [`PLAIN_ANSWER`], and the component carrying [`PLAIN_NAME`] in
+/// a custom section of its own. No word of the GitHub adapter's names
+/// stands in its bytes, and the laws of the neutral host load it.
+pub fn plain() -> Vec<u8> {
+    let mut resolve = Resolve::new();
+    let (package, _) = resolve
+        .push_dir(dir("../../api/adapter"))
+        .expect("api/adapter resolves");
+    let world: WorldId = resolve
+        .select_world(&[package], Some("adapter"))
+        .expect("the adapter world");
+    encode_named(&resolve, world, Kind::Plain, PLAIN_NAME)
+}
+
+/// As [`encode`], with the component carrying `name` in a custom section
+/// of its own: the section holds the name it gives the component by.
+fn encode_named(resolve: &Resolve, world: WorldId, kind: Kind, name: &str) -> Vec<u8> {
+    let mut bytes = encode(resolve, world, kind);
+    // A component's custom section: its id, its length, the name of the
+    // section, and what it holds.
+    let mut section = leb(u32::try_from(name.len()).expect("a short name"));
+    section.extend_from_slice(name.as_bytes());
+    section.extend_from_slice(name.as_bytes());
+    bytes.push(0);
+    bytes.extend(leb(u32::try_from(section.len()).expect("a short section")));
+    bytes.extend(section);
+    bytes
+}
+
+/// The number as unsigned LEB128, the wasm way of counting a section.
+fn leb(mut n: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
 }
 
 /// The core module of `kind` wrapped into a component of `world`, as a
