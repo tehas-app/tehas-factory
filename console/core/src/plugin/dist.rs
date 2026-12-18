@@ -2552,12 +2552,11 @@ mod tests {
         );
     }
 
-    /// The vetting asks the list it is given, never one it keeps: the
-    /// manager's word that every law hands in the shipped list, so a
-    /// constant put back would stay green, is held here with a made up
-    /// list of two hosts, where the second stands and github.com is
-    /// refused while the list does not name it
-    /// (tehas-app/tehas-factory#5087, the manager's msg 9528).
+    /// The vetting asks the list it is given, never one it keeps. The
+    /// other laws hand in the shipped list, so a host written back into
+    /// the code would stay unseen there. Here the list is made up: its
+    /// second host stands, and github.com is refused while the list does
+    /// not name it (tehas-app/tehas-factory#5087).
     #[test]
     fn the_vetting_asks_the_list_it_is_given_and_not_one_it_keeps() {
         let small = "export const x = 1;\n";

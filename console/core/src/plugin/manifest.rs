@@ -2493,7 +2493,7 @@ mod tests {
     /// The fetch builds its address from the list it is given, never one
     /// it keeps: with a made up list of two hosts the second stands and
     /// github.com finds no address while the list does not name it
-    /// (tehas-app/tehas-factory#5087, the manager's msg 9528).
+    /// (tehas-app/tehas-factory#5087).
     #[test]
     fn the_fetch_builds_from_the_list_it_is_given_and_not_one_it_keeps() {
         let commit = "0123456789abcdef0123456789abcdef01234567";
