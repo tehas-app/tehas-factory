@@ -172,6 +172,190 @@ fn a_component_stands_only_where_the_adapter_names_one() {
     );
 }
 
+/// The point the poll's gate asks: the hook that stands before a cycle
+/// starts, whose entry the door compiles as a component.
+const GATE: &str = "hook:before:cycle.started";
+
+/// A component's bytes, from the repository's own probe: a real component
+/// of the plugin world, committed compiled beside these laws, the way a
+/// componentize-js build stands at a plugin's hook entry.
+fn component() -> Vec<u8> {
+    include_bytes!("service_laws/probe.wasm").to_vec()
+}
+
+/// The manifest of a gated plugin: its hook at the point names `entry`,
+/// which its `wasm` list holds beside the core module `score`.
+fn gated_manifest(entry: &str) -> String {
+    serde_json::json!({
+        "plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo",
+        "asks": ["product", GATE], "timeout": 60, "driver": "dist/driver/main.js",
+        "hooks": [{"at": GATE, "entry": entry}],
+        "wasm": {"gate": {"path": entry}, "score": {"path": "dist/wasm/score.wasm"}},
+    })
+    .to_string()
+}
+
+/// The folder of the gated plugin above: the driver's text, the module at
+/// the hook's entry, and the core module beside it.
+fn gated_plugin(d: &Path, entry: &str, gate: &[u8], score: &[u8]) {
+    std::fs::write(d.join("tehas-plugin.json"), gated_manifest(entry)).unwrap();
+    std::fs::create_dir_all(d.join("dist/driver")).unwrap();
+    std::fs::create_dir_all(d.join("dist/wasm")).unwrap();
+    std::fs::write(
+        d.join("dist/driver/main.js"),
+        "export function run(c) { return c; }\n",
+    )
+    .unwrap();
+    std::fs::write(d.join(entry), gate).unwrap();
+    std::fs::write(d.join("dist/wasm/score.wasm"), score).unwrap();
+}
+
+/// What the answer said of one audited file: whether it kept it, the
+/// whys it named, and the sha256 of the bytes it read.
+fn audited(text: &str, file: &str) -> (bool, Vec<String>, String) {
+    let j: Value = serde_json::from_str(text).unwrap();
+    let e = j["audited"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["file"] == file)
+        .unwrap_or_else(|| panic!("no audited entry for {file} in {text}"));
+    (
+        e["ok"].as_bool().unwrap(),
+        e["whys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap().to_string())
+            .collect(),
+        e["sha256"].as_str().unwrap().to_string(),
+    )
+}
+
+/// The gate runs a component: the module at the hook's entry is a
+/// componentize-js component the door compiles and drives (the gate laws
+/// of `gate_real_laws` hand the door these very bytes). Vetting must
+/// audit it as the component the gate's ask carries, or no such hook can
+/// ever be vetted. The core module beside it stays a core module.
+#[test]
+fn a_gate_hook_component_in_the_list_is_audited_as_a_component() {
+    let d = tehas_core::testdir::TestDir::new("operator-vet-gate-component");
+    let entry = "dist/wasm/gate.wasm";
+    gated_plugin(&d, entry, &component(), &module(&ALLOWED, true));
+    let out = operator(&["vet", &d.to_string_lossy()]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let (ok, whys, sha) = audited(&text, entry);
+    assert!(ok, "kept as the component the gate runs: {whys:?}");
+    assert_eq!(sha, tehas_core::sum::sha256_hex(&component()));
+    assert!(audited(&text, "dist/wasm/score.wasm").0);
+}
+
+/// The one place a listed module stands as a component is the gate
+/// hook's entry: the same component listed under a JavaScript hook is
+/// refused as what part 1.1 says of a component elsewhere, and the core
+/// module beside it is kept.
+#[test]
+fn a_component_not_at_the_gate_entry_is_refused() {
+    let d = tehas_core::testdir::TestDir::new("operator-vet-listed-component");
+    std::fs::create_dir_all(d.join("dist/hook")).unwrap();
+    std::fs::write(
+        d.join("dist/hook/before.js"),
+        "export function run(c) { return c; }\n",
+    )
+    .unwrap();
+    gated_plugin(
+        &d,
+        "dist/wasm/gate.wasm",
+        &component(),
+        &module(&ALLOWED, true),
+    );
+    // The hook runs JavaScript now: the listed component stands as an
+    // ordinary module, where only a core module may stand.
+    std::fs::write(
+        d.join("tehas-plugin.json"),
+        serde_json::json!({
+            "plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo",
+            "asks": ["product", GATE], "timeout": 60, "driver": "dist/driver/main.js",
+            "hooks": [{"at": GATE, "entry": "dist/hook/before.js"}],
+            "wasm": {"gate": {"path": "dist/wasm/gate.wasm"},
+                     "score": {"path": "dist/wasm/score.wasm"}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = operator(&["vet", &d.to_string_lossy()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        audited(&text, "dist/wasm/gate.wasm").1,
+        ["a component, which only an adapter's one module may be"]
+    );
+    assert!(audited(&text, "dist/wasm/score.wasm").0);
+}
+
+/// A core module standing at the gate hook's entry is refused at vetting,
+/// with the audit's words naming the reason: the door runs that entry as
+/// a component, and bytes that are no component answer no gate. Before
+/// this law such a plugin passed vetting and failed only at the gate.
+#[test]
+fn a_core_module_at_the_gate_entry_is_refused() {
+    let d = tehas_core::testdir::TestDir::new("operator-vet-gate-core");
+    let entry = "dist/wasm/gate.wasm";
+    gated_plugin(&d, entry, &module(&ALLOWED, true), &module(&ALLOWED, true));
+    let out = operator(&["vet", &d.to_string_lossy()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        audited(&text, entry).1,
+        ["a core module where the adapter's component stands"]
+    );
+}
+
+/// The adapter's vetting is unchanged by the gate's component: the
+/// adapter's one component is still kept as the component of part 10.1,
+/// and the modules its `wasm` list holds are still audited as core
+/// modules.
+#[test]
+fn an_adapters_vetting_keeps_its_component_and_its_core_modules() {
+    let d = tehas_core::testdir::TestDir::new("operator-vet-adapter");
+    std::fs::write(
+        d.join("tehas-plugin.json"),
+        serde_json::json!({
+            "plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo",
+            "kind": "adapter", "runtime": "component",
+            "asks": ["http", "files"],
+            "origins": {"api": {"url": "https://api.example.com", "credential": true,
+                                "methods": ["GET"], "body": "bounded(2048)"}},
+            "adapter": {"world": tehas_core::plugin::manifest::adapter_world("2.0.0"),
+                        "component": "dist/wasm/adapter.wasm",
+                        "realms": ["code-host"], "ports": ["status"],
+                        "credential": "github"},
+            "wasm": {"score": {"path": "dist/wasm/score.wasm"}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.join("dist/wasm")).unwrap();
+    std::fs::write(d.join("dist/wasm/adapter.wasm"), component()).unwrap();
+    std::fs::write(d.join("dist/wasm/score.wasm"), module(&ALLOWED, true)).unwrap();
+    let out = operator(&["vet", &d.to_string_lossy()]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(audited(&text, "dist/wasm/adapter.wasm").0);
+    assert!(audited(&text, "dist/wasm/score.wasm").0);
+}
+
 /// The manifest of a plugin with one driver, one JavaScript file and one
 /// module, which the program's `vet` reads from its folder.
 fn manifest() -> String {

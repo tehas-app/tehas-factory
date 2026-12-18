@@ -484,18 +484,19 @@ pub fn poll_the_gate_with(
             }
         };
         // The door compiles components and runs the plugin's own
-        // JavaScript: a gated hook is gateable when its entry names a
-        // core module the manifest itself lists under `wasm`, or ends
-        // `.js` (the manifest's own reading keeps every hook entry a
-        // file under `dist/`). Any other entry gives the plugin no way
-        // to answer its gate: that holds, with the reason said, and
-        // never passes.
+        // JavaScript: a gated hook is gateable when its entry is a
+        // module the manifest itself lists under `wasm` (the one the
+        // door compiles as a component, the same question vetting asks
+        // of core), or ends `.js` (the manifest's own reading keeps
+        // every hook entry a file under `dist/`). Any other entry gives
+        // the plugin no way to answer its gate: that holds, with the
+        // reason said, and never passes.
         if !gateable_entry(&m) {
             let entry = manifest::cycle_started_hooks(&m)[0].entry.clone();
             let why = if entry.ends_with(".wasm") {
-                format!("{entry} is not a core module the manifest lists")
+                format!("{entry} is not a module the manifest lists under wasm")
             } else {
-                format!("{entry} names neither a core module nor JavaScript")
+                format!("{entry} names neither a listed module nor JavaScript")
             };
             return held_all(
                 &starts,
@@ -620,18 +621,14 @@ fn pinned_manifest(home: &Path, x: &mut dyn Exec, pin: &Pin) -> Result<Manifest,
 }
 
 /// Whether the hook at the point names bytes the door can compile: its
-/// entry is a `.wasm` module the manifest itself lists under `wasm`, the
-/// one dist file vetting admits and the door runs. The manifest reader
+/// entry is a module the manifest itself lists under `wasm` (which the
+/// door compiles as a component, the one question owned by core's
+/// [`manifest::gate_component`] and asked by vetting too), or it ends
+/// `.js`, the JavaScript the door joins and runs. The manifest reader
 /// asks nothing of an entry's kind, so the gate asks it here.
 fn gateable_entry(m: &Manifest) -> bool {
     match manifest::cycle_started_hooks(m).first() {
-        Some(hook) => {
-            if hook.entry.ends_with(".js") {
-                true
-            } else {
-                hook.entry.ends_with(".wasm") && m.wasm.iter().any(|mo| mo.path == hook.entry)
-            }
-        }
+        Some(hook) => hook.entry.ends_with(".js") || manifest::gate_component(m).is_some(),
         None => false,
     }
 }

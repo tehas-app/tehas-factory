@@ -12,8 +12,12 @@
 //! holds one entry for each JavaScript file of `dist/` and `audited` one
 //! for each module the manifest lists, each with the sha256 of the bytes
 //! the operator read, so the commands can hold them to the bytes they
-//! vetted. A file the engine refused, or a module that breaks part 1.1,
-//! is an entry with `ok` false and its whys named.
+//! vetted. The audit answers as a component for the one module the gate
+//! runs as one: the listed module whose path is the entry of the hook at
+//! the gate's point ([`tehas_core::plugin::manifest::gate_component`]);
+//! every other listed module is audited as a core module. A file the
+//! engine refused, or a module that breaks part 1.1, is an entry with
+//! `ok` false and its whys named.
 
 use std::fs;
 use std::path::Path;
@@ -171,11 +175,17 @@ pub fn folder(dir: &Path) -> Result<Answer, String> {
                 },
             });
         }
+        // The gate's hook entry is the one listed module that stands as
+        // a component: the module whose path the hook at the point names
+        // by its entry, which the gate carries to the door as the ask's
+        // component. The one question is core's to answer, so vetting and
+        // the gate never disagree about which module is which kind.
+        let gate = manifest::gate_component(&m);
         listed = m
             .wasm
             .iter()
             .chain(m.view_wasm.iter())
-            .map(|w| (w.path.clone(), false))
+            .map(|w| (w.path.clone(), gate == Some(w.path.as_str())))
             .chain(m.adapter.iter().map(|a| (a.component.clone(), true)))
             .collect();
     }
@@ -212,7 +222,9 @@ pub fn folder(dir: &Path) -> Result<Answer, String> {
         engine = Some(why.to_string());
         break;
     }
-    // Part 1.1 audits every module the manifest lists.
+    // Part 1.1 audits every module the manifest lists, each as the kind
+    // its place names: the gate's component at the hook's entry, a core
+    // module everywhere else.
     let audited = listed
         .into_iter()
         .map(

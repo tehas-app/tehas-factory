@@ -2488,7 +2488,7 @@ fn a_gated_hook_entry_of_no_known_shape_holds_the_start() {
     assert!(
         step.held[0]
             .text
-            .contains("dist/hook/before.txt names neither a core module nor JavaScript"),
+            .contains("dist/hook/before.txt names neither a listed module nor JavaScript"),
         "the hold says what the door cannot run: {}",
         step.held[0].text
     );
@@ -2519,7 +2519,7 @@ fn a_gated_hook_entry_the_manifest_does_not_list_holds_the_start() {
     assert!(
         step.held[0]
             .text
-            .contains("dist/wasm/rogue.wasm is not a core module the manifest lists"),
+            .contains("dist/wasm/rogue.wasm is not a module the manifest lists under wasm"),
         "the hold names the entry and the missing list: {}",
         step.held[0].text
     );
