@@ -281,8 +281,7 @@ impl Writer {
     /// A label change on an issue, journaled; false when it did not land.
     /// One write of the tickets port a part: every mark that goes on first,
     /// then each that comes off, so a stop between leaves the issue more
-    /// held, never unflagged. A 1.x call of the same change that this
-    /// poll's settle read gates it. A part that failed, or may have been
+    /// held, never unflagged. A part that failed, or may have been
     /// posted, leaves its line in the poll's log.
     pub(crate) fn edit_labels(
         &mut self,
@@ -290,25 +289,7 @@ impl Writer {
         flags: &[(&str, &str)],
         log: &mut Vec<String>,
     ) -> bool {
-        let mut args: Vec<String> = vec![
-            "issue".into(),
-            "edit".into(),
-            n.to_string(),
-            "--repo".into(),
-            self.repo.clone(),
-        ];
-        for (f, l) in flags {
-            args.extend([f.to_string(), l.to_string()]);
-        }
-        let kind = if flags.iter().any(|(f, _)| *f == "--add-label") {
-            "label-add"
-        } else {
-            "label-remove"
-        };
         let fail = format!("WARN: a label change of #{n} failed");
-        if let Some(wrote) = self.looked_1x(n, kind, &args, None) {
-            return Self::label_landed(n, wrote, &fail, log);
-        }
         let Some(key) = super::ticket(n) else {
             return false;
         };
@@ -321,18 +302,8 @@ impl Writer {
 
     /// The ticket's own text written, at the revision it is read at now: a
     /// write of the tickets port. One another account changed since the
-    /// read is a conflict, and the next poll writes it again. A 1.x call of
-    /// the same edit that this poll's settle read gates it.
-    fn edit_ticket(
-        &mut self,
-        n: u64,
-        title: Option<String>,
-        body: &str,
-        args: Vec<String>,
-    ) -> Wrote {
-        if let Some(wrote) = self.looked_1x(n, "issue-edit", &args, Some(body)) {
-            return wrote;
-        }
+    /// read is a conflict, and the next poll writes it again.
+    fn edit_ticket(&mut self, n: u64, title: Option<String>, body: &str) -> Wrote {
         let Some(key) = super::ticket(n) else {
             return Wrote::Failed(String::new());
         };
@@ -1249,21 +1220,7 @@ impl Writer {
             ));
             return false;
         }
-        let args = vec![
-            "issue".into(),
-            "edit".into(),
-            n.to_string(),
-            "--repo".into(),
-            self.repo.clone(),
-            "--title".into(),
-            title.clone(),
-            "--body-file".into(),
-            "-".into(),
-        ];
-        if !matches!(
-            self.edit_ticket(n, Some(title), &body, args),
-            Wrote::Done(_)
-        ) {
+        if !matches!(self.edit_ticket(n, Some(title), &body), Wrote::Done(_)) {
             log.push(format!(
                 "WARN: the plan could not be written onto #{n}; the next poll tries again"
             ));
@@ -1438,25 +1395,14 @@ impl Writer {
                 continue;
             }
             new = true;
-            let args = vec![
-                "issue".into(),
-                "edit".into(),
-                m.clone(),
-                "--repo".into(),
-                repo.clone(),
-                "--body-file".into(),
-                "-".into(),
-            ];
             let text = replaces_text(n, &body);
-            if !matches!(self.edit_ticket(mn, None, &text, args), Wrote::Done(_)) {
+            if !matches!(self.edit_ticket(mn, None, &text), Wrote::Done(_)) {
                 log.push(format!(
                     "WARN: could not say on #{m} that it replaces #{n}; the next poll replaces it"
                 ));
                 return false;
             }
-            // The new issue a part of the one it replaces (Decided 25). A 1.x
-            // row of the link names the child by an id no read gives back, so
-            // a person settles one of those; none gates this.
+            // The new issue a part of the one it replaces (Decided 25).
             let linked = match (super::ticket(n), super::ticket(mn)) {
                 (Some(parent), Some(child)) => matches!(
                     self.send(n, &tehas_ports::Write::AddPart { parent, child }),
@@ -1504,35 +1450,21 @@ impl Writer {
             self.say(n, &text, log);
         }
         if mark == "tehas:replaced" {
-            let args = vec![
-                "issue".into(),
-                "close".into(),
-                n.to_string(),
-                "--repo".into(),
-                repo.clone(),
-                "--reason".into(),
-                "not planned".into(),
-            ];
-            let (wrote, landed_here) = match self.looked_1x(n, "issue-close", &args, None) {
-                // A journal replay of a close an earlier call landed: its
-                // moment belongs to that call, which raised.
-                Some(wrote) => (wrote, false),
-                None => match super::ticket(n) {
-                    Some(ticket) => {
-                        let write = tehas_ports::Write::Close {
-                            ticket,
-                            reason: tehas_ports::CloseReason::NotPlanned,
-                        };
-                        // A re-sent turn of an issue the site has closed
-                        // does not re-enter this close: the guard is
-                        // upstream, where the turn's end reads the issue's
-                        // state and drops a turn of a closed issue before
-                        // any of its postings.
-                        let fresh = !self.write_looked(n, &write);
-                        (self.send(n, &write), fresh)
-                    }
-                    None => (Wrote::Failed(String::new()), false),
-                },
+            let (wrote, landed_here) = match super::ticket(n) {
+                Some(ticket) => {
+                    let write = tehas_ports::Write::Close {
+                        ticket,
+                        reason: tehas_ports::CloseReason::NotPlanned,
+                    };
+                    // A re-sent turn of an issue the site has closed
+                    // does not re-enter this close: the guard is
+                    // upstream, where the turn's end reads the issue's
+                    // state and drops a turn of a closed issue before
+                    // any of its postings.
+                    let fresh = !self.write_looked(n, &write);
+                    (self.send(n, &write), fresh)
+                }
+                None => (Wrote::Failed(String::new()), false),
             };
             let landed = matches!(wrote, Wrote::Done(_));
             if !landed {

@@ -4414,7 +4414,7 @@ fn a_close_the_journal_said_done_raises_no_ticket_closed() {
         reason: tehas_ports::CloseReason::NotPlanned,
     };
     let kept = tehas_core::journal::kept(&close).unwrap();
-    let k = looked_key(7, "", &json!(kept), &Value::Null);
+    let k = looked_key(7, &json!(kept));
     t.w.looked.insert(k, Looked::Done(String::new()));
     t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
@@ -7178,24 +7178,6 @@ fn open_label_add(id: u64, issue: u64, state: &str) -> Value {
     row
 }
 
-/// The same row aimed at its issue and taking its label off: the pair the
-/// settling of a running cycle looks for.
-fn open_label_swap(id: u64, issue: u64) -> Value {
-    let mut row = open_label_add(id, issue, "attempted");
-    row["args"]["gh"] = json!([
-        "issue",
-        "edit",
-        issue.to_string(),
-        "--repo",
-        "r",
-        "--remove-label",
-        "tehas:ready",
-        "--add-label",
-        "tehas:running"
-    ]);
-    row
-}
-
 #[test]
 fn a_poll_the_store_would_not_begin_still_settles_the_journal_it_holds() {
     // The row names the writes a poll makes. Reading the journal, and
@@ -7370,214 +7352,6 @@ fn a_journal_the_store_would_not_answer_is_not_read_as_an_empty_one() {
     assert!(settled(&t).is_empty());
 }
 
-#[test]
-fn a_write_never_attempted_is_abandoned_and_one_that_landed_is_done() {
-    let mut t = world();
-    left_open(
-        &t,
-        json!([
-            open_label_add(3, 7, "intended"),
-            open_label_swap(4, 8),
-            open_label_add(5, 9, "attempted"),
-        ]),
-    );
-    fs::write(
-        t.dir.join("issue-8"),
-        r#"{"labels":[{"name":"tehas:running"}]}"#,
-    )
-    .unwrap();
-    fs::write(
-        t.dir.join("issue-9"),
-        r#"{"labels":[{"name":"tehas:ready"}]}"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (label-add on #7, 10s old) did not happen (it was never attempted); this poll decides it again",
-        "journal: action 4 (label-add on #8, 10s old) was done",
-        "journal: action 5 (label-add on #9, 10s old) did not happen (the labels are not as it wanted them); this poll decides it again",
-    ]);
-    let s = settled(&t);
-    assert_eq!(s[0], "store journal-settle --action 3 --abandoned");
-    assert!(s[1].starts_with("store journal-settle --action 4 --result ok --evidence "));
-    assert_eq!(s[2], "store journal-settle --action 5 --abandoned");
-}
-
-#[test]
-fn a_comment_is_found_by_its_sum_and_one_not_there_is_not_posted_again() {
-    use sha2::{Digest, Sha256};
-    let sum: String = Sha256::digest(b"Tehas cycle started.")
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let open = |id: u64| {
-        json!({"id": id, "kind": "comment-post", "issue": 7, "state": "attempted", "intended_at": 1792000000,
-        "attempted_at": 1792000000, "args": {"gh": ["issue", "comment", "7"], "input": {"sha256": sum, "bytes": 20}}})
-    };
-    let mut t = world();
-    left_open(&t, json!([open(6)]));
-    fs::write(
-        t.dir.join("comments"),
-        json!([{"id": 41, "body": "Tehas cycle started.", "user": {"login": "tehas-bot"},
-        "created_at": "2026-10-15T00:00:00Z", "updated_at": "2026-10-15T00:00:00Z"}])
-        .to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 6 (comment-post on #7, 10s old) was done"]
-    );
-    let mut t = world();
-    left_open(&t, json!([open(6)]));
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert!(log[0].contains("did not happen (no comment of the bot with its text is there)"));
-    assert!(!t.calls().iter().any(|c| noted(c, None)));
-}
-
-/// #2200: the settle folds logins as the poll does, one `[bot]` off.
-#[test]
-fn a_comment_by_a_login_with_two_bot_suffixes_is_not_the_bots() {
-    use sha2::{Digest, Sha256};
-    let sum: String = Sha256::digest(b"Tehas cycle started.")
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let open = json!([{"id": 6, "kind": "comment-post", "issue": 7, "state": "attempted",
-        "intended_at": 1792000000, "attempted_at": 1792000000,
-        "args": {"gh": ["issue", "comment", "7"], "input": {"sha256": sum, "bytes": 20}}}]);
-    let comment = |id: u64, login: &str| {
-        json!({"id": id, "body": "Tehas cycle started.", "user": {"login": login},
-        "created_at": "2026-10-15T00:00:00Z", "updated_at": "2026-10-15T00:00:00Z"})
-    };
-    let mut t = world();
-    t.w.host.bot = "acme-bot[bot]".into();
-    left_open(&t, open.clone());
-    fs::write(
-        t.dir.join("comments"),
-        json!([comment(41, "acme-bot[bot][bot]")]).to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert!(
-        log[0].contains("did not happen (no comment of the bot with its text is there)"),
-        "{log:?}"
-    );
-    let mut t = world();
-    t.w.host.bot = "acme-bot[bot]".into();
-    left_open(&t, open);
-    fs::write(
-        t.dir.join("comments"),
-        json!([comment(41, "acme-bot[bot][bot]"), comment(42, "acme-bot")]).to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 6 (comment-post on #7, 10s old) was done"]
-    );
-    assert!(settled(&t)[0].contains("--result ok"), "{:?}", settled(&t));
-}
-
-/// #1754: the park's tell as a poll sends it, and the row the store would keep
-/// for it once its post was answered with a 5xx: `unknown`, attempted, open.
-fn park_tell() -> Value {
-    json!([{"issue": 4, "park_told": true, "say": "Not started."}])
-}
-
-fn unknown_tell(id: u64) -> Value {
-    use sha2::{Digest, Sha256};
-    let sum: String = Sha256::digest(b"Not started.")
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    json!({"id": id, "kind": "comment-post", "issue": 4, "state": "unknown",
-        "intended_at": 1792000000, "attempted_at": 1792000000,
-        "args": {"repo": "example-owner/example-product",
-            "gh": ["issue", "comment", "4", "--repo", "example-owner/example-product", "--body-file", "-"],
-            "input": {"sha256": sum, "bytes": 12}}})
-}
-
-fn gh_comments(t: &World) -> usize {
-    t.calls().iter().filter(|c| noted(c, None)).count()
-}
-
-#[test]
-fn a_write_github_took_but_answered_with_a_5xx_is_not_sent_again() {
-    let mut t = world();
-    t.fail("send", "TicketNote|maybe");
-    let a = t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 1);
-    assert!(
-        settled(&t)[0].ends_with("--result unknown"),
-        "{:?}",
-        settled(&t)
-    );
-    // Not told: the tell is not on record until a read says it was posted.
-    assert!(!t.calls().iter().any(|c| c.starts_with("store park-told")));
-    assert!(
-        a.log.iter().any(|l| l.contains("may have been posted")),
-        "{:?}",
-        a.log
-    );
-    // The next poll: GitHub had taken it. The read settles it done, and the
-    // poll that decides the tell again records it and sends nothing.
-    fs::remove_file(t.dir.join("fail-send")).unwrap();
-    left_open(&t, json!([unknown_tell(1)]));
-    fs::write(
-        t.dir.join("comments"),
-        json!([{"id": 41, "body": "Not started.", "user": {"login": "tehas-bot"},
-        "created_at": "2026-10-15T00:00:00Z"}])
-        .to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 1 (comment-post on #4, 10s old) was done"]
-    );
-    t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 1);
-    assert!(t.calls().iter().any(|c| c.starts_with("store park-told 4")));
-}
-
-#[test]
-fn an_unknown_write_a_read_cannot_settle_is_not_sent() {
-    let mut t = world();
-    left_open(&t, json!([unknown_tell(1)]));
-    t.fail("gh", "comments");
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert!(log[0].contains("could not be settled"), "{log:?}");
-    assert!(settled(&t).is_empty());
-    let a = t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 0);
-    assert!(!t.calls().iter().any(|c| c.starts_with("store park-told")));
-    assert!(
-        a.log.iter().any(|l| l.contains("may have been posted")),
-        "{:?}",
-        a.log
-    );
-}
-
-#[test]
-fn an_unknown_write_a_read_finds_missing_is_sent_once() {
-    let mut t = world();
-    left_open(&t, json!([unknown_tell(1)]));
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(settled(&t), ["store journal-settle --action 1 --abandoned"]);
-    t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 1);
-    assert!(t.calls().iter().any(|c| c.starts_with("store park-told 4")));
-}
-
 /// A question of before 2.0 asked again: its text a note of the tickets
 /// port with the question's marker typed beside it, recorded by the note's
 /// id; a stop with nothing to ask takes its label off as a mark, and posts
@@ -7701,68 +7475,6 @@ fn an_old_sum_is_adopted_in_the_store_alone() {
                 .starts_with("WARN: the sum of the question of #7 could not be adopted (busy)")),
         "{:?}",
         a.log
-    );
-}
-
-/// A question a poll before T4.7 posted, found by this poll's settle, is
-/// not asked again: its row's comment is the one recorded.
-#[test]
-fn a_question_a_1x_row_posted_is_not_posted_again() {
-    use tehas_core::question::{q_render, Kind};
-    let mut t = world();
-    let out = json!({"question": {"question": "Adopt?", "options": [{"label": "Adopt all"}]}});
-    let body = q_render(Kind::Plan, 7, 1, &out, "");
-    let (args, input) = t.w.question_1x(7, &body);
-    let sum = tehas_core::journal::summed(&args, Some(&input)).unwrap();
-    let key = looked_key(7, "comment-post", &json!(args), &sum);
-    t.w.looked.insert(key, Looked::Done("41".into()));
-    t.apply(
-        json!([{"reask": 7, "kind": "plan", "old": "2101", "old_body": "Adopt?",
-        "body": body, "offers": ""}]),
-    );
-    let w = t.writes();
-    assert!(!w.iter().any(|c| noted(c, None)), "{w:?}");
-    assert!(
-        w.contains(&"store question-asked 7 --id 41 --kind plan".to_string()),
-        "{w:?}"
-    );
-}
-
-#[test]
-fn a_question_posted_as_json_is_found_by_the_sum_of_its_body() {
-    let mut t = world();
-    let args: Vec<String> = [
-        "api",
-        "-X",
-        "POST",
-        "repos/r/issues/7/comments",
-        "--input",
-        "-",
-    ]
-    .map(String::from)
-    .to_vec();
-    let input = json!({"body": "Which?"}).to_string();
-    // The call of gh as a 1.x row keeps it.
-    let call = json!({"repo": "r", "gh": args,
-        "input": tehas_core::journal::summed(&args, Some(&input))});
-    left_open(
-        &t,
-        json!([{"id": 6, "kind": "comment-post", "issue": 7, "state": "attempted", "intended_at": 1792000000,
-        "attempted_at": 1792000000, "args": call}]),
-    );
-    // GitHub's clock a few seconds behind the host's.
-    fs::write(
-        t.dir.join("comments"),
-        json!([{"id": 41, "body": "Which?", "user": {"login": "tehas-bot"},
-        "created_at": crate::decide::iso(1791999995), "updated_at": crate::decide::iso(1791999995)}])
-        .to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 6 (comment-post on #7, 10s old) was done"]
     );
 }
 
@@ -8018,7 +7730,7 @@ fn a_write_row_of_the_ports_is_settled_by_the_read_its_kind_names() {
     );
     assert!(!t.calls().iter().any(|c| c.starts_with("gh ")));
     // The write found there is not sent again this poll.
-    let key = looked_key(7, "", &json!(on), &Value::Null);
+    let key = looked_key(7, &json!(on));
     assert!(matches!(t.w.looked.get(&key), Some(Looked::Done(_))));
 }
 
@@ -8040,7 +7752,7 @@ fn a_write_row_no_read_can_tell_of_stays_open() {
         "WARN: the journal's action 3 (ticket-kind on #7, 10s old) could not be settled: no read could tell whether it landed; the next poll tries again",
     ]);
     assert!(settled(&t).is_empty());
-    let key = looked_key(7, "", &json!(set_kind), &Value::Null);
+    let key = looked_key(7, &json!(set_kind));
     assert!(matches!(t.w.looked.get(&key), Some(Looked::Unread(_))));
 
     let mark = Write::Mark {
@@ -8072,74 +7784,6 @@ fn a_write_row_no_read_can_tell_of_stays_open() {
 }
 
 #[test]
-fn an_action_a_read_cannot_settle_stays_open() {
-    let mut t = world();
-    left_open(
-        &t,
-        json!([{"id": 3, "kind": "issue-close", "issue": 7, "state": "attempted", "intended_at": 990,
-        "attempted_at": 991, "args": {"gh": ["issue", "close", "7"]}}]),
-    );
-    t.fail("gh", "repos/example-owner/example-product/issues/7");
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec!["WARN: the journal's action 3 (issue-close on #7, 10s old) could not be settled: gh api repos/example-owner/example-product/issues/7 failed; the next poll tries again"]);
-    assert!(settled(&t).is_empty());
-}
-
-/// An attempted sub-issue-add on #7, its `-F` field as given.
-fn open_sub_issue_add(id: u64, field: &str) -> Value {
-    json!({"id": id, "kind": "sub-issue-add", "issue": 7, "state": "attempted", "intended_at": 990,
-    "attempted_at": 991, "args": {"gh": ["api", "-X", "POST", "repos/r/issues/7/sub_issues", "-F", field]}})
-}
-
-#[test]
-fn a_sub_issue_add_is_done_only_when_its_own_id_is_linked() {
-    let mut t = world();
-    left_open(
-        &t,
-        json!([
-            open_sub_issue_add(3, "sub_issue_id=555"),
-            open_sub_issue_add(4, "sub_issue_id=556")
-        ]),
-    );
-    fs::write(
-        t.dir.join("sub-issues-7"),
-        r#"[{"number": 9}, {"id": 555}]"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (sub-issue-add on #7, 10s old) was done",
-        "journal: action 4 (sub-issue-add on #7, 10s old) did not happen (the sub-issue is not linked); this poll decides it again",
-    ]);
-    let s = settled(&t);
-    assert!(s[0].starts_with("store journal-settle --action 3 --result ok --evidence "));
-    assert!(s[0].contains(r#""sub_issue":555"#), "{}", s[0]);
-    assert_eq!(s[1], "store journal-settle --action 4 --abandoned");
-}
-
-#[test]
-fn a_sub_issue_add_without_a_readable_id_stays_open() {
-    // A linked row with no id must not stand in for the id the record lacks.
-    for field in ["sub_issue_id=x555", "sub_issue_id=", "issue_id=555"] {
-        let mut t = world();
-        left_open(&t, json!([open_sub_issue_add(3, field)]));
-        fs::write(
-            t.dir.join("sub-issues-7"),
-            r#"[{"number": 9}, {"id": null}]"#,
-        )
-        .unwrap();
-        let mut log = Vec::new();
-        t.w.settle(1000, &mut log);
-        assert_eq!(log, vec![
-            "WARN: the journal's action 3 (sub-issue-add on #7, 10s old) could not be settled: it names no sub-issue id; the next poll tries again",
-        ], "{field}");
-        assert!(settled(&t).is_empty(), "{field}");
-    }
-}
-
-#[test]
 fn an_action_without_its_intended_time_is_not_said_to_be_new() {
     let mut t = world();
     let mut row = open_label_add(3, 7, "intended");
@@ -8150,105 +7794,6 @@ fn an_action_without_its_intended_time_is_not_said_to_be_new() {
     assert_eq!(log, vec![
         "journal: action 3 (label-add on #7, of unknown age) did not happen (it was never attempted); this poll decides it again",
     ]);
-}
-
-/// The refreshing mark on and off a pull request is settled by its labels,
-/// under its words and under the 1.x words of a row from before the update.
-#[test]
-fn a_changes_mark_is_settled_by_its_labels_under_either_word() {
-    let mut t = world();
-    let row = |id: u64, kind: &str| {
-        json!({"id": id, "kind": kind, "issue": 12, "state": "attempted", "intended_at": 990,
-            "attempted_at": 991, "args": {}})
-    };
-    left_open(
-        &t,
-        json!([
-            row(3, "change-mark"),
-            row(4, "refresh-begin"),
-            row(5, "change-unmark"),
-            row(6, "refresh-end")
-        ]),
-    );
-    fs::write(
-        t.dir.join("issue-12"),
-        r#"{"title":"t","body":"b","labels":[]}"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    let not = "did not happen (the pull request's mark is not as it wanted it); this poll decides it again";
-    assert_eq!(
-        log,
-        vec![
-            format!("journal: action 3 (change-mark on #12, 10s old) {not}"),
-            format!("journal: action 4 (refresh-begin on #12, 10s old) {not}"),
-            "journal: action 5 (change-unmark on #12, 10s old) was done".to_string(),
-            "journal: action 6 (refresh-end on #12, 10s old) was done".to_string(),
-        ]
-    );
-}
-
-/// A row from before the journal kept the sum of what it wrote.
-#[test]
-fn a_plans_issue_edit_is_settled_by_its_title() {
-    let mut t = world();
-    let edit = |id: u64, title: &str| {
-        json!({"id": id, "kind": "issue-edit", "issue": 7, "state": "attempted", "intended_at": 990, "attempted_at": 991,
-        "args": {"gh": ["issue", "edit", "7", "--repo", "r", "--title", title, "--body-file", "-"]}})
-    };
-    left_open(
-        &t,
-        json!([edit(3, "feat: faster search"), edit(4, "feat: other")]),
-    );
-    fs::write(
-        t.dir.join("issue-7"),
-        r#"{"title":"feat: faster search","body":"Outcome","labels":[]}"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (issue-edit on #7, 10s old) was done",
-        "journal: action 4 (issue-edit on #7, 10s old) did not happen (its body is not the text it wrote); this poll decides it again",
-    ]);
-}
-
-/// A plan's edit that did not land leaves the old body; settle says so even
-/// when the plan kept the issue's title or the body says what it replaces.
-#[test]
-fn a_plans_issue_edit_is_settled_by_its_body_not_its_title() {
-    use sha2::{Digest, Sha256};
-    let plan = "Outcome: the plan.";
-    let sum: String = Sha256::digest(plan.as_bytes())
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let edit = json!({"id": 3, "kind": "issue-edit", "issue": 7, "state": "attempted",
-        "intended_at": 990, "attempted_at": 991,
-        "args": {"gh": ["issue", "edit", "7", "--repo", "r", "--title", "feat: faster search", "--body-file", "-"],
-                 "input": {"sha256": sum, "bytes": plan.len()}}});
-    for (body, done) in [
-        ("Outcome: the old text.", false),
-        ("Replaces #3\n\nThe old text.", false),
-        (plan, true),
-    ] {
-        let mut t = world();
-        left_open(&t, json!([edit.clone()]));
-        fs::write(
-            t.dir.join("issue-7"),
-            json!({"title": "feat: faster search", "body": body, "labels": []}).to_string(),
-        )
-        .unwrap();
-        let mut log = Vec::new();
-        t.w.settle(1000, &mut log);
-        let want = if done {
-            "journal: action 3 (issue-edit on #7, 10s old) was done"
-        } else {
-            "journal: action 3 (issue-edit on #7, 10s old) did not happen (its body is not the text it wrote); this poll decides it again"
-        };
-        assert_eq!(log, vec![want], "{body}");
-    }
 }
 
 /// A lock of `t`'s home for the issue: held for as long as the value lives.
@@ -8297,54 +7842,6 @@ fn an_open_action_of_a_cycle_that_has_no_lock_is_settled() {
         settled(&t),
         vec!["store journal-settle --action 3 --abandoned"]
     );
-}
-
-#[test]
-fn a_body_written_whole_settles_as_done_by_its_sum() {
-    use sha2::{Digest, Sha256};
-    let mut t = world();
-    let body = "Fix the drain.\n\n<!-- tehas:last-attempt -->";
-    let sum: String = Sha256::digest(body.as_bytes())
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let row = |id: u64, sum: &str| {
-        json!({"id": id, "kind": "issue-edit", "issue": 7, "state": "attempted",
-            "intended_at": 990, "attempted_at": 991,
-            "args": {"gh": ["api", "-X", "PATCH", "repos/r/issues/7", "--input", "-"],
-                     "input": {"sha256": sum, "bytes": body.len()}}})
-    };
-    left_open(&t, json!([row(3, &sum), row(4, "0000")]));
-    fs::write(t.dir.join("issue-7"), json!({"body": body}).to_string()).unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(
-        log[0],
-        "journal: action 3 (issue-edit on #7, 10s old) was done"
-    );
-    assert!(log[1].contains("did not happen"), "{log:?}");
-}
-
-/// A cycle's note that did not land on an issue a refine filed: the body
-/// still says what it replaces, but it is not the note.
-#[test]
-fn a_note_that_did_not_land_on_a_filed_issue_did_not_happen() {
-    let mut t = world();
-    let row = json!({"id": 3, "kind": "issue-edit", "issue": 7, "state": "attempted",
-        "intended_at": 990, "attempted_at": 991,
-        "args": {"gh": ["api", "-X", "PATCH", "repos/r/issues/7", "--input", "-"],
-                 "input": {"sha256": "0000", "bytes": 4}}});
-    left_open(&t, json!([row]));
-    fs::write(
-        t.dir.join("issue-7"),
-        json!({"body": "Replaces #3\n\nFix the drain."}).to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (issue-edit on #7, 10s old) did not happen (its body is not the text it wrote); this poll decides it again",
-    ]);
 }
 
 /// The outcome file of issue 7 and its sibling, as `outcome_kept` names them.

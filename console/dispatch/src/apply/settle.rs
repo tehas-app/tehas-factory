@@ -1,20 +1,22 @@
 //! The journal settled at the start of a poll (section 5 of the state store's
 //! spec): an action a poll intended and did not settle, because it died
-//! between two writes, is read again and settled from what GitHub says now.
-//! Never replayed: the poll that settles it decides afresh whether anything
-//! is still owed. A write never attempted made no call, and is abandoned.
-//! A row that does not describe itself is left open with one WARN, as is a
-//! row of the ports no read can tell of: the rest of those are read by
-//! their write, through the ports. A row of a cycle whose lock is held is
-//! that cycle's own, and is left alone: a poll that abandoned it would have
-//! the cycle's write refused.
+//! between two writes, is read again and settled from what the code host
+//! says now. Never replayed: the poll that settles it decides afresh whether
+//! anything is still owed. A write never attempted made no call, and is
+//! abandoned. A row that does not describe itself is left open with one
+//! WARN, as is a row of the ports no read can tell of: those rows are read
+//! by their write, through the ports. A row written by 1.x has no write to
+//! read: no read of 2.2 tells whether it landed, so it is left open with its
+//! line, which says so each poll and gates nothing. A row of a cycle whose
+//! lock is held is that cycle's own, and is left alone: a poll that
+//! abandoned it would have the cycle's write refused.
 
-use super::{looked_key, text, ticket, word, Looked, Writer};
+use super::{looked_key, text, word, Looked, Writer};
 use serde_json::{json, Value};
 use tehas_core::journal::{settle as rules, Found as Settled};
 use tehas_core::lock::{probe, Probe};
 use tehas_core::verb::Verb;
-use tehas_ports::{At, Bound, Window, Write};
+use tehas_ports::{At, Bound, Write};
 
 /// How a fresh read settles one action.
 enum Found {
@@ -22,14 +24,6 @@ enum Found {
     Abandoned(&'static str),
     /// The read failed: the action stays for the next poll.
     Unread(String),
-}
-
-/// The words of a gh call that follow a flag, each time it is given.
-fn after<'a>(args: &'a [Value], flag: &str) -> Vec<&'a str> {
-    args.windows(2)
-        .filter(|w| w[0].as_str() == Some(flag))
-        .filter_map(|w| w[1].as_str())
-        .collect()
 }
 
 /// The field of an open action as a positive integer, or None when it is
@@ -84,13 +78,10 @@ impl Row {
 
 /// The state the store gives a row whose write has not been answered: it has
 /// no time and no read to make. The other open states are 'attempted' and
-/// 'unknown', a write GitHub may have taken (#1754): both are read.
+/// 'unknown', a write the code host may have taken (#1754): a row of the
+/// ports is read, a 1.x row is left open with its line.
 fn intended(a: &Value) -> bool {
     text(a, "state") == "intended"
-}
-
-fn sum_of(text: &str) -> String {
-    tehas_core::sum::sha256_hex(text.as_bytes())
 }
 
 /// Whether an action names a cycle that is still running. A lock no reader
@@ -105,15 +96,6 @@ fn live_cycle(home: &std::path::Path, a: &Value) -> bool {
         ),
         Probe::Held | Probe::Unknown(_)
     )
-}
-
-fn names(v: &Value) -> Vec<String> {
-    v.get("labels")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_string))
-        .collect()
 }
 
 impl Writer {
@@ -182,37 +164,42 @@ impl Writer {
                 None => "of unknown age".into(),
             };
             let what = format!("action {id} ({kind} on #{n}, {age})");
-            let found = if intended(&a) {
-                Found::Abandoned("it was never attempted")
-            } else {
-                self.found(&a, &kind, n, row.attempted_at)
+            // A row of `Journal::send` is read by its write, through the
+            // ports, by the rule of its kind. A row with no write was
+            // written by 1.x: no read of 2.2 tells whether it landed, so it
+            // is left open with its line, said each poll, gating nothing;
+            // the rules decide from the issue as it is now.
+            let write = a.pointer("/args/write");
+            let found = match (intended(&a), write) {
+                (true, _) => Found::Abandoned("it was never attempted"),
+                (false, Some(write)) => self.found(write, row.attempted_at),
+                (false, None) => {
+                    log.push(format!(
+                        "WARN: the journal's {what} could not be settled: it was written by 1.x and no read of 2.2 tells whether it landed; settle it with store journal-settle --action {id} --result ok, or --abandoned"
+                    ));
+                    continue;
+                }
             };
             // What the read found, for a write this poll decides again: done
-            // is not sent twice, unread is not sent at all.
-            // A row of the ports by its write, as the journal keeps it.
-            let key = match a.pointer("/args/write") {
-                // As a send asks for it (`Writer::send`): by the write alone.
-                Some(write) => looked_key(n, "", write, &Value::Null),
-                None => looked_key(
-                    n,
-                    &kind,
-                    a.pointer("/args/gh").unwrap_or(&Value::Null),
-                    a.pointer("/args/input").unwrap_or(&Value::Null),
-                ),
-            };
-            match &found {
-                Found::Done(e) => {
-                    let out = e
-                        .get("comment")
-                        .filter(|c| !c.is_null())
-                        .map(Value::to_string)
-                        .unwrap_or_default();
-                    self.looked.insert(key, Looked::Done(out));
+            // is not sent twice, unread is not sent at all. A row of the
+            // ports is looked up by its write alone, as a send asks it
+            // (`Writer::send`).
+            if let Some(write) = write {
+                let key = looked_key(n, write);
+                match &found {
+                    Found::Done(e) => {
+                        let out = e
+                            .get("comment")
+                            .filter(|c| !c.is_null())
+                            .map(Value::to_string)
+                            .unwrap_or_default();
+                        self.looked.insert(key, Looked::Done(out));
+                    }
+                    Found::Unread(why) => {
+                        self.looked.insert(key, Looked::Unread(why.clone()));
+                    }
+                    Found::Abandoned(_) => {}
                 }
-                Found::Unread(why) => {
-                    self.looked.insert(key, Looked::Unread(why.clone()));
-                }
-                Found::Abandoned(_) => {}
             }
             let settled = match &found {
                 Found::Done(evidence) => {
@@ -247,7 +234,7 @@ impl Writer {
                     // the close from the same read (T11.9). The settle's
                     // store call settling first is what makes it once.
                     if let Some(at) = evidence.get("closed").and_then(Value::as_i64) {
-                        if let Some(w) = a.pointer("/args/write") {
+                        if let Some(w) = write {
                             if let Ok(Write::Close { ticket, .. }) =
                                 serde_json::from_value::<Write>(w.clone())
                             {
@@ -299,297 +286,14 @@ impl Writer {
         }
     }
 
-    /// What the site says now of one 1.x label row, read through the tickets
-    /// port: its `several` answers the marks, as an unmark reads them, and
-    /// each wanted label word is the mark the site names it by (`mark_of`).
-    /// A word no mark names cannot be told from the site's answer: the row
-    /// is left for a person, as one no read can tell of.
-    fn found_labels(&mut self, want: Vec<(&str, bool)>, n: u64) -> Found {
-        let words: Vec<&str> = want.iter().map(|(w, _)| *w).collect();
-        let mut marks: Vec<(tehas_ports::Mark, bool)> = Vec::new();
-        for (word, add) in &want {
-            match (self.mark_of)(word) {
-                Some(m) => marks.push((m, *add)),
-                None => {
-                    return Found::Unread(format!("its label {word} is not one the site names"))
-                }
-            }
-        }
-        let Some(key) = ticket(n) else {
-            return Found::Unread("it names no issue".into());
-        };
-        let Some(h) = self.ports.as_mut() else {
-            return Found::Unread("the poll has no handles of the code host".into());
-        };
-        let have = match h.tickets.several(std::slice::from_ref(&key)).pop() {
-            Some((_, Ok(d))) => d.marks,
-            Some((_, Err(o))) => return Found::Unread(o.line().to_string()),
-            None => return Found::Unread("the site answered no key of the row".into()),
-        };
-        if marks.iter().all(|(m, add)| *add == have.contains(m)) {
-            Found::Done(json!({"labels": words}))
-        } else {
-            Found::Abandoned("the labels are not as it wanted them")
-        }
-    }
-
-    /// What the site says now of one 1.x comment row, read through the
-    /// tickets port: its `notes` answer the list, and a note of the bot
-    /// written since the minute before the attempt, of the text it sums to,
-    /// is the posting. The same rules as the gh read of the comment list.
-    fn found_comment(&mut self, sum: &str, n: u64, attempted: u64) -> Found {
-        let Some(key) = ticket(n) else {
-            return Found::Unread("it names no issue".into());
-        };
-        let Some(h) = self.ports.as_mut() else {
-            return Found::Unread("the poll has no handles of the code host".into());
-        };
-        let bound = Bound::new(100).expect("100 is a bound");
-        let notes = match h.tickets.notes(&key, Window::Whole(bound)) {
-            Ok(t) => t.items,
-            Err(o) => return Found::Unread(o.line().to_string()),
-        };
-        // A minute of slack for the clocks of the host and the site: a post
-        // is also found by its sum, as the gh read gave its window.
-        let since = attempted.saturating_sub(60) as i64;
-        // The bot's login, when the settings name it: the settling comes
-        // before the poll has read it.
-        let bot = crate::settings::account(&self.host.bot);
-        let posted = notes.into_iter().find(|c| {
-            let login = c.author.as_ref().map(|a| a.login.as_str()).unwrap_or("");
-            let text = c.raw.as_deref().unwrap_or(&c.body);
-            (bot.is_empty() || crate::settings::account(login) == bot)
-                && c.created.secs() >= since
-                && sum_of(text) == sum
-        });
-        match posted {
-            Some(c) => Found::Done(json!({"comment": c.id})),
-            // Only its sum is kept, so it is never posted again: this
-            // poll decides whether anything is still to be said.
-            None => Found::Abandoned("no comment of the bot with its text is there"),
-        }
-    }
-
-    /// What GitHub says now of one attempted write.
-    fn found(&mut self, a: &Value, kind: &str, n: u64, attempted: u64) -> Found {
-        // A row of `Journal::send` shares the 1.x words but has no argv: it
-        // is read by its write, through the ports, by the rule of its kind.
-        if let Some(write) = a.pointer("/args/write") {
-            return match serde_json::from_value::<Write>(write.clone()) {
-                Ok(Write::Unknown) => {
-                    Found::Unread("its write is of no kind this poll knows".into())
-                }
-                Ok(write) => self.found_write(&write, attempted),
-                Err(_) => Found::Unread("its write could not be read".into()),
-            };
-        }
-        let repo = self.repo.clone();
-        let gh: Vec<Value> = a
-            .pointer("/args/gh")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        // A minute of slack for the clocks of the host and GitHub: a post is
-        // also found by its sum. The time is above zero and the store's
-        // writers bound it to eleven digits, so neither window reaches the
-        // epoch: the guard proved the first, and the column's width the rest.
-        let since = tehas_core::time::iso(attempted as i64);
-        let posted_since = tehas_core::time::iso(attempted.saturating_sub(60) as i64);
-        let read = |w: &mut Writer, path: String, page: bool| {
-            let mut args = vec!["api".to_string(), path.clone()];
-            if page {
-                args.push("--paginate".into());
-            }
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            // With no gh on the host none ran: its line gives that alone.
-            let on_host = w.gh_on_host;
-            w.calls.gh(&refs).map_err(|_| match on_host {
-                true => format!("gh api {path} failed"),
-                false => format!("{} (would read {path})", crate::read::run::NO_GH),
-            })
-        };
-        match kind {
-            // Where the site is the operator's these two kinds read from the
-            // ports: the marks answer a label row and the notes a comment
-            // row. The rest keep the gh path, and with no gh side their
-            // refusal says only the path it would have read.
-            "label-add" | "label-remove" | "label-remove-only" if !self.gh_on_host => {
-                let want: Vec<(&str, bool)> = [("--add-label", true), ("--remove-label", false)]
-                    .into_iter()
-                    .flat_map(|(flag, add)| after(&gh, flag).into_iter().map(move |w| (w, add)))
-                    .collect();
-                self.found_labels(want, n)
-            }
-            "comment-post" if !self.gh_on_host => {
-                let sum = a
-                    .pointer("/args/input/sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                self.found_comment(sum, n, attempted)
-            }
-            "label-add" | "label-remove" | "label-remove-only" => {
-                let v = match read(self, format!("repos/{repo}/issues/{n}"), false) {
-                    Ok(v) => v,
-                    Err(e) => return Found::Unread(e),
-                };
-                let have = names(&v);
-                let on = after(&gh, "--add-label")
-                    .iter()
-                    .all(|l| have.iter().any(|h| h == l));
-                let off = after(&gh, "--remove-label")
-                    .iter()
-                    .all(|l| !have.iter().any(|h| h == l));
-                if on && off {
-                    Found::Done(json!({"labels": have}))
-                } else {
-                    Found::Abandoned("the labels are not as it wanted them")
-                }
-            }
-            "comment-post" => {
-                let sum = a
-                    .pointer("/args/input/sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let v = match read(
-                    self,
-                    format!("repos/{repo}/issues/{n}/comments?per_page=100"),
-                    true,
-                ) {
-                    Ok(v) => v,
-                    Err(e) => return Found::Unread(e),
-                };
-                // The bot's login, when the settings name it: the settling
-                // comes before the poll has read it.
-                let bot = crate::settings::account(&self.host.bot);
-                let posted = v.as_array().into_iter().flatten().find(|c| {
-                    let login = c
-                        .pointer("/user/login")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let body = c.get("body").and_then(Value::as_str).unwrap_or("");
-                    let got = sum_of(body);
-                    (bot.is_empty() || crate::settings::account(login) == bot)
-                        && c.get("created_at")
-                            .and_then(Value::as_str)
-                            .is_some_and(|t| t >= posted_since.as_str())
-                        && got == sum
-                });
-                match posted {
-                    Some(c) => Found::Done(json!({"comment": c.get("id")})),
-                    // Only its sum is kept, so it is never posted again: this
-                    // poll decides whether anything is still to be said.
-                    None => Found::Abandoned("no comment of the bot with its text is there"),
-                }
-            }
-            "comment-edit" => {
-                let path = gh
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .find(|p| p.contains("/issues/comments/"))
-                    .unwrap_or("");
-                let v = match read(self, path.to_string(), false) {
-                    Ok(v) => v,
-                    Err(e) => return Found::Unread(e),
-                };
-                if v.get("updated_at")
-                    .and_then(Value::as_str)
-                    .is_some_and(|t| t >= since.as_str())
-                {
-                    Found::Done(json!({"updated_at": v.get("updated_at")}))
-                } else {
-                    Found::Abandoned("the comment was not edited since")
-                }
-            }
-            // refresh-begin and refresh-end are the 1.x words of a row
-            // written before the update.
-            "change-mark" | "change-unmark" | "refresh-begin" | "refresh-end" => {
-                let v = match read(self, format!("repos/{repo}/issues/{n}"), false) {
-                    Ok(v) => v,
-                    Err(e) => return Found::Unread(e),
-                };
-                let marked = names(&v).iter().any(|l| l == "tehas:refreshing");
-                if marked == matches!(kind, "change-mark" | "refresh-begin") {
-                    Found::Done(json!({"labels": names(&v)}))
-                } else {
-                    Found::Abandoned("the pull request's mark is not as it wanted it")
-                }
-            }
-            "issue-edit" => {
-                let v = match read(self, format!("repos/{repo}/issues/{n}"), false) {
-                    Ok(v) => v,
-                    Err(e) => return Found::Unread(e),
-                };
-                let body = v
-                    .get("body")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .replace('\r', "");
-                let title = v.get("title").and_then(Value::as_str);
-                let text = v.get("body").and_then(Value::as_str).unwrap_or("");
-                let sum = a.pointer("/args/input/sha256").and_then(Value::as_str);
-                let wants = after(&gh, "--title").first().copied();
-                // A title the plan kept, or a body a refine filed with
-                // `Replaces #`, is there whether the write landed or not.
-                // Only a row from before the journal kept sums is settled by
-                // either.
-                if let Some(s) = sum {
-                    if s == sum_of(text) || s == sum_of(&body) {
-                        Found::Done(json!({"body": sum}))
-                    } else {
-                        Found::Abandoned("its body is not the text it wrote")
-                    }
-                } else if wants.is_some() {
-                    if wants == title {
-                        Found::Done(json!({"title": title}))
-                    } else {
-                        Found::Abandoned("its body is not the text it wrote")
-                    }
-                } else if body.starts_with("Replaces #") {
-                    Found::Done(json!({"replaces": true}))
-                } else {
-                    Found::Abandoned("its body does not say what it replaces")
-                }
-            }
-            "sub-issue-add" => {
-                // Without its id, a linked row with none would match it.
-                let Some(want) = after(&gh, "-F")
-                    .iter()
-                    .find_map(|f| f.strip_prefix("sub_issue_id="))
-                    .and_then(|x| x.parse::<u64>().ok())
-                else {
-                    return Found::Unread("it names no sub-issue id".into());
-                };
-                let v = match read(
-                    self,
-                    format!("repos/{repo}/issues/{n}/sub_issues?per_page=100"),
-                    true,
-                ) {
-                    Ok(v) => v,
-                    Err(e) => return Found::Unread(e),
-                };
-                let there = v
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|s| s.get("id").and_then(Value::as_u64) == Some(want));
-                if there {
-                    Found::Done(json!({"sub_issue": want}))
-                } else {
-                    Found::Abandoned("the sub-issue is not linked")
-                }
-            }
-            "issue-close" => {
-                let v = match read(self, format!("repos/{repo}/issues/{n}"), false) {
-                    Ok(v) => v,
-                    Err(e) => return Found::Unread(e),
-                };
-                if v.get("state").and_then(Value::as_str) == Some("closed") {
-                    Found::Done(json!({"state": "closed"}))
-                } else {
-                    Found::Abandoned("the issue is open")
-                }
-            }
-            _ => Found::Unread(format!("no read settles a {kind}")),
+    /// What the site says now of one attempted write of the ports, kept as
+    /// the journal keeps it: the read its kind names, decided by core's
+    /// rule (`journal::settle::read`). A row no read can tell of stays open.
+    fn found(&mut self, write: &Value, attempted: u64) -> Found {
+        match serde_json::from_value::<Write>(write.clone()) {
+            Ok(Write::Unknown) => Found::Unread("its write is of no kind this poll knows".into()),
+            Ok(write) => self.found_write(&write, attempted),
+            Err(_) => Found::Unread("its write could not be read".into()),
         }
     }
 }

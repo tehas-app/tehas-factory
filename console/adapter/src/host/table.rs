@@ -396,7 +396,8 @@ impl Table {
     /// The call port method `method` begins the gate with, each variable
     /// filled from `args`, the call's typed values, its words turned by
     /// the table's rows where the variable has them. A route whose value
-    /// the call does not give, or whose word no row names, is left out of
+    /// the call does not give, whose word no row names, or whose word
+    /// spells no kind the caller's words law names, is left out of
     /// the call, so its request is refused as one off the call's routes:
     /// the instance's word among them, where the host was told no
     /// repository. None for a method the table routes nothing of.
@@ -439,7 +440,7 @@ fn whole(method: &str, m: &Routed) -> Call {
 /// Route `p` with each variable filled from `args` and the instance's
 /// `repository`, the call's own words turned by the table's rows where
 /// the variable has them, or None where the call, or the instance, does
-/// not give one of them, or gives a word no row names.
+/// not give one of them, or gives a word no row names or no law spells.
 fn filled(p: &Planned, args: Values<'_>, repository: Option<&str>) -> Option<Route> {
     let mut route = p.route.clone();
     for ((name, var), fill) in route.vars.iter_mut().zip(&p.fills) {
@@ -477,16 +478,27 @@ fn filled(p: &Planned, args: Values<'_>, repository: Option<&str>) -> Option<Rou
     Some(route)
 }
 
+/// Whether the caller's words law spells `given`: one of the happened
+/// kinds a history's item types give. The fill turns words through a
+/// variable's rows for these kinds alone: the priority and the unknown
+/// spell no row word, and a kind of a newer ports answers only the
+/// catch-all's word, so a row that happens to carry such a word must not
+/// answer for them. The refusal is the fill's, fail closed.
+fn spelled_kind(given: &str) -> bool {
+    shim::spelled_kind_words().contains(&given)
+}
+
 /// The site's words for the caller's `given`, by the variable's rows, in
-/// the table's order: None where a given word names no row, so the route
-/// is left out of the call. A variable of no rows fills verbatim.
+/// the table's order: None where a given word names no row or spells no
+/// kind the words law names, so the route is left out of the call. A
+/// variable of no rows fills verbatim.
 fn turn_words(given: &[String], turns: &[(String, String)]) -> Option<Vec<String>> {
     if turns.is_empty() {
         return Some(given.to_vec());
     }
     given
         .iter()
-        .all(|g| turns.iter().any(|(k, _)| k == g))
+        .all(|g| spelled_kind(g) && turns.iter().any(|(k, _)| k == g))
         .then(|| {
             turns
                 .iter()
@@ -497,10 +509,14 @@ fn turn_words(given: &[String], turns: &[(String, String)]) -> Option<Vec<String
 }
 
 /// The site's word of the caller's single word, by its row: None where
-/// none names it, or where more than one does.
+/// the word spells no kind the words law names, where none names it, or
+/// where more than one does.
 fn turn_one(given: &str, turns: &[(String, String)]) -> Option<String> {
     if turns.is_empty() {
         return Some(given.to_string());
+    }
+    if !spelled_kind(given) {
+        return None;
     }
     let mut words = turns.iter().filter(|(k, _)| k == given).map(|(_, w)| w.clone());
     let word = words.next()?;

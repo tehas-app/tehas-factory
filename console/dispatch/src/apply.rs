@@ -214,16 +214,16 @@ pub type BoardOf = fn(
 /// to make again.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Looked {
-    /// It is on GitHub: what gh would have printed (a comment's id).
+    /// It is on the site: the comment's id its landing left, else nothing.
     Done(String),
     /// The read failed: the write stays open and is not sent.
     Unread(String),
 }
 
-/// One write as the journal keeps it: its issue, its kind, the gh call and
-/// the body by its sum. Two writes with the same key are the same write.
-pub fn looked_key(issue: u64, kind: &str, gh: &Value, input: &Value) -> String {
-    format!("{issue} {kind} {gh} {input}")
+/// One write of the ports as the journal keeps it: its issue and its write.
+/// Two writes with the same key are the same write.
+pub fn looked_key(issue: u64, write: &Value) -> String {
+    format!("{issue} {write}")
 }
 
 /// What applying a decision did: the lines the poll logs, in order, and the
@@ -580,30 +580,6 @@ impl Writer {
         true
     }
 
-    /// What this poll's settle read of a 1.x row of this write, the call of
-    /// gh a poll before T4.7 made for it: done is not sent again, unread is
-    /// not sent until a read settles it. A write of the ports asks it too,
-    /// so a row in flight at the upgrade is never sent twice (the ports
-    /// spec, "Rows in flight at upgrade"). None: no such row was read.
-    fn looked_1x(
-        &mut self,
-        issue: u64,
-        kind: &str,
-        args: &[String],
-        input: Option<&str>,
-    ) -> Option<Wrote> {
-        let input_sum = tehas_core::journal::summed(args, input).unwrap_or(Value::Null);
-        let key = looked_key(issue, kind, &json!(args), &input_sum);
-        match self.looked.get(&key)? {
-            Looked::Done(out) => {
-                let out = out.clone();
-                self.looked.remove(&key);
-                Some(Wrote::Done(out))
-            }
-            Looked::Unread(why) => Some(Wrote::Unknown(format!(": {why}"))),
-        }
-    }
-
     /// True when this poll's settle already read this write done: its
     /// landing belongs to the call that landed it, not to this one. The
     /// key is the one `send` looks the row up by.
@@ -611,8 +587,7 @@ impl Writer {
         let Ok(kept) = tehas_core::journal::kept(write) else {
             return false;
         };
-        self.looked
-            .contains_key(&looked_key(n, "", &json!(kept), &Value::Null))
+        self.looked.contains_key(&looked_key(n, &json!(kept)))
     }
 
     /// A write of the ports, journaled: one this poll's settle found done is not sent again, one it could not
@@ -622,7 +597,7 @@ impl Writer {
         let Ok(kept) = tehas_core::journal::kept(write) else {
             return Wrote::Failed(": its body could not be summed".into());
         };
-        let key = looked_key(n, "", &json!(kept), &Value::Null);
+        let key = looked_key(n, &json!(kept));
         match self.looked.get(&key) {
             Some(Looked::Done(out)) => {
                 let out = out.clone();
@@ -784,34 +759,25 @@ impl Writer {
             return false;
         };
         let markers_empty = markers.is_empty();
+        // A text that holds our marker inside it, with none typed beside
+        // it, is not posted: a marker that cannot be read is never written.
+        // Every site gives its markers typed.
+        if markers_empty && tehas_core::text::has_marker(body) {
+            log.push(format!(
+                "WARN: the comment on #{n} holds a marker of ours with none typed beside it, so it was not posted"
+            ));
+            return false;
+        }
+        if self.ports.is_none() {
+            self.unposted += 1;
+            return false;
+        }
         let note = Write::TicketNote {
             ticket,
             body: Body::Text(body.to_string()),
             markers,
         };
-        let args: Vec<String> = ["issue", "comment", &n.to_string(), "--repo", &self.repo]
-            .into_iter()
-            .chain(["--body-file", "-"])
-            .map(str::to_string)
-            .collect();
-        // A text that holds our marker inside it, with none typed beside
-        // it, is not posted: a marker that cannot be read is never written.
-        // Every site gives its markers typed; a 1.x row of the same post
-        // that this poll's settle read still answers it.
-        let wrote = match self.looked_1x(n, "comment-post", &args, Some(body)) {
-            Some(wrote) => wrote,
-            None if markers_empty && tehas_core::text::has_marker(body) => {
-                log.push(format!(
-                    "WARN: the comment on #{n} holds a marker of ours with none typed beside it, so it was not posted"
-                ));
-                return false;
-            }
-            None if self.ports.is_none() => {
-                self.unposted += 1;
-                return false;
-            }
-            None => self.send(n, &note),
-        };
+        let wrote = self.send(n, &note);
         match wrote {
             Wrote::Done(_) => true,
             Wrote::Failed(_) => {
@@ -882,38 +848,13 @@ impl Writer {
             return;
         };
         let (off, on) = (strings(a, "remove"), strings(a, "add"));
-        let mut args: Vec<String> = ["issue", "edit", &n.to_string(), "--repo", &self.repo]
-            .map(str::to_string)
-            .to_vec();
-        for l in &off {
-            args.extend(["--remove-label".into(), l.clone()]);
-        }
-        for l in &on {
-            args.extend(["--add-label".into(), l.clone()]);
-        }
-        let kind = if on.is_empty() {
-            "label-remove"
-        } else {
-            "label-add"
-        };
-        match self.looked_1x(n, kind, &args, None) {
-            // Done by a poll before T4.7: what follows it is owed.
-            Some(Wrote::Done(_)) => {}
-            Some(Wrote::Unknown(why)) => {
-                log.push(Self::unknown(n, "label change", &why));
+        let parts = off
+            .iter()
+            .map(|l| (l, false))
+            .chain(on.iter().map(|l| (l, true)));
+        for (label, on) in parts {
+            if !self.mark_part(n, &key, label, on, text(a, "fail"), log) {
                 return;
-            }
-            Some(_) => return,
-            None => {
-                let parts = off
-                    .iter()
-                    .map(|l| (l, false))
-                    .chain(on.iter().map(|l| (l, true)));
-                for (label, on) in parts {
-                    if !self.mark_part(n, &key, label, on, text(a, "fail"), log) {
-                        return;
-                    }
-                }
             }
         }
         if off.iter().any(|l| l == crate::decide::READY) {
@@ -1047,57 +988,26 @@ impl Writer {
         }
     }
 
-    /// The REST path of `rest` under the repository's issues.
-    fn issues_path(&self, rest: &str) -> String {
-        format!("repos/{}/issues/{rest}", self.repo)
-    }
-
-    /// A question's comment posted on issue `n`: its id, or None when GitHub
-    /// did not take it or gave no id. `body` is the question as q_render
-    /// made it: its text goes as a note of the tickets port, our markers
-    /// typed beside it (`question::q_typed`). A body they cannot be taken
-    /// out of is not posted.
+    /// A question's comment posted on issue `n`: its id, or None when the
+    /// site did not take it or gave no id. `body` is the question as
+    /// q_render made it: its text goes as a note of the tickets port, our
+    /// markers typed beside it (`question::q_typed`). A body they cannot be
+    /// taken out of is not posted.
     pub(crate) fn question_post(&mut self, n: u64, body: &str) -> Option<u64> {
-        let (args, input) = self.question_1x(n, body);
-        let said = match self.looked_1x(n, "comment-post", &args, Some(&input)) {
-            Some(Wrote::Done(said)) => said,
-            Some(_) => return None,
-            None => {
-                let (text, markers) = tehas_core::question::q_typed(body, n)?;
-                let note = Write::TicketNote {
-                    ticket: ticket(n)?,
-                    body: Body::Text(text),
-                    markers,
-                };
-                if self.ports.is_none() {
-                    self.unposted += 1;
-                    return None;
-                }
-                let Wrote::Done(said) = self.send(n, &note) else {
-                    return None;
-                };
-                said
-            }
+        let (text, markers) = tehas_core::question::q_typed(body, n)?;
+        let note = Write::TicketNote {
+            ticket: ticket(n)?,
+            body: Body::Text(text),
+            markers,
         };
-        // The comment's id: the note's, or what gh printed for a 1.x row
-        // (--jq .id).
+        if self.ports.is_none() {
+            self.unposted += 1;
+            return None;
+        }
+        let Wrote::Done(said) = self.send(n, &note) else {
+            return None;
+        };
         said.trim().parse::<u64>().ok()
-    }
-
-    /// The call of gh and its input a poll before T4.7 made to post the
-    /// question `body` on issue `n`: what its row in the journal holds.
-    fn question_1x(&self, n: u64, body: &str) -> (Vec<String>, String) {
-        let args = vec![
-            "api".into(),
-            "-X".into(),
-            "POST".into(),
-            self.issues_path(&format!("{n}/comments")),
-            "--input".into(),
-            "-".into(),
-            "--jq".into(),
-            ".id".into(),
-        ];
-        (args, json!({"body": body}).to_string())
     }
 
     /// The question `id` on record of `n` takes 2.0's form in place of its
@@ -1199,64 +1109,34 @@ impl Writer {
         ));
     }
 
-    /// A re-ask's label taken off issue `n`: a 1.x row of the same change
-    /// that this poll's settle found is not sent again.
+    /// A re-ask's label taken off issue `n`.
     fn unlabel(&mut self, n: u64, label: &str, log: &mut Vec<String>) {
         let fail = format!("WARN: the question's label could not be taken off #{n}");
         let Some(key) = ticket(n) else {
             log.push(fail);
             return;
         };
-        let args: Vec<String> = ["issue", "edit", &n.to_string(), "--repo", &self.repo]
-            .into_iter()
-            .chain(["--remove-label", label])
-            .map(str::to_string)
-            .collect();
-        match self.looked_1x(n, "label-remove", &args, None) {
-            Some(Wrote::Done(_)) => {}
-            Some(Wrote::Unknown(why)) => log.push(Self::unknown(n, "label change", &why)),
-            Some(_) => log.push(fail),
-            None => {
-                self.mark_part(n, &key, label, false, &fail, log);
-            }
-        }
+        self.mark_part(n, &key, label, false, &fail, log);
     }
 
     /// The old question of a re-ask told it is superseded: `line` added
     /// below its text, an edit of the comment at the revision decide read
     /// (`Write::EditComment`), its markers kept. A comment changed since is
-    /// a conflict and is not edited. The 1.x row of the same edit, written
-    /// before T4.7, still gates it (`looked_1x`), so an edit in flight at
-    /// the upgrade is never sent twice. Why it was not made, as ": " and
+    /// a conflict and is not edited. Why it was not made, as ": " and
     /// a line in tehas's words.
     fn supersede(&mut self, n: u64, r: &Reask, line: &str) -> Result<(), String> {
-        let edited = format!("{}\n\n{line}", r.old_body.trim_end());
-        let args = vec![
-            "api".into(),
-            "-X".into(),
-            "PATCH".into(),
-            self.issues_path(&format!("comments/{}", r.old)),
-            "--input".into(),
-            "-".into(),
-        ];
-        let input = json!({"body": edited}).to_string();
-        let wrote = match self.looked_1x(n, "comment-edit", &args, Some(&input)) {
-            Some(wrote) => wrote,
-            None => {
-                // A text that is not a question of before 2.0 ending in its
-                // marker is not edited: it may hold a marker of ours.
-                let Some(text) = tehas_core::question::q_text(r.old_body, n) else {
-                    return Err(": its text does not end with its question's marker".into());
-                };
-                let edit = Write::EditComment {
-                    id: tehas_ports::CommentId::new(r.old),
-                    body: Body::Text(format!("{text}\n\n{line}")),
-                    markers: tehas_ports::MarkerEdit::default(),
-                    since: tehas_ports::Revision::new(r.since),
-                };
-                self.send(n, &edit)
-            }
+        // A text that is not a question of before 2.0 ending in its
+        // marker is not edited: it may hold a marker of ours.
+        let Some(text) = tehas_core::question::q_text(r.old_body, n) else {
+            return Err(": its text does not end with its question's marker".into());
         };
+        let edit = Write::EditComment {
+            id: tehas_ports::CommentId::new(r.old),
+            body: Body::Text(format!("{text}\n\n{line}")),
+            markers: tehas_ports::MarkerEdit::default(),
+            since: tehas_ports::Revision::new(r.since),
+        };
+        let wrote = self.send(n, &edit);
         match wrote {
             Wrote::Done(_) => Ok(()),
             Wrote::Failed(why) | Wrote::Unknown(why) => Err(why),
@@ -1276,28 +1156,23 @@ impl Writer {
             log.push(failed);
             return;
         };
-        let path = format!("repos/{}/issues/{pr}/labels/{word}", self.repo);
-        let args = ["api", "-X", "DELETE", &path].map(str::to_string);
-        let wrote = match self.looked_1x(pr, "change-unmark", &args, None) {
-            Some(wrote) => wrote,
-            // The pull request read again first: the mark comes off one
-            // that still carries it, and nothing is written to one that
-            // does not, or that could not be read.
-            None => match self.change_marked(no, &mark) {
-                Some(true) => self.send(pr, &Write::UnmarkChange { no, mark }),
-                Some(false) => {
-                    log.push(format!(
-                        "skip pull request #{pr}: {word} is gone from it since the list was read"
-                    ));
-                    return;
-                }
-                None => {
-                    log.push(format!(
-                        "WARN: pull request #{pr} could not be read before {word} came off it, so nothing was written; the next poll tries again"
-                    ));
-                    return;
-                }
-            },
+        // The pull request read again first: the mark comes off one
+        // that still carries it, and nothing is written to one that
+        // does not, or that could not be read.
+        let wrote = match self.change_marked(no, &mark) {
+            Some(true) => self.send(pr, &Write::UnmarkChange { no, mark }),
+            Some(false) => {
+                log.push(format!(
+                    "skip pull request #{pr}: {word} is gone from it since the list was read"
+                ));
+                return;
+            }
+            None => {
+                log.push(format!(
+                    "WARN: pull request #{pr} could not be read before {word} came off it, so nothing was written; the next poll tries again"
+                ));
+                return;
+            }
         };
         let worked = match wrote {
             Wrote::Done(_) => true,

@@ -4,9 +4,9 @@
 //! session it resumes. A stub docker records its arguments, one per line, and
 //! answers the runner's document, so no model runs. Where a case reaches no
 //! GitHub, gh is not a stub, so a call to it fails the case; the cases of the
-//! issue's images read the issue and its label events through a stub gh,
-//! fetch images through a stub curl, and run the real attachment checker of
-//! console/attach. What the container is given is pinned here as strictly as
+//! issue's images read the issue and its label events from the ports' fake
+//! over the operator's socket, fetch images through a stub curl, and run the
+//! real attachment checker of console/attach. What the container is given is pinned here as strictly as
 //! the shell pinned it (AGENTS.md rule 4): every mount, every variable and
 //! every option, against the literal of console/cycle/tests/docker_args/.
 //! Moved from test/plan_test.sh, which is gone with this port.
@@ -54,22 +54,6 @@ const CYCLE_VARS: &[&str] = &[
     "PI_ENSEMBLE_VERIFY_TIMEOUT_MS",
     "PI_ENSEMBLE_WORKSPACE_ROOT",
 ];
-
-/// The answers of the gh of the image cases: the issue's text, and the two
-/// judged reads that say who applied the planning label, whose answers the
-/// case writes. A comment is kept beside the record for the cases that read
-/// what the turn said on the issue.
-fn attach_gh() -> String {
-    String::from(
-        r##"printf "%s\n" "$*" >>"$T/calls/gh.args"
-case "$1 $2" in
-  "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
-  "issue comment") printf "%s\n" "$*" >>"$T/calls/gh.comments" ;;
-  ""##,
-    ) + GH_API_GRAPHQL
-        + r##"") case "$*" in *"number=7"*) cat "$T/fx/timeline.json" ;; *"labels(first: 100"*) cat "$T/fx/marks.json" ;; esac ;;
-esac"##
-}
 
 fn write(p: impl AsRef<Path>, text: &str) {
     let p = p.as_ref();
@@ -590,11 +574,11 @@ exit $?"#,
         }
     }
 
-    /// The host an issue's images are read on: the stub gh answers the issue
-    /// and the two judged reads, the stub curl serves `$T/fx/net`, and the
-    /// real attachment checker stands in the home.
+    /// The host an issue's images are read on: the ports' fake answers the
+    /// issue and the two judged reads over the operator's socket, the stub
+    /// curl serves `$T/fx/net`, and the real attachment checker stands in the
+    /// home. `issue_is` and `labelled_by` seed the fake.
     fn attach_on(&self) {
-        self.w.gh_stub(&attach_gh());
         self.w.stub("curl", CURL_NET);
     }
 
@@ -609,12 +593,9 @@ exit $?"#,
         fs::write(p, bytes).unwrap();
     }
 
-    /// Issue 7's text, and who wrote it: as the site holds it, the read
-    /// the checker makes of it, and in the fixture the reads of the vouch
-    /// and of a home without the checker answer from.
+    /// Issue 7's text, and who wrote it: as the site holds it, the read the
+    /// checker and the vouch make of it.
     fn issue_is(&self, body: &str, who: &str) {
-        let v = json!({"number": 7, "body": body, "author_association": who});
-        self.w.fx("fx/issue.json", &format!("{v}\n"));
         let relation = match who {
             "OWNER" => tehas_ports::Relation::Owner,
             "MEMBER" => tehas_ports::Relation::Member,
@@ -624,35 +605,15 @@ exit $?"#,
         self.w.site_issue(body, "author", relation);
     }
 
-    /// The label `word` on issue 7 was applied by `who`: one judged label
-    /// event carrying the site's ids, the actor's databaseId the login's
-    /// test id, beside the marks that hold the label and its pinned id.
+    /// The label `word` on issue 7 was applied by `who`: the judged read of
+    /// the drained console asks the site's history, so the application is
+    /// seeded there, the event and the label named by the site's own ids and
+    /// the actor's databaseId the login's test id.
     fn labelled_by(&self, word: &str, who: &str) {
-        let (label_id, label) = match word {
-            "Act::Plan" => ("LA_plan", label_of("Act::Plan")),
-            "Act::Refine" => ("LA_refine", label_of("Act::Refine")),
-            _ => panic!("no judged label event for {word}"),
-        };
-        self.w.fx(
-            "fx/timeline.json",
-            &format!(
-                "{}\n",
-                timeline_answer(&[labelled_event(
-                    who,
-                    json!(uid(who)),
-                    label_id,
-                    &label,
-                    "2026-10-11T00:00:00Z",
-                )])
-            ),
-        );
-        self.w.fx("fx/marks.json", &marks_answer(label_id, &label));
-        // The judged read of the drained console asks the site's history:
-        // the same application is seeded there, the event and the label
-        // named by the site's own ids.
         let (act, site_id) = match word {
             "Act::Plan" => (tehas_ports::Act::Plan, "LA_act:plan"),
-            _ => (tehas_ports::Act::Refine, "LA_act:refine"),
+            "Act::Refine" => (tehas_ports::Act::Refine, "LA_act:refine"),
+            _ => panic!("no judged label event for {word}"),
         };
         let mark = tehas_ports::Mark::Act(act);
         let mut by = tehas_ports::Account::new(
@@ -672,8 +633,8 @@ exit $?"#,
     /// The host of the image cases: reset, no images of an earlier case, the
     /// image that reads them, the pins that pin the two labels the cases
     /// apply, and the instance that asks for images and names a directory of
-    /// its own. The judged reads answer empty until `labelled_by` fills the
-    /// timeline of the case.
+    /// its own. The judged reads answer empty until `labelled_by` seeds the
+    /// site's history of the case.
     fn images_on(&self) {
         self.attach_on();
         self.plan_reset();
@@ -685,11 +646,6 @@ exit $?"#,
                 label_of("Act::Plan"),
                 label_of("Act::Refine")
             ),
-        );
-        self.w.fx("fx/timeline.json", &timeline_answer(&[]));
-        self.w.fx(
-            "fx/marks.json",
-            &marks_answer("LA_plan", &label_of("Act::Plan")),
         );
         self.ids(&[]);
         self.reads_image("1");
@@ -755,8 +711,7 @@ exit $?"#,
 }
 
 /// The notes the runs left on the issue through the site: the drained
-/// comment write, holding the very text the command-line note tool recorded in
-/// `calls/gh.comments` before the comment went onto the port.
+/// comment writes, holding the very text the command posted.
 fn posted(w: &World) -> String {
     w.site_world()
         .wrote()
@@ -1376,10 +1331,7 @@ fn with_images_on_a_first_turn_fetches_them_into_the_session_and_mounts_a_copy()
     p.again();
     let r = p.plan(&p.resume("brief.md", None));
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")),
-        ""
-    );
+    assert_eq!(p.w.calls("curl.urls"), "");
     assert_eq!(
         p.after("-v")
             .iter()
@@ -1528,10 +1480,7 @@ fn with_images_off_nothing_is_fetched_or_mounted_and_no_line_names_a_missing_dir
     p.w.minimal(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere"]);
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")),
-        ""
-    );
+    assert_eq!(p.w.calls("curl.urls"), "");
     // No images mount at all. The case's directory is named
     // plan-images-off, so the filter reads the mount's own name: no line
     // holds `.images`, which only an images mount's source carries.
@@ -1663,10 +1612,12 @@ fn with_no_attachment_checker_only_a_reply_that_links_a_file_is_refused() {
     let away = p.t().join("attach.away");
     fs::rename(&attach, &away).unwrap();
     p.reply_is("No link, only https://example.com/x.png");
+    let wrote = p.w.site_world().wrote().len();
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&read(p.t().join("calls/answer.seen")), "No link");
-    assert_eq!(p.w.calls("gh.comments"), "");
+    // A reply that links nothing earns no note: the site took no write.
+    assert_eq!(p.w.site_world().wrote().len(), wrote);
 
     p.reply_is(&format!("![b]({ASSETS}/2222)"));
     let r = p.plan(&p.resume("answer.md", Some("4003")));

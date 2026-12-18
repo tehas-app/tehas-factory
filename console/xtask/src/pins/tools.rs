@@ -1,6 +1,7 @@
 //! Each pinned tool, where its versions come from, and the values that move
 //! with its version: a checksum, a digest, a lockfile and its hash.
 
+use super::curl::PAGE;
 use super::text::Ver;
 use serde_json::Value;
 use sha2::{Digest, Sha512};
@@ -11,12 +12,13 @@ use tehas_ports::{Release, Tag};
 pub trait World {
     /// The body of a GET.
     fn get(&self, url: &str) -> Result<Vec<u8>, String>;
-    /// The releases of the public project `repo` (`owner/name`) on the
-    /// code host, drafts among them, as its anonymous reader answers them.
-    fn gh_releases(&self, repo: &str) -> Result<Vec<Release>, String>;
-    /// The tags of the public project `repo` on the code host, as its
-    /// anonymous reader answers them.
-    fn gh_tags(&self, repo: &str) -> Result<Vec<Tag>, String>;
+    /// The one page of the public project `repo` (`owner/name`) on the
+    /// code host as the pins' consumer reads it: releases, drafts among
+    /// them, with the flag that says the page came back full.
+    fn gh_releases(&self, repo: &str) -> Result<super::curl::Page<Release>, String>;
+    /// The one page of the public project `repo` on the code host, its
+    /// tags, as `gh_releases` is.
+    fn gh_tags(&self, repo: &str) -> Result<super::curl::Page<Tag>, String>;
     /// One file of a .tar.gz, as text.
     fn unpack(&self, archive: &[u8], member: &str) -> Result<String, String>;
     /// `npm install --package-lock-only` in that directory.
@@ -199,26 +201,45 @@ pub fn npm_versions(doc: &Value, world: &dyn World) -> Vec<Ver> {
         .collect()
 }
 
-/// Every release version the tool's source has.
-pub fn versions(tool: &Tool, world: &dyn World) -> Result<Vec<Ver>, String> {
+/// Every release version the tool's source has, and the flag that says
+/// the code host's page came back full: a pin older than a full page is
+/// refused, never said absent.
+pub fn versions(tool: &Tool, world: &dyn World, major: u64) -> Result<(Vec<Ver>, bool), String> {
     let mut found: Vec<Ver> = Vec::new();
+    let mut full = false;
     match tool.source {
         Source::Releases(repo, prefix) => {
+            let page = world.gh_releases(repo)?;
+            full = page.full;
             found.extend(
-                world
-                    .gh_releases(repo)?
-                    .into_iter()
+                page.items
+                    .iter()
                     .filter(|r| !r.draft && !r.prerelease)
                     .filter_map(|r| Ver::parse(r.tag.as_str().strip_prefix(prefix)?)),
             );
+            if full && !found.iter().any(|v| v.0 == major) {
+                return Err(format!(
+                    "none of the newest {PAGE} releases of {repo} names a release of \
+                     this major; the page came back full, so a pin older than the \
+                     read is refused, not said absent"
+                ));
+            }
         }
         Source::Tags(repo) => {
+            let page = world.gh_tags(repo)?;
+            full = page.full;
             found.extend(
-                world
-                    .gh_tags(repo)?
-                    .into_iter()
+                page.items
+                    .iter()
                     .filter_map(|t| Ver::parse(t.name.as_str())),
             );
+            if full && !found.iter().any(|v| v.0 == major) {
+                return Err(format!(
+                    "none of the newest {PAGE} tags of {repo} names a version of this \
+                     major; the page came back full, so a pin older than the read is \
+                     refused, not said absent"
+                ));
+            }
         }
         Source::Node => {
             let all = json(world, "https://nodejs.org/dist/index.json")?;
@@ -255,7 +276,7 @@ pub fn versions(tool: &Tool, world: &dyn World) -> Result<Vec<Ver>, String> {
     if found.is_empty() {
         return Err(format!("{} lists no release", tool.name));
     }
-    Ok(found)
+    Ok((found, full))
 }
 
 /// The hash a publisher's checksum list gives for one file.

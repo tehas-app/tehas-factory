@@ -50,7 +50,13 @@
 //! compiled into the binary and never to a refused address
 //! (`egress::direct`), and neither path falls back to the other. A remote answers
 //! only a URL whose host one of the site's hosts is, judged by the gate's
-//! own origin rule (10.7); with no site named yet, no remote crosses.
+//! own origin rule (10.7); with no site named yet, no remote crosses. A
+//! copy whose type carries the site's naming export promises that
+//! confinement, so the host refuses its code host remote with the named
+//! reason when the instance's setting names no repository: the
+//! confinement cannot rest on a forgotten setting (tehas-app/
+//! tehas-factory#5412). A copy built before the naming carries no such
+//! promise and answers its remote as it did.
 
 use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
@@ -518,12 +524,33 @@ pub struct Data {
     /// with no credential and no writes, as the shim says when it arms
     /// the entry (`Given::stranger`).
     stranger: bool,
+    /// The named reason every code host remote of this pass is refused:
+    /// set where the copy carries the site's naming export and the
+    /// instance's setting named no repository, absent, malformed, or one
+    /// that splits to nothing (tehas-app/tehas-factory#5412). Where it
+    /// is set, `remote_hosts` names no host, so the shim's own remote
+    /// rule refuses the remote where it judges the host, and nothing is
+    /// asked of the wire.
+    remote_refused: Option<&'static str>,
     /// The readings of the call in flight a carried send is held to,
     /// while the installed table holds a carrier and the call is begun:
     /// reset as each entry enters, so the record stands begin to end of
     /// one call and no reading of one call serves a write of another
     /// (`Table::carried_law`, `Table::carried_note`).
     carried: Option<Readings>,
+    /// The connection's desk, beside the gate's own copy: the entry reads
+    /// from it the person whose credential the call's frame carried.
+    desk: Desk,
+    /// The person credential the laws hand in where a served frame would
+    /// have carried one: the desk's open belongs to the api crate, so a
+    /// test of the entry names the token here.
+    #[cfg(test)]
+    test_person: Option<tehas_ports::Token>,
+    /// The token the last entry handed the gate as its person, None where
+    /// it handed none: the laws read here what the frame's credential
+    /// came to.
+    #[cfg(test)]
+    lent_person: Option<tehas_ports::Token>,
     /// The call the last entry began the gate with, as the gate got it:
     /// the laws of the stranger's call read it.
     #[cfg(test)]
@@ -539,6 +566,57 @@ fn no_routes() -> Call {
         routes: Vec::new(),
         writes: 0,
     }
+}
+
+/// Whether every route of a person's call is rooted: this instance, and
+/// the person whose token rides the call, hold every word of it. No
+/// route of a persisted document (no reading of a document with a
+/// person's credential), no route that reads the reach's search (no
+/// search with one), and every variable that names a repository or an
+/// account held to the instance's own word: the person's call reaches
+/// their own row and their instance's, never a row named on the wire.
+fn rooted_for_person(call: &Call, reach: Option<&p::Reach>) -> bool {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let search = reach.and_then(|r| r.search.as_ref());
+    call.routes.iter().all(|route| {
+        if route.persisted.is_some() {
+            return false;
+        }
+        if let Some(field) = search.and_then(|s| s.field.as_deref()) {
+            let field = fold(field);
+            if route.path.split('/').any(|segment| {
+                let word = fold(segment.split(';').next().unwrap_or(segment));
+                !word.is_empty() && !segment.starts_with('{') && word == field
+            }) {
+                return false;
+            }
+        }
+        if let Some(key) = search.and_then(|s| s.key.as_deref()) {
+            let key = fold(key);
+            if route.query.iter().any(|(k, _)| fold(k) == key) {
+                return false;
+            }
+        }
+        route.vars.iter().all(|(name, var)| {
+            let key = fold(name);
+            let names_one = matches!(
+                key.as_str(),
+                "owner" | "name" | "namewithowner" | "login" | "user" | "username"
+            ) || key.starts_with("repo")
+                || reach.is_some_and(|r| {
+                    r.locators.iter().any(|w| {
+                        let w = fold(w);
+                        !w.is_empty() && (key == w || key.starts_with(&w))
+                    })
+                });
+            !names_one || matches!(var, Var::Instance(_))
+        })
+    })
 }
 
 impl Data {
@@ -591,6 +669,9 @@ impl Data {
                 .iter()
                 .filter_map(|o| o.url().host_str().map(str::to_string)),
         );
+        // The desk the gate holds is also the entry's: it reads there the
+        // person credential the call's frame carried.
+        let held = desk.clone();
         Ok(Data {
             gate: Gate::new(
                 plugin,
@@ -621,7 +702,13 @@ impl Data {
             late: false,
             told: None,
             stranger: false,
+            remote_refused: None,
             carried: None,
+            desk: held,
+            #[cfg(test)]
+            test_person: None,
+            #[cfg(test)]
+            lent_person: None,
             #[cfg(test)]
             last: None,
         })
@@ -655,11 +742,33 @@ impl Data {
             call.credential = Credential::None;
             call.writes = 0;
         }
+        // A call whose frame carried a person's credential runs under
+        // theirs alone. Only a table call that asks the person's own
+        // credential may go, and only with routes rooted in this
+        // instance: no persisted document, no search, and no variable
+        // naming a repository or an account but the instance's own word.
+        // A call that breaks the law is sent nothing; one that asks a
+        // person with no credential carried begins nothing at all, the
+        // gate holding the pairing to be its own.
+        let lent = self.desk.person();
+        #[cfg(test)]
+        let lent = lent.or_else(|| self.test_person.clone());
+        let rooted = call.credential == Credential::Person
+            && rooted_for_person(&call, self.table.as_ref().and_then(|t| t.reach.as_ref()));
+        if lent.is_some() && !rooted {
+            call.routes.clear();
+            call.writes = 0;
+        }
         #[cfg(test)]
         {
             self.last = Some(call.clone());
         }
-        let begun = self.gate.begin(call, instant_of(end), None);
+        let person = rooted.then_some(lent).flatten();
+        #[cfg(test)]
+        {
+            self.lent_person = person.clone();
+        }
+        let begun = self.gate.begin(call, instant_of(end), person);
         self.late = matches!(begun, Err(Begin::Late));
         if method.is_some() {
             self.gate.edits(named.as_deref(), owner);
@@ -976,6 +1085,14 @@ impl Given for Data {
     }
 
     fn remote_hosts(&self) -> Vec<String> {
+        if let Some(why) = self.remote_refused {
+            // The refusal is the shim's own rule, judged where it holds
+            // a remote to the site's hosts: this pass names none, so no
+            // remote holds, none is fetched or pushed, and the line
+            // names the cause as the held table's reason does (#5412).
+            eprintln!("adapter[{}]: {why}", self.instance);
+            return Vec::new();
+        }
         self.hosts.clone()
     }
 }
@@ -1087,6 +1204,13 @@ pub struct Runtime {
     /// the words the host names each instance of its component with,
     /// once, before the instance's first call (`instance`).
     repository: Option<String>,
+    /// Whether the component carries the site's naming export: the line
+    /// the host draws between a copy built under the confinement
+    /// promise, whose code host remote it refuses when the setting
+    /// named no repository (tehas-app/tehas-factory#5412), and one
+    /// built before it, which keeps its passage. False for a component
+    /// that never read or compiled: a held adapter answers no remote.
+    names: bool,
     /// The release's words the runtime was opened on: the pin and the
     /// default entries. The direct wire of a served host is made from
     /// these, the same words the table was loaded against, so the wire
@@ -1208,6 +1332,34 @@ fn repository_of(repository: Option<&str>) -> Result<&str, String> {
     }
 }
 
+/// The site's naming export, as a component's own type names it: the
+/// word the shim asks raw when it names an instance, and the word a
+/// copy built before the naming does not carry (tehas-app/
+/// tehas-factory#4899).
+const NAMING: &str = "configure-instance";
+
+/// Whether the component's type carries the site's naming export: the
+/// host's read of the promise a copy was built under. The name is asked
+/// of the interface instances the world exports, so the read needs no
+/// word of the site's own name; the shim asks that raw when it speaks
+/// (`name_repository`).
+fn carries_naming(component: &Component, engine: &Engine) -> bool {
+    use wasmtime::component::types::ComponentItem;
+    component.component_type().exports(engine).any(|(_, item)| {
+        matches!(&item.ty, ComponentItem::ComponentInstance(site)
+            if site.get_export(engine, NAMING).is_some())
+    })
+}
+
+/// The reason a code host remote is refused for a copy that carries the
+/// naming export and an instance that named no repository
+/// (tehas-app/tehas-factory#5412): the confinement of the remote cannot
+/// rest on a forgotten setting, so a pass given no project answers no
+/// remote. The words name the setting as the cause and echo no value of
+/// it, as the held table's reason does (the pin precedent, tehas-app/
+/// tehas-factory#4286).
+const UNNAMED_REMOTE: &str = "TEHAS_REPO names no repository: the code host remote is refused";
+
 impl Runtime {
     /// The runtime of the component at `component` of the instance
     /// `instance` for the gate's records, whose site serves the hosts
@@ -1252,26 +1404,35 @@ impl Runtime {
         // alone, the one adapter entry at the pin's commit: where the
         // entry does not read, or is not the one the pin owes, the
         // adapter is held with that reason and no byte runs.
-        let (made, why, table, plugin) = match std::fs::read(component) {
+        let (made, why, table, plugin, names) = match std::fs::read(component) {
             Err(e) => (
                 None,
                 Some(format!("the component does not read: {e}")),
                 None,
                 String::new(),
+                false,
             ),
             Ok(bytes) => {
                 let sha = tehas_core::sum::sha256_hex(&bytes);
                 match table_beside(component, repository, release, &sha) {
-                    Err(held) => (None, Some(held), None, String::new()),
+                    Err(held) => (None, Some(held), None, String::new(), false),
                     Ok((table, name)) => match Component::new(&engine, bytes) {
                         Ok(compiled) => {
-                            (Some(Arc::new(compiled)), None, Some(Arc::new(table)), name)
+                            let names = carries_naming(&compiled, &engine);
+                            (
+                                Some(Arc::new(compiled)),
+                                None,
+                                Some(Arc::new(table)),
+                                name,
+                                names,
+                            )
                         }
                         Err(why) => (
                             None,
                             Some(format!("the component does not compile: {why}")),
                             None,
                             String::new(),
+                            false,
                         ),
                     },
                 }
@@ -1286,6 +1447,7 @@ impl Runtime {
             site_hosts: site_hosts.to_vec(),
             table,
             repository: repository.map(str::to_string),
+            names,
             release: (release.pin.to_string(), release.defaults.to_vec()),
         })
     }
@@ -1415,6 +1577,7 @@ impl Runtime {
             std::fs::read(component).map_err(|e| format!("the component does not read: {e}"))?;
         let compiled = Component::new(&engine, bytes)
             .map_err(|why| format!("the component does not compile: {why}"))?;
+        let names = carries_naming(&compiled, &engine);
         Ok(Runtime {
             engine,
             component: Some(Arc::new(compiled)),
@@ -1424,6 +1587,7 @@ impl Runtime {
             site_hosts: site_hosts.to_vec(),
             table: None,
             repository: repository.map(str::to_string),
+            names,
             release: (String::new(), Vec::new()),
         })
     }
@@ -1503,17 +1667,39 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
     // Given no way out at all, the pass gets the direct wire of no
     // entry: it dials nothing, as the pass of a held adapter must.
     let way = way.unwrap_or_else(|| Way::Direct(direct::Direct::empty()));
-    let store = Store::new(
-        &rt.engine,
-        Data::new(
-            &rt.plugin,
-            &rt.instance,
-            rt.table.clone(),
-            &rt.site_hosts,
-            desk.clone(),
-            way,
-        )?,
-    );
+    // The words are split only here, where the setting's one word
+    // becomes the two the world asks for: owner and name, where the
+    // setting gives a repository the release's rules would have. None
+    // for the absent setting, the malformed one, and the one that
+    // splits to nothing.
+    let words = rt
+        .repository
+        .as_deref()
+        .filter(|repo| tehas_core::release::repo_ok(repo))
+        .and_then(|repo| repo.split_once('/'))
+        .map(|(owner, name)| p::InstanceWords {
+            owner: owner.to_string(),
+            name: name.to_string(),
+        });
+    let mut data = Data::new(
+        &rt.plugin,
+        &rt.instance,
+        rt.table.clone(),
+        &rt.site_hosts,
+        desk.clone(),
+        way,
+    )?;
+    if rt.names && words.is_none() {
+        // A copy that carries the naming export promised the remote
+        // confinement, so the pass that was named no project holds no
+        // remote to anything and is refused with the named reason: the
+        // confinement cannot rest on a forgotten setting (tehas-app/
+        // tehas-factory#5412). A copy built before the naming carries
+        // no such promise: none is named for that, and its remote
+        // passage stays as it was.
+        data.remote_refused = Some(UNNAMED_REMOTE);
+    }
+    let store = Store::new(&rt.engine, data);
     // The adapter host reads no state store: the links and the bot id are
     // the caller's, carried with its calls and read through the desk, and
     // the caller holds the pin over the socket.
@@ -1523,23 +1709,10 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
     // component serves to the site once, with the words the instance's
     // setting gives, before the instance's first call. A copy built
     // before the naming hears nothing and serves as it did; a setting
-    // that gives no repository, or none the release's rules would have,
-    // names none. The words are split only here, where the setting's
-    // one word becomes the two the world asks for.
-    if let Some(repo) = rt
-        .repository
-        .as_deref()
-        .filter(|repo| tehas_core::release::repo_ok(repo))
-    {
-        if let Some((owner, name)) = repo.split_once('/') {
-            p::Site::configure_instance(
-                &adapter,
-                &p::InstanceWords {
-                    owner: owner.to_string(),
-                    name: name.to_string(),
-                },
-            );
-        }
+    // that gives no repository names none, and the load stands: the
+    // refusal is the remote's alone.
+    if let Some(words) = &words {
+        p::Site::configure_instance(&adapter, words);
     }
     Ok(adapter)
 }
@@ -1926,6 +2099,283 @@ mod tests {
             "a known handle's call begins as its table named"
         );
         assert_eq!(begun.writes, 3);
+    }
+
+    /// A read route of the person laws: one origin, no variable, and the
+    /// instance's word nowhere needed.
+    fn plain_route(path: &str) -> tehas_adapter_api::http::grant::Route {
+        tehas_adapter_api::http::grant::Route {
+            origin: "up".to_string(),
+            method: "GET".to_string(),
+            path: path.to_string(),
+            vars: Vec::new(),
+            query: Vec::new(),
+            body: None,
+            write: false,
+            idempotent: true,
+            persisted: None,
+        }
+    }
+
+    /// A person's token of the laws: no shape of a live one, with its
+    /// end an hour off.
+    fn law_person_token() -> p::Token {
+        p::Token::new(
+            p::Secret::new("law-person-token"),
+            At::new(now_secs() + 3600),
+        )
+    }
+
+    /// The person's law at the entry: a call begun under a person's
+    /// credential runs under it, and the gate is handed their token.
+    #[test]
+    fn a_person_call_begins_under_their_credential_alone() {
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
+        d.call = Call {
+            method: "tickets.what-is".to_string(),
+            credential: Credential::Person,
+            routes: vec![plain_route("/items")],
+            writes: 0,
+        };
+        d.test_person = Some(law_person_token());
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.clone().expect("a call began");
+        assert_eq!(
+            begun.credential,
+            Credential::Person,
+            "the call runs under the person's own credential"
+        );
+        assert!(d.lent_person.is_some(), "the gate got their token");
+    }
+
+    /// A route that takes an account's name from the adapter, not from
+    /// the instance's own word, is no route of a person's call: the call
+    /// is sent nothing.
+    #[test]
+    fn an_unrooted_route_is_cleared_under_a_person() {
+        let mut d = Data::new(
+            "p",
+            "i",
+            None,
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
+        let mut route = plain_route("/items/{login}");
+        route.vars = vec![(
+            "login".to_string(),
+            tehas_adapter_api::http::grant::Var::Adapter(
+                tehas_adapter_api::http::grant::Type::Login,
+            ),
+        )];
+        d.call = Call {
+            method: "tickets.what-is".to_string(),
+            credential: Credential::Person,
+            routes: vec![route],
+            writes: 0,
+        };
+        d.test_person = Some(law_person_token());
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.clone().expect("a call began");
+        assert!(
+            begun.routes.is_empty() && begun.writes == 0,
+            "a route naming an account from the adapter is no route of a person's call"
+        );
+        assert!(d.lent_person.is_none(), "nothing of the call was sent");
+    }
+
+    /// A person's call reads no document and no search: a route of a
+    /// persisted operation, and a route whose path names the reach's
+    /// search field, are both cleared, while a rooted route of the same
+    /// reach stands.
+    #[test]
+    fn a_person_reads_no_document_and_no_search() {
+        let search = tehas_ports::Search {
+            scope: "repo".to_string(),
+            plain: Vec::new(),
+            dated: Vec::new(),
+            refused: Vec::new(),
+            field: Some("search".to_string()),
+            argument: Some("query".to_string()),
+            key: Some("q".to_string()),
+            order: None,
+        };
+        let reach = tehas_ports::Reach {
+            roots: vec![tehas_ports::Root {
+                origin: "up".to_string(),
+                path: "/workspaces/{owner}/{name}".to_string(),
+                barred: vec![],
+            }],
+            locators: Vec::new(),
+            exact: Vec::new(),
+            chosen: Vec::new(),
+            persisted: None,
+            search: Some(search.clone()),
+            authored: None,
+            answers: None,
+            headers: Default::default(),
+        };
+        let table = Arc::new(Table {
+            origins: Vec::new(),
+            repository: None,
+            reach: Some(reach),
+            uses_instance: false,
+            methods: BTreeMap::new(),
+            carrier: None,
+        });
+        let text = "query One { viewer { login } }";
+        use sha2::Digest as _;
+        let sum: String = sha2::Sha256::digest(text)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let operation = tehas_adapter_api::http::grant::Operation::new(
+            "One",
+            tehas_adapter_api::http::grant::Kind::Query,
+            &sum,
+            text,
+            &search,
+        )
+        .expect("the operation is its own");
+        let mut d = Data::new(
+            "p",
+            "i",
+            Some(table),
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts");
+        // The document's route, as only a persisted route may be.
+        let mut document = plain_route("/gql");
+        document.vars = vec![(
+            "repo".to_string(),
+            tehas_adapter_api::http::grant::Var::Instance("repo".to_string()),
+        )];
+        document.body = Some(1024);
+        document.persisted = Some(operation);
+        // The search's route: a path segment naming the reach's field.
+        let searching = plain_route("/items/search");
+        d.test_person = Some(law_person_token());
+        for (name, route) in [("document", document), ("search", searching)] {
+            d.call = Call {
+                method: "tickets.what-is".to_string(),
+                credential: Credential::Person,
+                routes: vec![route],
+                writes: 0,
+            };
+            d.bounded(At::new(now_secs() + 30), None);
+            let begun = d.last.clone().expect("a call began");
+            assert!(
+                begun.routes.is_empty(),
+                "the {name} route is no route of a person's call"
+            );
+        }
+        // A rooted route of the same reach stands.
+        d.call = Call {
+            method: "tickets.what-is".to_string(),
+            credential: Credential::Person,
+            routes: vec![plain_route("/items")],
+            writes: 0,
+        };
+        d.bounded(At::new(now_secs() + 30), None);
+        let begun = d.last.expect("a call began");
+        assert_eq!(begun.routes.len(), 1, "the rooted route stands");
+    }
+
+    /// A table call that asks a person's credential while the frame
+    /// carried none begins nothing: the gate sends no request of it.
+    #[test]
+    fn a_person_entry_with_nothing_carried_begins_nothing() {
+        let script = vec![Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+            peer: None,
+        })];
+        let granted = Origin::new("up", "https://up.example", true, &["GET"], Body::None)
+            .expect("the origin is exact");
+        let mut d = Data::with_wire(
+            "p",
+            "i",
+            vec![granted],
+            None,
+            Box::new(Scripted(script.into())),
+            &[],
+            Desk::new(limits().renew),
+        )
+        .expect("the data starts");
+        d.call = Call {
+            method: "tickets.what-is".to_string(),
+            credential: Credential::Person,
+            routes: vec![plain_route("/items")],
+            writes: 0,
+        };
+        d.bounded(At::new(now_secs() + 30), None);
+        assert!(d.lent_person.is_none(), "no token was carried");
+        let asked = wh::Outbound {
+            origin: "up".to_string(),
+            method: "GET".to_string(),
+            path: "/items".to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        };
+        let got = wh::Host::request(&mut d.gate, asked);
+        assert!(got.is_err(), "a call that never began sends nothing");
+    }
+
+    /// The rooted person call reaches the wire under their token: the
+    /// same request that the unbegun call could not make.
+    #[test]
+    fn a_rooted_person_call_sends_under_their_token() {
+        let script = vec![Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+            peer: None,
+        })];
+        let granted = Origin::new("up", "https://up.example", true, &["GET"], Body::None)
+            .expect("the origin is exact");
+        let mut d = Data::with_wire(
+            "p",
+            "i",
+            vec![granted],
+            None,
+            Box::new(Scripted(script.into())),
+            &[],
+            Desk::new(limits().renew),
+        )
+        .expect("the data starts");
+        d.call = Call {
+            method: "tickets.what-is".to_string(),
+            credential: Credential::Person,
+            routes: vec![plain_route("/items")],
+            writes: 0,
+        };
+        d.test_person = Some(law_person_token());
+        d.bounded(At::new(now_secs() + 30), None);
+        let asked = wh::Outbound {
+            origin: "up".to_string(),
+            method: "GET".to_string(),
+            path: "/items".to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        };
+        let got = wh::Host::request(&mut d.gate, asked);
+        assert!(got.is_ok(), "the rooted call is made: {got:?}");
     }
 
     /// A wire that answers as its script says, and sends nothing.

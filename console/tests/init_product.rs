@@ -1,7 +1,11 @@
 //! `tehas init-product`: the missing contract files, proposed as a pull
 //! request. The command as a host has it: bin/tehas of a tree beside the
 //! console, which does the work (console/src/product.rs), and the tests of
-//! its parts are beside its source. Moved from test/init_product_test.sh.
+//! its parts are beside its source. The host is served: the open of the
+//! change is asked of the ports' fake over the real sockets, which holds
+//! the branches an open runs between, and no gh stands. The built-in open
+//! of a host without a site is tested beside its source. Moved from
+//! test/init_product_test.sh.
 
 mod common;
 
@@ -78,16 +82,72 @@ fn last_line(text: &str) -> String {
     text.lines().last().unwrap_or_default().to_string()
 }
 
-/// A host: bin/tehas of a tree beside the console, and the gh stub of the
-/// file, which answers every call with the pull request's address.
+/// A host: bin/tehas of a tree beside the console, and no gh: the denied
+/// recorder of the PATH records any run of it. The law stands a site of
+/// the ports' fake with `open_site` after its last `product`, which
+/// rebuilds the home.
 fn world() -> World {
     let w = World::new("init-product");
     let tehas = w.t().join("tree/bin/tehas");
     if !tehas.exists() {
         copy_exe(root().join("bin/tehas"), &tehas).unwrap();
     }
-    w.gh_stub("echo https://github.com/acme/widget/pull/9");
+    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w
+}
+
+/// The open the law reads back: the code host's one change write, its
+/// words beside it.
+fn opened(world: &tehas_ports::fake::World) -> tehas_ports::NewChange {
+    let mut opens = world.wrote().into_iter().filter_map(|x| match x.what {
+        tehas_ports::Write::OpenChange(new) => Some(new),
+        _ => None,
+    });
+    let new = opens.next().expect("the run opened a change");
+    assert!(opens.next().is_none(), "the run opened more than one");
+    new
+}
+
+/// The golden body of the proposed pull request, of these files and stack.
+fn proposal_body(files: &str, stack: &str) -> String {
+    format!(
+        "The files of the tehas contract that the default branch does not have yet: {files}.\n\n\
+         The gate and the install step are guessed from the repository's files (stack: {stack}). \
+         Check them, and fill in AGENTS.md, before you merge. \
+         `tehas check-product` says what is still missing."
+    )
+}
+
+/// The operator's site standing, asked after the law's last `product`: the
+/// fake holds the default branch and the branch the run pushes, so the
+/// open of the change is asked of it and answered. The evidence of the
+/// installed adapter host and the App's token program are written with it,
+/// so they must follow the home `product` rebuilds.
+fn open_site(w: &World) -> tehas_ports::fake::World {
+    let world = served_world();
+    world.push("main", "one", "bot");
+    world.push("tehas/init-product", "contract files", "bot");
+    w.serve_keeping_gh(world.clone());
+    world
+}
+
+/// The same site, holding neither branch: an open of a head it does not
+/// have is refused, as a site refuses one.
+fn closed_site(w: &World) -> tehas_ports::fake::World {
+    let world = served_world();
+    w.serve_keeping_gh(world.clone());
+    world
+}
+
+/// A law that asks the site nothing: it wrote no change, and the harness's
+/// Drop checks the record of denied runs.
+#[track_caller]
+fn asked_nothing(world: &tehas_ports::fake::World) {
+    assert!(
+        world.wrote().is_empty(),
+        "the run wrote: {:?}",
+        world.wrote()
+    );
 }
 
 /// `tehas init-product <words>` as the file ran it: bin/tehas of the tree,
@@ -258,13 +318,14 @@ fn the_missing_files_go_on_a_branch_and_the_bot_opens_a_pull_request() {
             "package-lock.json={}",
         ],
     );
+    let world = open_site(&w);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 0);
     has(
         &r.out,
         "stack package.json; proposing AGENTS.md .pi/verify-cmd .pi/worktree-setup",
     );
-    has(&r.out, "https://github.com/acme/widget/pull/9");
+    has(&r.out, "https://fake.test/acme/widget/c/1");
     has(&pushed(&w, ".pi/verify-cmd"), "A person should");
     assert_eq!(last_line(&pushed(&w, ".pi/verify-cmd")), "npm test");
     assert_eq!(last_line(&pushed(&w, ".pi/worktree-setup")), "npm ci");
@@ -278,11 +339,11 @@ fn the_missing_files_go_on_a_branch_and_the_bot_opens_a_pull_request() {
         git_stdout(&origin(&w), &["log", "--format=%s", "-1", "main"]),
         "one"
     );
-    let calls = w.gh();
-    has(
-        &calls,
-        "pr create --repo acme/widget --base main --head tehas/init-product",
-    );
+    // The open is the code host port's one change write, of this head onto
+    // the default branch.
+    let new = opened(&world);
+    assert_eq!(new.head.as_str(), "tehas/init-product");
+    assert_eq!(new.base.as_str(), "main");
     // The product's directory under tmp is the namespace of the check's
     // runs and stays; nothing may live under it.
     assert_eq!(tmp_count(&w), 0);
@@ -292,9 +353,18 @@ fn the_missing_files_go_on_a_branch_and_the_bot_opens_a_pull_request() {
 fn a_file_the_product_has_is_kept_with_every_file_there_nothing_is_pushed() {
     let w = world();
     product(&w, &["AGENTS.md=ours", "Cargo.toml=[package]"]);
+    let world = open_site(&w);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 0);
     assert_eq!(pushed(&w, "AGENTS.md"), "ours");
+    // The kept file stays: the open is of the two proposed files.
+    assert_eq!(
+        opened(&world).body,
+        tehas_ports::Body::Text(proposal_body(
+            ".pi/verify-cmd .pi/worktree-setup",
+            "Cargo.toml",
+        ))
+    );
     let listed = git_stdout(
         &origin(&w),
         &["ls-tree", "--name-only", "-r", "tehas/init-product"],
@@ -319,6 +389,7 @@ fn a_file_the_product_has_is_kept_with_every_file_there_nothing_is_pushed() {
             "Makefile=test:",
         ],
     );
+    let world = closed_site(&w);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 0);
     has(&r.out, "has every file this proposes");
@@ -326,13 +397,14 @@ fn a_file_the_product_has_is_kept_with_every_file_there_nothing_is_pushed() {
         git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
         ""
     );
-    assert_eq!(w.gh(), "");
+    asked_nothing(&world);
 }
 
 #[test]
 fn dry_run_prints_the_files_and_changes_nothing() {
     let w = world();
     product(&w, &["go.mod=module x"]);
+    let world = closed_site(&w);
     let r = init(&w, &["--dry-run"]);
     assert_eq!(r.rc, 0);
     has(&r.out, "=== .pi/verify-cmd");
@@ -340,7 +412,7 @@ fn dry_run_prints_the_files_and_changes_nothing() {
         git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
         ""
     );
-    assert_eq!(w.gh(), "");
+    asked_nothing(&world);
 }
 
 #[test]
@@ -348,6 +420,7 @@ fn read_only_the_files_are_named_nothing_is_pushed_and_no_pull_request_is_opened
     let w = world();
     product(&w, &["go.mod=module x"]);
     w.minimal(&["TEHAS_READ_ONLY=1"]);
+    let world = closed_site(&w);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 0);
     has(&r.out, "proposing AGENTS.md .pi/verify-cmd");
@@ -359,7 +432,7 @@ fn read_only_the_files_are_named_nothing_is_pushed_and_no_pull_request_is_opened
         git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
         ""
     );
-    assert_eq!(w.gh(), "");
+    asked_nothing(&world);
 }
 
 #[test]
@@ -429,16 +502,18 @@ fn the_branch_already_on_origin_is_not_pushed_over() {
     let w = world();
     product(&w, &["go.mod=module x"]);
     g_ok(Some(&origin(&w)), &["branch", "tehas/init-product", "main"]);
+    let world = closed_site(&w);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 1);
     has(&r.out, "already on origin");
-    assert_eq!(w.gh(), "");
+    asked_nothing(&world);
 }
 
 #[test]
 fn settings_missing_or_a_checkout_of_another_repository_78_nothing_pushed() {
     let w = world();
     product(&w, &["go.mod=module x"]);
+    let world = closed_site(&w);
     w.instance(&["PI_ENSEMBLE_SUBAGENT_MODEL=x"]);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 78);
@@ -458,7 +533,7 @@ fn settings_missing_or_a_checkout_of_another_repository_78_nothing_pushed() {
         git_stdout(&origin(&w), &["branch", "--list", "tehas/init-product"]),
         ""
     );
-    assert_eq!(w.gh(), "");
+    asked_nothing(&world);
 }
 
 #[test]
@@ -542,31 +617,26 @@ tehas init-product: stack nothing; proposing .pi/verify-cmd"
 #[test]
 fn golden_the_pull_requests_words_and_the_commit() {
     let w = world();
-    w.gh_stub("printf \"%s\\n\" \"$@\" >\"$T/calls/pr\"");
     product(&w, &["AGENTS.md=ours", "go.mod=module x"]);
+    let world = open_site(&w);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 0);
     assert_eq!(
         r.out,
-        "tehas init-product: stack go.mod; proposing .pi/verify-cmd .pi/worktree-setup"
+        "tehas init-product: stack go.mod; proposing .pi/verify-cmd .pi/worktree-setup\n\
+         https://fake.test/acme/widget/c/1"
     );
+    // The open is the port's one change write, carrying the words the gh
+    // line used to carry.
+    let new = opened(&world);
+    assert_eq!(new.head.as_str(), "tehas/init-product");
+    assert_eq!(new.base.as_str(), "main");
+    assert_eq!(new.title, "The tehas contract files");
     assert_eq!(
-        cat(&w, "calls/pr"),
-        r"pr
-create
---repo
-acme/widget
---base
-main
---head
-tehas/init-product
---title
-The tehas contract files
---body
-The files of the tehas contract that the default branch does not have yet: .pi/verify-cmd .pi/worktree-setup.
-
-The gate and the install step are guessed from the repository's files (stack: go.mod). Check them, and fill in AGENTS.md, before you merge. `tehas check-product` says what is still missing."
+        new.body,
+        tehas_ports::Body::Text(proposal_body(".pi/verify-cmd .pi/worktree-setup", "go.mod"))
     );
+    assert!(!new.draft);
     assert_eq!(
         git_stdout(
             &origin(&w),
@@ -582,10 +652,8 @@ The gate and the install step are guessed from the repository's files (stack: go
 #[test]
 fn the_push_asks_gh_for_the_credential_and_no_token_is_on_a_command_line() {
     let w = world();
-    w.gh_stub(
-        "case $1 in auth) printf \"%s\\n\" \"$*\" >>\"$T/calls/cred\" ;; esac; echo https://github.com/acme/widget/pull/9",
-    );
     product(&w, &["go.mod=module x"]);
+    open_site(&w);
     let url = origin(&w).display().to_string();
     g_ok(Some(&widget(&w)), &["config", "remote.origin.url", &url]);
     w.stub(
@@ -609,6 +677,7 @@ fn the_push_asks_gh_for_the_credential_and_no_token_is_on_a_command_line() {
 fn a_push_that_fails_is_exit_1_named_and_no_pull_request_is_opened() {
     let w = world();
     product(&w, &["go.mod=module x"]);
+    let world = closed_site(&w);
     let origin = origin(&w);
     chmod_tree(&origin, false);
     let r = init(&w, &[]);
@@ -618,14 +687,16 @@ fn a_push_that_fails_is_exit_1_named_and_no_pull_request_is_opened() {
         &r.out,
         "tehas init-product: could not commit and push tehas/init-product",
     );
-    assert_eq!(w.gh(), "");
+    asked_nothing(&world);
 }
 
 #[test]
-fn a_pull_request_gh_refuses_is_exit_1() {
+fn a_pull_request_the_site_refuses_is_exit_1() {
     let w = world();
     product(&w, &["go.mod=module x"]);
-    w.gh_stub("exit 3");
+    // The site holds neither branch: an open of a head it does not have is
+    // refused, and the command takes the refusal as its exit.
+    closed_site(&w);
     let r = init(&w, &[]);
     assert_eq!(r.rc, 1);
 }
