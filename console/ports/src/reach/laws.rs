@@ -1865,29 +1865,19 @@ fn a_barred_word_a_walk_and_an_escape_stand_on_nothing() {
 }
 
 #[test]
-fn a_barred_word_or_the_roots_first_literal_stand_on_nothing_deep_too() {
-    // The depot's words, so the rule is the rule and not one entry.
+fn a_barred_word_or_the_roots_first_literal_stands_past_the_first_segment() {
+    // The rule of the issue on the depot's words, so the rule is the
+    // rule and not one entry: the barred words and the root's first
+    // literal are held on the segments the root binds and on the first
+    // segment past the root, where a word could open another shape.
+    // Deeper they are plain words: a folder may be called yards. Dots,
+    // empty segments and an encoded slash are refused at every depth.
     let r = reach();
-    for path in [
-        "/v9/yards/acme/sheds/widgets/v9",
-        "/v9/yards/acme/sheds/widgets/V9",
-        "/v9/yards/acme/sheds/widgets/yards",
-        "/v9/yards/acme/sheds/widgets/issues/yards",
-    ] {
-        let asked = Asked {
-            origin: "depot",
-            method: "GET",
-            path,
-            query: None,
-        };
-        assert!(
-            !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
-            "{path} walks where the root forbids"
-        );
-    }
     for path in [
         "/v9/yards/acme/sheds/widgets/marks",
         "/v9/yards/acme/sheds/widgets/issues/7/comments",
+        "/v9/yards/acme/sheds/widgets/yards/x",
+        "/v9/yards/acme/sheds/widgets/issues/yards/7/v9",
     ] {
         let asked = Asked {
             origin: "depot",
@@ -1897,7 +1887,28 @@ fn a_barred_word_or_the_roots_first_literal_stand_on_nothing_deep_too() {
         };
         assert!(
             r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
-            "an ordinary depth stands: {path}"
+            "a folder may be called yards: {path}"
+        );
+    }
+    for path in [
+        "/v9/yards/acme/sheds/widgets/yards",
+        "/v9/yards/acme/sheds/widgets/V9",
+        "/v9/yards/acme/sheds/yards",
+        "/v9/yards/acme/sheds/widgets/./yards",
+        "/v9/yards/acme/sheds/widgets/../yards",
+        "/v9/yards/acme/sheds/widgets/yards%2fx",
+        "/v9/yards/evil/sheds/widgets/yards/x",
+        "/v9/yards/acme/others/widgets/yards/x",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "{path} opens no shape on the own project"
         );
     }
 }
