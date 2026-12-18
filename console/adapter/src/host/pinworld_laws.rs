@@ -739,8 +739,10 @@ fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
 /// host answers one row of the call with a redirect the gate follows
 /// and refuses: the row never answers, no word of it is taken, the
 /// record names the refusal, and the export tells its own word at the
-/// end. What none of the three may ever be is the unread that sends
-/// the reader to rows that never answered.
+/// end, the hosts reading standing aside before it. The wired plugin
+/// answers a row whose hop was refused with its own word of a server
+/// it may still have reached: the end is that clear word, never the
+/// unread that sends the reader to rows that never answered.
 #[test]
 fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     let Some(dir) = staged() else { return };
@@ -756,8 +758,8 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     let rig = rig(&dir, script);
     let ended = rig.call(Method::Mint, Some(p::Scope::Files), None, None, None);
     assert!(
-        matches!(ended, Err(Outcome::Refused(_))),
-        "a mint whose row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
+        matches!(ended, Err(Outcome::Unavailable { .. })),
+        "a mint whose row the gate refused ends as the clear word the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
     assert!(
@@ -779,8 +781,8 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     let rig = rig(&dir, script);
     let ended = rig.call(Method::SignedIn, None, None, code(), back());
     assert!(
-        matches!(ended, Err(Outcome::Refused(_))),
-        "a sign-in whose exchange the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
+        matches!(ended, Err(Outcome::Unavailable { .. })),
+        "a sign-in whose exchange the gate refused ends as the clear word the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
     assert!(
@@ -802,8 +804,8 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     let rig = rig(&dir, script);
     let ended = rig.call(Method::AppMade, None, None, code(), None);
     assert!(
-        matches!(ended, Err(Outcome::Refused(_))),
-        "a made App whose row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
+        matches!(ended, Err(Outcome::Unavailable { .. })),
+        "a made App whose row the gate refused ends as the clear word the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
     drop(rig.d);
