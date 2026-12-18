@@ -4449,7 +4449,10 @@ fn entry_reach() -> tehas_ports::Reach {
                 vec![("owner", "word", Instance), ("name", "word", Instance)],
                 None,
                 vec!["credentials.mint"],
-                vec![("grant", vec!["id"])],
+                vec![
+                    ("grant", vec!["id"]),
+                    ("granted", vec!["permissions"]),
+                ],
             ),
             exact_row(
                 "POST",
@@ -4468,6 +4471,9 @@ fn entry_reach() -> tehas_ports::Reach {
                 vec![
                     ("token", vec!["access_token"]),
                     ("until", vec!["expires_at"]),
+                    ("project", vec!["repository", "full_name"]),
+                    ("project-id", vec!["repository", "id"]),
+                    ("permissions", vec!["permissions"]),
                 ],
             ),
             exact_row(
@@ -4544,11 +4550,17 @@ fn entry_reach() -> tehas_ports::Reach {
         .collect()
     };
     for row in reach.exact.iter_mut() {
+        // H16: a row that takes a secret names what is shown, in the
+        // word the shipped entry shows: the exchange shows its error,
+        // the mint shows the expiry of the token it takes.
+        let shown = if row.path.contains("/login/oauth/") {
+            "error"
+        } else {
+            "expires_at"
+        };
         if let Some(answer) = row.answer.as_mut() {
-            // H16: a row that takes a secret names what is shown, and
-            // the desk shows the expiry of the token it takes.
             if answer.take.keys().any(|w| w == "token") && answer.show.is_none() {
-                answer.show = Some(vec!["expires_at".to_string()]);
+                answer.show = Some(vec![shown.to_string()]);
             }
         }
         if row.methods.iter().any(|m| m == "credentials.mint") {
