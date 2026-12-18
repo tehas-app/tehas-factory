@@ -1787,6 +1787,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// encoded as the host encodes a request's, never as the server
     /// wrote it: text the decoded check does not see, such as a raw
     /// `;`, never reaches the wire.
+    /// One segment of a carried path, percent decoded as the fill rules
+    /// below decode the very same hop: an escape that is no escape stays
+    /// as it stands, so the carry check and the fill rules read one path
+    /// off the redirect.
+    fn carry_segment(s: &str) -> String {
+        rules::decode(s).unwrap_or_else(|| s.to_string())
+    }
+
     fn redirect(
         &self,
         url: &Url,
@@ -1820,13 +1828,29 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             && !write
             && f.credential.is_none()
             && self.grant.reach().is_none_or(|reach| {
-                let given: Vec<&str> = next.path().split('/').filter(|s| !s.is_empty()).collect();
+                // Compared decoded, as the fill rules below compare the
+                // very same hop: a redirect written `/user%2Dattachments/`
+                // is the attachment row's path once decoded, and the
+                // carry of a signed query is refused there as surely as
+                // where the server wrote the dash plain
+                // (tehas-app/tehas-factory#5526).
+                let given: Vec<String> = next
+                    .path()
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(Self::carry_segment)
+                    .collect();
                 reach.exact.iter().all(|r| {
                     if r.origin != origin.id || r.method != method {
                         return true;
                     }
                     r.credential == tehas_ports::Class::None || {
-                        let t: Vec<&str> = r.path.split('/').filter(|s| !s.is_empty()).collect();
+                        let t: Vec<String> = r
+                            .path
+                            .split('/')
+                            .filter(|s| !s.is_empty())
+                            .map(Self::carry_segment)
+                            .collect();
                         t.len() != given.len()
                             || t.iter()
                                 .zip(&given)

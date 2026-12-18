@@ -1034,7 +1034,8 @@ impl shim::Sinks for Data {
         };
         let limit = limit.min(size);
         let mut req = req;
-        req.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
+        req.headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
         req.headers.push(("accept".to_string(), accept));
         let before = self.gate.records().len();
         let out = self.gate.request_sink(req, limit, into);

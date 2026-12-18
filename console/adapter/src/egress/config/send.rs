@@ -226,53 +226,15 @@ impl Wire for Upstream {
         }
         let request = head(inner, out, (inner.clock)(), true)?;
         let addresses = resolved_addresses(inner, out.resolved)?;
-        let mut sink = Sink {
-            into,
-            limit,
-            written: 0,
-        };
-        let answered = answered_to(
+        streamed_to(
             &Dial::from(inner),
             request,
             out.deadline,
             out.answer,
+            limit,
             addresses,
-            Some(&mut sink),
-        )?;
-        let mut headers = answered.headers;
-        let body = if answered.status == 200 {
-            if answered.gzip {
-                // The whole file is inflated before a byte of it can be
-                // used; the gate's own answer cap bounds the inflate, so
-                // a caller's limit never makes the host hold what a
-                // supplier chose to inflate, and the answer cap refusal
-                // stands here as it stands for every other whole read.
-                // The caller's bound cuts the bytes written, and the
-                // bytes written stay written.
-                let mut inflated = Vec::new();
-                MultiGzDecoder::new(answered.body.as_slice())
-                    .take(out.answer as u64 + 1)
-                    .read_to_end(&mut inflated)
-                    .map_err(|_| unreadable(&headers))?;
-                let over = inflated.len() as u64 > out.answer as u64;
-                sink.give(&inflated)?;
-                if over {
-                    return Err(Fault::TooLarge);
-                }
-                // The framing named the bytes that came, not the ones
-                // the gate is given.
-                headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
-            }
-            Vec::new()
-        } else {
-            answered.body
-        };
-        Ok(Incoming {
-            status: answered.status,
-            headers,
-            body,
-            peer: Some(answered.peer),
-        })
+            into,
+        )
     }
 
     fn upstream(&self) -> bool {
@@ -354,6 +316,70 @@ fn answered_to(
         Ok(answered) => answered,
         Err(_) => Err(Fault::Timeout(sent(&wrote))),
     }
+}
+
+/// One request's sink answer, the one streamed read both wires'
+/// `send_into` run: the body of a 200 goes into `into` as its frames
+/// come, each frame given no more time to arrive than [`SINK_QUIET`],
+/// the whole of it held to `limit` rather than to the answer cap the
+/// gate names; the call's own deadline bounds the whole. A head that is
+/// not a 200 is read whole, as any other answer, and comes back whole
+/// for the gate to fold or follow. A gzipped 200 is the one answer that
+/// cannot stream: it is read whole and inflated under the gate's answer
+/// cap (never `limit`, which must not steer host allocation), then
+/// written under `limit` as any other sink byte. What reached `into`
+/// stays written when the read is cut by the bound, the silence or a
+/// fault of the writer: the answer never said it was whole, and the
+/// caller throws those bytes away with the failed call.
+pub(crate) fn streamed_to(
+    dial: &Dial,
+    request: Request<Full<Bytes>>,
+    deadline: Instant,
+    cap: u32,
+    limit: u64,
+    addresses: Vec<IpAddr>,
+    into: &mut dyn std::io::Write,
+) -> Result<Incoming, Fault> {
+    let mut sink = Sink {
+        into,
+        limit,
+        written: 0,
+    };
+    let answered = answered_to(dial, request, deadline, cap, addresses, Some(&mut sink))?;
+    let mut headers = answered.headers;
+    let body = if answered.status == 200 {
+        if answered.gzip {
+            // The whole file is inflated before a byte of it can be
+            // used; the gate's own answer cap bounds the inflate, so
+            // a caller's limit never makes the host hold what a
+            // supplier chose to inflate, and the answer cap refusal
+            // stands here as it stands for every other whole read.
+            // The caller's bound cuts the bytes written, and the
+            // bytes written stay written.
+            let mut inflated = Vec::new();
+            MultiGzDecoder::new(answered.body.as_slice())
+                .take(cap as u64 + 1)
+                .read_to_end(&mut inflated)
+                .map_err(|_| unreadable(&headers))?;
+            let over = inflated.len() as u64 > cap as u64;
+            sink.give(&inflated)?;
+            if over {
+                return Err(Fault::TooLarge);
+            }
+            // The framing named the bytes that came, not the ones
+            // the gate is given.
+            headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
+        }
+        Vec::new()
+    } else {
+        answered.body
+    };
+    Ok(Incoming {
+        status: answered.status,
+        headers,
+        body,
+        peer: Some(answered.peer),
+    })
 }
 
 /// Whether the request's first byte reached the connection.

@@ -188,63 +188,111 @@ impl Direct {
 
 impl Wire for Direct {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
-        // Nothing of a direct request can be blamed on an upstream that
-        // never spoke: every refusal before the socket is the service
-        // unavailable and nothing sent.
-        let gone = || Fault::Unavailable(Sent::No);
-        // The URL: https, the one port, no user, no fragment, and a
-        // host of the entry. The gate has matched it to a granted
-        // origin; this is the entry's own second lock.
-        let url = out.url;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.port(), None | Some(HTTPS_PORT))
-        {
-            return Err(gone());
-        }
-        let host = url.host_str().ok_or_else(gone)?;
-        let Some(&takes) = self.0.hosts.get(host) else {
-            return Err(gone());
-        };
-        // A credential goes to a host of the entry that takes one, and
-        // to no other. The one road onto a host that takes none is the
-        // factory's hop on a row of the entry itself: the gate has
-        // decided the call and the row beside it, the wire asks the
-        // same shape as its own second lock, the literal comparison of
-        // the instance words the braces name being the gate's work and
-        // staying there, and everything else is gone, with nothing sent
-        // (tehas-app/tehas-factory#5515).
-        if out.credential.is_some() && !takes && !self.row_asks(out, host) {
-            return Err(gone());
-        }
-        // The addresses are the ones the call brought for this very
-        // name, none of the refused. The host never looks up a name.
-        let addresses = dial_list(out.resolved, host);
-        if addresses.is_empty() {
-            return Err(gone());
-        }
-        let name = ServerName::try_from(host.to_owned()).map_err(|_| gone())?;
-        let tls = self.0.tls.as_ref().ok_or_else(gone)?;
-        let request = head(out, host)?;
-        let dial = Dial {
-            name,
-            port: HTTPS_PORT,
-            tls: tls.clone(),
-        };
+        let (dial, request, addresses) = packed(self, out, false)?;
         // One connection, one exchange, the connection dropped with it;
         // redirects come back for the gate to follow or refuse.
-        send::answered(&dial, request, out.deadline, out.answer, addresses).map_err(|why| match why
-        {
-            Fault::Upstream(sent, _) => Fault::Unavailable(sent),
-            why => why,
-        })
+        send::answered(&dial, request, out.deadline, out.answer, addresses).map_err(gone_of)
+    }
+
+    /// A sink's request: the very locks of `send`, then the shared
+    /// streamed read both wires run. The package a release update
+    /// downloads is far past the answer cap the whole read holds itself
+    /// to, so the direct road streams: the body of a 200 goes into the
+    /// caller's writer as its frames come, bounded by the `limit` the
+    /// caller names, which is the size the row expects, beside the
+    /// silence bound and the call's deadline on the read. The request of
+    /// a sink asks identity encoding, as the upstream's sink request
+    /// does; a peer that gzips anyway is read whole and inflated under
+    /// the answer cap, never under the caller's limit.
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        let (dial, request, addresses) = packed(self, out, true)?;
+        send::streamed_to(
+            &dial,
+            request,
+            out.deadline,
+            out.answer,
+            limit,
+            addresses,
+            into,
+        )
+        .map_err(gone_of)
     }
 
     fn upstream(&self) -> bool {
         false
     }
+}
+
+/// Nothing of a direct request can be blamed on an upstream that never
+/// spoke: every fault of the exchange reads as the service unavailable.
+fn gone_of(why: Fault) -> Fault {
+    match why {
+        Fault::Upstream(sent, _) => Fault::Unavailable(sent),
+        why => why,
+    }
+}
+
+/// What the locks hand the exchange once they hold: the dial, the formed
+/// request and the addresses to try, named once so the law of the type
+/// stays readable.
+type Packed = (Dial, Request<Full<Bytes>>, Vec<IpAddr>);
+
+/// Every lock of one request, run before a socket opens, and what the
+/// exchange needs once they hold: the dial, the formed request and the
+/// addresses to try. `send` and `send_into` lock alike through here, so
+/// no sink's request slips past a lock the plain one meets. `sink`
+/// forms the request as a streamed download wants it: the bytes it is
+/// given asked for plain, so the stream that reaches the writer is the
+/// file's own.
+fn packed(direct: &Direct, out: &Outgoing<'_>, sink: bool) -> Result<Packed, Fault> {
+    // The URL: https, the one port, no user, no fragment, and a
+    // host of the entry. The gate has matched it to a granted
+    // origin; this is the entry's own second lock.
+    let gone = || Fault::Unavailable(Sent::No);
+    let url = out.url;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.port(), None | Some(HTTPS_PORT))
+    {
+        return Err(gone());
+    }
+    let host = url.host_str().ok_or_else(gone)?;
+    let Some(&takes) = direct.0.hosts.get(host) else {
+        return Err(gone());
+    };
+    // A credential goes to a host of the entry that takes one, and
+    // to no other. The one road onto a host that takes none is the
+    // factory's hop on a row of the entry itself: the gate has
+    // decided the call and the row beside it, the wire asks the
+    // same shape as its own second lock, the literal comparison of
+    // the instance words the braces name being the gate's work and
+    // staying there, and everything else is gone, with nothing sent
+    // (tehas-app/tehas-factory#5515).
+    if out.credential.is_some() && !takes && !direct.row_asks(out, host) {
+        return Err(gone());
+    }
+    // The addresses are the ones the call brought for this very
+    // name, none of the refused. The host never looks up a name.
+    let addresses = dial_list(out.resolved, host);
+    if addresses.is_empty() {
+        return Err(gone());
+    }
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| gone())?;
+    let tls = direct.0.tls.as_ref().ok_or_else(gone)?;
+    let request = head(out, host, sink)?;
+    let dial = Dial {
+        name,
+        port: HTTPS_PORT,
+        tls: tls.clone(),
+    };
+    Ok((dial, request, addresses))
 }
 
 /// The rows a factory token may ride out on, from the same vetted
@@ -314,7 +362,7 @@ fn tls() -> Result<ClientConfig, String> {
 /// none was named, and the credential of a host that takes one, marked
 /// sensitive. Nothing of the upstream's framing goes out: no
 /// `Tehas-*` header, no class and no wrapped target.
-fn head(out: &Outgoing<'_>, host: &str) -> Result<Request<Full<Bytes>>, Fault> {
+fn head(out: &Outgoing<'_>, host: &str, sink: bool) -> Result<Request<Full<Bytes>>, Fault> {
     let gone = || Fault::Unavailable(Sent::No);
     let method = match out.method {
         "GET" => Method::GET,
@@ -358,9 +406,12 @@ fn head(out: &Outgoing<'_>, host: &str) -> Result<Request<Full<Bytes>>, Fault> {
         headers.append(name, value(text)?);
     }
     headers.append(hyper::header::HOST, value(host)?);
+    // A sink asks for the bytes it is given plain, as the upstream's
+    // sink request does: the stream that reaches the writer is then the
+    // file's own. A plain request takes gzip, as ever.
     headers.append(
         hyper::header::ACCEPT_ENCODING,
-        HeaderValue::from_static("gzip"),
+        HeaderValue::from_static(if sink { "identity" } else { "gzip" }),
     );
     if !agent {
         headers.append(
