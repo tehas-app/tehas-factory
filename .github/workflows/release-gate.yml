@@ -206,29 +206,15 @@ jobs:
           # stage root with the route table and the operations in the
           # dist beside it, as the release carries them; the entry is the
           # vetted one that stands beside the checkout, the same bytes
-          # the hold read above. A run in which none of the laws ran is
-          # a fault, not a pass: the word is set here, so a missing
-          # staged file falls the law that needs it
+          # the hold read above. One script runs them for both gates and
+          # names the five laws of the credential calls, so a law absent
+          # from the run is a fault, not a pass
           # (tehas-app/tehas-factory#5533).
           stage=$dir/host-start
           mkdir -p "$stage/dist"
           cp "$dir/dist/wasm/adapter.wasm" "$stage/adapter.wasm"
           cp "$dir/dist/routes.json" "$dir/dist/operations.json" "$stage/dist/"
-          laws=$RUNNER_TEMP/pinworld-laws.log
-          if ! TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
-            --manifest-path console/Cargo.toml -p tehas-adapter --no-capture \
-            host::pinworld_laws the_published > "$laws" 2>&1; then
-            cat "$laws" >&2
-            echo "a law of the pinned component fell: the component is not of this world" >&2
-            exit 1
-          fi
-          ran=$(sed -n 's/^ *Summary:.* \([0-9]\{1,\}\) tests run.*/\1/p' "$laws" | tail -1)
-          if [ "${ran:-0}" -lt 1 ]; then
-            cat "$laws" >&2
-            echo "no law of the rig ran with the staged release" >&2
-            exit 1
-          fi
-          echo "the rig ran ${ran} laws of the pinned component"
+          bash scripts/pinworld-laws.sh "$stage"
       - name: the sandbox base and image, built by host/sandbox/build.sh
         run: |
           . host/versions.env
