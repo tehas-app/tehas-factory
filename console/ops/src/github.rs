@@ -2892,8 +2892,11 @@ mod tests {
         use tehas_core::sum::sha256_hex;
         let program = r#"{"name":"scm","path":"dist/kit/bin/scm","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#;
         let kit = |git_user: Option<&str>| -> Vec<u8> {
+            // serde_json escapes the word, so a word carrying a newline or
+            // a control character is valid kit bytes that reaches the name
+            // rule and not a parse fault.
             let user = git_user
-                .map(|u| format!(r#","git_user":"{u}""#))
+                .map(|u| format!(r#","git_user":{}"#, serde_json::json!(u)))
                 .unwrap_or_default();
             format!(r#"{{"kit":1,"programs":[{program}],"tools":[]{user},"env_prefixes":[]}}"#)
                 .into_bytes()
@@ -2925,14 +2928,27 @@ mod tests {
         );
         // A kit naming a word that cannot stand as a name names no word:
         // empty, with a colon, with a control character, each is refused
-        // before it is written anywhere.
-        for word in ["", "a:b", "a\nb", "a\\u0007b"] {
+        // before it is written anywhere. Each kit stands under its own
+        // hash, so the refusal is the name rule's, not the hash's: the
+        // same path answers with the word when it can stand.
+        for word in ["", "a:b", "a\nb", "a\u{7}b"] {
+            let of_word = kit(Some(word));
+            let mut entry_of = entry.clone();
+            entry_of["entries"][0]["entry"]["kit_sha256"] = serde_json::json!(sha256_hex(&of_word));
             assert_eq!(
-                kit_user_of(&defaults, pin, &kit(Some(word))),
+                kit_user_of(&serde_json::to_vec(&entry_of).unwrap(), pin, &of_word),
                 None,
-                "the kit word {word:?}"
+                "the kit word {word:?} is refused, and the hash is right"
             );
         }
+        let stands = kit(Some("tehas-bot[bot]"));
+        let mut entry_ok = entry.clone();
+        entry_ok["entries"][0]["entry"]["kit_sha256"] = serde_json::json!(sha256_hex(&stands));
+        assert_eq!(
+            kit_user_of(&serde_json::to_vec(&entry_ok).unwrap(), pin, &stands).as_deref(),
+            Some("tehas-bot[bot]"),
+            "the hash is right: the refusals above are the name rule's"
+        );
         assert!(nameable("tehas-bot[bot]"), "an ordinary name stands");
         assert!(nameable(GIT_ACCESS_TOKEN));
         // The entry naming no kit names no kit word: the name is then the
