@@ -3626,3 +3626,162 @@ fn a_bound_taken_route_is_passed_over_to_a_credentials_method() {
         "{why}"
     );
 }
+
+/// The laws' reach beside a row of a tag: the corpus's, with one exact
+/// read of a release by its tag word, the component giving the value.
+fn tag_reach() -> tehas_ports::Reach {
+    let mut reach = corpus_reach();
+    reach.exact.push(tehas_ports::Exact {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/yards/{mark}".to_string(),
+        vars: [(
+            "mark".to_string(),
+            tehas_ports::Var {
+                ty: "tag".to_string(),
+                source: tehas_ports::Source::Adapter,
+                after: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        keys: Default::default(),
+        body: None,
+        credential: tehas_ports::Class::None,
+        search: None,
+        methods: vec!["code-host.mark".to_string()],
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    });
+    reach
+}
+
+/// The rest read of the laws' release, its variable named of `ty`.
+fn tag_route(ty: &str) -> String {
+    format!(
+        r#"{{"operation": "yards.one", "kind": "rest", "method": "GET", "path": "/v9/yards/{{mark}}", "origin": "api", "pools": ["calls"], "credential": "none", "variables": [{{"name": "mark", "ty": "{ty}", "source": "adapter"}}]}}"#
+    )
+}
+
+/// As [`tag_route`], with the literal `seg` standing at the row's place.
+fn tag_literal_route(seg: &str) -> String {
+    format!(
+        r#"{{"operation": "yards.one", "kind": "rest", "method": "GET", "path": "/v9/yards/{seg}", "origin": "api", "pools": ["calls"], "credential": "none", "variables": []}}"#
+    )
+}
+
+/// A table of one route and the method that names it.
+fn release_table(route: &str) -> String {
+    table_file(&[route.to_string()], &[("code-host.mark", &["yards.one"])])
+}
+
+/// A row may name `tag` beside the nine words, and its route must name
+/// it for word: the pair loads and the call carries the row's variable
+/// as the gate's own type of it, while a route of another kind at the
+/// row's place is apart from the row and refused at the load.
+#[test]
+fn a_row_and_its_route_agree_on_the_tag_word_for_word() {
+    let reach = tag_reach();
+    let t = load(&release_table(&tag_route("tag")), None, &reach, Some(REPO))
+        .expect("the row and its route agree on the word");
+    let call = t
+        .call("code-host.mark", &given(&[]))
+        .expect("the method is routed");
+    assert_eq!(call.routes.len(), 1);
+    assert_eq!(
+        call.routes[0].vars,
+        vec![("mark".to_string(), Var::Adapter(Type::Tag))],
+        "the row's word is the gate's type of it"
+    );
+    match load(&release_table(&tag_route("sha")), None, &reach, Some(REPO)) {
+        Ok(_) => panic!("a route of another kind loads at the tag row"),
+        Err(why) => assert!(why.contains("apart on its kind"), "{why}"),
+    }
+}
+
+/// The row's place of a tag takes a literal only as a whole tag word: a
+/// dot word, a space, a byte no word holds or a segment over the tag's
+/// length stands at no row, so its route is refused. A tag word stands
+/// as the row it answers.
+#[test]
+fn a_literal_stands_at_a_tag_place_only_as_a_tag_word() {
+    let reach = tag_reach();
+    let at = |seg: &str| {
+        load(
+            &release_table(&tag_literal_route(seg)),
+            None,
+            &reach,
+            Some(REPO),
+        )
+    };
+    assert!(at("v1.2.3").is_ok(), "a whole tag word stands at its row");
+    let long = "t".repeat(256);
+    for (what, seg) in [
+        ("two dots", "v1..2"),
+        ("a space", "v1 2"),
+        ("a control byte", "v1\\u00012"),
+        ("over the length", long.as_str()),
+    ] {
+        assert!(
+            at(seg).is_err(),
+            "{what}: a literal that is no tag word stands at the row"
+        );
+    }
+}
+
+/// The host types the row's word before the call: the gate holds the
+/// value the component gives for a tag to the type, and a value with a
+/// slash, with two dots or none of itself is refused as a path before
+/// the request is built, with nothing sent.
+#[test]
+fn the_gate_refuses_an_unfit_tag_value_before_the_request() {
+    use tehas_adapter_api::bindings::tehas::adapter::http::{Error, Host as _, Outbound, Rule};
+    let reach = tag_reach();
+    let t = load(&release_table(&tag_route("tag")), None, &reach, Some(REPO))
+        .expect("the row and its route agree on the word");
+    let call = t
+        .call("code-host.mark", &given(&[]))
+        .expect("the method is routed");
+    let grant = Grant::with_reach(
+        t.origins.clone(),
+        &[],
+        &[],
+        t.reach.clone().expect("the reach"),
+    )
+    .expect("the grant is made");
+    let mut gate = Gate::new(
+        "p",
+        "i",
+        t.repository.as_deref(),
+        grant,
+        limits(),
+        Unasked,
+        Desk::new(limits().renew),
+    );
+    gate.begin(call, Instant::now() + Duration::from_secs(30), None)
+        .expect("the call begins");
+    for bad in ["v1/0", "v1..2", ""] {
+        let got = gate
+            .request(Outbound {
+                origin: "api".to_string(),
+                method: "GET".to_string(),
+                path: "/v9/yards/{mark}".to_string(),
+                args: vec![("mark".to_string(), bad.to_string())],
+                query: Vec::new(),
+                headers: Vec::new(),
+                body: None,
+            })
+            .map(|_| ());
+        assert_eq!(
+            got,
+            Err(Error::Refused(Rule::Path)),
+            "{bad:?}: refused before the request is built"
+        );
+    }
+    gate.end();
+}

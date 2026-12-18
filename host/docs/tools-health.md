@@ -87,14 +87,15 @@ cannot be read, `tehasbot status` logs
 and writes `readOnly.starts` empty.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
-the dashboard: every open issue with sub-issues, GitHub's own links, newest
-first, with GitHub's count of its sub-issues and how many are closed, and its
+the dashboard: every open issue with sub-issues, the board's own links, newest
+first, with the count of its sub-issues and how many are closed, and its
 sub-issues in their order with their state. Only sub-issues of the instance's
 repository are named; one elsewhere is counted in `more` and not named. A closed
 epic is not read, so it leaves the file at the next poll. The console makes the
 read and writes the file (`console epics`, `console/src/epics.rs`), under the
-home and repository of the instance it is run for: one GraphQL
-call for each hundred open issues, under the same 60 seconds. A read that fails
+home and repository of the instance it is run for: one read of the open work
+through the factory's ports, at most a thousand open tickets with their
+parts. A read that fails
 writes nothing and the file of the run before stays. `unlinked` lists the open
 issues labelled `epic` that have no sub-issues, newest first, by number: the
 label puts no issue on the panel, and `tehasbot health` warns about these.
@@ -102,8 +103,10 @@ label puts no issue on the panel, and `tehasbot health` warns about these.
 While `TEHAS_MCP=1`, `tehasbot status` also reads the issues and pull
 requests changed since its last read into `~/tehas/mcp/tickets/`, one file
 each, for the MCP server's [ticket tools](/mcp-server#tickets) (`console
-tickets`, `console/src/tickets.rs`): at most four GitHub searches a poll,
-under the same 60 seconds. A read that fails keeps what it wrote.
+tickets`, `console/src/tickets.rs`): three reads a poll through the
+factory's ports, the issues, the plans and the pull requests, at most two
+hundred items each, the rest kept for the next poll. A read that fails keeps
+what it wrote.
 
 `tehasbot status` also records issue events in the factory's analytics,
 `~/tehas/state/analytics.db`, by comparing the snapshot it writes with the one

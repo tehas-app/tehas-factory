@@ -7,6 +7,7 @@
 //! can start a tag of its own.
 
 use serde_json::Value;
+use tehas_core::plugin::adapter_label;
 
 /// The ticket of an item, as its `.meta.json` has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,7 +283,9 @@ pub fn item(
 ) -> String {
     let number = ticket.number;
     let issue = issue_link(&ticket.url);
-    let button = issue.as_deref().map_or(String::new(), |url| format!("        <p><a class=\"button button-primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">OPEN THE TICKET ON GITHUB</a></p>\n", h(url)));
+    // The button names the provider by the entry's label, in the page's
+    // capitals, escaped as any value.
+    let button = issue.as_deref().map_or(String::new(), |url| format!("        <p><a class=\"button button-primary\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">OPEN THE TICKET ON {}</a></p>\n", h(url), h(&adapter_label().to_uppercase())));
     let opened = if ticket.author.is_empty() {
         "-".to_string()
     } else {
@@ -303,7 +306,10 @@ pub fn item(
         meter(bytes, limit),
     ));
     if files.is_empty() {
-        out.push_str("        <p class=\"item-note\">No image, video or HTML file is attached to this ticket. Attach one to the issue on GitHub and it is here within a few minutes.</p>\n");
+        out.push_str(&format!(
+            "        <p class=\"item-note\">No image, video or HTML file is attached to this ticket. Attach one to the issue on {} and it is here within a few minutes.</p>\n",
+            h(adapter_label()),
+        ));
     }
     for file in &shown {
         out.push_str(&asset(&file.name, &file.kind, file.bytes));

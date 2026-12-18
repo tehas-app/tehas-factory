@@ -34,6 +34,7 @@ use path::Route;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
+use tehas_core::plugin::adapter_label;
 use tehas_ports::{Account, Got, Identity, Outcome, SignInCode, Unread, WebLink};
 
 /// A press within this many seconds of the plugin's last is 429.
@@ -144,10 +145,11 @@ pub struct Gate {
     github: Box<dyn GitHub>,
     catalog: Box<dyn Catalog>,
     refresh: Box<dyn Refresh>,
-    /// The sign-in's exchange on the credential port. None: no exchange
-    /// is wired, the release's entry ships no reach yet, and the sign-in
-    /// steps keep the answer of the cut: no one is signed in by a gate
-    /// with no exchange.
+    /// The sign-in's exchange on the credential port. None: the entry
+    /// names no reach, so no exchange is wired and the sign-in steps
+    /// keep the answer of the cut: no one is signed in by a gate with no
+    /// exchange. The release's shipped entry names its reach, so a gate
+    /// of the release is wired.
     exchange: Option<Box<dyn Exchange>>,
     memory: Mutex<Memory>,
 }
@@ -553,12 +555,13 @@ impl Gate {
     }
 
     fn github_refusal(&self) -> Response {
+        let who = adapter_label();
         Response::with(
             503,
             "text/html; charset=utf-8",
             page::refusal(
-                "GitHub could not be asked",
-                "GitHub did not answer whether you have access, so you are not let in. Try again in a minute.",
+                &format!("{who} could not be asked"),
+                &format!("{who} did not answer whether you have access, so you are not let in. Try again in a minute."),
             ),
         )
     }
@@ -734,7 +737,8 @@ impl Gate {
                 page::refusal(
                     "No access",
                     &format!(
-                        "The GitHub account {} does not have the access to the factory's repository that this factory's plugins need.",
+                        "The {} account {} does not have the access to the factory's repository that this factory's plugins need.",
+                        adapter_label(),
                         person.login.as_str()
                     ),
                 ),
@@ -1636,9 +1640,10 @@ mod signin {
         assert_eq!(cb.status, 403);
         let page = String::from_utf8(cb.bytes()).unwrap();
         assert!(
-            page.contains(
-                "The GitHub account alice does not have the access to the factory&#39;s repository that this factory&#39;s plugins need."
-            ),
+            page.contains(&format!(
+                "The {} account alice does not have the access to the factory&#39;s repository that this factory&#39;s plugins need.",
+                adapter_label()
+            )),
             "{page}"
         );
         assert!(set(&cb, auth::SESSION).is_none());
@@ -1730,9 +1735,10 @@ mod signin {
 
     #[test]
     fn an_unwired_gate_keeps_the_answer_of_the_cut() {
-        // A release whose entry ships no reach wires no exchange: the
-        // pass answers as it did with the exchange cut, sets no sign-in
-        // cookie, and a code lets no one in.
+        // A release whose entry names no reach wires no exchange (the
+        // shipped entry names its reach): the pass answers as it did
+        // with the exchange cut, sets no sign-in cookie, and a code lets
+        // no one in.
         let dir = TestDir::new("gate-cut");
         let mut books = HashMap::new();
         books.insert(

@@ -954,7 +954,7 @@ impl p::Site for AdapterSite {
             .call(Port::Site, "names-in", vec![("args".to_string(), args)])
         {
             Ok(item) => decode::<Vec<p::Named>>(&item)
-                .map(|names| crate::cross::kept(names, text))
+                .map(|names| crate::kept(names, text))
                 .unwrap_or_default(),
             Err(_) => Vec::new(),
         }
