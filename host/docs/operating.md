@@ -489,7 +489,7 @@ the same on the issue. Old records stay readable as history: the store keeps
 the word, and the history and analytics readers read it.
 
 A cycle runs `pi-rukas-headless work-lean` in the sandbox container, which
-needs a sandbox image of pi-rukas v0.16.0 or later; an image whose pi-rukas
+needs a sandbox image of pi-rukas v2.0.0 or later; an image whose pi-rukas
 version cannot be read counts as older. On an image that cannot run it, the
 start is refused and
 [parked](/troubleshooting#the-cycle-parked-needs-human-attention), and tehas
@@ -529,9 +529,10 @@ work](/tools-work#tehas-work)).
   The park names what to do instead: rebuild the sandbox image on a pi-rukas
   that supports it, then apply `tehas:ready` again.
 - A start takes `needs-human-attention` off with its other labels: the
-  dispatcher takes it off before the cycle starts. `work-lean` takes no
-  `--restart` in any release, so the cycle passes it none; the flag keeps its
-  name and marks the start as a restart.
+  dispatcher takes it off before the cycle starts. Every cycle is a
+  fresh clone, with no finished run for the runner's `--restart` to replace, so
+  the cycle passes it none; the flag keeps its name and marks the start as a
+  restart.
 - A new lean start also needs a `pi-spec v1` block in the issue's text: one
   fence with that info string, holding valid JSON. With none the poll starts
   nothing, takes `tehas:ready` off and says why once, as for a label from an

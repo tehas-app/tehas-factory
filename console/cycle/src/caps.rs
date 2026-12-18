@@ -12,7 +12,8 @@ use std::path::Path;
 use tehas_core::driver::Driver;
 use tehas_core::rukas::LEAN_FLOOR;
 
-const EXIT_CODES: u64 = 1;
+/// Version 2 is pi-rukas 2.0's: 20 and 21 left the set with the classic driver.
+const EXIT_CODES: u64 = 2;
 const NDJSON_STABLE: u64 = 1;
 
 static ABSENT: Field = Field::Absent;
@@ -446,7 +447,7 @@ pub fn reads_images(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    const GOOD: &str = r#""contracts":{"exitCodes":{"version":1},"resultSchema":{"version":5},"ndjson":{"stable":{"version":1}}}"#;
+    const GOOD: &str = r#""contracts":{"exitCodes":{"version":2},"resultSchema":{"version":5},"ndjson":{"stable":{"version":1}}}"#;
 
     fn with(rest: &str) -> String {
         format!("{{{GOOD},{rest}}}")
@@ -455,7 +456,7 @@ mod tests {
     fn fixture() -> String {
         std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../test/fixtures/headless-1.0.0/capabilities.json"
+            "/../../test/fixtures/headless-2.0.5/capabilities.json"
         ))
         .unwrap()
     }
@@ -481,30 +482,35 @@ mod tests {
     }
 
     #[test]
-    fn bare_work_of_the_1_0_runner_is_lean_and_refuses_the_classic_flags() {
-        assert_eq!(
+    fn lean_of_the_2_0_runner_takes_a_refresh_and_classic_is_no_verb() {
+        let said = |verb: &str| {
             unsupported(
                 &fixture(),
-                "work",
-                "--timeout 360 --json --restart --continue-pr",
+                verb,
+                "--timeout 360 --json --continue-pr",
                 "",
-                ""
+                "",
             )
-            .unwrap(),
-            "the flag --restart\nthe flag --continue-pr\n"
+            .unwrap()
+        };
+        assert_eq!(said(Driver::Lean.verb()), "");
+        assert_eq!(said("work"), "");
+        assert_eq!(
+            said("work-classic"),
+            "the flag --timeout\nthe flag --json\nthe flag --continue-pr\n"
         );
     }
 
     #[test]
     fn each_contract_version_is_compared_as_a_number() {
-        let a = r#"{"contracts":{"exitCodes":{"version":1.0},"resultSchema":{"version":"5"},"ndjson":{"stable":{"version":9}}}}"#;
+        let a = r#"{"contracts":{"exitCodes":{"version":2.0},"resultSchema":{"version":"5"},"ndjson":{"stable":{"version":9}}}}"#;
         assert_eq!(
             unsupported(a, "work", "", "", "").unwrap(),
             "result schema version 5, not 5\nstable NDJSON version 9, not 1\n"
         );
         assert_eq!(
             unsupported("{}", "work", "", "", "").unwrap(),
-            "exit codes version null, not 1\nresult schema version null, not 5\nstable NDJSON version null, not 1\n"
+            "exit codes version null, not 2\nresult schema version null, not 5\nstable NDJSON version null, not 1\n"
         );
     }
 
@@ -571,7 +577,7 @@ mod tests {
     #[test]
     fn work_lean_is_asked_its_own_flags_and_its_result_schema() {
         let a = with(
-            r#""version":"1.0.0","verbs":{"work-classic":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
+            r#""version":"2.0.0","verbs":{"work-classic":{"flags":["--json","--timeout","--restart"]},"work-lean":{"flags":["--json","--timeout"]}},
             "features":{"workLeanResultSchema":5,"leanHandoffHost":true}"#,
         );
         assert_eq!(
@@ -590,7 +596,7 @@ mod tests {
             "the flag --restart\n"
         );
         let old = with(
-            r#""version":"1.0.0","verbs":{"work-classic":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
+            r#""version":"2.0.0","verbs":{"work-classic":{"flags":["--json","--timeout"]}},"features":{"workLeanResultSchema":4}"#,
         );
         assert_eq!(
             unsupported(&old, "work-lean", "--timeout 360 --json", "", "leanDeadline").unwrap(),
@@ -613,17 +619,19 @@ mod tests {
             ));
             unsupported(&a, verb, "", "", "").unwrap()
         };
-        for ok in [r#""version":"1.0.0","#, r#""version":"1.0.2","#] {
+        for ok in [r#""version":"2.0.0","#, r#""version":"2.0.5","#] {
             assert_eq!(said("work-lean", ok), "", "{ok}");
         }
-        assert_eq!(
-            said("work-lean", r#""version":"0.18.0","#),
-            "pi-rukas 0.18.0, older than 1.0.0\n"
-        );
+        for old in ["0.18.0", "1.3.1"] {
+            assert_eq!(
+                said("work-lean", &format!(r#""version":"{old}","#)),
+                format!("pi-rukas {old}, older than 2.0.0\n")
+            );
+        }
         for unread in ["", r#""version":null,"#, r#""version":"1.0; x","#] {
             assert_eq!(
                 said("work-lean", unread),
-                "a pi-rukas version that cannot be read, not known to be 1.0.0 or later\n",
+                "a pi-rukas version that cannot be read, not known to be 2.0.0 or later\n",
                 "{unread}"
             );
         }
@@ -637,7 +645,7 @@ mod tests {
         let a = "{\"contracts\":{\"exitCodes\":{\"version\":\"1\\u001b[31m;x|y\"}}}";
         assert!(unsupported(a, "work", "", "", "")
             .unwrap()
-            .starts_with("exit codes version 131mxy, not 1\n"));
+            .starts_with("exit codes version 131mxy, not 2\n"));
     }
 
     #[test]

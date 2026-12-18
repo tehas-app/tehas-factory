@@ -511,9 +511,9 @@ fn other_contract(name: &str, change: impl FnOnce(&mut Value)) {
 }
 
 #[test]
-fn an_image_of_other_contract_versions_stops_the_cycle_contracts_exitcodes_version_2() {
+fn an_image_of_other_contract_versions_stops_the_cycle_contracts_exitcodes_version_1() {
     other_contract("contract-exit", |v| {
-        v["contracts"]["exitCodes"]["version"] = json!(2)
+        v["contracts"]["exitCodes"]["version"] = json!(1)
     });
 }
 
@@ -636,7 +636,7 @@ fn a_lean_refresh_is_78_before_anything_moves_though_the_table_lists_continue_pr
     let w = world("lean-refresh");
     caps_fresh(&w);
     w.caps_edit(|v| {
-        v["version"] = json!("1.0.0");
+        v["version"] = json!("2.0.0");
         v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));

@@ -172,10 +172,11 @@ pub fn deadline(now: i64, limit: u64) -> Option<i64> {
 
 /// The flags of the runner. A refresh passes --continue-pr: the cycle checks out
 /// the issue's open pull request and pushes to the same branch. A restart passes
-/// no --restart: work-lean takes no such flag and has no attention gate, and
-/// every cycle is a fresh clone, so a lean run never finds a state file to
-/// discard. The dispatcher takes needs-human-attention off a lean start itself.
-/// The never-takes check stays as the guard of a flag tehas should never pass.
+/// no --restart: every cycle is a fresh clone, so a lean run never finds the
+/// finished record the flag supersedes, and the runner refuses it together
+/// with --continue-pr. The dispatcher takes needs-human-attention off a lean
+/// start itself. The never-takes check stays as the guard of a flag tehas
+/// should never pass.
 fn run_flags(limit: u64, restart: bool, refresh: bool, driver: Driver) -> Vec<String> {
     let mut flags = vec![
         "--timeout".to_string(),
@@ -1994,7 +1995,7 @@ pub(crate) mod tests {
         );
         // The lean floor reaches the park.
         for l in [
-            "pi-rukas 0.18.0, older than 1.0.0",
+            "pi-rukas 0.18.0, older than 2.0.0",
             "a pi-rukas version that cannot be read, not known to be 1.0.0 or later",
         ] {
             assert!(
@@ -2179,8 +2180,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_restart_passes_no_restart_flag() {
-        // work-lean takes no --restart, and every cycle is a fresh clone, so a
-        // lean run has no state file to discard.
+        // Every cycle is a fresh clone, so a lean run has no finished record
+        // for --restart to supersede.
         assert_eq!(
             run_flags(21600, true, false, Driver::Lean),
             ["--timeout", "360", "--json"]

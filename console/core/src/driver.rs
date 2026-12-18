@@ -55,8 +55,10 @@ impl Driver {
         }
     }
 
-    /// The flags of a run that this driver's verb never takes, in any release
-    /// of the runner. Tehas passing one is a fault of tehas, not of the image.
+    /// The flags this driver's verb is never to be given by tehas. The runner
+    /// has taken --restart since 2.0, but it supersedes a record that a fresh
+    /// clone never holds, so tehas passing one is a fault of tehas, not of the
+    /// image.
     pub const fn never_takes(self) -> &'static [&'static str] {
         match self {
             Driver::Lean => &["--restart"],

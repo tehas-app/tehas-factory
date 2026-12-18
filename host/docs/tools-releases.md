@@ -100,8 +100,8 @@ PI_RUKAS_IMAGE_DIGEST=sha256:<hex>   upstream's image of that commit, no longer 
 ```
 
 The rest of the file is the checkout's own. A checkout follows the pi-rukas
-line its `versions.env` names (`PI_RUKAS_FOLLOW=release:1`), so an install from
-a checkout gets the newest pi-rukas release of that line, every 1.Y.Z. A
+line its `versions.env` names (`PI_RUKAS_FOLLOW=release:2`), so an install from
+a checkout gets the newest pi-rukas release of that line, every 2.Y.Z. A
 2.0 waits for a tehas change. A release pins one
 commit, so every install of it gets the same pi-rukas: the one the release
 gate built against. `scripts/tag-release.sh` asks `console rukas target` for

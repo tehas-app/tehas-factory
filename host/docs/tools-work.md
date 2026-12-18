@@ -15,8 +15,8 @@ tehas work <issue> [--restart] [--driver lean|classic]
 
 The container's command is pi-rukas's one-shot runner,
 `/opt/pi-rukas/bin/pi-rukas-headless work-lean <issue> --timeout <minutes> --json`.
-A restart passes the runner no extra flag: `work-lean` takes no `--restart`
-in any release, and the dispatcher takes `needs-human-attention` off a
+A restart passes the runner no extra flag: every cycle is a fresh clone, with
+no finished run for `--restart` to replace, and the dispatcher takes `needs-human-attention` off a
 restart itself. The flag keeps its name and marks the start as a restart.
 The driver is lean, the only driver since 2.2, the one every approval record
 binds (see [Choosing the driver](/operating#choosing-the-driver)).

@@ -27,11 +27,11 @@ fn scaps() -> String {
     read(sx().join("capabilities.json"))
 }
 
-/// The --capabilities answer of the v1.0.0 release (a4e3a72), made by its
-/// buildCapabilities: `work` takes the lean flags there, and the classic
-/// driver is `work-classic`.
+/// The --capabilities answer of the v2.0.5 release (f0ec0dc), made by its
+/// buildCapabilities: lean is the one driver there, under `work` and
+/// `work-lean`.
 fn rcaps() -> String {
-    read(fixture("headless-1.0.0").join("capabilities.json"))
+    read(fixture("headless-2.0.5").join("capabilities.json"))
 }
 
 /// `caps unsupported <flags> <names> <features>` of an answer.
@@ -78,9 +78,9 @@ fn beside(t: &TestDir) -> PathBuf {
 }
 
 #[test]
-fn the_runner_of_v100_supports_what_the_build_asks_of_a_lean_turn() {
+fn the_runner_of_v205_supports_what_the_build_asks_of_a_lean_turn() {
     // The verb asked here is the lean one: the build roots ask work-lean, and
-    // the answer of v1.0.0 takes these flags with no restart named.
+    // the answer of v2.0.5 takes these flags.
     let given = format!("{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
     let flags = "--timeout 360 --json".to_string();
     assert_eq!(unsupported(&rcaps(), &flags, &given, "").out, "");
@@ -91,8 +91,9 @@ fn a_runner_before_worklean_is_refused_every_flag_and_the_lean_checks() {
     let flags = "--timeout 360 --json --restart".to_string();
     assert_eq!(
         unsupported(&scaps(), &flags, "", "").out,
-        "the feature workLeanResultSchema 5
-pi-rukas 0.14.0, older than 1.0.0
+        "exit codes version 1, not 2
+the feature workLeanResultSchema 5
+pi-rukas 0.14.0, older than 2.0.0
 the flag --timeout
 the flag --json
 the flag --restart"
@@ -110,13 +111,14 @@ fn the_result_schema_the_bash_reads_is_the_one_tehascycle_takes() {
 }
 
 #[test]
-fn a_runner_on_result_schema_3_is_refused_for_that_alone() {
+fn a_runner_on_result_schema_3_is_refused_for_its_contracts() {
     // These runners came before the suite tier and its bound.
     let old_given = GIVEN.replacen(" PI_ENSEMBLE_VERIFY_SUITE_TIMEOUT_MS", "", 1);
     let names = format!("{old_given} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
-    let refused = "result schema version 3, not 5
+    let refused = "exit codes version 1, not 2
+result schema version 3, not 5
 the feature workLeanResultSchema 5
-pi-rukas 0.12.80, older than 1.0.0";
+pi-rukas 0.12.80, older than 2.0.0";
     assert_eq!(unsupported(&caps(), "", &names, "").out, refused);
     assert_eq!(unsupported(&ncaps(), "", &names, "").out, refused);
 }
@@ -150,16 +152,16 @@ fn only_the_flags_are_checked_not_their_values() {
 
 #[test]
 fn each_contract_version_is_checked() {
-    let mut answer = edit(&scaps(), "/contracts/exitCodes/version", Some("2"));
+    let mut answer = edit(&scaps(), "/contracts/exitCodes/version", Some("3"));
     answer = edit(&answer, "/contracts/resultSchema/version", Some("6"));
     answer = edit(&answer, "/contracts/ndjson/stable/version", Some("9"));
     assert_eq!(
         unsupported(&answer, "", "", "").out,
-        "exit codes version 2, not 1
+        "exit codes version 3, not 2
 result schema version 6, not 5
 stable NDJSON version 9, not 1
 the feature workLeanResultSchema 5
-pi-rukas 0.14.0, older than 1.0.0"
+pi-rukas 0.14.0, older than 2.0.0"
     );
     let out = unsupported("{}", "", "", "").out;
     assert!(out.contains("exit codes version null"), "{out}");
@@ -174,12 +176,12 @@ fn an_answer_that_is_not_an_object_is_no_answer() {
 
 #[test]
 fn a_name_in_the_answer_is_a_pattern_only_of_name_characters() {
-    let answer = r#"{"contracts":{"exitCodes":{"version":1},"resultSchema":{"version":5},"ndjson":{"stable":{"version":1}}},
+    let answer = r#"{"contracts":{"exitCodes":{"version":2},"resultSchema":{"version":5},"ndjson":{"stable":{"version":1}}},
   "inputs":[{"name":"PI_ENSEMBLE_.*","scope":"cycle"},{"name":"PI_ENSEMBLE_A|PI_ENSEMBLE_B","scope":"cycle"}]}"#;
     assert_eq!(
         unsupported(answer, "", "PI_ENSEMBLE_A", "").out,
         "the feature workLeanResultSchema 5
-a pi-rukas version that cannot be read, not known to be 1.0.0 or later
+a pi-rukas version that cannot be read, not known to be 2.0.0 or later
 the input PI_ENSEMBLE_A"
     );
 }
@@ -190,7 +192,7 @@ fn what_is_said_of_the_answer_is_plain_characters() {
     let out = unsupported(answer, "", "", "").out;
     assert_eq!(
         out.lines().next().unwrap_or(""),
-        "exit codes version 131mxy, not 1"
+        "exit codes version 131mxy, not 2"
     );
 }
 
@@ -218,13 +220,13 @@ the input PI_ENSEMBLE_MODEL_DEVELOPERX"
 
 #[test]
 fn a_member_is_only_of_name_characters() {
-    let answer = r#"{"contracts":{"exitCodes":{"version":1},"resultSchema":{"version":5},"ndjson":{"stable":{"version":1}}},
+    let answer = r#"{"contracts":{"exitCodes":{"version":2},"resultSchema":{"version":5},"ndjson":{"stable":{"version":1}}},
   "inputs":[{"name":"PI_ENSEMBLE_MODEL_<ROLE>","scope":"cycle","members":["A|.*","OPS"]}]}"#;
     let names = "PI_ENSEMBLE_MODEL_A PI_ENSEMBLE_MODEL_X PI_ENSEMBLE_MODEL_OPS";
     assert_eq!(
         unsupported(answer, "", names, "").out,
         "the feature workLeanResultSchema 5
-a pi-rukas version that cannot be read, not known to be 1.0.0 or later
+a pi-rukas version that cannot be read, not known to be 2.0.0 or later
 the input PI_ENSEMBLE_MODEL_A
 the input PI_ENSEMBLE_MODEL_X"
     );

@@ -988,7 +988,7 @@ impl World {
         inputs.push(json!({"name": "PI_ENSEMBLE_SUBAGENT_MODE", "scope": "internal"}));
         self.set_caps(&json!({
             "schemaVersion": 3, "version": version, "commit": null,
-            "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
+            "contracts": {"exitCodes": {"version": 2}, "resultSchema": {"version": 5},
                 "ndjson": {"version": 1, "stable": {"version": 1}}},
             "verbs": verbs,
             "inputs": inputs,
@@ -996,13 +996,13 @@ impl World {
         }));
     }
 
-    /// What a runner at pi-rukas 1.0.0 answers to --capabilities, cut to what
-    /// the tests use: the lean verb with the flags of the 1.0 answer, the old
+    /// What a runner at pi-rukas 2.0.0 answers to --capabilities, cut to what
+    /// the tests use: the lean verb with its flags, the old
     /// verb still listed beside it for the reader, and the lean feature
     /// names beside the old ones.
     pub fn caps_good(&self) {
         self.caps_at(
-            "1.0.0",
+            "2.0.0",
             &format!(
                 r#"{{"work-lean": {{"flags": ["{JSON_FLAG}", "--merge", "--spec-intake",
                     "--verify-full", "--verify-test", "--verify-roster", "--test-dir",

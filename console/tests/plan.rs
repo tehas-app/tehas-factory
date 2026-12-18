@@ -156,12 +156,12 @@ fn work_caps() -> String {
     .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"}))
     .collect::<Vec<_>>();
     json!({
-        "contracts": {"exitCodes": {"version": 1}, "resultSchema": {"version": 5},
+        "contracts": {"exitCodes": {"version": 2}, "resultSchema": {"version": 5},
                       "ndjson": {"stable": {"version": 1}}},
         "verbs": {"work-classic": {"flags": ["--restart", json_flag, "--timeout"]},
                   "work-lean": {"flags": [json_flag, "--timeout"]}},
         "inputs": inputs,
-        "version": "1.0.0",
+        "version": "2.0.0",
         "features": {"handoffChannel": true, "cycleDeadline": true,
                      "leanHandoffHost": true, "leanDeadline": true,
                      "workLeanResultSchema": 5},

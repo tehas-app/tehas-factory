@@ -1,16 +1,14 @@
 {
-  "schemaVersion": 3,
-  "version": "1.0.0",
-  "commit": "a4e3a72b15c8c95c3c1268bc85addc39cdb6b8f9",
+  "schemaVersion": 4,
+  "version": "2.0.5",
+  "commit": "f0ec0dcbdb29bc4268296681c92bf6b0cce13bbb",
   "contracts": {
     "exitCodes": {
-      "version": 1,
+      "version": 2,
       "values": {
         "merged": 0,
         "handoff": 10,
         "clarification": 11,
-        "aborted": 20,
-        "interrupted": 21,
         "crash": 30,
         "refused": 40,
         "shown": 12,
@@ -282,6 +280,9 @@
         "no-spec",
         "needs-decision",
         "direct-empty",
+        "no-open-pr-for-issue",
+        "branch-gone",
+        "base-conflict",
         "cap"
       ],
       "gateSeverities": [
@@ -319,7 +320,9 @@
           "verify-started": [
             "step",
             "command",
-            "at"
+            "at",
+            "commit",
+            "tree"
           ],
           "verify-completed": [
             "step",
@@ -327,7 +330,9 @@
             "ok",
             "status",
             "ms",
-            "at"
+            "at",
+            "commit",
+            "tree"
           ],
           "verify-heartbeat": [
             "step",
@@ -367,9 +372,13 @@
   "verbs": {
     "work": {
       "flags": [
+        "--base",
         "--json",
         "--merge",
         "--spec-intake",
+        "--restart",
+        "--continue-pr",
+        "--adopt",
         "--verify-full",
         "--verify-test",
         "--verify-roster",
@@ -377,14 +386,6 @@
         "--test-glob",
         "--timeout",
         "--unprepared"
-      ]
-    },
-    "work-classic": {
-      "flags": [
-        "--restart",
-        "--continue-pr",
-        "--json",
-        "--timeout"
       ]
     },
     "plan": {
@@ -429,9 +430,13 @@
     },
     "work-lean": {
       "flags": [
+        "--base",
         "--json",
         "--merge",
         "--spec-intake",
+        "--restart",
+        "--continue-pr",
+        "--adopt",
         "--verify-full",
         "--verify-test",
         "--verify-roster",
@@ -628,12 +633,6 @@
       "scope": "cycle"
     },
     {
-      "name": "PI_ENSEMBLE_CLAIM_STALE_MS",
-      "type": "duration-ms",
-      "default": 3600000,
-      "scope": "cycle"
-    },
-    {
       "name": "PI_ENSEMBLE_COMMENT_RETENTION",
       "type": "boolean",
       "default": true,
@@ -666,12 +665,6 @@
     },
     {
       "name": "PI_ENSEMBLE_CONVERGE",
-      "type": "boolean",
-      "default": true,
-      "scope": "cycle"
-    },
-    {
-      "name": "PI_ENSEMBLE_CROSS_GROUP_CONFLICTS",
       "type": "boolean",
       "default": true,
       "scope": "cycle"
@@ -838,6 +831,12 @@
         "github",
         "gitlab"
       ]
+    },
+    {
+      "name": "PI_ENSEMBLE_FORGE_BODY_TRANSPORT",
+      "type": "boolean",
+      "default": true,
+      "scope": "cycle"
     },
     {
       "name": "PI_ENSEMBLE_FORGE_CLI_GUARD",
@@ -1055,6 +1054,12 @@
     },
     {
       "name": "PI_ENSEMBLE_LEAN_DIRECT_COMPLETE_FIX",
+      "type": "boolean",
+      "default": true,
+      "scope": "cycle"
+    },
+    {
+      "name": "PI_ENSEMBLE_LEAN_DIRECT_FOLD_DEP_GUARD",
       "type": "boolean",
       "default": true,
       "scope": "cycle"
@@ -1317,6 +1322,12 @@
       "scope": "install"
     },
     {
+      "name": "PI_ENSEMBLE_PLAN_BODY_BYTES",
+      "type": "integer",
+      "default": 4000,
+      "scope": "cycle"
+    },
+    {
       "name": "PI_ENSEMBLE_PLAN_CACHE",
       "type": "boolean",
       "default": true,
@@ -1472,24 +1483,6 @@
       "scope": "cycle"
     },
     {
-      "name": "PI_ENSEMBLE_QUEUE_DEFER_CAP_MS",
-      "type": "duration-ms",
-      "default": 1800000,
-      "scope": "cycle"
-    },
-    {
-      "name": "PI_ENSEMBLE_QUEUE_HALT_ON_FAILURE",
-      "type": "boolean",
-      "default": false,
-      "scope": "cycle"
-    },
-    {
-      "name": "PI_ENSEMBLE_QUEUE_ORDERING",
-      "type": "boolean",
-      "default": true,
-      "scope": "cycle"
-    },
-    {
       "name": "PI_ENSEMBLE_QUIET_LIFECYCLE",
       "type": "boolean",
       "default": false,
@@ -1533,12 +1526,6 @@
       "scope": "cycle"
     },
     {
-      "name": "PI_ENSEMBLE_REVIEW_CAP_MS",
-      "type": "duration-ms",
-      "default": 5400000,
-      "scope": "cycle"
-    },
-    {
       "name": "PI_ENSEMBLE_REVIEW_ENFORCE",
       "type": "boolean",
       "default": true,
@@ -1548,6 +1535,18 @@
       "name": "PI_ENSEMBLE_REVIEW_LEDGER_FILE",
       "type": "path",
       "default": null,
+      "scope": "cycle"
+    },
+    {
+      "name": "PI_ENSEMBLE_REVIEW_REPEAT_KILL_TURNS",
+      "type": "integer",
+      "default": 60,
+      "scope": "cycle"
+    },
+    {
+      "name": "PI_ENSEMBLE_REVIEW_REPEAT_STEER_TURNS",
+      "type": "integer",
+      "default": 60,
       "scope": "cycle"
     },
     {
@@ -1763,18 +1762,6 @@
       "scope": "cycle"
     },
     {
-      "name": "PI_ENSEMBLE_TEST_CLAIMS_LOCK_BLOCKED",
-      "type": "boolean",
-      "default": false,
-      "scope": "internal"
-    },
-    {
-      "name": "PI_ENSEMBLE_TEST_CLAIMS_WINDOW_MS",
-      "type": "duration-ms",
-      "default": 0,
-      "scope": "internal"
-    },
-    {
       "name": "PI_ENSEMBLE_TEST_DELETE_TOLERANCE",
       "type": "integer",
       "default": 0,
@@ -1858,12 +1845,6 @@
     },
     {
       "name": "PI_ENSEMBLE_VERIFY",
-      "type": "boolean",
-      "default": true,
-      "scope": "cycle"
-    },
-    {
-      "name": "PI_ENSEMBLE_VERIFY_COMMAND_CRITERIA",
       "type": "boolean",
       "default": true,
       "scope": "cycle"
@@ -2069,7 +2050,7 @@
     {
       "path": ".pi/work.json",
       "kind": "config",
-      "whenAbsent": "work-lean refuses the run at ready as a setup fault (failure.kind \"setup\", exit 10, nothing posted), because lean needs verify.test; classic /work's command-criteria tier finds no verify.test runner. With PI_ENSEMBLE_LEAN_DETECT_VERIFY=1 and no .pi/verify-cmd either, a runner detected at the base commit (pytest, or a package.json test script) stands in for both, so that refusal is bypassed and the classic tier runs: .pi/work.json beats .pi/verify-cmd, which beats detection"
+      "whenAbsent": "work-lean refuses the run at ready as a setup fault (failure.kind \"setup\", exit 10, nothing posted), because lean needs verify.test. With PI_ENSEMBLE_LEAN_DETECT_VERIFY=1 and no .pi/verify-cmd either, a runner detected at the base commit (pytest, or a package.json test script) stands in for both, so that refusal is bypassed: .pi/work.json beats .pi/verify-cmd, which beats detection"
     },
     {
       "path": ".pi/worktree-setup",
@@ -2103,17 +2084,17 @@
   },
   "resources": {
     "host": {
-      "cpus": 128,
+      "cpus": 32,
       "cpuSource": "os",
-      "memoryBytes": 265512411136,
-      "memorySource": "os",
+      "memoryBytes": 68719476736,
+      "memorySource": "cgroup-v2",
       "cgroup": "v2",
-      "pidsMax": 598531
+      "pidsMax": 4096
     },
     "budget": {
-      "workstreamSlots": 247,
-      "verifyConcurrency": 64,
-      "lensSlots": 247
+      "workstreamSlots": 64,
+      "verifyConcurrency": 16,
+      "lensSlots": 4
     },
     "limits": {
       "parallelGroups": {
@@ -2125,11 +2106,11 @@
         "source": "default"
       },
       "verifyConcurrency": {
-        "value": 64,
+        "value": 16,
         "source": "budget"
       },
       "lensConcurrency": {
-        "value": 247,
+        "value": 4,
         "source": "budget"
       },
       "spawnCap": {

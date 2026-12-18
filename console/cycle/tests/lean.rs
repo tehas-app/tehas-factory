@@ -75,6 +75,9 @@ fn read<'a>(case: &str, result: &str, rc: i64, prs: Value, driver: impl Into<Cho
     if let Some(by) = chose.by {
         input["driver_by"] = json!(by);
     }
+    if chose.how == "refresh" {
+        input["refresh_of"] = json!({"pr": 41});
+    }
     let dir = TestDir::new(&format!("lean-{case}"));
     fs::write(dir.join("result.json"), result).unwrap();
     fs::write(dir.join("stream.jsonl"), "").unwrap();
@@ -165,6 +168,51 @@ fn a_lean_pull_request_github_shows_as_a_draft_never_waits_for_a_merge() {
         comment.contains("Lean left its pull request a draft"),
         "{comment}"
     );
+}
+
+/// The report of a refresh that lean finished, its pull request open.
+fn continued(case: &str, how: &str, draft: bool) -> Report {
+    let chose = Chose {
+        driver: "lean",
+        by: None,
+        how,
+    };
+    read(case, &doc("continued"), 0, pr("OPEN", draft), chose)
+}
+
+#[test]
+fn a_refresh_lean_finished_waits_for_a_merge_and_says_it_was_not_reviewed_again() {
+    let r = continued("continued", "refresh", false);
+    assert_eq!(r.arm, "awaiting-merge");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::AwaitingMerge)]);
+    assert!(comment.contains(PR), "{comment}");
+    assert!(comment.contains("did not review it again"), "{comment}");
+    assert!(
+        r.actions
+            .iter()
+            .any(|a| matches!(a, Action::RefreshOff { pr } if pr == "41")),
+        "{:?}",
+        r.actions
+    );
+}
+
+#[test]
+fn a_refresh_lean_finished_on_a_draft_waits_for_a_person() {
+    let r = continued("continued-draft", "refresh", true);
+    assert_eq!(r.arm, "handoff-parked");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::NeedsPerson)]);
+    assert!(comment.contains("a draft"), "{comment}");
+    assert!(!comment.contains("names no cap"), "{comment}");
+}
+
+/// The answer of a refresh counts only where a refresh was approved.
+#[test]
+fn a_refresh_s_answer_to_a_start_that_is_none_waits_for_a_person() {
+    let r = continued("continued-none", "approved", false);
+    assert_ne!(r.arm, "awaiting-merge");
+    assert_eq!(said(&r).0, [Mark::State(State::NeedsPerson)]);
 }
 
 #[test]

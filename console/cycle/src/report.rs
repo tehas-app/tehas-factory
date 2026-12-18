@@ -1466,6 +1466,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         base_at.clear();
     }
 
+    // A refresh lean finished answers 0 with a handoff: it merged the base
+    // into the pull request, ran its checks and pushed. Nothing landed, and
+    // no review ran, so there is no cap and no word on one.
+    let continued = lean && rc == 0 && status == "handoff" && !refreshed.is_empty();
     let mut parked_now = false;
     let mut never_ran = false;
     let died_with_open_pr = log_words
@@ -1688,11 +1692,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `{}` ({summary}). Nothing was removed; {log_where}.{killed}{open_pr}{foreign}",
             said_branch(&b)
         ), String::new()));
-    } else if (rc == 10 || rc == 11)
-        && status == "handoff"
+    } else if (continued
+        || ((rc == 10 || rc == 11)
+            && status == "handoff"
+            && waits_only_for_a_merge(&cap)
+            && review_held == "false"))
         && !pr.is_empty()
-        && waits_only_for_a_merge(&cap)
-        && review_held == "false"
         && !(lean && (pr_draft || pr_state != "ready"))
         && {
             r.asked.push("attention".into());
@@ -1707,8 +1712,13 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     {
         r.arm = "awaiting-merge";
         r.actions.push(to(State::AwaitingMerge));
+        let again = if continued {
+            " Lean merged the branch into it and ran its checks; it did not review it again."
+        } else {
+            ""
+        };
         r.actions.push(comment(&|s| {
-            format!("Tehas cycle finished: {summary}. Pull request waiting for a human: {pr}{killed}{s}")
+            format!("Tehas cycle finished: {summary}. Pull request waiting for a human: {pr}{again}{killed}{s}")
         }));
         let u = if usage.is_empty() {
             "No token usage was recorded for this cycle.".to_string()
@@ -1726,7 +1736,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             ),
         });
         r.actions.push(tidy);
-    } else if (rc == 10 || rc == 11) && status == "handoff" && !pr.is_empty() {
+    } else if (continued || ((rc == 10 || rc == 11) && status == "handoff")) && !pr.is_empty() {
         let held = if review_held == "true" && waits_only_for_a_merge(&cap) {
             " Its review ran out of rounds with findings still open, so it is not waiting only for a merge."
         } else if review_held.is_empty() && waits_only_for_a_merge(&cap) {
@@ -1742,7 +1752,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             );
         } else if lean && pr_state != "ready" {
             why = format!(" Lean says its pull request is `{}`, not `ready`, so it does not wait only for a merge.{why}", if pr_state.is_empty() { "unknown" } else { &pr_state });
-        } else if cap.is_empty() {
+        } else if cap.is_empty() && !continued {
             why = " The result names no cap, so it is not taken for a pull request that waits only for a merge.".into();
         }
         r.arm = "handoff-parked";
