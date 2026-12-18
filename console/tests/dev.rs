@@ -581,6 +581,7 @@ exit $?"#,
             format!("{state}/models.json:/home/vscode/.pi/agent/models.json:ro"),
             format!("{pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro"),
             format!("{}:/run/tehas/github:ro", session.display()),
+            format!("{}:/run/tehas/adapter:ro", session.display()),
         ])
     }
 
@@ -997,6 +998,10 @@ fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
     let session = d.w.at().token_dir(TokenDir::Session);
     assert_eq!(
         d.exactly(&format!("{}:/run/tehas/github:ro", session.display())),
+        1
+    );
+    assert_eq!(
+        d.exactly(&format!("{}:/run/tehas/adapter:ro", session.display())),
         1
     );
 }

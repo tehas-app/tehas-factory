@@ -742,6 +742,7 @@ impl World {
 {state}/models.json:/home/vscode/.pi/agent/models.json:ro
 {pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro
 {token}:/run/tehas/github:ro
+{token}:/run/tehas/adapter:ro
 {state}/relay:/run/tehas/relay",
             inside = self.inside.display(),
             runs = self.runs.display(),
