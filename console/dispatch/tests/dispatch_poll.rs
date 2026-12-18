@@ -1,21 +1,24 @@
 //! `tehas-dispatch poll` (src/poll.rs), run as `tehasbot dispatch` runs it once
 //! its settings are loaded. Its frame: the dispatcher's lock, the checks
 //! before any call, what it publishes and the end of every poll that held
-//! the lock.
+//! the lock. The answers of the site are the ports' fake, served as the
+//! operator's site.
 
 mod common;
 
-use common::{has, lacks, root, Run, World};
+use common::{has, lacks, no_pinned_tool_ran, root, Run, World};
 use std::fs::{self, File, OpenOptions};
 use tehas_core::home::{Home, State};
 
-/// The world, with the health a host runs built beside it; `$dispatch` runs
-/// keep the fake one.
-fn world() -> World {
+/// The world on the served fake, with the health a host runs built beside
+/// it; `$dispatch` runs keep the fake one. Keep the returned stand alive
+/// while the case runs its polls: it holds the served sockets.
+fn world() -> (World, common::Stand) {
     let w = World::new("poll");
     w.real_health();
     w.env_always("TEHAS_HEALTH_CMD", "fake-health");
-    w
+    let s = w.serve(common::default_world());
+    (w, s)
 }
 
 fn health(w: &World) -> String {
@@ -58,18 +61,19 @@ fn now() -> i64 {
 
 #[test]
 fn a_poll_that_finds_the_lock_held_changes_nothing() {
-    let w = world();
+    let (w, s) = world();
     let lock = hold_dispatch(&w);
     let r = rpoll(&w, "");
     drop(lock);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.gh(), "");
+    no_pinned_tool_ran(&w);
     assert!(!exists(&w, State::DispatchTaken));
+    drop(s);
 }
 
 #[test]
 fn a_lock_held_for_longer_than_half_an_hour_is_said_once() {
-    let w = world();
+    let (w, s) = world();
     w.home_file(
         Home::new(&w.home).state(State::DispatchTaken),
         &format!("{}\n", now() - 4000),
@@ -80,11 +84,12 @@ fn a_lock_held_for_longer_than_half_an_hour_is_said_once() {
     let r = rpoll(&w, "");
     drop(lock);
     lacks(&r.out, "WARN: the dispatcher's lock");
+    drop(s);
 }
 
 #[test]
 fn a_store_that_is_not_installed_or_records_of_an_older_tehas_end_the_poll_with_78() {
-    let w = world();
+    let (w, s) = world();
     fs::remove_file(w.home.join("libexec/store")).unwrap();
     let r = rpoll(&w, "");
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -93,18 +98,21 @@ fn a_store_that_is_not_installed_or_records_of_an_older_tehas_end_the_poll_with_
         "ERROR: the state store is not installed (run install.sh)",
     );
     w.reset();
+    // The reset restores the store binary and the plain settings; the poll
+    // ends at 78 before its path to the site is ever asked, on either side.
     w.home_file(Home::new(&w.home).cycle_note(7, "approved.json"), "");
     let r = rpoll(&w, "");
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, &format!("ERROR: records of an older tehas at {}/state/cycles/7.approved.json; this release does not import them: move them out of state/", w.home.display()));
     fs::remove_file(Home::new(&w.home).cycle_note(7, "approved.json")).unwrap();
+    drop(s);
 }
 
 #[test]
 fn a_planning_bound_the_poll_cannot_read_ends_it_with_78_before_the_lock_and_any_call() {
     // A poll started with no load reads both bounds itself; the load refuses
     // the same words first (test/config_test.sh).
-    let w = world();
+    let (w, s) = world();
     let _ = fs::remove_file(Home::new(&w.home).state(State::DispatchTaken));
     let loaded = |var: &str| {
         w.sh(&format!(
@@ -120,23 +128,24 @@ fn a_planning_bound_the_poll_cannot_read_ends_it_with_78_before_the_lock_and_any
         &r.out,
         "ERROR: TEHAS_PLAN_MAX_TURNS is not valid: expected a positive whole number",
     );
-    assert_eq!(w.gh(), "");
+    no_pinned_tool_ran(&w);
     assert!(!exists(&w, State::DispatchTaken));
     let r = loaded("TEHAS_PLAN_TIMEOUT=7201");
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "ERROR: TEHAS_PLAN_TIMEOUT (7201) is more than 7200");
-    assert_eq!(w.gh(), "");
+    no_pinned_tool_ran(&w);
+    drop(s);
 }
 
 #[test]
 fn a_poll_takes_the_ask_for_it_and_a_dry_run_leaves_it() {
-    let w = world();
-    w.fx("ready.json", "[]");
+    let (w, s) = world();
     w.home_file(Home::new(&w.home).state(State::DispatchAgain), "");
     rpoll(&w, "--dry-run");
     assert!(exists(&w, State::DispatchAgain));
     rpoll(&w, "");
     assert!(!exists(&w, State::DispatchAgain));
+    drop(s);
 }
 
 // A poll's runner keeps only a status and the words of its list from what

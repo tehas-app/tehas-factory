@@ -1075,7 +1075,7 @@ interface blobs, grows
   blobs.outcome = outcome.outcome
   blobs.sum = outcome.sum
   blobs.read: func(file: blobs.sum, at: u32, len: u32) -> result<list<u8>, blobs.outcome>
-interface credential, grows
+interface credential, closed
   credential.login = outcome.login
   credential.outcome = outcome.outcome
   credential.app-facts record
@@ -1407,3 +1407,4 @@ world adapter imports, grows
   blobs
 world adapter exports, closed
   site
+  credential

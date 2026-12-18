@@ -715,13 +715,17 @@ mod tests {
         );
     }
 
-    /// The release binds the default entry's repository: the release
-    /// fetches its plugin package, every URL that fetches one names the
-    /// repository the entry names, and no line fetches a release the other
-    /// way, with gh release download, unless it names the same repository
-    /// with -R. Comment lines carry no fetch, and every URL of a line it
-    /// reads counts, not the first of it: a good URL beside a second one
-    /// fails, as does a good URL written only in a comment.
+    /// The release binds the default entry's repository. Its one fetch of
+    /// the plugin package is the checkout's own command, called by the
+    /// component job of the page: the command takes the entry plugin's
+    /// package of the pinned tag off the release site by a plain transfer
+    /// of its release download URL, and that address names the repository
+    /// the entry names. On the page no line fetches a release the other
+    /// way, with the release tool, unless it names the same repository by
+    /// that tool's own repository flag. Comment lines carry no fetch, and
+    /// every URL of a line it reads counts, not the first of it: a good
+    /// URL beside a second one fails, as does a good URL written only in
+    /// a comment.
     #[test]
     fn the_release_fetches_the_default_entry_from_the_repository_it_names() {
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
@@ -730,6 +734,40 @@ mod tests {
             .expect("the release's default entries parse");
         assert!(!d.entries.is_empty(), "the release ships a default entry");
         let repo = &d.entries[0].entry.repo;
+        let plugin = &d.entries[0].plugin;
+        // The release's fetch of the package is the command the component
+        // job calls, and the command names the entry: its plugin, its
+        // repository, and the release site the package comes from. The
+        // package is taken by a plain transfer of its release download
+        // URL, whose address names the entry's repository, the pinned tag
+        // and the asset name; the release tool stays out of it.
+        assert!(
+            RELEASE.contains("cargo xtask adapter-fetch"),
+            "the release fetches the component through the checkout's command"
+        );
+        let fetch = std::fs::read_to_string(repo_root().join("console/xtask/src/adapter_fetch.rs"))
+            .expect("the fetch command is in the tree");
+        let want_plugin = format!("const PLUGIN: &str = \"{plugin}\"");
+        let want_repo = format!("const PLUGIN_REPO: &str = \"{repo}\"");
+        for what in [
+            want_plugin.as_str(),
+            want_repo.as_str(),
+            "Command::new(\"curl\")",
+            "\"https://github.com/{PLUGIN_REPO}/releases/download/{tag}/{asset}\"",
+            ".arg(\"-fsSL\")",
+            "--retry",
+            "--retry-all-errors",
+            "entry::package_of(PLUGIN",
+        ] {
+            assert!(
+                fetch.contains(what),
+                "the fetch command does not name {what}"
+            );
+        }
+        assert!(
+            !fetch.contains("Command::new(\"gh\")"),
+            "the fetch command spawns the release tool again"
+        );
         const DOWNLOAD: &str = "/releases/download/";
         let mut fetched: Vec<&str> = Vec::new();
         for line in RELEASE.lines() {
@@ -756,10 +794,9 @@ mod tests {
                 }
             }
         }
-        assert!(
-            !fetched.is_empty(),
-            "the release fetches the plugin package of the entry"
-        );
+        // The page fetches no package line itself: the release's one fetch
+        // of the entry's package is the command above. Any line the page
+        // adds must name the entry's repository, the command included.
         for owner_repo in &fetched {
             assert_eq!(
                 repo, owner_repo,

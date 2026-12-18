@@ -7,10 +7,12 @@ mod common;
 use common::*;
 use std::fs;
 use std::path::Path;
+use tehas_core::testing::GIT_BIN;
 
-/// The world of a case: the minimal instance, no analytics program, and gh,
+/// The world of a case: the minimal instance, no analytics program, and
 /// docker, git and curl that fail, since nothing the command does may reach
-/// them.
+/// them. gh is not stubbed: the host is served, and the first gh on the PATH
+/// is the denied one, which records any run that asks for it.
 fn reset(w: &World) {
     w.reset();
     // The shell's reset removed the whole home, so World::reset's store home
@@ -21,15 +23,31 @@ fn reset(w: &World) {
     }
 }
 
-/// gh, docker, git and curl.
+/// docker, git and curl. The remaining name of UNREACHED stays unstubbed:
+/// the served host denies it instead.
 fn outside_tools() -> impl Iterator<Item = &'static str> {
-    tehas_core::testing::UNREACHED.into_iter().chain(["curl"])
+    [DOCKER_BIN, GIT_BIN, "curl"].into_iter()
 }
 
-fn world(name: &str) -> World {
+fn world(name: &str) -> (World, Stand) {
     let w = World::new(&format!("analytics-{name}"));
     reset(&w);
-    w
+    let s = w.serve(served_world());
+    (w, s)
+}
+
+/// A law of the served host: the command took nothing to the site, and the
+/// tools it must never reach stayed still. The harness's Drop checks the
+/// record of denied runs, so a case cannot forget the gh of the PATH.
+#[track_caller]
+fn reached_nothing(w: &World, s: &Stand) {
+    assert_eq!(outside(w), "");
+    assert!(s.writes().is_empty(), "the command wrote: {:?}", s.writes());
+    assert!(
+        s.asked().iter().all(|c| !c.op.is_write()),
+        "the command asked a write: {:?}",
+        s.asked()
+    );
 }
 
 /// `tehas analytics <args>`, a shell snippet's words, run in `$T`.
@@ -74,7 +92,7 @@ fn last_line(text: &str) -> &str {
 
 #[test]
 fn the_program_runs_with_tehas_home_and_its_output_is_printed() {
-    let w = world("home");
+    let (w, s) = world("home");
     w.stub_analytics(r#"echo "$TEHAS_HOME" >"$T/calls/analytics.home"; echo printed"#);
     let r = analytics(&w, "copy --to copy.db");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -84,12 +102,12 @@ fn the_program_runs_with_tehas_home_and_its_output_is_printed() {
         w.calls("analytics.home").trim_end(),
         w.home.display().to_string()
     );
-    assert_eq!(outside(&w), "");
+    reached_nothing(&w, &s);
 }
 
 #[test]
 fn copy_passes_to_the_file_and_json_on_and_prints_the_programs_object() {
-    let w = world("copy");
+    let (w, s) = world("copy");
     w.stub_analytics(r#"echo "{\"api\":1,\"schema\":1,\"runs\":0}""#);
     let r = analytics(&w, "copy --to \"$T/copy.db\" --json");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -104,12 +122,12 @@ fn copy_passes_to_the_file_and_json_on_and_prints_the_programs_object() {
     let r = analytics(&w, "copy --json --to copy.db");
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(last_line(&w.calls("analytics")), "copy --json --to copy.db");
-    assert_eq!(outside(&w), "");
+    reached_nothing(&w, &s);
 }
 
 #[test]
 fn export_the_name_before_is_64_and_names_copy_to_before_the_settings_are_read() {
-    let w = world("export");
+    let (w, _s) = world("export");
     w.no_instance();
     w.stub_analytics("");
     for args in ["export copy.db", "export copy.db --json"] {
@@ -122,7 +140,7 @@ fn export_the_name_before_is_64_and_names_copy_to_before_the_settings_are_read()
 
 #[test]
 fn a_failure_of_the_program_is_exit_1_a_file_that_exists_a_database_that_cannot_be_read() {
-    let w = world("failure");
+    let (w, _s) = world("failure");
     w.stub_analytics(r#"echo "analytics: copy.db exists already" >&2; exit 73"#);
     let r = analytics(&w, "copy --to copy.db --json");
     assert_eq!(r.rc, 1, "{}", r.out);
@@ -138,6 +156,7 @@ fn the_programs_0_64_78_and_141_are_the_commands() {
     let w = World::new("analytics-statuses");
     for rc in [0, 64, 78, 141] {
         reset(&w);
+        w.serve(served_world());
         w.stub_analytics(&format!("exit {rc}"));
         let r = analytics(&w, "copy --to copy.db");
         assert_eq!(r.rc, rc, "{}", r.out);
@@ -146,7 +165,7 @@ fn the_programs_0_64_78_and_141_are_the_commands() {
 
 #[test]
 fn with_tehas_analytics_off_it_says_so_exits_78_and_asks_the_program_nothing() {
-    let w = world("off");
+    let (w, s) = world("off");
     w.minimal(&["TEHAS_ANALYTICS=off"]);
     w.stub_analytics("");
     let before = tree(&w);
@@ -158,12 +177,12 @@ fn with_tehas_analytics_off_it_says_so_exits_78_and_asks_the_program_nothing() {
     assert_eq!(w.calls("analytics"), "");
     assert_eq!(tree(&w), before);
     assert!(!w.t().join("copy.db").exists());
-    assert_eq!(outside(&w), "");
+    reached_nothing(&w, &s);
 }
 
 #[test]
 fn a_host_without_the_program_is_exit_1_and_says_so() {
-    let w = world("missing");
+    let (w, _s) = world("missing");
     let r = analytics(&w, "copy --to copy.db");
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "is not installed");
@@ -171,7 +190,7 @@ fn a_host_without_the_program_is_exit_1_and_says_so() {
 
 #[test]
 fn missing_or_malformed_settings_are_exit_78_and_ask_the_program_nothing() {
-    let w = world("settings");
+    let (w, _s) = world("settings");
     w.stub_analytics("");
     w.minimal(&["TEHAS_ANALYTICS=sometimes"]);
     let r = analytics(&w, "copy --to copy.db");
@@ -185,7 +204,7 @@ fn missing_or_malformed_settings_are_exit_78_and_ask_the_program_nothing() {
 
 #[test]
 fn a_bad_argument_is_exit_64_with_the_usage_before_the_settings_are_read() {
-    let w = world("usage");
+    let (w, _s) = world("usage");
     w.instance(&[]);
     w.stub_analytics("");
     for args in [
@@ -213,7 +232,7 @@ fn a_bad_argument_is_exit_64_with_the_usage_before_the_settings_are_read() {
 
 #[test]
 fn it_writes_nothing_of_its_own() {
-    let w = world("writes");
+    let (w, _s) = world("writes");
     w.stub_analytics("");
     let before = tree(&w);
     analytics(&w, "copy --to copy.db");
