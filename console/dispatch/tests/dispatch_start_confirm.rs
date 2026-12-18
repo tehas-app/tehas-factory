@@ -32,6 +32,7 @@ fn the_container_of_a_cycle_that_holds_its_lock_is_not_touched() {
 #[test]
 fn a_state_store_that_is_not_installed_stops_the_poll_at_78_before_any_call_to_github() {
     let w = World::new("sc-no-store");
+    let s = w.serve(default_world());
     fs::remove_file(w.home.join("libexec/store")).unwrap();
     let r = w.poll();
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -39,6 +40,14 @@ fn a_state_store_that_is_not_installed_stops_the_poll_at_78_before_any_call_to_g
         &r.out,
         "ERROR: the state store is not installed (run install.sh)",
     );
-    assert_eq!(w.gh(), "");
+    // Nothing ran and the site was never reached: the guard ends the poll
+    // before any port opens.
+    no_gh_ran(&w);
+    assert!(
+        s.asked().is_empty(),
+        "the poll called the site before its guard: {:?}",
+        s.asked()
+    );
     assert_eq!(w.started(), "");
+    drop(s);
 }
