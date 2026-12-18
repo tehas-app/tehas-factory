@@ -235,11 +235,15 @@ fn is_git_user(s: &str) -> bool {
 /// An environment prefix: a letter `A-Z`, then `A-Z` and digits, and a
 /// trailing underscore.
 fn is_prefix(s: &str) -> bool {
-    let (body, tail) = s.split_at(s.len().saturating_sub(1));
-    let body_ok = body
-        .bytes()
-        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
-    tail == "_" && !body.is_empty() && body_ok
+    match s.strip_suffix('_') {
+        Some(body) => {
+            !body.is_empty()
+                && body
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        }
+        None => false,
+    }
 }
 
 #[cfg(test)]
@@ -439,6 +443,12 @@ mod tests {
         for bad in ["FORGE", "forge_", "A", "_X", "A-B_"] {
             refused(vec![env(format!(r#""{bad}""#))], "no environment prefix");
         }
+        // A text whose last character is of several bytes refuses, it does not
+        // panic on the cut; the empty text too.
+        for bad in ["FORGE\u{e9}", "FORGE\u{1f600}", "FORGÉ_", "FORGÉ"] {
+            refused(vec![env(format!(r#""{bad}""#))], "no environment prefix");
+        }
+        refused(vec![env(r#"""#)], "no environment prefix");
         let pile = |n| many(n, |t| format!("\"{}_\"", t.to_uppercase()));
         refused(vec![env(pile(9))], "at most 8");
         let ok = kit_json(vec![env(pile(8))]);
