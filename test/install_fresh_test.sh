@@ -7,6 +7,8 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 # shellcheck source=test/install_lib.sh
 . "$(dirname "$0")/install_lib.sh" || exit 1
+# shellcheck source=test/serve_lib.sh
+. "$(dirname "$0")/serve_lib.sh" || exit 1
 real_console
 
 t_case "--check on a home not made yet makes nothing, the marker neither"
@@ -18,9 +20,17 @@ t_eq "$([ -e "$th" ] && echo made)" ""
 t_case "a fresh install: exactly these files"
 fresh
 instance
+# The operator's road, as the first-install cases take it: the release-carried
+# adapter host stands in the home, the reads settle on the served site and the
+# record of ids asks the child. No gh of the person's runs on this road.
+saved_env=("${T_ENV[@]}")
+plant_adapter "$T/world.json"
+printf '{"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$T/world.json"
+t_serve "$T/world.json"
 t_run "$install"
 t_eq "$t_rc" 0
-t_eq "$(install_list_report "$(sorted "$files")" "$(core_files)")" ""
+# The planter stands the one file no checkout copy brings, so the list expects it.
+t_eq "$(install_list_report "$(sorted "$files" "$planted_adapter_file")" "$(core_files)")" ""
 # The console's loader is installed beside the other commands, ready to run, and
 # the table of labels beside the libraries.
 t_eq "$([ -x "$th/libexec/console" ] && cmp -s "$fixture/host/labels.tsv" "$th/lib/labels.tsv" && echo both)" "both"
@@ -41,9 +51,15 @@ t_eq "$(git -C "$T_ROOT" ls-files lib | while read -r f; do [ -f "$fixture/$f" ]
 # restarts the units has reloaded it.
 t_eq "$(t_calls systemctl)" "--user daemon-reload
 --user enable --now tehas-dispatch.timer tehas-dispatch.path"
-t_contains "$(t_calls gh)" "label create tehas:ready --repo=acme/widget"
 t_contains "$t_out" "first install: labels made in acme/widget, enabled tehas-dispatch.timer tehas-dispatch.path"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
+t_serve_end
+# The label makings went to the served site as writings through the port, and
+# no gh of the person's ran anywhere on this road.
+[ "$(asked_count tickets:EnsureMark)" -gt 0 ] || t_bad "the labels asked for no making: $(cat "$SERVE_DIR/asked.json" "$T/asked-child.json" 2>/dev/null)"
+[ "$(writes_total)" -gt 0 ] || t_bad "the first install wrote nothing through the port"
+t_eq "$(t_calls gh)" ""
+T_ENV=("${saved_env[@]}")  # the next cases of this file run on the gh stubs again
 # It makes the previews' network where there is none, and asks nothing else.
 t_eq "$(t_calls docker)" "$net_inspect"
 t_lacks "$t_out" "tehas-previews"
