@@ -562,14 +562,30 @@ fn credential_end(
         // reading: fail closed, unread.
         return Err(p::Outcome::Unread(p::Unread::Inconsistent));
     }
-    if host_read && own.is_some() && gate_refused {
-        // The gate refused a request of this call before it left: a row
-        // of it never answered and took nothing, and the plugin told its
-        // own word at the end of the call. The call ends as the refusal
-        // the plugin reports, never as the unread of rows that never
-        // answered (tehas-app/tehas-factory#5533).
-        let _ = out;
-        return Err(own.unwrap());
+    if host_read && own.is_some() && gate_refused && got.is_err() {
+        // The gate refused a request of this call and the host made no
+        // end of its own out of it: a row never answered and took
+        // nothing, and the plugin told its own word at the end of the
+        // call. The call ends as the refusal the plugin reports, never
+        // as the unread of rows that never answered. Where the rows
+        // stand taken whole, `got` is the end whatever the plugin says
+        // after them: the word of the plugin counts only where the host
+        // has no answer of its own to give, else a proven success is
+        // thrown away while the thing it proves stands. And no end says
+        // sent no once a request of the call has left the gate
+        // (tehas-app/tehas-factory#5533).
+        let word = own.unwrap();
+        if out {
+            if let p::Outcome::Unavailable { why, sent } = &word {
+                if *sent == p::Sent::No {
+                    return Err(p::Outcome::Unavailable {
+                        why: *why,
+                        sent: p::Sent::Maybe,
+                    });
+                }
+            }
+        }
+        return Err(word);
     }
     got
 }
@@ -603,7 +619,9 @@ fn credential_item(
                 Err(why) => return Err(why),
             };
             let row = taken.ok_or_else(unread)?;
-            let account = account_of(row, p::AccountKind::Bot)?;
+            // The App account is the bots: `account-login` and the id,
+            // both, or the answer is unread (tehas-app/tehas-factory#5533).
+            let account = account_of(row, p::AccountKind::Bot, true)?;
             let on = facts.1.into_iter().map(p::Login::new).collect();
             let mut made = p::AppFacts::new(account, facts.0, on);
             made.here = facts.2;
@@ -630,7 +648,7 @@ fn credential_item(
         }
         Method::SignedIn => {
             let row = taken.ok_or_else(unread)?;
-            let account = account_of(row, p::AccountKind::Person)?;
+            let account = account_of(row, p::AccountKind::Person, false)?;
             let signed = p::SignedIn::new(account, token_of(row).ok_or_else(unread)?);
             Ok(cred::end_signed_in(&signed))
         }
@@ -673,16 +691,26 @@ fn token_of(row: &edge::Taken) -> Option<p::Token> {
     ))
 }
 
-/// The account a credential row records: its login alone is needed,
-/// its kind and stable id where the row names them.
-fn account_of(row: &edge::Taken, kind: p::AccountKind) -> Result<p::Account, p::Outcome> {
+/// The account a credential row records. Of an App call alone, `strict`
+/// stands: then the row must keep the account under `account-login` and
+/// prove its stable id both, else the answer is unread — a plugin that
+/// leaves the bot row out must not have the slug of the App taken as the
+/// account of the call without an id. Of the other calls the older word
+/// `login` stands as the fallback for a row that speaks it alone, and
+/// the id is read where the row names it
+/// (tehas-app/tehas-factory#5533).
+fn account_of(
+    row: &edge::Taken,
+    kind: p::AccountKind,
+    strict: bool,
+) -> Result<p::Account, p::Outcome> {
     let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
     // The rows keep the account under `account-login`; the older word
-    // `login` stands as the fallback for a row that speaks it alone
-    // (tehas-app/tehas-factory#5533).
+    // `login` stands as the fallback for a row that speaks it alone,
+    // outside an App call (tehas-app/tehas-factory#5533).
     let login = row
         .text(cred::row::ACCOUNT_LOGIN)
-        .or_else(|| row.text(cred::row::LOGIN))
+        .or_else(|| (!strict).then(|| row.text(cred::row::LOGIN)).flatten())
         .map(p::Login::new)
         .ok_or_else(unread)?;
     let kind = match row.text(cred::row::KIND) {
@@ -693,10 +721,14 @@ fn account_of(row: &edge::Taken, kind: p::AccountKind) -> Result<p::Account, p::
         None => kind,
     };
     let mut account = p::Account::new(p::Realm::CodeHost, login, kind);
-    // The id a row proves is a number; the ports' id is its text.
+    // The id a row proves is a number; the ports' id is its text. An
+    // App call is unread without it (tehas-app/tehas-factory#5533).
     account.id = row
         .number(cred::row::ACCOUNT_ID)
         .map(|n| p::AccountId::new(n.to_string()));
+    if strict && account.id.is_none() {
+        return Err(unread());
+    }
     Ok(account)
 }
 

@@ -640,7 +640,9 @@ fn bound_pass<T: Given>(pass: &mut Pass<T>, until: Option<At>, entry: Option<&En
 /// every bound `bound_pass` gives, the marks and the deadline, save
 /// that the gate keeps its call: neither the ending of it nor a new
 /// begin, so the armed call of the credential ports lives from its
-/// arming to its answer (tehas-app/tehas-factory#5533).
+/// arming to its answer. No call can meet one left over: each
+/// credential call has its own instance and its own gate
+/// (tehas-app/tehas-factory#5533).
 fn bound_export<T: Given>(pass: &mut Pass<T>, until: Option<At>) {
     let end = cap(until);
     let data = pass.store.data_mut();

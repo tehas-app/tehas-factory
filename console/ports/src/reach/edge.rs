@@ -119,6 +119,11 @@ pub struct RowProof {
 pub struct Taken {
     vals: BTreeMap<String, Val>,
     rows: Vec<String>,
+    /// The rows whose request left the gate, by origin, method and
+    /// template path: the gate marks a row as its request goes out, and
+    /// refuses a second ask of it before a byte of the second leaves
+    /// (tehas-app/tehas-factory#5533).
+    lefts: Vec<String>,
     proofs: BTreeMap<String, RowProof>,
 }
 
@@ -184,6 +189,52 @@ impl Taken {
         }
         self.rows.push(key);
         false
+    }
+
+    /// The key a row leaves under: its place, its method and its
+    /// template path, so two rows of one place stand apart by the words
+    /// the reach laws let them differ in.
+    fn left_key(row: &Exact) -> String {
+        format!("{} {} {}", row.origin, row.method, row.path)
+    }
+
+    /// Whether a request of this row already left the gate: the gate
+    /// asks this before it sends, and refuses the second ask of a row of
+    /// the call, a read as well as a write, and a redirect onto it
+    /// (tehas-app/tehas-factory#5533).
+    pub fn row_left(&self, row: &Exact) -> bool {
+        let key = Self::left_key(row);
+        self.lefts.iter().any(|k| k == &key)
+    }
+
+    /// Mark the row gone out with its request. The mark stands with the
+    /// leaving, not with the reading of the answer; the gate takes it
+    /// back only where the wire says nothing left.
+    pub fn mark_left(&mut self, row: &Exact) {
+        let key = Self::left_key(row);
+        if !self.lefts.iter().any(|k| k == &key) {
+            self.lefts.push(key);
+        }
+    }
+
+    /// Take the mark of leaving back for a row the wire says never left.
+    pub fn unmark_left(&mut self, row: &Exact) {
+        let key = Self::left_key(row);
+        self.lefts.retain(|k| k != &key);
+    }
+
+    /// The bytes of every secret this call took: the words an answer
+    /// shown to the component is checked against, beside the assertion,
+    /// the client secret and the code of the call
+    /// (tehas-app/tehas-factory#5533).
+    pub fn secret_words(&self) -> Vec<Vec<u8>> {
+        self.vals
+            .values()
+            .filter_map(|v| match v {
+                Val::Secret(s) => Some(s.expose().as_bytes().to_vec()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn set(&mut self, name: &str, val: Val) {
@@ -278,7 +329,7 @@ pub enum Unproved {
     /// The answer is wider than the list that was sent.
     Wider,
     /// The answer's end is past, or more than a day ahead, or its
-    /// count of seconds is zero or more than a year ahead.
+    /// count of seconds is zero or more than a day ahead.
     Expired,
     /// A secret of the answer is not a secret's shape.
     Secret,
@@ -394,7 +445,7 @@ const GRANTED_MAX: usize = 64;
 const SHOWN_MAX: usize = 200;
 /// A year of seconds: the farthest a row's count of seconds may carry
 /// a token's end from the hour it was taken.
-const YEAR_SECONDS: u64 = 365 * 86_400;
+const DAY_SECONDS: u64 = 86_400;
 
 impl Exact {
     /// The row's name for the record: `METHOD path`, the template, never
@@ -891,12 +942,14 @@ impl Exact {
                 _ => Err(Unproved::Shape),
             },
             // A count of seconds the row keeps in place of a calendar
-            // end: refused at none, at zero, and past a year, so the
+            // end: refused at none, at zero, and past a day, so the
             // token of the exchange never outlives the life the answer
-            // claimed (tehas-app/tehas-factory#5533).
+            // claimed. GitHub gives the exchange token eight hours; the
+            // design holds a day as the longest life a row may take
+            // (tehas-app/tehas-factory#5533).
             "lasts" => match value {
-                Word::Number(Number::Pos(n)) if *n > 0 && *n <= YEAR_SECONDS => Ok(Val::Number(*n)),
-                Word::Number(Number::Pos(n)) if *n > YEAR_SECONDS => Err(Unproved::Expired),
+                Word::Number(Number::Pos(n)) if *n > 0 && *n <= DAY_SECONDS => Ok(Val::Number(*n)),
+                Word::Number(Number::Pos(n)) if *n > DAY_SECONDS => Err(Unproved::Expired),
                 _ => Err(Unproved::Shape),
             },
             "project" => match value {
@@ -2642,7 +2695,7 @@ mod tests {
                 ("expires_in", Word::Number(Number::Pos(secs))),
             ]))
         };
-        for secs in [1_u64, 3600, 365 * 86_400] {
+        for secs in [1_u64, 3600, 86_400] {
             let mut t = Taken::default();
             let b = body(secs);
             tok.take(
@@ -2656,12 +2709,12 @@ mod tests {
                     sent: &[],
                 },
             )
-            .unwrap_or_else(|why| panic!("a lasts of {secs} is within its year: {why:?}"));
+            .unwrap_or_else(|why| panic!("a lasts of {secs} is within its day: {why:?}"));
             assert_eq!(t.number("lasts"), Some(secs), "the count stands as taken");
         }
         for (secs, why) in [
             (0_u64, "zero is no life"),
-            (365 * 86_400 + 1, "past a year is no life either"),
+            (86_400 + 1, "past a day is no life either"),
         ] {
             let mut t = Taken::default();
             let b = body(secs);

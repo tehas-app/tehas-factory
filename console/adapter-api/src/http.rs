@@ -149,6 +149,10 @@ struct InFlight {
     /// The call reads `Forbidden` to its caller, not unread
     /// (tehas-app/tehas-factory#5533).
     refused: bool,
+    /// Whether a request of this call has left the gate: since one left,
+    /// no end of the call says that nothing was sent
+    /// (tehas-app/tehas-factory#5533).
+    out: bool,
 }
 
 /// The credential call in flight: the values of one project's call,
@@ -962,6 +966,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             credential: None,
             unread: false,
             refused: false,
+            out: false,
         });
         Ok(())
     }
@@ -1357,7 +1362,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .unwrap_or(f.deadline)
                 .min(started + cap);
             if end <= now {
-                let e = Error::Timeout(after(Sent::No, hops));
+                let e = Error::Timeout(after(
+                    if f.out { Sent::Maybe } else { Sent::No },
+                    hops,
+                ));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
             let Some(origin) = self.grant.origin_of(&url) else {
@@ -1436,7 +1444,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // The keys may have waited on the caller for a renewal: the
             // request leaves only while its time is still left.
             if end <= Instant::now() {
-                let e = Error::Timeout(after(Sent::No, hops));
+                let e = Error::Timeout(after(
+                    if f.out { Sent::Maybe } else { Sent::No },
+                    hops,
+                ));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
             // A row of class `taken` goes under the token an earlier
@@ -1468,7 +1479,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 Credential::Taken => true,
             };
             if needs && credential.is_none() {
-                let e = Error::Unavailable(after(Sent::No, hops));
+                let e = Error::Unavailable(after(
+                    if f.out { Sent::Maybe } else { Sent::No },
+                    hops,
+                ));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
             // Through an upstream a request leaves only with an address
@@ -1493,7 +1507,10 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 None
             };
             if let Some(c) = missing {
-                let e = Error::Unavailable(after(Sent::No, hops));
+                let e = Error::Unavailable(after(
+                    if f.out { Sent::Maybe } else { Sent::No },
+                    hops,
+                ));
                 let decision = Decision::Failed(Fault::Upstream(Sent::No, c));
                 let e = self.held(req, &path, hops, started, decision, e);
                 // Core is told the cause only where the record says it:
@@ -1544,6 +1561,31 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 next.set_query(None);
                 url = next;
                 body = rd.body.clone();
+            }
+            // Each row of the credential call leaves once: the row is
+            // marked as its request goes out, not when its answer is
+            // read, and a second ask of the same row, a read as well as
+            // a write, and a redirect onto a row of the call all meet
+            // the refusal before the first byte of the second request
+            // (tehas-app/tehas-factory#5533).
+            if f.credential.is_some() {
+                if let Some(r) = &row {
+                    let again = f
+                        .credential
+                        .as_ref()
+                        .is_some_and(|c| c.taken.row_left(r));
+                    if again {
+                        let e = Error::Refused(Rule::Route);
+                        return Err(if hops > 0 {
+                            self.refusal(req, &path, hops, Rule::Route, started)
+                        } else {
+                            self.unsent(req, &path, Decision::Held, started, e)
+                        });
+                    }
+                    if let Some(c) = f.credential.as_mut() {
+                        c.taken.mark_left(r);
+                    }
+                }
             }
             // The gate's own words for the rows of the credential
             // calls: the exchange answers json only to a request that
@@ -1617,6 +1659,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             );
             if left && write && !hit.idempotent {
                 gone.extend(hit.routes.iter().copied());
+            }
+            if left {
+                f.out = true;
+            } else if let (Some(c), Some(r)) = (f.credential.as_mut(), row.as_ref()) {
+                // The wire says this row never left: the mark of its
+                // going goes back, and the row may yet go out in the call.
+                c.taken.unmark_left(r);
             }
             f.made += 1;
             if write {
@@ -1754,6 +1803,30 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         self.refuse_last(Rule::Body);
                         return Err(Error::RefusedAfterSend(Rule::Body));
                     }
+                }
+            }
+            // Every answer the call shows the component is checked
+            // against the words of the call itself: the holder's
+            // assertion, the App's client secret, the code the call
+            // gave, and every token the call has taken so far, beside
+            // the keys' own bytes. An answer that echoes one is the
+            // code host handing a secret back: the call reads unread and
+            // the answer never reaches the component
+            // (tehas-app/tehas-factory#5533).
+            {
+                let words = call_secret_words(
+                    self.call.as_ref().and_then(|f| f.person.as_ref()),
+                    &carried,
+                    app_token.as_ref(),
+                    taken_token.as_ref(),
+                    self.call.as_ref().and_then(|f| f.credential.as_ref()),
+                );
+                if !words.is_empty() && self.shown_holds_secret(&incoming, &words) {
+                    if let Some(f) = self.call.as_mut() {
+                        f.unread = true;
+                    }
+                    self.refuse_last(Rule::Secret);
+                    return Err(Error::RefusedAfterSend(Rule::Secret));
                 }
             }
             // The answer the gate keeps is a 200: the checker's held-back
@@ -2012,6 +2085,53 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             .any(|s| texts.iter().any(|t| t.windows(s.len()).any(|w| w == s)))
             || texts.iter().any(|t| self.keys.secret_in(t))
     }
+
+    /// Whether an answer shown to the component carries one of `words`,
+    /// the words of the call itself gathered by [`call_secret_words`],
+    /// beside the keys' own bytes (tehas-app/tehas-factory#5533).
+    fn shown_holds_secret(&self, a: &wire::Incoming, words: &[Vec<u8>]) -> bool {
+        let mut texts: Vec<&[u8]> = vec![&a.body];
+        texts.extend(a.headers.iter().map(|(_, v)| v.as_bytes()));
+        words
+            .iter()
+            .filter(|s| !s.is_empty())
+            .any(|s| texts.iter().any(|t| t.windows(s.len()).any(|w| w == s)))
+            || texts.iter().any(|t| self.keys.secret_in(t))
+    }
+}
+
+/// The words of the call itself that no answer shown to the component
+/// may carry: the person's token, the factory's tokens the hops carried,
+/// the holder's assertion, the token of a taken row, the App's client
+/// secret, the code the call gave, and every token the call has taken so
+/// far. The whole-hop [`Gate::holds_secret`] reads the tokens carried at
+/// the send; this is the reading of the shown answer, where the words of
+/// the call alone must not come back (tehas-app/tehas-factory#5533).
+fn call_secret_words(
+    person: Option<&Token>,
+    carried: &[Token],
+    app: Option<&Token>,
+    taken: Option<&Token>,
+    cred: Option<&CredentialCall>,
+) -> Vec<Vec<u8>> {
+    let mut words: Vec<Vec<u8>> = person
+        .into_iter()
+        .chain(carried)
+        .chain(app)
+        .chain(taken)
+        .map(|t| t.secret.expose().as_bytes().to_vec())
+        .collect();
+    if let Some(c) = cred {
+        if let Some(code) = c.values.code.as_ref() {
+            words.push(code.expose().as_bytes().to_vec());
+        }
+        if let Some(client) = c.values.client.as_ref() {
+            words.push(client.secret.expose().as_bytes().to_vec());
+        }
+        words.extend(c.taken.secret_words());
+    }
+    words.retain(|w| !w.is_empty());
+    words
 }
 
 /// The secret bytes a sink hop's stream is checked against: the call's
@@ -2313,6 +2433,7 @@ mod tests {
             credential: None,
             unread: false,
             refused: false,
+            out: false,
             stamp: Stamp::default(),
             edit: None,
         }
