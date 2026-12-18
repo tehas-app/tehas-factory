@@ -19,6 +19,33 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.9 (2026-12-18)
+
+The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the factory: its crate leaves, the plan's filing and the update's carry read the operator's own code host through the adapter host, the route table reads the credential source words the plugin writes, the credential calls of the gate, the desk, the socket and the client move onto the credential port, and the adapter's default name comes from the release's own entries. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The built-in GitHub code host leaves the workspace: the crate, its member and dependency lines and its lock entries go, and what read the code host directly reads the operator's adapter host (tehas-app/tehas-factory#5448)
+- `tehas plan` files a drafted plan through the operator's adapter host, and the filed link reaches the turn's answer: the answer's filed list no longer recognises only the built-in code host's addresses, so a plan filed on the operator's own code host shows what it filed (tehas-app/tehas-factory#5448)
+- `tehas update`'s carry reads its control issue through the operator's adapter host again: on a host that serves the tickets port, a pause mark carried on the control issue pauses updates as it did before the built-in code host left; a host with no site still fails closed (tehas-app/tehas-factory#5448)
+- The adapter's default name comes from the release's own entries (tehas-app/tehas-factory#5442)
+- The route table reads the credential source words and the names the plugin writes (tehas-app/tehas-factory#5470)
+- The credential calls of the gate, the desk, the socket and the client move onto the credential port, and Identity gives up its four token methods (tehas-app/tehas-factory#5179)
+
+### Known issues
+
+- The start program's approval cases stand red: the approval of an open issue from the host, the release host's read of GitHub, and the withdrawal of a waiting approval answer "no site serves the tickets port" where the removed client answered directly (tehas-app/tehas-factory#5079).
+- A first install does not carry a live pause of the old control issue to the host flag: the carry read needs the site (tehas-app/tehas-factory#5079).
+- The fresh install's exact file list still expects the ready label's creation, which left with the built-in label ensure (tehas-app/tehas-factory#5181, tehas-app/tehas-factory#5183).
+- The shared build's count still counts the removed crate (tehas-app/tehas-factory#5255).
+- A second dispatch-lock run asks the store for one project-pin read more than the built-in path needed, asked by the update carry's pinned handle read; a law update riding the follow of tehas-app/tehas-factory#5178 cures it.
+- The release read of the console update command stands red on the alpha red list until its change brings it onto the plugin's answers (tehas-app/tehas-factory#5218).
+- Signing in with a person's token does not yet complete: its exchange through the credential port waits in tehas-app/tehas-factory#5230, and the second pass of the code host interface with it in tehas-app/tehas-factory#5223.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.9), since latest never points at a pre-release.
+
 ## v2.2.0-alpha.8 (2026-12-17)
 
 The eighth alpha of the 2.2 line. The factory learns the carried route-variable word, the retry budget holds its retried read rules in the core, the adapter child host serves one peer under its own fence, files stream from the wire to the caller under the call's own bound, the release ships a package named for the factory beside the older one, the adapter's pin and replay fixture follow the github plugin's sixth alpha, and the pins of outside tools become a release task of the checkout. For test hosts only: interfaces may still change between alphas.
