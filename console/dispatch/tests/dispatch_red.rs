@@ -11,8 +11,7 @@ use common::{
     ready_mark, served_world, slot_lines, PLAN_PIN, READY_PIN,
 };
 use serde_json::json;
-use std::sync::Arc;
-use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
+use tehas_ports::fake::{CodeHostOp, Fault, Op};
 use tehas_ports::{At, Check, CheckStatus, Conclusion, Mark, State};
 
 /// A run that ended with this conclusion.
@@ -85,53 +84,23 @@ fn now() -> i64 {
     tehas_core::time::now()
 }
 
-/// The host of `world` served with the metered site kept: a `Faulty`
-/// stands in front of the fake, so a case can ask it how often a read was
-/// made and answer `faults` for the ops it names. `more` are the settings
-/// beyond the two the served host always needs.
+/// The host of `world` served with the metered site kept, as the harness
+/// serves it: a `Faulty` stands in front of the fake inside the stand, so a
+/// case can ask it how often a read was made and answer `faults` for the
+/// ops it names. `more` are the settings beyond the two the served host
+/// always needs.
 fn served_with(
     world: &tehas_ports::fake::World,
     name: &str,
     slots: u32,
     faults: Vec<(Op, Fault)>,
     more: &[&str],
-) -> (
-    common::World,
-    tehas_adapter_api::serve::Served,
-    Arc<Faulty<FakeSite>>,
-) {
-    let mut faulty = Faulty::new(FakeSite::new(world));
-    for (op, fault) in faults {
-        faulty = faulty.on(op, fault);
-    }
-    let faulty = Arc::new(faulty);
-    let site = Arc::new(common::CleanIds::new(
-        faulty.clone() as Arc<dyn tehas_ports::Site>
-    ));
-    let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+) -> (common::World, common::Stand) {
     let w = common::World::new(name);
-    // No stub gh: the denied one is the first on the PATH.
-    std::fs::remove_file(w.t().join("bin/gh")).expect("the stub gh is gone");
-    w.home_file("libexec/tehas-adapter", "");
-    let token = w.home.join("bin/tehasbot");
-    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
-    tehas_core::testing::write_exe(
-        &token,
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
-    )
-    .unwrap();
-    let (sock, dir) = served.env();
-    w.env(sock, &dir.to_string_lossy());
-    w.env(tehas_core::features::TEST_VAR, "adapter");
-    w.env(tehas_core::features::GH_STUB_VAR, "");
-    // The checkout is a clone of the setting, whatever the site names.
+    let s = w.serve_with(world.clone(), |f| {
+        faults.into_iter().fold(f, |f, (op, fault)| f.on(op, fault))
+    });
     let repo = world.project().as_str().to_string();
-    let origin = format!("https://example.test/{repo}.git");
-    let config = w.checkout().join(".git/config");
-    let text = std::fs::read_to_string(&config).unwrap();
-    let upstream = w.upstream().display().to_string();
-    assert!(text.contains(&upstream), "{text}");
-    std::fs::write(&config, text.replace(&upstream, &origin)).unwrap();
     let owned = [
         format!("TEHAS_REPO={repo}"),
         format!("TEHAS_WORK_REPO={}", w.checkout().display()),
@@ -139,7 +108,7 @@ fn served_with(
     let mut words: Vec<&str> = owned.iter().map(String::as_str).collect();
     words.extend_from_slice(more);
     w.slots(slots, &words);
-    (w, served, faulty)
+    (w, s)
 }
 
 /// `served_with` with one code host read failing: the site answers `fault`
@@ -151,9 +120,8 @@ fn served_faults(
     op: CodeHostOp,
     fault: Fault,
     more: &[&str],
-) -> (common::World, tehas_adapter_api::serve::Served) {
-    let (w, served, _) = served_with(world, name, slots, vec![(Op::CodeHost(op), fault)], more);
-    (w, served)
+) -> (common::World, common::Stand) {
+    served_with(world, name, slots, vec![(Op::CodeHost(op), fault)], more)
 }
 
 #[test]
@@ -212,7 +180,7 @@ fn red_said_on_every_poll_while_a_runs_conclusion_says_nothing_at_the_cost_of_on
         ready_by(tehas_ports::fake::World::new(), &[7, 8]),
         &[("ci", "verify", done(Conclusion::Cancelled))],
     );
-    let (w, served, site) = served_with(
+    let (w, served) = served_with(
         &world,
         "red-unknown-cost",
         2,
@@ -222,9 +190,8 @@ fn red_said_on_every_poll_while_a_runs_conclusion_says_nothing_at_the_cost_of_on
     pin_ready(&w);
     w.poll();
     w.clear_calls();
-    let before = site.calls(Op::CodeHost(CodeHostOp::Checks));
+    let before = served.site.calls(Op::CodeHost(CodeHostOp::Checks));
     let r = w.poll();
-    drop(served);
     has(&r.out, &unknown_hold(&world));
     assert_eq!(w.dispatch_state()["why"], "unknown-gate");
     // A poll held by an unknown conclusion is an idle poll: nothing starts,
@@ -232,13 +199,14 @@ fn red_said_on_every_poll_while_a_runs_conclusion_says_nothing_at_the_cost_of_on
     // the answer by head commit.
     assert_eq!(w.started(), "");
     assert_eq!(
-        site.calls(Op::CodeHost(CodeHostOp::Checks)) - before,
+        served.site.calls(Op::CodeHost(CodeHostOp::Checks)) - before,
         1,
         "the idle poll asked the check more than once"
     );
     let cost = w.store_at(now(), &["poll-show"]);
     let v: serde_json::Value = serde_json::from_str(&cost.out).unwrap();
     assert_eq!(v["last"]["starts"], json!(0), "{}", cost.out);
+    drop(served);
     common::no_pinned_tool_ran(&w);
 }
 
@@ -333,14 +301,14 @@ fn red_no_check_named_github_is_not_asked() {
         ready_by(tehas_ports::fake::World::new(), &[7]),
         &[("ci", "verify", done(Conclusion::Failed))],
     );
-    let (w, served, site) = served_with(&world, "red-unnamed", 2, vec![], &[]);
+    let (w, served) = served_with(&world, "red-unnamed", 2, vec![], &[]);
     pin_ready(&w);
     w.poll();
-    drop(served);
     assert_eq!(w.started(), "7 ");
     // With no check named the poll never asks the site for its checks: the
     // site's own count of the read is the count the gh log once gave.
-    assert_eq!(site.calls(Op::CodeHost(CodeHostOp::Checks)), 0);
+    assert_eq!(served.site.calls(Op::CodeHost(CodeHostOp::Checks)), 0);
+    drop(served);
     common::no_pinned_tool_ran(&w);
 }
 
