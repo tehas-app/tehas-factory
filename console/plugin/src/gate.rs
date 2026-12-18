@@ -386,9 +386,12 @@ impl Gate {
             && r.header("Content-Security-Policy").is_none()
         {
             // The gate's own page: its blocks are the gate's, known
-            // without a read.
+            // without a read. A cookie the route set rides the page.
+            let mut kept = std::mem::take(&mut r.headers);
+            kept.retain(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"));
             let bytes = r.bytes();
             r = document(r.status, bytes, &csp::policy(&page::blocks(), &dashboard));
+            r.headers.extend(kept);
         }
         base(&mut r, &dashboard);
         // What is not served is not shared: an error, an upgrade among them,
@@ -560,6 +563,14 @@ impl Gate {
         )
     }
 
+    /// The callback's 503, with the sign-in cookie cleared as the other
+    /// callback answers do: the flow is spent, so its cookie is detritus.
+    fn signin_refusal(&self) -> Response {
+        let mut r = self.github_refusal();
+        r.add("Set-Cookie", &auth::clear_cookie(auth::SIGNIN));
+        r
+    }
+
     // --- plugins.<domain> -------------------------------------------------
 
     fn signin(&self, req: &Request, p: &path::Path, now: u64) -> Response {
@@ -697,15 +708,15 @@ impl Gate {
             return self.stale();
         }
         let Some(exchange) = self.exchange.as_ref() else {
-            return self.github_refusal();
+            return self.signin_refusal();
         };
         let back = match WebLink::new(self.back_link()) {
             Ok(link) => link,
-            Err(_) => return self.github_refusal(),
+            Err(_) => return self.signin_refusal(),
         };
         let person = match exchange.person(&SignInCode::new(&code), &back) {
             Ok(person) => person,
-            Err(_) => return self.github_refusal(),
+            Err(_) => return self.signin_refusal(),
         };
         let mut r = match self.access(&person) {
             Err(_) => self.github_refusal(),
@@ -1599,10 +1610,7 @@ mod signin {
             .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
         assert_eq!(cb.status, 503, "a refused call answers the refusal");
         assert!(set(&cb, auth::SESSION).is_none(), "no one is signed in");
-        assert!(
-            set(&cb, auth::SIGNIN).is_none_or(|v| v.is_empty()),
-            "the flow ends with the call"
-        );
+        assert_eq!(set(&cb, auth::SIGNIN), Some(String::new()));
         let (codes, _, _, _) = f.trader.asked();
         assert_eq!(codes, vec!["good".to_string()], "asked once");
     }
@@ -1666,6 +1674,19 @@ mod signin {
         assert!(body.contains("This sign-in is used or too old"), "{body}");
         let (codes, _, _, _) = f.trader.asked();
         assert_eq!(codes, vec!["good".to_string()], "the flow traded once");
+        // A malformed code is stale at the shape gate itself: bytes no
+        // provider hands reach no exchange.
+        let (github, signin, _) = begin(&f, P, T0);
+        let state = q(&github, "state");
+        let back = format!("/_auth/callback?code=bad code!&state={state}");
+        let mut cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 403);
+        let body = String::from_utf8(cb.bytes()).unwrap();
+        assert!(body.contains("This sign-in is used or too old"), "{body}");
+        let (codes, _, _, _) = f.trader.asked();
+        assert_eq!(codes, vec!["good".to_string()], "bad code, no exchange");
     }
 
     #[test]

@@ -42,7 +42,7 @@
 
 use std::collections::HashMap;
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tehas_adapter_api::credential::AdapterCredentials;
@@ -121,23 +121,40 @@ fn adapter_ports(
     .map_err(|down| down.why)
 }
 
-/// A file of the App's client: one line, readable by the host's user only.
-/// `Err` names the file and what is wrong, which the caller stops on.
+/// A file of the App's client: one line, a file of the host's user alone
+/// under a folder of the host's user alone (console/adapter/src/config.rs).
+/// What cannot be read and what is of no client shape are said apart, and
+/// no message names any content.
 fn client_value(home: &std::path::Path, name: &str) -> Result<String, String> {
-    let at = home.join(".config/tehas").join(name);
-    let Ok(meta) = std::fs::metadata(&at) else {
-        return Err(format!(
-            "{} is not there: the sign-in needs the GitHub App's client id and secret",
-            at.display()
-        ));
+    let dir = home.join(".config/tehas");
+    let at = dir.join(name);
+    let (shown, folder) = (at.display(), dir.display());
+    let tight = |m: &std::fs::Metadata| m.permissions().mode() & 0o077 == 0;
+    let cannot = || format!("{shown} cannot be read");
+    let not_there =
+        || format!("{shown} is not there: the sign-in needs the GitHub App's client id and secret");
+    let not_file = || {
+        format!("{shown} is no regular file of the host's user alone: make it your own, mode 600")
     };
-    if meta.permissions().mode() & 0o077 != 0 {
+    match std::fs::symlink_metadata(&at) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Err(not_file()),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Err(not_there()),
+        Err(_) => return Err(cannot()),
+    }
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|f| f.is_dir() && tight(&f)) {
         return Err(format!(
-            "{} may be read by others: make it mode 600",
-            at.display()
+            "{folder} is no folder of the host's user alone: make it mode 700"
         ));
     }
-    let text = std::fs::read_to_string(&at).unwrap_or_default();
+    // The check and the read work on the same open file.
+    let mut file = std::fs::File::open(&at).map_err(|_| cannot())?;
+    let meta = file.metadata().map_err(|_| cannot())?;
+    if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() || !tight(&meta) {
+        return Err(not_file());
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut file, &mut text).map_err(|_| cannot())?;
     let value = text.trim_end_matches('\n');
     if !tehas_core::plugin::is_client_value(value) {
         return Err(format!(
@@ -1088,6 +1105,7 @@ mod tests {
         );
 
         std::fs::create_dir_all(&dir).expect("the directory is made");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("tight");
         // Readable by others: a stop that says what to make of it.
         std::fs::write(&id, "Iv1.client\n").expect("the file is put");
         std::fs::set_permissions(&id, std::fs::Permissions::from_mode(0o644))
@@ -1119,6 +1137,19 @@ mod tests {
             client_value(&home, tehas_core::plugin::CLIENT_SECRET_FILE).as_deref(),
             Ok("s3cret")
         );
+        // Loose folder, unreadable file, planted link: each says its own.
+        let refused = |name: &str, want: &str| match client_value(&home, name) {
+            Ok(_) => panic!("{name} answered as the App's client"),
+            Err(why) => assert!(why.contains(want), "{why}"),
+        };
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("loose");
+        refused(tehas_core::plugin::CLIENT_ID_FILE, "mode 700");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).expect("nosearch");
+        refused(tehas_core::plugin::CLIENT_ID_FILE, "cannot be read");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("tight");
+        std::fs::remove_file(&secret).expect("the secret is taken away");
+        std::os::unix::fs::symlink(&id, &secret).expect("a strict-mode link is planted");
+        refused(tehas_core::plugin::CLIENT_SECRET_FILE, "no regular file");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1130,6 +1161,7 @@ mod tests {
         let home = temp("upstream-home");
         let dir = home.join(".config/tehas");
         std::fs::create_dir_all(&dir).expect("the directory is made");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("tight");
         std::fs::write(dir.join(tehas_core::plugin::CLIENT_ID_FILE), "Iv1.client\n")
             .expect("the id is put");
         std::fs::set_permissions(
