@@ -69,18 +69,15 @@ writes_total() {
     [ -e "$T/writes-child.json" ] && jq -c '.[]' "$T/writes-child.json"; } 2>/dev/null | grep -c .
 }
 
-# plant_adapter <world.json>: the operator's road for an install run, moved
-# here from install_first_test.sh so the fresh-install cases take the same
-# road. Every release install puts tehas-adapter in the home's libexec; the
-# reads then settle on the served site, and with the stub variable empty a
-# stray gh meets the deny shim. The record of ids starts the program as a
-# child host (console/adapter-api/src/child.rs), so the planter is a real
-# child: on --child it stands a serve-fake of the case's world over the
-# project's folder, says ready with that directory, holds the caller's pipe
-# until the caller ends it, and carries the served account out to the case's
-# files first, because the child's directory goes with it. The planter names
-# the one file it stands, in planted_adapter_file, for the install list.
-JQ=$(command -v jq)
+# plant_adapter <world.json>: the operator's road for the install run.
+# Every release install puts tehas-adapter in the home's libexec; the
+# reads then settle on the served site, and with the stub variable empty
+# a stray gh meets the deny shim. The record of ids starts the program as
+# a child host (console/adapter-api/src/child.rs), so the planter is a
+# real child: on --child it stands a serve-fake of the case's world over
+# the project's folder, says ready with that directory, holds the caller's
+# pipe until the caller ends it, and carries the served account out to
+# the case's files first, because the child's directory goes with it.
 plant_adapter() {
   local world=$1
   mkdir -p "$th/libexec"
@@ -100,8 +97,8 @@ for a in "\$@"; do
   [ "\$prev" = --for ] && forw=\$a
   prev=\$a
 done
-owner=\
-name=\
+owner=\${forw%%/*}
+name=\${forw#*/}
 if [ -z "\$sock" ] || [ -z "\$owner" ] || [ -z "\$name" ] || [ "\$owner" = "\$forw" ]; then
   echo "plant: --child asks no socket or --for names no owner/name (\$forw)" >&2
   exit 64
@@ -135,3 +132,4 @@ EOF
   chmod +x "$th/libexec/tehas-adapter"
   T_ENV+=(TEHAS_TEST_GH_STUB= TEHAS_ADAPTER_SOCK_DIR="$SERVE_DIR")
 }
+JQ=$(command -v jq)

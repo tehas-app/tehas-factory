@@ -17,6 +17,10 @@ real_console
 # plant_adapter, the planter of the operator's road, stands in
 # test/serve_lib.sh beside the served fake it drives.
 
+# The control issue of the carry cases, paused: the pause mark as the port
+# names it, the read of the carry judging it as on a host. The label making
+# of the first install faults beside it, as in the labels case: the law of
+# these two is the carry's own traffic, and a refused making writes nothing.
 world_pause() { printf '{"faults":[{"op":"ensure_mark","fault":"server"}],"tickets":{"1":{"title":"control","text":"","marks":[{"type":"Act","value":"Pause"}]}},"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$1"; }
 
 t_case "labels that cannot be made leave only the labels owed: the core units are enabled"
