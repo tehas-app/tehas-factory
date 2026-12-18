@@ -1053,7 +1053,7 @@ enum Named {
     FirstPage(&'static [(usize, Outcome)]),
 }
 
-use Named::Law as L;
+use self::Named::Law as L;
 use Probe as P;
 
 /// The one table of the laws and samples not run, each with its reason
