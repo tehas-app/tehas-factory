@@ -1832,6 +1832,12 @@ fn unassignable_owner_over(
     let dir = vars.text("TEHAS_INSTANCE_DIR");
     let look = |name: &str| {
         let v = vars.text(name);
+        if name == tehas_core::features::ADAPTER_SOCK_VAR && vars.is_set(name) {
+            // A socket directory the load set to no text stays visible
+            // as a set setting: the mint road tells a wrong setting from
+            // a missing host, and only the load knows which this one is.
+            return Some(v);
+        }
         (!v.is_empty()).then_some(v)
     };
     let repo = match look("TEHAS_REPO").and_then(|r| tehas_ports::RepoName::new(r).ok()) {
@@ -2187,6 +2193,12 @@ fn make_the_labels_over(
     }
     let look = |name: &str| {
         let v = vars.text(name);
+        if name == tehas_core::features::ADAPTER_SOCK_VAR && vars.is_set(name) {
+            // A socket directory the load set to no text stays visible
+            // as a set setting: the mint road tells a wrong setting from
+            // a missing host, and only the load knows which this one is.
+            return Some(v);
+        }
         (!v.is_empty()).then_some(v)
     };
     if labels_ride_the_child(&look, adapter) {
@@ -5196,17 +5208,47 @@ mod tests {
     #[test]
     fn an_empty_adapter_socket_dir_is_named_by_the_assignee_refusal() {
         let d = scratch("assignee-empty-sock");
-        let (mut vars, adapter) = child_tree(&d);
+        let (mut vars, _) = child_tree(&d);
         vars.set("TEHAS_ASSIGNEE", "alice");
         vars.set("TEHAS_ADAPTER_SOCK_DIR", "");
         vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
-        let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
+        let missing = d.join("no-libexec/tehas-adapter");
+        let line = unassignable_owner_over(&vars, &missing, &|_, _, _| {
             panic!("no child is opened where the setting is wrong")
         })
         .expect("the ask that cannot run refuses");
         assert!(
             line.starts_with(
                 "TEHAS_ASSIGNEE cannot be checked: TEHAS_ADAPTER_SOCK_DIR is set but empty"
+            ),
+            "the refusal names the setting that is wrong: {line}"
+        );
+        assert!(
+            line.contains("instance.env"),
+            "the refusal names where to look: {line}"
+        );
+    }
+
+    /// A true first run on the upstream road whose load sets the socket
+    /// directory to no text: the mint road finds the wrong setting before
+    /// any host is asked, and the refusal it gives names the setting by
+    /// its own name, opening no child and asking no mint.
+    #[test]
+    fn an_empty_adapter_socket_dir_stops_the_upstream_mint_naming_it() {
+        let d = scratch("assignee-empty-sock-upstream");
+        let (mut vars, adapter) = child_tree_no_token(&d);
+        vars.set("TEHAS_ASSIGNEE", "alice");
+        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+        vars.set("TEHAS_HOME", d.path().display().to_string());
+        vars.set("TEHAS_ADAPTER_UPSTREAM", "https://up.example");
+        vars.set("TEHAS_ADAPTER_SOCK_DIR", "");
+        let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
+            panic!("no child is opened where the setting is wrong")
+        })
+        .expect("the ask that cannot run refuses");
+        assert!(
+            line.starts_with(
+                "TEHAS_ASSIGNEE cannot be checked: TEHAS_ADAPTER_SOCK_DIR is set but names no usable socket directory"
             ),
             "the refusal names the setting that is wrong: {line}"
         );

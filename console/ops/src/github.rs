@@ -1930,7 +1930,7 @@ pub(crate) fn token_for_the_child(
                 Miss::Unreached => "no adapter host answers the mint, so the run has no token to lend",
                 Miss::Reached => "the adapter host refused the mint, so the run has no token to lend",
                 Miss::Settings => {
-                    "the mint through the adapter host stopped on the settings, so the run has no token to lend"
+                    "TEHAS_ADAPTER_SOCK_DIR is set but names no usable socket directory, so the mint through the adapter host gives the run no token to lend"
                 }
             })
         });
