@@ -34,3 +34,9 @@ field plugins-hosts.git
 field plugins-hosts.git[].host
 field plugins-hosts.git[].file
 field plugins-signers.signers[].address
+
+# The poll's count of all calls took its neutral word with the public
+# names unit (tehas-app/tehas-factory#5251). The closed tables keep gh at
+# api.poll.last, promised for all of 2.x and gone in 3.0; the answers
+# print both keys with the same figure, calls first.
+field api.poll.last.calls

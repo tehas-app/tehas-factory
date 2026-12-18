@@ -1,7 +1,7 @@
 # The public names tehas 2.1 adds to the surface of 2.x, one name per line,
 # of the kinds api/surface-2.0.txt lists and read from the same files.
-# api/surface-2.0.txt is closed: a name a later release brings goes at the
-# end of this file. A feature still being built is not here, nor is what
+# api/surface-2.0.txt and this file are closed: a name a later release
+# brings goes at the end of api/surface-2.2.txt. A feature still built is not here, nor is what
 # console/tests/surface.rs lists as open of a shipped feature, nor are the
 # flags api/commands.txt marks internal or the fields under those
 # host/docs/contract.md says may change.
@@ -533,9 +533,3 @@ field vetted-list.plugins[].vetted.reach.chosen[].carried.read
 field vetted-list.plugins[].vetted.reach.chosen[].carried.read_arg
 field vetted-list.plugins[].vetted.reach.chosen[].carried.variable
 field vetted-list.plugins[].vetted.reach.chosen[].carried.write_arg
-
-# The poll's count of all calls took its neutral word with the public
-# names unit (tehas-app/tehas-factory#5251). The closed table keeps gh at
-# api.poll.last, promised for all of 2.x and gone in 3.0; the answers
-# print both keys with the same figure, calls first.
-field api.poll.last.calls
