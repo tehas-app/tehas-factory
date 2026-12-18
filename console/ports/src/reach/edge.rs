@@ -556,13 +556,22 @@ impl Exact {
             Some(a) => format!("{raw}{a}"),
             None => raw,
         };
-        if in_path && (part.contains(['/', '?', '#', '%']) || part.chars().any(char::is_control)) {
+        if in_path
+            && (part.contains(['/', '?', '#', '%', '\\'])
+                || matches!(part.as_str(), "." | "..")
+                || part.chars().any(char::is_control))
+        {
             // A value that goes into a path holds no slash to make a
             // second part, no question mark or hash to end the path, no
-            // percent to speak an encoded byte and no control character,
-            // the literal behind it included: the route check sees the
-            // very bytes that are sent, and nothing is encoded on the way.
-            return Err("a path part holds a separator, a percent or a control");
+            // percent to speak an encoded byte, no backslash to speak
+            // another house's separator and no control character, the
+            // literal behind it included; and the part is never exactly
+            // the folder itself or the one above it, whatever its kind —
+            // the widest kind takes the two dots as ordinary bytes, and
+            // no row of the house puts a dot folder into a path. The
+            // route check sees the very bytes that are sent, and nothing
+            // is encoded on the way.
+            return Err("a path part holds a separator, a percent, a dot folder or a control");
         }
         Ok(part)
     }
@@ -1739,8 +1748,9 @@ mod tests {
     // value the host puts into a row must pass the check of the kind
     // the row declared, an unknown kind is refused, and a value that
     // goes into a path holds no slash, no question mark, no hash sign,
-    // no percent sign and no control character, the literal behind it
-    // included. Nothing is encoded on the way: the route check sees the
+    // no percent sign, no backslash and no control character, is never
+    // exactly the folder itself or the one above it, and carries the
+    // literal behind it included. Nothing is encoded on the way: the route check sees the
     // very bytes that are sent. Each check is the gate's own, called
     // where it stands in the ports (msg 8621); the law beside
     // `each_type_refuses_what_is_outside_it` in `adapter-api` pairs the
@@ -1892,6 +1902,14 @@ mod tests {
     fn a_login_is_an_account_word() {
         filled_ok("login", "octo-cat");
         filled_ok("login", "app[bot]");
+        // The account of a managed user is written name_company: one
+        // underscore stands inside, and no more than one (tehas-app/
+        // tehas-factory#5533).
+        filled_ok("login", "name_company");
+        filled_ok("login", "name_company[bot]");
+        filled_refused("login", "_lead");
+        filled_refused("login", "tail_");
+        filled_refused("login", "a__b");
         filled_refused("login", "-lead");
         filled_refused("login", "a--b");
         filled_refused("login", "");
@@ -1953,6 +1971,20 @@ mod tests {
         filled_refused("text(20)", "a%2Fb");
         filled_refused("text(20)", "a\u{0}b");
         filled_ok("text(20)", "a-b_x.1");
+    }
+
+    #[test]
+    fn a_path_part_never_names_a_folder_of_its_own() {
+        // No row of the house puts the folder itself or the one above it
+        // into a path, whatever the kind of the value: the widest kind of
+        // all takes the two dots and the backslash as ordinary bytes, so
+        // the path rule refuses a part that is exactly "." or ".." and
+        // one that holds a backslash (tehas-app/tehas-factory#5533).
+        filled_refused("client", ".");
+        filled_refused("client", "..");
+        filled_refused("client", "a\\b");
+        filled_refused("text(20)", "..");
+        filled_ok("client", "a.b");
     }
 
     #[test]

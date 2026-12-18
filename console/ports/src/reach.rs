@@ -1941,14 +1941,19 @@ pub fn label_ok(value: &str) -> bool {
 }
 
 /// A supplier account name: 1 to 39 letters, digits or single inner
-/// hyphens, with an optional `[bot]` suffix.
+/// hyphens, and at most one inner underscore — the account of a managed
+/// user is written `name_company`, so one underscore must be able to
+/// stand inside — with an optional `[bot]` suffix.
 pub fn login_ok(v: &str) -> bool {
     let name = v.strip_suffix("[bot]").unwrap_or(v);
     (1..=39).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !name.starts_with(['-', '_'])
+        && !name.ends_with(['-', '_'])
         && !name.contains("--")
+        && name.matches('_').count() <= 1
 }
 
 /// An RFC 3339 time in UTC with a `Z`, to the second.

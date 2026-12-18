@@ -392,6 +392,13 @@ fn plan_table() -> (String, String) {
 /// the ordinary routes beside it, the entry holding the reach of
 /// the five rows, and no way out.
 fn five_desk(group: bool) -> CredentialDesk {
+    five_desk_at(five_rows(group), REPO)
+}
+
+/// The desk of the plan's laws with the rows `rows` and the instance
+/// repository `repo`: the desk of `five_desk`, open to the laws that
+/// vary the shape of one row or the name of the instance's repository.
+fn five_desk_at(rows: Vec<tehas_ports::Exact>, repo: &str) -> CredentialDesk {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
@@ -400,8 +407,9 @@ fn five_desk(group: bool) -> CredentialDesk {
     let (table, ops) = plan_table();
     fs::write(dist.join("routes.json"), table).expect("the table is written");
     fs::write(dist.join("operations.json"), ops).expect("the operations stand with it");
-    let rt = Runtime::open_for(&wasm, "i", &[], Some(REPO), &five_reach(group))
-        .expect("the engine starts");
+    let mut reach = corpus_reach();
+    reach.exact.extend(rows);
+    let rt = Runtime::open_for(&wasm, "i", &[], Some(repo), &reach).expect("the engine starts");
     assert!(
         rt.held().is_none(),
         "the desk's adapter must not be held: {}",
@@ -433,6 +441,35 @@ fn the_five_calls_go_under_the_rows_of_the_vetted_entry() {
     for method in FIVE {
         ran(&d, method);
     }
+}
+
+/// The installation row of the entry names its repository either of the
+/// two published shapes: the rows of v2.0.0-alpha.10 call the owner and
+/// the name both a word (the shape the law above runs), and the rows of
+/// v2.0.0-alpha.11 call them an account and a tag. The plan holds both,
+/// by the row itself: under the second shape the instance's name `my.app`
+/// fills the row's place as the tag's own bytes, and an owner of
+/// digits-and-letters as the account's
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
+    let mut rows = five_rows(true);
+    let installation = rows
+        .iter_mut()
+        .find(|r| r.path == "/repos/{owner}/{name}/installation")
+        .expect("the installation row of the five stands");
+    installation
+        .vars
+        .get_mut("owner")
+        .expect("the row names its owner")
+        .ty = "login".to_string();
+    installation
+        .vars
+        .get_mut("name")
+        .expect("the row names its name")
+        .ty = "tag".to_string();
+    let d = five_desk_at(rows, "8am/my.app");
+    ran(&d, Method::Mint);
 }
 
 /// One call goes under its own row and no row answers for another: the
