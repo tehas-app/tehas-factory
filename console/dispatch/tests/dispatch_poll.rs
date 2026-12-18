@@ -97,15 +97,40 @@ fn a_store_that_is_not_installed_or_records_of_an_older_tehas_end_the_poll_with_
         &r.out,
         "ERROR: the state store is not installed (run install.sh)",
     );
+    drop(s);
     w.reset();
-    // The reset restores the store binary and the plain settings; the poll
-    // ends at 78 before its path to the site is ever asked, on either side.
+    // The reset restores the store binary and the plain settings, the
+    // checkout's origin with the rest. As production is, the world stands
+    // served again before the old record is planted: the guard of the
+    // records ends the poll at 78.
+    let plain = common::default_world();
+    let origin = format!("https://example.test/{}.git", plain.project().as_str());
+    let config = w.checkout().join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace(&origin, &w.upstream().display().to_string()),
+    )
+    .unwrap();
+    let s = w.serve(plain);
     w.home_file(Home::new(&w.home).cycle_note(7, "approved.json"), "");
     let r = rpoll(&w, "");
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, &format!("ERROR: records of an older tehas at {}/state/cycles/7.approved.json; this release does not import them: move them out of state/", w.home.display()));
     fs::remove_file(Home::new(&w.home).cycle_note(7, "approved.json")).unwrap();
     drop(s);
+    // And without a site, with old records still in the way, the poll ends
+    // at 78 and changes nothing: the guard of the records speaks before the
+    // site is ever asked for, and the record it refused stands where it was.
+    w.reset();
+    w.home_file(Home::new(&w.home).cycle_note(7, "approved.json"), "");
+    let r = rpoll(&w, "");
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "ERROR: records of an older tehas");
+    assert_eq!(w.gh(), "");
+    assert_eq!(w.started(), "");
+    assert!(Home::new(&w.home).cycle_note(7, "approved.json").exists());
+    fs::remove_file(Home::new(&w.home).cycle_note(7, "approved.json")).unwrap();
 }
 
 #[test]
