@@ -960,6 +960,85 @@ fn a_module_that_fails_to_compile_frees_its_place_and_answers_as_it_always_did()
 }
 
 #[test]
+fn a_refused_module_answers_from_the_run_and_starts_no_second_compile() {
+    // The bytes the one audit lets through and the engine refuses:
+    // the first load compiles them once, answers the refusal, and
+    // gives its place back. Every load of that name after answers the
+    // same words from the set the run keeps beside its compiled
+    // modules, with no place and no compile: attempts are counted,
+    // not only the compiles that ended well. The budgets answer as
+    // they do for a refused load, and the run's programs of that name
+    // share the refusal.
+    let operator = Operator::new(1).expect("an operator");
+    laws_with(
+        &operator,
+        &[("refused", REFUSED_BYTES), ("score", PURE)],
+        limits(),
+        |exports| {
+            let mut words = String::new();
+            for round in 0..8 {
+                match load(exports, "refused")? {
+                    Err(Error::Refused(why)) => {
+                        assert!(
+                            why.contains("does not compile") && why.contains("refused"),
+                            "the refusal of round {round} names nothing: {why}"
+                        );
+                        if round > 0 {
+                            assert_eq!(
+                                why, words,
+                                "a load of a refused name answered another word"
+                            );
+                        }
+                        words = why;
+                    }
+                    other => panic!("bytes the engine refuses answered {other:?}"),
+                }
+                assert_eq!(
+                    operator.module_compiling(),
+                    0,
+                    "a refused load kept a compile place"
+                );
+            }
+            assert_eq!(
+                operator.module_compile_attempts(),
+                1,
+                "refused bytes began a compile again"
+            );
+            assert_eq!(
+                operator.module_compiles(),
+                0,
+                "the refused bytes compiled well"
+            );
+            // The refusal answers from the run's memory at once: the
+            // load took no place, so the run's next load of good
+            // bytes compiles with no wait.
+            load(exports, "score")?.expect("the good module loaded");
+            assert_eq!(
+                operator.module_compile_attempts(),
+                2,
+                "the good module started no compile"
+            );
+            // The run's programs share the set: a `run.module` of the
+            // refused name answers the same refusal with no compile.
+            match run_module(exports, "refused.wasm")? {
+                Err(Error::Refused(why)) => assert!(
+                    why.contains("does not compile") && why.contains("refused"),
+                    "the program refusal names nothing: {why}"
+                ),
+                other => panic!("a program of refused bytes answered {other:?}"),
+            }
+            assert_eq!(
+                operator.module_compile_attempts(),
+                2,
+                "a program of a refused name began a compile"
+            );
+            Ok(())
+        },
+    )
+    .expect("refused bytes end no run");
+}
+
+#[test]
 fn no_module_is_kept_between_two_runs() {
     // Two runs of the same entries: the second loads anew, and the first
     // run's copy is nowhere in the second's memory.

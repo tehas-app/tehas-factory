@@ -150,10 +150,22 @@ const LATE_MAX: usize = 32;
 const FAILED_MAX: usize = 32;
 
 /// The most bytes of the refusal this cache keeps for one failed
-/// compile: wasmtime's words over a planted component can be long, and
-/// what the ask answers with is the head of them. A word past the bound
-/// is cut at a character boundary, never inside a character.
-const FAILED_WORDS_MAX: usize = 4096;
+/// compile, and the same bound the rows of `crate::module` keep for
+/// one refused module of a run: wasmtime's words over a planted
+/// component can be long, and what the answer carries is the head of
+/// them. A word past the bound is cut at a character boundary, never
+/// inside a character.
+pub(crate) const FAILED_WORDS_MAX: usize = 4096;
+
+/// The head of `why` within [`FAILED_WORDS_MAX`], cut at a character
+/// boundary: the words a refusal memory keeps.
+pub(crate) fn cut_words(why: &str) -> String {
+    let mut cut = why.len().min(FAILED_WORDS_MAX);
+    while !why.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    why[..cut].to_string()
+}
 
 /// The cache of one operator: the directory it stands in under the
 /// operator's own data, the tag of the engine's precompile
@@ -356,11 +368,7 @@ impl Cache {
                 failed.remove(&oldest);
             }
         }
-        let mut cut = why.len().min(FAILED_WORDS_MAX);
-        while !why.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        failed.insert(key, (why[..cut].to_string(), at));
+        failed.insert(key, (cut_words(why), at));
     }
 
     /// Remember the entry of a compile that stored after its ask was

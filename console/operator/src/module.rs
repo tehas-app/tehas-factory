@@ -37,11 +37,16 @@
 //! A run keeps each module it compiled, by the name in its ask ([`Entries`]
 //! is the key set): a repeated `wasm.load` or `run.module` of one name
 //! compiles nothing, and the run's children use the same kept set. The
-//! kept set ends with the run. Compiles themselves are capped across all
-//! runs at [`MODULE_COMPILES_MAX`] at once ([`ModuleCompiles`]): a run
-//! whose compile finds no place waits for one, but never past its own
-//! time, and starts no compile when none is left. A run can pass its
-//! time by at most one module compile, the one whose place it held.
+//! run keeps its refusals the same way: bytes the engine refused answer
+//! the next load of that name with the same words, with no place and no
+//! compile, so a run cannot be made to compile refused bytes again and
+//! again. Only refusals that belong to the bytes are kept: a shortage
+//! of the host is tried again. The kept sets end with the run. Compiles
+//! themselves are capped across all runs at [`MODULE_COMPILES_MAX`] at
+//! once ([`ModuleCompiles`]): a run whose compile finds no place waits
+//! for one, but never past its own time, and starts no compile when
+//! none is left. A run can pass its time by at most one module compile,
+//! the one whose place it held.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -59,8 +64,8 @@ use tehas_plugin_api::port::Log;
 use wasmparser::{Parser, Payload, TypeRef, Validator, WasmFeatures};
 use wasmtime::component::{Resource, ResourceType};
 use wasmtime::{
-    AsContextMut, Caller, Extern, ExternType, Func, Instance, Module, Store, StoreContextMut, Val,
-    ValType,
+    AsContextMut, Caller, Engine, Extern, ExternType, Func, Instance, Module, Store,
+    StoreContextMut, Val, ValType,
 };
 
 use crate::engine::{random, RANDOM_MAX, STEP};
@@ -138,6 +143,7 @@ pub(crate) const MODULE_COMPILES_MAX: usize = 2;
 pub(crate) struct ModuleCompiles {
     at: Mutex<usize>,
     freed: Condvar,
+    attempted: AtomicUsize,
     compiled: AtomicUsize,
     peak: AtomicUsize,
     delay: AtomicU64,
@@ -189,6 +195,18 @@ impl ModuleCompiles {
         *at += 1;
         self.peak.fetch_max(*at, Ordering::Relaxed);
         Some(ModulePlace { set: self })
+    }
+
+    /// A compile of these places has begun: the number the laws read
+    /// to count attempts, refused ones among them, not only the
+    /// compiles that ended well.
+    pub(crate) fn note_attempted(&self) {
+        self.attempted.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many compiles have begun, refused ones among them.
+    pub(crate) fn attempted(&self) -> usize {
+        self.attempted.load(Ordering::Relaxed)
     }
 
     /// A compile of these places has ended well.
@@ -424,39 +442,22 @@ pub fn add_wasm<P: Log + 'static>(
                 return Ok((Err(why),));
             }
             let engine = store.engine().clone();
-            // The run keeps every module it compiled, by the name the
-            // ask gave it: a repeated load of one name compiles
-            // nothing. The budget is unchanged: a load that reuses a
-            // kept module still took its module place, its call and
-            // its memory above.
-            let compiles = store.data().module_compiles();
-            let module = match store.data().held_module(&name) {
-                Some(module) => module,
-                None => match compiles.take(store.data().time_left()) {
-                    Some(_place) => {
-                        compiles.stand_in();
-                        match Module::new(&engine, bytes) {
-                            Ok(module) => {
-                                compiles.note_compiled();
-                                store.data_mut().keep_module(&name, &module);
-                                module
-                            }
-                            Err(why) => {
-                                budget.give_module_back();
-                                return Ok((Err(Error::Refused(format!(
-                                    "wasm.load: the module {name} does not compile: {why}"
-                                ))),));
-                            }
-                        }
-                    }
-                    None => {
+            // The run keeps every module it compiled, and every
+            // refusal of a name it tried, by the name the ask gave
+            // each: a repeated load of one name compiles nothing,
+            // whether it answers the kept module or the kept refusal.
+            // The budget is unchanged: a load that reuses a kept
+            // module still took its module place, its call and its
+            // memory above, and a refusal gives the place back as it
+            // always did.
+            let module =
+                match held_or_compile(&mut store, &engine, &name, bytes, "wasm.load") {
+                    Ok(module) => module,
+                    Err(why) => {
                         budget.give_module_back();
-                        return Ok((Err(Error::Timeout(format!(
-                            "wasm.load: the module {name} had no time left to compile"
-                        ))),));
+                        return Ok((Err(why),));
                     }
-                },
-            };
+                };
             let sink = Sink::new();
             let given = match core_imports(&mut store, &module, Out::Log { sink: sink.clone() }) {
                 Ok(given) => given,
@@ -663,39 +664,22 @@ pub fn add_run<P: Log + 'static>(
                 return Ok((Err(why),));
             }
             let engine = store.engine().clone();
-            // The run's kept set is the load's own: a `run.module`
-            // program of a name the run has already compiled starts
-            // from that compile, and instantiates its own instance of
-            // it as always. The budget is unchanged: the program still
-            // took its module place, its call and its memory above.
-            let compiles = store.data().module_compiles();
-            let module = match store.data().held_module(&name) {
-                Some(module) => module,
-                None => match compiles.take(store.data().time_left()) {
-                    Some(_place) => {
-                        compiles.stand_in();
-                        match Module::new(&engine, bytes) {
-                            Ok(module) => {
-                                compiles.note_compiled();
-                                store.data_mut().keep_module(&name, &module);
-                                module
-                            }
-                            Err(why) => {
-                                budget.give_module_back();
-                                return Ok((Err(Error::Refused(format!(
-                                    "run.module: the module {name} does not compile: {why}"
-                                ))),));
-                            }
-                        }
-                    }
-                    None => {
+            // The run's kept set is the load's own, refusals among
+            // it: a `run.module` program of a name the run has
+            // already compiled starts from that compile and
+            // instantiates its own instance of it as always, and a
+            // program of a name the engine refused answers the same
+            // refusal with no compile. The budget is unchanged: the
+            // program still took its module place, its call and its
+            // memory above.
+            let module =
+                match held_or_compile(&mut store, &engine, &name, bytes, "run.module") {
+                    Ok(module) => module,
+                    Err(why) => {
                         budget.give_module_back();
-                        return Ok((Err(Error::Timeout(format!(
-                            "run.module: the module {name} had no time left to compile"
-                        ))),));
+                        return Ok((Err(why),));
                     }
-                },
-            };
+                };
             // The program's own store: a `proc_exit` is a trap, and a
             // trap on the run's store would end the run itself. The
             // program takes the run's remaining fuel and time, and what
@@ -796,6 +780,61 @@ pub fn add_run<P: Log + 'static>(
             Ok((Ok(Exit { stdout: text, code }),))
         },
     )
+}
+
+/// The module of `name` for the rows of `wasm.load` and `run.module`,
+/// which hold this one road: the module the run kept when it compiled
+/// this name already, else its bytes compiled once under the
+/// [`MODULE_COMPILES_MAX`] places and kept for every load after; and
+/// the refusal the run kept when the engine refused these bytes
+/// before, answered again at once, with no place and no compile.
+/// Nothing is kept for a refusal that did not belong to the bytes
+/// ([`belongs_to_the_bytes`](crate::compile::belongs_to_the_bytes)):
+/// a host that was short of memory, threads or descriptors grows
+/// back, and the next load of that name compiles again. `row` names
+/// the calling row for its words: the row answers exactly what it
+/// always answered, and only this road is shared.
+fn held_or_compile<P: Log + 'static>(
+    store: &mut StoreContextMut<'_, Run<Host<P>>>,
+    engine: &Engine,
+    name: &str,
+    bytes: &[u8],
+    row: &str,
+) -> Result<Module, Error> {
+    if let Some(module) = store.data().held_module(name) {
+        return Ok(module);
+    }
+    if let Some(why) = store.data().held_refusal(name) {
+        return Err(Error::Refused(format!(
+            "{row}: the module {name} does not compile: {why}"
+        )));
+    }
+    let compiles = store.data().module_compiles();
+    let taken = compiles.take(store.data().time_left());
+    match taken {
+        Some(_place) => {
+            compiles.stand_in();
+            compiles.note_attempted();
+            match Module::new(engine, bytes) {
+                Ok(module) => {
+                    compiles.note_compiled();
+                    store.data_mut().keep_module(name, &module);
+                    Ok(module)
+                }
+                Err(why) => {
+                    if crate::compile::belongs_to_the_bytes(&why) {
+                        store.data_mut().keep_refusal(name, &why.to_string());
+                    }
+                    Err(Error::Refused(format!(
+                        "{row}: the module {name} does not compile: {why}"
+                    )))
+                }
+            }
+        }
+        None => Err(Error::Timeout(format!(
+            "{row}: the module {name} had no time left to compile"
+        ))),
+    }
 }
 
 /// The store data of one `run.module` program: the run's cap, handed to

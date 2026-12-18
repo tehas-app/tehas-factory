@@ -89,6 +89,17 @@ pub(crate) struct Run<T> {
     /// the compile places of `MODULE_COMPILES_MAX` hold the operator's
     /// memory against any number of runs.
     kept: BTreeMap<String, Module>,
+    /// The modules this run tried to compile and the engine refused,
+    /// by name, with the words of the refusal kept to
+    /// [`FAILED_WORDS_MAX`](crate::compile::FAILED_WORDS_MAX): the next
+    /// load or program of that name answers the same refusal from here,
+    /// takes no compile place and starts no compile, so refused bytes
+    /// cannot make a run compile them again and again. Only a refusal
+    /// that belongs to the bytes stands
+    /// ([`belongs_to_the_bytes`](crate::compile::belongs_to_the_bytes));
+    /// a shortage of the host is tried again. The set ends with the
+    /// run and holds at most the ask's names.
+    refused: BTreeMap<String, String>,
     /// The operator's module compile places, for the rows of
     /// `crate::module`.
     compiles: Arc<ModuleCompiles>,
@@ -177,6 +188,20 @@ impl<T> Run<T> {
     /// gave it.
     pub(crate) fn keep_module(&mut self, name: &str, module: &Module) {
         self.kept.insert(name.to_string(), module.clone());
+    }
+
+    /// The words the run answered last for a module of this name the
+    /// engine refused, if it holds one: the rows of `crate::module`
+    /// answer it again and start no compile.
+    pub(crate) fn held_refusal(&self, name: &str) -> Option<String> {
+        self.refused.get(name).cloned()
+    }
+
+    /// Keep the words of one refusal of these bytes the run met, by
+    /// the name the ask gave them, within the refusal memory's bound.
+    pub(crate) fn keep_refusal(&mut self, name: &str, why: &str) {
+        self.refused
+            .insert(name.to_string(), crate::compile::cut_words(why));
     }
 
     /// The operator's module compile places, for the rows of
@@ -357,8 +382,16 @@ impl Operator {
         self.module_compiles.compiled()
     }
 
-    /// How many module compiles stand in flight now, waiting runs and
-    /// all: the number the laws of the cap read.
+    /// How many module compiles this operator has begun, the refused
+    /// ones among them: the number the laws read to see refused bytes
+    /// compiled once and the loads since then compiled nothing.
+    pub fn module_compile_attempts(&self) -> usize {
+        self.module_compiles.attempted()
+    }
+
+    /// How many module compiles stand in flight now, each holding one
+    /// of the places: the number the laws of the cap read. A run that
+    /// waits for a place holds none and is not counted here.
     pub fn module_compiling(&self) -> usize {
         self.module_compiles.in_flight()
     }
@@ -427,6 +460,7 @@ impl Operator {
             host_calls: limits.host_calls,
             steady: 0,
             kept: BTreeMap::new(),
+            refused: BTreeMap::new(),
             compiles: self.module_compiles.clone(),
         };
         let mut store = Store::new(&self.engine, run);
