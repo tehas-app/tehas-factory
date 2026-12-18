@@ -342,6 +342,21 @@ pub(crate) fn chosen_names(reach: &Reach, method: &str, template: &str) -> bool 
         .any(|c| c.method == method && rules::overlap(&c.path, template))
 }
 
+/// Whether the variable `n` of route `r` is the one case that may hold
+/// the adapter's free text: a `text` type, a GET, no persisted
+/// operation, standing under a root of the reach, and the last segment
+/// of the template. A file of a project lies in folders, so its path
+/// runs over segments; the fill and the fit hold every part of it to
+/// the segment rules. Everywhere else the refusal of a non segment type
+/// stands and [`rules::segment_type`] itself does not change.
+fn file_tail(ty: Type, r: &Route, reach: Option<&Reach>, n: &str) -> bool {
+    matches!(ty, Type::Text(_))
+        && r.method == "GET"
+        && r.persisted.is_none()
+        && reach.is_some_and(|x| under_root(x, &r.path))
+        && r.path.ends_with(&format!("{{{n}}}"))
+}
+
 /// Whether `template` stands under one of the reach's roots: the root's
 /// segments lead it, their literals equal and their braces, and the
 /// route's, standing for one another.
@@ -752,7 +767,9 @@ impl Call {
                 match r.vars.iter().find(|(k, _)| k == n).map(|(_, v)| v) {
                     None => return Err(format!("{at}: {n} has no source")),
                     Some(Var::Adapter(ty)) if !rules::segment_type(*ty) => {
-                        return Err(format!("{at}: {n} is not a segment's type"))
+                        if !file_tail(*ty, r, reach, n) {
+                            return Err(format!("{at}: {n} is not a segment's type"));
+                        }
                     }
                     Some(_) => {}
                 }
@@ -1012,5 +1029,88 @@ mod tests {
         for r in bad {
             assert!(call(r.clone(), 1).check(&grant).is_err(), "{r:?}");
         }
+    }
+
+    #[test]
+    fn a_file_path_variable_is_made_only_as_the_last_segment_of_a_get_under_a_root() {
+        // A file of a project lies in folders, so one variable may be
+        // the adapter's text: the last segment of a GET under a root of
+        // the reach, of no persisted operation. The middle, the POST,
+        // the route outside a root and the persisted route are each
+        // refused at the making.
+        let o = || {
+            Origin::new(
+                "api",
+                "https://a.example",
+                true,
+                &["GET", "POST"],
+                Body::Bounded(1024),
+            )
+            .unwrap()
+        };
+        let reach = tehas_ports::Reach {
+            roots: vec![tehas_ports::Root {
+                origin: "api".to_string(),
+                path: "/repos/{owner}/{repo}".to_string(),
+                barred: vec![],
+            }],
+            locators: vec![],
+            exact: vec![],
+            chosen: vec![],
+            persisted: None,
+            search: None,
+            authored: None,
+            answers: None,
+            headers: Default::default(),
+        };
+        let grant = Grant::with_reach(vec![o()], &[], &[], reach).unwrap();
+        let text = || {
+            vec![
+                ("owner".to_string(), Var::Adapter(Type::Label)),
+                ("name".to_string(), Var::Adapter(Type::Label)),
+                ("path".to_string(), Var::Adapter(Type::Text(1024))),
+            ]
+        };
+        let file = |method: &str, path: &str| Route {
+            origin: "api".to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
+            vars: text(),
+            query: vec![],
+            body: None,
+            write: false,
+            idempotent: true,
+            persisted: None,
+        };
+        let call = |r: Route| Call {
+            method: "m".to_string(),
+            credential: Credential::Factory,
+            routes: vec![r],
+            writes: 0,
+        };
+        let good = call(file("GET", "/repos/{owner}/{name}/contents/{path}")).check(&grant);
+        assert!(good.is_ok(), "{good:?}");
+        for bad in [
+            "/repos/{owner}/{name}/contents/{path}/raw",
+            "/repos/{owner}/{name}/contents/{path}/",
+            "/sites/{owner}/{name}/files/{path}",
+        ] {
+            assert!(
+                call(file("GET", bad)).check(&grant).is_err(),
+                "{bad} is no last segment under the root"
+            );
+        }
+        assert!(call(file("POST", "/repos/{owner}/{name}/contents/{path}"))
+            .check(&grant)
+            .is_err());
+        let mut persisted = file("GET", "/repos/{owner}/{name}/contents/{path}");
+        persisted.persisted = Some(Operation {
+            name: "Ask".to_string(),
+            kind: Kind::Query,
+            text: "query Ask { ok }".to_string(),
+            searches: Some(vec![]),
+            variables: vec![],
+        });
+        assert!(call(persisted).check(&grant).is_err());
     }
 }

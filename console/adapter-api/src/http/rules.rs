@@ -118,6 +118,7 @@ pub fn fill(
 ) -> Result<String, Unfilled> {
     let mut used = vec![false; args.len()];
     let mut out = String::new();
+    let last = template.split('/').next_back();
     for segment in template.split('/').skip(1) {
         out.push('/');
         let Some(name) = variable(segment) else {
@@ -141,7 +142,23 @@ pub fn fill(
             (Some(Var::Adapters(..)), _) => return Err(Unfilled::Value),
             (Some(Var::Argument(..) | Var::Arguments(..)), _) => return Err(Unfilled::Host),
         };
-        out.push_str(&segment_of(value).ok_or(Unfilled::Value)?);
+        // The path of a file of a project lies in folders: the last
+        // segment, the adapter's text, is many segments. The whole was
+        // held to its type above; every part goes through segment_of as
+        // it stands, so an empty part, a dot part, two dots, a percent
+        // sign and a control character are refused, and the parts are
+        // joined with a slash.
+        let filled = if matches!(source, Some(Var::Adapter(Type::Text(_)))) && Some(segment) == last
+        {
+            value
+                .split('/')
+                .map(|part| segment_of(part).ok_or(Unfilled::Value))
+                .collect::<Result<Vec<String>, Unfilled>>()?
+                .join("/")
+        } else {
+            segment_of(value).ok_or(Unfilled::Value)?
+        };
+        out.push_str(&filled);
     }
     let twice = args
         .iter()
@@ -161,20 +178,51 @@ pub fn fill(
 pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
     let t: Vec<&str> = template.split('/').collect();
     let p: Vec<&str> = path.split('/').collect();
-    t.len() == p.len()
-        && t.iter().zip(&p).all(|(x, y)| {
-            let Some(got) = decode(y) else {
-                return false;
-            };
-            let Some(name) = variable(x) else {
-                return decode(x).is_some_and(|want| want == got);
-            };
-            match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
-                Some(Var::Instance(v) | Var::Intent(v)) => got == *v,
-                Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
-                Some(Var::Adapters(..) | Var::Argument(..) | Var::Arguments(..)) | None => false,
-            }
+    let one = |x: &str, y: &str| -> bool {
+        let Some(got) = decode(y) else {
+            return false;
+        };
+        let Some(name) = variable(x) else {
+            return decode(x).is_some_and(|want| want == got);
+        };
+        match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
+            Some(Var::Instance(v) | Var::Intent(v)) => got == *v,
+            Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
+            Some(Var::Adapters(..) | Var::Argument(..) | Var::Arguments(..)) | None => false,
+        }
+    };
+    // The tail of a file's path: where the template's last segment is
+    // the adapter's text, the rest of the path, one segment or more,
+    // holds the fill's rules: the whole is of its type and every part
+    // goes through segment_of as it stands. Everywhere else the number
+    // of segments stays equal.
+    let tail = t
+        .last()
+        .and_then(|s| variable(s))
+        .and_then(|name| {
+            vars.iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v)
+                .and_then(|v| match v {
+                    Var::Adapter(ty @ Type::Text(_)) => Some(*ty),
+                    _ => None,
+                })
         })
+        .map(|ty| (t.len() - 1, ty));
+    match tail {
+        None => t.len() == p.len() && t.iter().zip(&p).all(|(x, y)| one(x, y)),
+        Some((k, ty)) => {
+            p.len() > k
+                && t.iter().take(k).zip(&p).all(|(x, y)| one(x, y))
+                && p[k..]
+                    .iter()
+                    .map(|y| decode(y))
+                    .collect::<Option<Vec<String>>>()
+                    .is_some_and(|parts| {
+                        typed(&parts.join("/"), ty) && parts.iter().all(|s| segment_of(s).is_some())
+                    })
+        }
+    }
 }
 
 /// Whether `query`, a redirect's decoded query pairs, keeps the route's
@@ -591,6 +639,44 @@ mod tests {
         assert!(!query_ok(&keys, &q(&[("page", "x")])));
         assert!(!query_ok(&keys, &q(&[("sig", "abc")])));
         assert!(!query_ok(&keys, &q(&[("page", "1"), ("page", "2")])));
+    }
+
+    #[test]
+    fn a_file_path_fills_and_fits_across_its_folders() {
+        // The path of a file of a project lies in folders: the last
+        // variable, the adapter's text, fills and fits one segment or
+        // more, and every part keeps the segment rules whole.
+        let vars = vec![
+            ("owner".to_string(), Var::Instance("acme".to_string())),
+            ("repo".to_string(), Var::Instance("kit".to_string())),
+            ("path".to_string(), Var::Adapter(Type::Text(1024))),
+        ];
+        let t = "/r/{owner}/{repo}/contents/{path}";
+        let arg = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            fill(t, &vars, &[arg("path", "a/b/c.txt")]).as_deref(),
+            Ok("/r/acme/kit/contents/a/b/c.txt")
+        );
+        assert!(fits(t, &vars, "/r/acme/kit/contents/a/b/c.txt"));
+        assert!(fits(t, &vars, "/r/acme/kit/contents/x"));
+        for v in ["../x", "a/../b", "a//b", "/a", "a/", "a%2Fb", "."] {
+            assert_eq!(
+                fill(t, &vars, &[arg("path", v)]),
+                Err(Unfilled::Value),
+                "{v:?}"
+            );
+        }
+        for p in [
+            "/r/acme/kit/contents",
+            "/r/acme/kit/contents/",
+            "/r/acme/kit/contents/../x",
+            "/r/acme/kit/contents/a/../b",
+            "/r/acme/kit/contents/a//b",
+            "/r/acme/kit/contents/a%2Fb",
+            "/r/acme/kit/contents/.",
+        ] {
+            assert!(!fits(t, &vars, p), "{p}");
+        }
     }
 
     #[test]
