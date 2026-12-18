@@ -1152,3 +1152,41 @@ fn the_published_entry_reads_the_names_a_release_can_hold() {
         );
     }
 }
+
+/// The one refusal the published root still lacked a law for: a query
+/// key that names a project or an account. The whole word `name` beside
+/// the owner and the repository is the label's own and stands.
+#[test]
+fn the_published_root_refuses_a_query_key_that_names_a_project_or_an_account() {
+    let r = shipped_reach();
+    for query in [
+        "owner=evil",
+        "%6fwner=evil",
+        "repo=x",
+        "accountName=evil",
+        "state=open;owner=evil",
+    ] {
+        let asked = tehas_ports::Asked {
+            origin: "api",
+            method: "GET",
+            path: "/repos/acme/widgets",
+            query: Some(query),
+        };
+        assert!(
+            !r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+                .contains(&tehas_ports::Fit::Root),
+            "{query} names a project or an account and opens no shape"
+        );
+    }
+    let asked = tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path: "/repos/acme/widgets",
+        query: Some("name=anything"),
+    };
+    assert!(
+        r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+            .contains(&tehas_ports::Fit::Root),
+        "the whole word name beside the owner and the repository is the label's"
+    );
+}

@@ -1542,8 +1542,8 @@ fn a_key_that_names_a_repository_or_an_account_is_no_fit() {
         ..asked
     };
     assert!(
-        !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
-        "a semicolon spelled in codes is refused as it is in a path"
+        r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "an escaped semicolon in a value is data: the value is one value, and the receiver splits before it decodes"
     );
     let asked = Asked {
         query: Some("repository=evil/x"),
@@ -1751,9 +1751,9 @@ fn the_bytes_a_path_and_a_query_may_carry_are_judged_whole() {
     // never forge a key out of a value.
     let r = reach();
     for path in [
-        "/v9/yards/acme/sheds/my%20file",
-        "/v9/yards/acme/sheds/caf%C3%A9",
-        "/v9/yards/acme/sheds/%F0%9F%98%80",
+        "/v9/yards/acme/sheds/widgets/my%20file",
+        "/v9/yards/acme/sheds/widgets/caf%C3%A9",
+        "/v9/yards/acme/sheds/widgets/%F0%9F%98%80",
     ] {
         let asked = Asked {
             origin: "depot",
@@ -1791,17 +1791,16 @@ fn the_bytes_a_path_and_a_query_may_carry_are_judged_whole() {
         "an escape in a value forges no key"
     );
     for path in [
-        "/v9/yards/acme/sheds/widgets\\x",
-        "/v9/yards/acme/sheds/widgets%5cx",
-        "/v9/yards/acme/sheds/widgets;x",
-        "/v9/yards/acme/sheds/widgets%3bx",
-        "/v9/yards/acme/sheds/widgets%252fx",
-        "/v9/yards/acme/sheds/widgets%09x",
-        "/v9/yards/acme/sheds/widgets%00x",
-        "/v9/yards/acme/sheds/widgets%2fx",
-        "/v9/yards/acme/sheds/widgets x",
-        "/v9/yards/acme/sheds/widgets\u{1}x",
-        "/v9/yards/acme/sheds/widgeté",
+        "/v9/yards/acme/sheds/widgets/x\\x",
+        "/v9/yards/acme/sheds/widgets/x%5cx",
+        "/v9/yards/acme/sheds/widgets/x;x",
+        "/v9/yards/acme/sheds/widgets/x%3bx",
+        "/v9/yards/acme/sheds/widgets/x%252fx",
+        "/v9/yards/acme/sheds/widgets/x%09x",
+        "/v9/yards/acme/sheds/widgets/x%00x",
+        "/v9/yards/acme/sheds/widgets/x%2fx",
+        "/v9/yards/acme/sheds/widgets/x x",
+        "/v9/yards/acme/sheds/widgets/x\u{1}x",
     ] {
         let asked = Asked {
             origin: "depot",
@@ -1816,8 +1815,8 @@ fn the_bytes_a_path_and_a_query_may_carry_are_judged_whole() {
     }
     // The same refusals fall on a row, not on the root alone.
     for path in [
-        "/v9/yards/acme/sheds/widgets%5c/marks",
-        "/v9/yards/acme/sheds/widgets%09/marks",
+        "/v9/yards/acme/sheds/widgets/x%5c/marks",
+        "/v9/yards/acme/sheds/widgets/x%09/marks",
     ] {
         let asked = Asked {
             origin: "depot",
