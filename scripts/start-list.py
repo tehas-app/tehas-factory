@@ -8,16 +8,18 @@ is a decision, not a detail: `Command::new` (the core's own road, and the
 kill of a bounded call), `Child::start` (the adapter's child host), the
 run roads `call::run...` and the bounded runner `Bounded` (every gh of
 today rides one of these). The check reads the Rust files of the shipped
-programs, finds every file holding such a construction outside its tests,
+programs, counts the construction lines each file holds outside its tests,
 and names the files against the pinned table `.tehas/start-list.toml`,
-which holds one line of why for each:
+which holds the count and one line of why for each:
 
 - a file that starts a process and is not in the table fails the check:
-  the place is new, and it stands reviewed with the reviewer before it
-  lands, with its why;
-- a table line whose file holds no such construction any more fails too,
-  and says so: the list is today's, and a pull that takes a start away
-  takes its line in the same pull.
+  the place is new, and it is reviewed before it lands, with its why;
+- a file of the table holding more construction lines than its pinned
+  count fails: a new start in a file of the list, review it;
+- a file holding fewer fails too: the list is today's, and a pull that
+  takes a start away takes its number down in the same pull;
+- a table line whose file holds no such construction any more fails as
+  above, and says so.
 
 Tests, the xtask and the scripts outside the release stay out of the list:
 a file stays out when its name carries `tests` as a path part or ends
@@ -25,58 +27,59 @@ a file stays out when its name carries `tests` as a path part or ends
 executables) or `_tests.rs`, or it stands under `xtask/`; when its module
 declaration in another file carries the `#[cfg(test)]` gate, it is a test
 whole; and within a read file, its `#[cfg(test)]` regions are skipped
-whole. A `Body::Bounded` of the http
-wire is a size and not core's bounded runner, and a `Bounded(` of an
-enum is a variant. The shell of the release is not a Rust road; its gh
-words stay under the ratchet rows of the architecture test.
+whole. A `Body::Bounded` of the http wire is a size and not core's bounded
+runner, and a `Bounded(` of an enum is a variant. The shell of the release
+is not a Rust road; its gh words stay under the ratchet rows of the
+architecture test.
 
-Exit: 0 when the list and the table name the same files, 1 otherwise.
-With --list the found files print, one per line, without the comparison.
+Exit: 0 when the files and counts the check measures are the files and
+counts of the table, 1 otherwise. With --list the found files print with
+their measured counts, one per line, without the comparison.
 """
 
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 # The constructions, each with the name the check says for it. A line
 # comment is stripped before the match, so a doc naming Bounded does not
 # pin a file; a trailing comment can, and its file answers with its why.
 CONSTRUCTIONS = [
-    (re.compile(r"\bCommand::new\b"), "Command::new"),
-    (re.compile(r"\bChild::start\b"), "Child::start"),
-    (re.compile(r"\bcall::run\b|\bcall::run_"), "call::run"),
+    re.compile(r"\bCommand::new\b"),
+    re.compile(r"\bChild::start\b"),
+    re.compile(r"\bcall::run\b|\bcall::run_"),
     # Core's bounded runner only: a `Body::Bounded` of the http wire is
     # a size, and a `Bounded(` of an enum is a variant, not the runner.
-    (re.compile(r"(?<!Body::)\bBounded\b(?!\s*\()"), "Bounded"),
+    re.compile(r"(?<!Body::)\bBounded\b(?!\s*\()"),
 ]
 
 TABLE = ".tehas/start-list.toml"
 
 
-def read_table(root: Path) -> tuple[list[str] | None, list[str]]:
-    """The pinned files of the table, and its problems, as two lists."""
-    path = root / TABLE
+def read_table(root: Path) -> tuple[dict[str, int] | None, list[str]]:
+    """The pinned file to count of the table, and its problems, as two lists."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as gone:
-        return None, [f"{TABLE}: {gone}"]
-    files, problems = [], []
-    for no, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if "=" not in stripped:
-            problems.append(f"{TABLE}:{no}: not a line of the table: {stripped}")
-            continue
-        name = stripped.split("=", 1)[0].strip().strip('"')
+        with open(root / TABLE, "rb") as table_file:
+            table = tomllib.load(table_file)
+    except (OSError, tomllib.TOMLDecodeError) as refused:
+        return None, [f"{TABLE}: {refused}"]
+    counts, problems = {}, []
+    for name, entry in table.items():
         if not name.endswith(".rs"):
-            problems.append(f"{TABLE}:{no}: a table line names no Rust file: {name}")
+            problems.append(f"{TABLE}: a line of the table names no Rust file: {name}")
             continue
-        if name in files:
-            problems.append(f"{TABLE}:{no}: {name} is named twice")
+        if not isinstance(entry, dict) or set(entry) != {"count", "why"}:
+            problems.append(f"{TABLE}: {name} holds no count and no why, or more: {entry}")
             continue
-        files.append(name)
-    return files, problems
+        count, why = entry["count"], entry["why"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            problems.append(f"{TABLE}: {name} holds no whole count of at least 1: {count}")
+        if not isinstance(why, str) or not why.strip():
+            problems.append(f"{TABLE}: {name} holds no line of why")
+            continue
+        counts[name] = count
+    return counts, problems
 
 
 def skipped(name: str) -> bool:
@@ -127,10 +130,12 @@ def gated_mods(root: Path, tracked: list[str]) -> set[str]:
     return out
 
 
-def hits(text: str) -> set[str]:
-    """The constructions a file holds outside its tests and its comments."""
+def hits(text: str) -> list[str]:
+    """The construction lines a file holds outside its tests and its
+    comments, one entry per line, so the count the table pins is the
+    number of lines that carry a construction."""
     lines = text.splitlines()
-    found: set[str] = set()
+    found: list[str] = []
     i, depth, skipping = 0, 0, False
     while i < len(lines):
         line = lines[i]
@@ -169,11 +174,22 @@ def hits(text: str) -> set[str]:
             else:
                 i = j + 1
             continue
-        for pattern, _ in CONSTRUCTIONS:
-            if pattern.search(line):
-                found.add(line)
+        if any(pattern.search(line) for pattern in CONSTRUCTIONS):
+            found.append(line)
         i += 1
     return found
+
+
+def measure(root: Path, tracked: list[str]) -> dict[str, int]:
+    """The files that hold a construction outside their tests, with the
+    number of construction lines each holds."""
+    gated = gated_mods(root, tracked)
+    return {
+        f: len(h)
+        for f in tracked
+        if not skipped(f) and f not in gated
+        and (h := hits((root / f).read_text(encoding="utf-8", errors="replace")))
+    }
 
 
 def main(argv: list[str]) -> int:
@@ -196,14 +212,10 @@ def main(argv: list[str]) -> int:
         check=True,
     ).stdout.split()
 
-    gated = gated_mods(root, tracked)
-    found = sorted(
-        f
-        for f in tracked
-        if not skipped(f) and f not in gated and hits((root / f).read_text(encoding="utf-8", errors="replace"))
-    )
+    found = measure(root, tracked)
     if listing:
-        print("\n".join(found))
+        for f in sorted(found):
+            print(f"{found[f]}\t{f}")
         return 0
 
     table, problems = read_table(root)
@@ -211,15 +223,23 @@ def main(argv: list[str]) -> int:
         for problem in problems:
             print(f"start-list: {problem}", file=sys.stderr)
         return 1
-    missing = [f for f in found if f not in table]
-    stale = [f for f in table if f not in found]
-    for f in missing:
-        print(f"start-list: {f} starts a process and the table does not name it: review the place, then give it its line of why", file=sys.stderr)
-    for f in stale:
-        print(f"start-list: {f} is in the table and starts nothing any more: take its line", file=sys.stderr)
-    if missing or stale:
+    failed = False
+    for f in sorted(set(found) | set(table)):
+        if f not in table:
+            said = "starts a process and the table does not name it: review the place, then give it its line of why"
+        elif f not in found:
+            said = "is in the table and starts nothing any more: take its line"
+        elif found[f] > table[f]:
+            said = f"holds {found[f]} starts and the table pins {table[f]}: a new start in a file of the list, review it"
+        elif found[f] < table[f]:
+            said = f"holds {found[f]} starts and the table pins {table[f]}: take the number down"
+        else:
+            continue
+        print(f"start-list: {f} {said}", file=sys.stderr)
+        failed = True
+    if failed:
         return 1
-    print(f"start-list: {len(found)} places, the table holds")
+    print(f"start-list: {len(found)} places, {sum(found.values())} starts, the table holds")
     return 0
 
 
