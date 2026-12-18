@@ -3854,7 +3854,10 @@ fn cred_reach() -> tehas_ports::Reach {
                         (
                             word.to_string(),
                             path.into_iter()
-                                .map(|m| Member::Word(m.to_string()))
+                                .map(|m| match m.parse::<u8>() {
+                                    Ok(digit) => Member::Zero(digit),
+                                    Err(_) => Member::Word(m.to_string()),
+                                })
                                 .collect(),
                         )
                     })
@@ -3875,10 +3878,13 @@ fn cred_reach() -> tehas_ports::Reach {
         "POST",
         "/apps/{code}/token",
         tehas_ports::Class::App,
-        vec![("code", "code"), ("repo", "text(100)")],
+        vec![("code", "code"), ("name", "text(100)")],
         Some(Shape::Map(
             [
-                ("repository".to_string(), Shape::Text("{repo}".to_string())),
+                (
+                    "repositories".to_string(),
+                    Shape::List(vec![Shape::Text("{name}".to_string())]),
+                ),
                 (
                     "scopes".to_string(),
                     Shape::Text("{permissions}".to_string()),
@@ -3890,8 +3896,8 @@ fn cred_reach() -> tehas_ports::Reach {
         vec!["credentials.app_made"],
         vec![
             ("token", vec!["access_token"]),
-            ("project", vec!["repository"]),
-            ("project-id", vec!["id"]),
+            ("project", vec!["repositories", "0", "full_name"]),
+            ("project-id", vec!["repositories", "0", "id"]),
             ("permissions", vec!["permissions"]),
             ("until", vec!["expires_at"]),
         ],
@@ -3913,7 +3919,7 @@ fn cred_reach() -> tehas_ports::Reach {
         .collect(),
     );
     made_row.vars.insert(
-        "repo".to_string(),
+        "name".to_string(),
         tehas_ports::Var {
             ty: "text(100)".to_string(),
             source: tehas_ports::Source::Instance,
@@ -4047,7 +4053,7 @@ fn the_made_row_is_recorded_by_its_template_and_signs_with_the_holders_assertion
     g.arm_credential(cred_values_under(Some(tehas_ports::Scope::Read)));
     g.wire_mut().script.push_back(Ok(ok(
         format!(
-            "{{\"access_token\":\"m4de-tok3n\",\"repository\":\"acme/widgets\",\"id\":7,\"permissions\":{{\"metadata\":\"read\"}},\"expires_at\":\"{}\"}}",
+            "{{\"access_token\":\"m4de-tok3n\",\"repositories\":[{{\"full_name\":\"acme/widgets\",\"id\":7}}],\"permissions\":{{\"metadata\":\"read\"}},\"expires_at\":\"{}\"}}",
             expires_in_an_hour()
         )
         .as_bytes(),
