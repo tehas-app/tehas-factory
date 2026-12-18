@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{epoch, has, lacks, Run, World, READY_MARK};
+use common::{
+    credited_mark, epoch, has, lacks, pin_ready, ready_mark, Run, World, READY_MARK, READY_PIN,
+};
 use std::sync::{Arc, Mutex};
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::Socket;
@@ -218,13 +220,23 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
 /// untouched for that start's check to end or renew.
 #[test]
 fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
-    let world = tehas_ports::fake::World::new().ticket(7, |t| {
-        t.title("Count").marked(Mark::Act(Act::Approve), "alice")
+    let site = tehas_ports::fake::World::new();
+    let ready = ready_mark(&site);
+    let asked = credited_mark(
+        &site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    let world = site.ticket(7, |t| {
+        t.title("Count").text("Words.").mark(ready).seeded(asked)
     });
     let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
     let fault = format!(r#"{{"at":"{at}","login":"tehas-bot","line":"denied"}}"#);
     let file = |w: &World| Home::new(&w.home).state(State::PushFault);
     let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
+        pin_ready(w);
         std::fs::write(file(w), format!("{fault}\n")).unwrap();
     });
     assert_eq!(r.rc, 0, "{}", r.out);
