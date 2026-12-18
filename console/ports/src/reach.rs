@@ -1727,11 +1727,8 @@ fn bound_by(template: &[&str], given: &[&str]) -> Option<Vec<String>> {
 }
 
 /// Whether a request path is a row's: the same segments, with the
-/// row's braces bound by any value. The vetting tool asks it of two
-/// templates too, so a row of a place with several rows is held to its
-/// own route by place, credential and a shared method, and never by
-/// the first match of the path alone.
-pub fn row_matches(row_path: &str, path: &str) -> bool {
+/// row's braces bound by any value.
+fn row_matches(row_path: &str, path: &str) -> bool {
     bound_by(&segments(row_path), &segments(path)).is_some()
 }
 
