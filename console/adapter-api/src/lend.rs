@@ -270,6 +270,40 @@ pub(crate) fn handle_of(item: &Item) -> Option<(u64, Token)> {
     (!secret.is_empty()).then(|| (id, Token::new(Secret::new(secret), At::new(until))))
 }
 
+/// A person's credential as a call frame carries it in place of the
+/// factory's handle: the id the caller gave it, the token's secret and its
+/// expiry, and the account the token was proved with at the sign-in. The
+/// caller writes it for a handle opened as that person's; a frame that
+/// carries it carries no `token`, and a renewal is never asked for it.
+pub(crate) fn person_item(id: u64, token: &Token, who: &tehas_ports::AccountId) -> Item {
+    Item::Map(vec![
+        ("id".to_string(), Item::Int(i64::try_from(id).unwrap_or(-1))),
+        (
+            "secret".to_string(),
+            Item::Text(token.secret.expose().to_string()),
+        ),
+        ("until".to_string(), Item::Int(token.until.secs())),
+        ("who".to_string(), Item::Text(who.as_str().to_string())),
+    ])
+}
+
+/// The person's credential `item` carries, or None where any part of it
+/// does not read: an empty secret, an empty account, or a member that is
+/// no number where one is named.
+pub(crate) fn person_of(item: &Item) -> Option<(u64, Token, tehas_ports::AccountId)> {
+    let id = u64::try_from(item.get("id")?.int()?).ok()?;
+    let secret = item.get("secret")?.text()?;
+    let until = item.get("until")?.int()?;
+    let who = item.get("who")?.text()?;
+    (!secret.is_empty() && !who.is_empty()).then(|| {
+        (
+            id,
+            Token::new(Secret::new(secret), At::new(until)),
+            tehas_ports::AccountId::new(who),
+        )
+    })
+}
+
 impl Line {
     /// One frame in, waiting no longer than `wait` for its first byte.
     fn recv(&mut self, wait: Duration) -> Option<Frame> {
@@ -1011,6 +1045,57 @@ mod tests {
                 !line.calls.has(n),
                 "the drop's call {n} left nothing in flight"
             );
+        }
+    }
+
+    /// A person's credential writes as it reads: its id, secret, end and
+    /// account. One with no secret, no account, or a member that is no
+    /// number where one is named reads as nothing.
+    #[test]
+    fn a_person_credential_reads_back_as_it_was_written() {
+        use tehas_ports::AccountId;
+        let token = Token::new(Secret::new("prson-tok-1"), At::new(4_000_000_000));
+        let who = AccountId::new("42");
+        let item = person_item(3, &token, &who);
+        let (id, read, account) = person_of(&item).expect("the item reads back");
+        assert_eq!((id, account), (3, who));
+        assert_eq!(read.secret.expose(), "prson-tok-1");
+        assert_eq!(read.until.secs(), 4_000_000_000);
+        let missing = |entries: Vec<(&str, Item)>| {
+            Item::Map(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect(),
+            )
+        };
+        assert!(person_of(&missing(vec![])).is_none(), "no members");
+        for entries in [
+            vec![
+                ("id", Item::Int(1)),
+                ("secret", Item::Text(String::new())),
+                ("until", Item::Int(9)),
+                ("who", Item::Text("42".into())),
+            ],
+            vec![
+                ("id", Item::Int(1)),
+                ("secret", Item::Text("s".into())),
+                ("until", Item::Int(9)),
+                ("who", Item::Text(String::new())),
+            ],
+            vec![
+                ("id", Item::Text("1".into())),
+                ("secret", Item::Text("s".into())),
+                ("until", Item::Int(9)),
+                ("who", Item::Text("42".into())),
+            ],
+            vec![
+                ("id", Item::Int(1)),
+                ("secret", Item::Text("s".into())),
+                ("who", Item::Text("42".into())),
+            ],
+        ] {
+            assert!(person_of(&missing(entries)).is_none(), "a part is none");
         }
     }
 

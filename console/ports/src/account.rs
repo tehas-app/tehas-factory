@@ -1,5 +1,6 @@
 //! Accounts and actors: `Realm`, `Login`, `AccountId`, `Account`, `Actor`,
-//! `Relation`, `Scope`, `Secret`, `Token`, `Keyring`, `DeployCredential`, `TokenStore`,
+//! `Relation`, `Scope`, `Secret`, `Token`, `PersonToken`,
+//! `Keyring`, `DeployCredential`, `TokenStore`,
 //! `TokenLock`, `SiteId`, `GrantId`, `Covers`, `Kept`.
 
 use std::fmt;
@@ -206,6 +207,23 @@ new!(Token {
     until: At
 });
 
+/// A person's token and the account it belongs to, as a caller's lender
+/// gives it for one call. The token is secret material: it prints as the
+/// `Token`'s `Debug` says, never as itself.
+#[derive(Debug, Clone)]
+pub struct PersonToken {
+    /// The person's token, with its end.
+    pub token: Token,
+    /// The account the token is whose: read from the sign-in's answer,
+    /// never typed in by a caller.
+    pub who: AccountId,
+}
+
+new!(PersonToken {
+    token: Token,
+    who: AccountId
+});
+
 /// The caller's store of person and deploy credentials, in memory. The
 /// adapter asks it per handle and keeps the answer no longer than the
 /// handle.
@@ -371,6 +389,20 @@ mod tests {
         assert!(!format!("{t:?}").contains("hunter2"));
         assert!(!format!("{:?}", DeployCredential::Token(s.clone())).contains("hunter2"));
         assert_eq!(s.expose(), "hunter2");
+    }
+
+    /// A person's token prints its account and its end, never the
+    /// credential it carries.
+    #[test]
+    fn a_person_token_never_prints_its_secret() {
+        let t = PersonToken::new(
+            Token::new(Secret::new("ghs_not_a_live_token_shape"), At::new(9_000)),
+            AccountId::new("42"),
+        );
+        let printed = format!("{t:?}");
+        assert!(!printed.contains("ghs_not_a_live_token_shape"), "{printed}");
+        assert!(printed.contains("42"), "the account it is whose stands");
+        assert_eq!(t.who, AccountId::new("42"));
     }
 
     #[test]
