@@ -3257,6 +3257,7 @@ impl Wire for Rode {
 fn a_strangers_read_of_the_token_row_leaves_the_host_bare() {
     use super::{now_secs, Data};
     use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    use tehas_adapter_api::blobs::Given;
     use tehas_adapter_api::http::grant::Credential as Class;
     let (table, reach) = token_row_laws();
     let table = none_load(&table, &reach).expect("the table loads");
