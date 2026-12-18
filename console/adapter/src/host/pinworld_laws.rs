@@ -605,6 +605,53 @@ fn the_made_app_ends_with_its_key_and_its_client() {
     let _ = rig.caller.join();
 }
 
+/// The silent plugin, told (tehas-app/tehas-factory#5533): when the
+/// component answers a call the host reads without asking the wire one
+/// thing, no row could have taken a word, and the call ends with the
+/// word the export itself gave, or the hosts refusal of a request
+/// never made, and never as an unread answer that sends the reader to
+/// the rows. Where the component does ask the wire, as the wired
+/// release does, this law asks nothing of the end and only holds that
+/// the hosts own word stands aside: the hand of the wire names which
+/// world the law stands in.
+#[test]
+fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
+    let Some(dir) = staged() else { return };
+    for (method, code, back) in [
+        (Method::Mint, None, None),
+        (
+            Method::SignedIn,
+            Some(Secret::new(CODE.to_string())),
+            Some("https://tehas.app/back".to_string()),
+        ),
+        (Method::AppMade, Some(Secret::new(CODE.to_string())), None),
+    ] {
+        let rig = rig(&dir, Script::whole());
+        let scope = matches!(method, Method::Mint).then_some(p::Scope::Files);
+        let ended = rig.call(method, scope, None, code, back);
+        if rig.handed().is_empty() {
+            // The silent world: the word is the exports own where it
+            // gave one, the hosts refusal of a request never made
+            // where it gave none. Either way a refusal, never an
+            // unread answer.
+            assert!(
+                matches!(ended, Err(Outcome::Refused(_))),
+                "a host-read call whose plugin asked nothing ends with a clear word, never unread: {}",
+                method.word(),
+            );
+        } else {
+            assert!(
+                !matches!(ended, Err(Outcome::Refused(p::Refusal::ReadOnly))),
+                "the word of the silent plugin stands aside once the component asked the wire: {}",
+                method.word(),
+            );
+        }
+        drop(rig.d);
+        drop(rig.desk);
+        let _ = rig.caller.join();
+    }
+}
+
 /// Where the code host knows no installation of this instance's
 /// repository the call ends installed nowhere: the component saw the
 /// 404 of the whole answer and says so, and the end is not a fault.

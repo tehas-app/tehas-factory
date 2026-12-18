@@ -17,7 +17,7 @@ use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{At, Outcome, Passing, Scope, Secret, Sent};
 
-use super::pinworld_laws::{tree_reach, rig, rig_at, staged, Script, CODE, ORG, REPO as RIG_REPO};
+use super::pinworld_laws::{rig, rig_at, staged, tree_reach, Script, CODE, ORG, REPO as RIG_REPO};
 
 use super::sent_tests::common::{component, temp, Kind};
 use super::table_tests::{comments, corpus_reach, given, load, rest, rest_table, rest_vars, REPO};

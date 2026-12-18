@@ -427,9 +427,22 @@ impl CredentialHost for CredentialDesk {
         // and `is-group` exports answer decides their ends, and the
         // host passes it on (tehas-app/tehas-factory#5533).
         let answer = adapter.credential_call(method.word());
+        // The word the export itself gave, if it gave one: a plugin
+        // that refused the call says so, and its word ends the call
+        // rather than the hosts reading of empty rows (tehas-app/
+        // tehas-factory#5533).
+        let own = answer.as_ref().and_then(|r| r.as_ref().err()).cloned();
+        // The three calls the host reads out of the taken rows: an
+        // answer of the export decides nothing of them, a request of
+        // the wire decides all.
+        let host_read = matches!(method, Method::Mint | Method::SignedIn | Method::AppMade);
         adapter.with_data_mut(|d| {
             let unread = d.gate.credential_unread();
             let refused = d.gate.credential_refused();
+            // Every request the call made of the gate, refused and
+            // sent alike: with none of them the component asked
+            // nothing of the wire.
+            let asked = !d.gate.records().is_empty();
             let got = credential_item(
                 method,
                 answer,
@@ -438,6 +451,20 @@ impl CredentialHost for CredentialDesk {
                 args.scope,
             );
             d.gate.end();
+            if host_read && !asked {
+                // The component entered the call and answered it
+                // without asking the wire one thing: no row could
+                // have taken a word, and the call ends in the hosts
+                // own clear word, never as an unread answer. The one
+                // line tells the cause where the outcome cannot
+                // (tehas-app/tehas-factory#5533).
+                eprintln!(
+                    "adapter[{}]: {}: the plugin asked for nothing",
+                    self.rt.instance,
+                    method.word()
+                );
+                return Err(own.unwrap_or(p::Outcome::Refused(p::Refusal::ReadOnly)));
+            }
             if unread {
                 // An answer the row would not take stands above every
                 // other reading: fail closed, unread.
