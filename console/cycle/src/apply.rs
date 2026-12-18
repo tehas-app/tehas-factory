@@ -286,9 +286,11 @@ struct Writer<'a> {
     stuck: bool,
     /// A comment that carries the handoff of pi-rukas was posted.
     handed_off: bool,
-    /// What gh said of the last write that failed all its tries.
-    last_failed: Failure,
-    /// What gh said of the comment with the handoff that was not posted.
+    /// The ports' answer of the last write that failed all its tries,
+    /// when a write failed.
+    last_failed: Option<Failure>,
+    /// The ports' answer of the comment with the handoff that was not
+    /// posted.
     handoff_failed: Option<Failure>,
     /// The comment with the handoff may have been posted: no read could tell.
     handoff_maybe: bool,
@@ -358,10 +360,10 @@ impl Writer<'_> {
             let since = tehas_core::time::now();
             match self.send(write) {
                 Sent::Done(r) => return (Some(true), Some(r)),
-                Sent::Failed(why) => self.last_failed = Failure::Answered(why),
+                Sent::Failed(why) => self.last_failed = Some(Failure::Answered(why)),
                 Sent::Unknown(why, row) => {
                     let said = format!(": {}", why.line());
-                    self.last_failed = Failure::Answered(why);
+                    self.last_failed = Some(Failure::Answered(why));
                     let Some(found) = self.found(write, since) else {
                         maybe_posted(n, &said);
                         return (None, None);
@@ -442,7 +444,7 @@ impl Writer<'_> {
         }
         match posted {
             Some(true) => self.handed_off = true,
-            Some(false) => self.handoff_failed = Some(self.last_failed.clone()),
+            Some(false) => self.handoff_failed = self.last_failed.clone(),
             None => self.handoff_maybe = true,
         }
     }
@@ -585,7 +587,7 @@ impl Writer<'_> {
             Sent::Done(Receipt::Comment(p)) => p.id.as_str().to_string(),
             Sent::Done(_) => String::new(),
             Sent::Failed(why) => {
-                self.last_failed = Failure::Answered(why);
+                self.last_failed = Some(Failure::Answered(why));
                 return Posted::No;
             }
             Sent::Unknown(why, row) => {
@@ -609,7 +611,7 @@ impl Writer<'_> {
                     Some(None) => return Posted::No,
                     None => {
                         maybe_posted(n, &format!(": {}", why.line()));
-                        self.last_failed = Failure::Answered(why);
+                        self.last_failed = Some(Failure::Answered(why));
                         self.handed(None, text);
                         return Posted::Maybe;
                     }
@@ -990,7 +992,7 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
         unjournaled: false,
         stuck: true,
         handed_off: false,
-        last_failed: Failure::Said(String::new()),
+        last_failed: None,
         handoff_failed: None,
         handoff_maybe: false,
     };
@@ -1565,7 +1567,7 @@ esac
                 unjournaled: false,
                 stuck: true,
                 handed_off: false,
-                last_failed: Failure::Said(String::new()),
+                last_failed: None,
                 handoff_failed: None,
                 handoff_maybe: false,
             }
@@ -1662,7 +1664,7 @@ esac
         assert_eq!(h.count("write mark"), 0);
         assert_eq!(
             writer.last_failed,
-            Failure::Answered(Outcome::Refused(Refusal::Invalid))
+            Some(Failure::Answered(Outcome::Refused(Refusal::Invalid)))
         );
         assert_eq!(marks_of_7(&w), vec![running()]);
     }
@@ -2267,7 +2269,7 @@ esac
                 assert_eq!(h.count("store journal-record"), 3, "{fault:?}");
                 assert_eq!(
                     writer.last_failed,
-                    Failure::Answered(fault.outcome()),
+                    Some(Failure::Answered(fault.outcome())),
                     "{fault:?}"
                 );
                 assert_eq!(
@@ -2335,7 +2337,7 @@ esac
                 assert!(!writer.relabel(&[running()], &[attention()]), "{fault:?}");
                 assert_eq!(h.count("write mark"), 0, "{fault:?}");
                 assert_eq!(marks_of_7(&w), vec![running()], "{fault:?}");
-                assert_eq!(writer.last_failed, Failure::Answered(fault.outcome()));
+                assert_eq!(writer.last_failed, Some(Failure::Answered(fault.outcome())));
             }
         }
 

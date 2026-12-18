@@ -1,6 +1,7 @@
-//! The record of a cycle whose last GitHub step failed,
-//! state/cycles/<issue>.end-failed.json: the step and whether the failure was
-//! GitHub's. The poll that finishes it is console/dispatch/tests/dispatch_auto_finish.rs.
+//! The record of a cycle whose last step of the end failed,
+//! state/cycles/<issue>.end-failed.json: the step and whose fault the
+//! failure was, told by the typed answer. The poll that finishes it is
+//! console/dispatch/tests/dispatch_auto_finish.rs.
 
 mod common;
 
@@ -57,11 +58,9 @@ fn a_handoff_comment_that_failed_503_is_on_record_as_githubs() {
         "WARN: the handoff of #7 reached no comment: it is only in the run log",
     );
     let failed = t.written.handoff_failed.expect("the handoff failed");
-    // What tehas-cycle keeps of it: a failure of GitHub's at the handoff,
-    // in the words of the site's answer.
-    let Failure::Answered(answer) = &failed else {
-        panic!("{failed:?}")
-    };
+    // What tehas-cycle keeps of it: the handoff failure as the site's
+    // typed answer gave it, its own line beside it.
+    let Failure::Answered(answer) = &failed;
     assert_eq!(answer.line(), "the site failed; it may have been sent");
     let result = fs::read_to_string(w.state().join("7.result.json")).unwrap();
     let left = Left {
@@ -83,8 +82,8 @@ fn a_handoff_comment_that_failed_503_is_on_record_as_githubs() {
 fn a_handoff_comment_that_may_have_been_posted_is_no_failed_end() {
     let w = World::new("ef-maybe");
     handoff(&w);
-    // The question with the handoff fails 503 and no read tells whether
-    // GitHub took it: it is not sent again, nor followed by the comment.
+    // The question with the handoff fails and no read tells whether the
+    // site took it: it is not sent again, nor followed by the comment.
     let site = site_of(&w);
     let t = w.report_through(
         &site,
