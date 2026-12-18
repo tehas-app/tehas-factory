@@ -542,15 +542,29 @@ impl Exact {
             "link" => is_link(&raw),
             "client" => is_client_value(&raw),
             "word" => super::is_word(&raw),
-            _ => true,
+            // Every other kind is the gate's: the same checks the route
+            // table answers with, called where they stand in the ports
+            // (tehas-app/tehas-factory#5533). A kind outside the closed
+            // list says false: what no check answers for is refused,
+            // never passed through.
+            kind => super::kind_ok(kind, &raw),
         };
         if !takes {
             return Err("a filled value is not of the kind its row declared");
         }
-        Ok(match &var.after {
+        let part = match &var.after {
             Some(a) => format!("{raw}{a}"),
             None => raw,
-        })
+        };
+        if in_path && (part.contains(['/', '?', '#', '%']) || part.chars().any(char::is_control)) {
+            // A value that goes into a path holds no slash to make a
+            // second part, no question mark or hash to end the path, no
+            // percent to speak an encoded byte and no control character,
+            // the literal behind it included: the route check sees the
+            // very bytes that are sent, and nothing is encoded on the way.
+            return Err("a path part holds a separator, a percent or a control");
+        }
+        Ok(part)
     }
 
     /// Fill the body template: text that is one whole `{word}` becomes
