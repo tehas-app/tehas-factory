@@ -643,6 +643,20 @@ mod tests {
         }
     }
 
+    /// The check refuses `text` with exit 2 for its one defect: it names
+    /// each of `named` and names none of `cleared`, so a fixture stands
+    /// refused for what its header names and for nothing else.
+    fn refused_for_its_own(text: &str, named: &[&str], cleared: &[&str]) {
+        let why = checked(text).expect_err("the check refuses it");
+        assert_eq!(why.code(), 2, "{why:?}");
+        for name in named {
+            assert!(why.text().contains(name), "{why:?} does not name {name}");
+        }
+        for name in cleared {
+            assert!(!why.text().contains(name), "{why:?} names {name}");
+        }
+    }
+
     #[test]
     fn the_arguments_are_a_root_a_component_and_maybe_a_table() {
         assert_eq!(
@@ -811,28 +825,42 @@ mod tests {
 
     #[test]
     fn a_component_missing_http_is_refused() {
-        refused_naming(MISSING_HTTP, &["imports no", &imports::import_of("http")]);
+        refused_for_its_own(
+            MISSING_HTTP,
+            &["imports no", &imports::import_of("http")],
+            &["credential"],
+        );
     }
 
     #[test]
     fn a_component_with_an_extra_import_is_refused() {
-        refused_naming(EXTRA_IMPORT, &[&imports::import_of("ledger")]);
+        refused_for_its_own(EXTRA_IMPORT, &[&imports::import_of("ledger")], &["credential"]);
     }
 
     #[test]
     fn a_component_with_an_extra_export_is_refused() {
-        refused_naming(
+        refused_for_its_own(
             EXTRA_EXPORT,
             &[
                 "which the world does not name",
                 &imports::import_of("back-door"),
             ],
+            &["credential"],
         );
     }
 
     #[test]
     fn a_component_with_no_site_is_refused() {
-        refused_naming(NO_EXPORT, &["exports no", &imports::import_of("site")]);
+        // The world asks both exports, so its sentence names both.
+        refused_for_its_own(
+            NO_EXPORT,
+            &[
+                "exports no",
+                &imports::import_of("credential"),
+                &imports::import_of("site"),
+            ],
+            &[],
+        );
     }
 
     #[test]
@@ -854,9 +882,12 @@ mod tests {
 
     #[test]
     fn a_component_whose_site_export_is_empty_is_refused() {
-        refused_naming(
+        // The credential export stands whole, so the emptiness of the site
+        // is the one thing the refusal names.
+        refused_for_its_own(
             SITE_EXPORT_EMPTY,
             &["exports", &imports::import_of("site"), "without", "realms"],
+            &["credential"],
         );
     }
 
