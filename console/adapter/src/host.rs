@@ -502,16 +502,30 @@ impl CredentialHost for CredentialDesk {
             // or the wire failed past its first byte. Once one left, no
             // end of the call says that nothing was sent
             // (tehas-app/tehas-factory#5533).
-            let out = d.gate.records().iter().any(|r| match &r.decision {
-                Decision::Answered | Decision::RefusedAfterSend(_) => true,
-                Decision::Failed(
-                    Fault::Timeout(Sent::Maybe)
-                    | Fault::Unavailable(Sent::Maybe)
-                    | Fault::Upstream(Sent::Maybe, _),
-                ) => true,
-                _ => false,
+            let out = d.gate.records().iter().any(|r| {
+                matches!(
+                    &r.decision,
+                    Decision::Answered
+                        | Decision::RefusedAfterSend(_)
+                        | Decision::Failed(
+                            Fault::Timeout(Sent::Maybe)
+                                | Fault::Unavailable(Sent::Maybe)
+                                | Fault::Upstream(Sent::Maybe, _),
+                        )
+                )
             });
-            let end = credential_end(method, got, own, unread, refused, gate_refused, asked, out);
+            let end = credential_end(
+                method,
+                got,
+                own,
+                GateReads {
+                    unread,
+                    refused,
+                    gate_refused,
+                    asked,
+                    out,
+                },
+            );
             if host_read && !asked {
                 // The one line tells the cause where the outcome cannot
                 // (tehas-app/tehas-factory#5533).
@@ -526,6 +540,25 @@ impl CredentialHost for CredentialDesk {
     }
 }
 
+/// What the gate read of one credential call, told in the five words
+/// the end of the call answers to: the answer a row would not take,
+/// the code hosts refusal at its own edge, a request the gate refused
+/// before or after it left, whether the call asked the wire at all,
+/// and whether a request of it left (tehas-app/tehas-factory#5533).
+#[derive(Clone, Copy)]
+struct GateReads {
+    /// An answer the row would not take: fail closed, unread.
+    unread: bool,
+    /// The code host refused the call at its own edge.
+    refused: bool,
+    /// The gate refused a request of this call.
+    gate_refused: bool,
+    /// Whether the call asked the wire anything at all.
+    asked: bool,
+    /// Whether a request of the call left the gate.
+    out: bool,
+}
+
 /// The end of one credential call, read off the values of the call alone
 /// with no component and no wire in the room: what the rows gave (`got`),
 /// the word the export itself gave (`own`), and the readings the gate
@@ -537,12 +570,15 @@ fn credential_end(
     method: Method,
     got: Result<Item, p::Outcome>,
     own: Option<p::Outcome>,
-    unread: bool,
-    refused: bool,
-    gate_refused: bool,
-    asked: bool,
-    out: bool,
+    reads: GateReads,
 ) -> Result<Item, p::Outcome> {
+    let GateReads {
+        unread,
+        refused,
+        gate_refused,
+        asked,
+        out,
+    } = reads;
     let host_read = matches!(method, Method::Mint | Method::SignedIn | Method::AppMade);
     if host_read && !asked {
         // The component entered the call and answered it without asking
@@ -565,30 +601,31 @@ fn credential_end(
         // reading: fail closed, unread.
         return Err(p::Outcome::Unread(p::Unread::Inconsistent));
     }
-    if host_read && own.is_some() && gate_refused && got.is_err() {
-        // The gate refused a request of this call and the host made no
-        // end of its own out of it: a row never answered and took
-        // nothing, and the plugin told its own word at the end of the
-        // call. The call ends as the refusal the plugin reports, never
-        // as the unread of rows that never answered. Where the rows
-        // stand taken whole, `got` is the end whatever the plugin says
-        // after them: the word of the plugin counts only where the host
-        // has no answer of its own to give, else a proven success is
-        // thrown away while the thing it proves stands. And no end says
-        // sent no once a request of the call has left the gate
-        // (tehas-app/tehas-factory#5533).
-        let word = own.unwrap();
-        if out {
-            if let p::Outcome::Unavailable { why, sent } = &word {
-                if *sent == p::Sent::No {
-                    return Err(p::Outcome::Unavailable {
-                        why: *why,
-                        sent: p::Sent::Maybe,
-                    });
+    if host_read && gate_refused && got.is_err() {
+        if let Some(word) = own {
+            // The gate refused a request of this call and the host made
+            // no end of its own out of it: a row never answered and took
+            // nothing, and the plugin told its own word at the end of the
+            // call. The call ends as the refusal the plugin reports,
+            // never as the unread of rows that never answered. Where the
+            // rows stand taken whole, `got` is the end whatever the
+            // plugin says after them: the word of the plugin counts only
+            // where the host has no answer of its own to give, else a
+            // proven success is thrown away while the thing it proves
+            // stands. And no end says sent no once a request of the call
+            // has left the gate (tehas-app/tehas-factory#5533).
+            if out {
+                if let p::Outcome::Unavailable { why, sent } = &word {
+                    if *sent == p::Sent::No {
+                        return Err(p::Outcome::Unavailable {
+                            why: *why,
+                            sent: p::Sent::Maybe,
+                        });
+                    }
                 }
             }
+            return Err(word);
         }
-        return Err(word);
     }
     got
 }

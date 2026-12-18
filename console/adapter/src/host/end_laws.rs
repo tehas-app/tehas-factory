@@ -7,7 +7,7 @@
 //! and the code hosts own refusal stand where they stood
 //! (tehas-app/tehas-factory#5533).
 
-use super::{credential_end, Item, Method};
+use super::{credential_end, GateReads, Item, Method};
 use tehas_ports::{self as p, Passing, Sent};
 
 /// The rows of the call stand taken whole: this is the answer the host
@@ -48,11 +48,13 @@ fn the_whole_rows_of_the_mint_stand_against_every_word_of_the_plugin() {
             Method::Mint,
             whole(),
             Some(word.clone()),
-            false,
-            false,
-            true,
-            true,
-            false,
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: true,
+                asked: true,
+                out: false,
+            },
         );
         assert_eq!(
             end,
@@ -69,11 +71,13 @@ fn the_whole_rows_of_the_sign_in_stand_against_every_word_of_the_plugin() {
             Method::SignedIn,
             whole(),
             Some(word.clone()),
-            false,
-            false,
-            true,
-            true,
-            false,
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: true,
+                asked: true,
+                out: false,
+            },
         );
         assert_eq!(
             end,
@@ -90,11 +94,13 @@ fn the_whole_rows_of_the_made_app_stand_against_every_word_of_the_plugin() {
             Method::AppMade,
             whole(),
             Some(word.clone()),
-            false,
-            false,
-            true,
-            true,
-            false,
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: true,
+                asked: true,
+                out: false,
+            },
         );
         assert_eq!(
             end,
@@ -110,11 +116,13 @@ fn an_error_of_the_rows_takes_the_word_of_the_plugin() {
         Method::Mint,
         lost(),
         Some(p::Outcome::Forbidden),
-        false,
-        false,
-        true,
-        true,
-        false,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
     );
     assert_eq!(
         end,
@@ -129,11 +137,13 @@ fn the_word_of_the_plugin_counts_only_where_the_gate_refused() {
         Method::Mint,
         lost(),
         Some(p::Outcome::Forbidden),
-        false,
-        false,
-        false,
-        true,
-        false,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: false,
+            asked: true,
+            out: false,
+        },
     );
     assert_eq!(
         end,
@@ -152,11 +162,13 @@ fn a_word_that_says_nothing_left_becomes_maybe_once_a_request_left() {
         Method::Mint,
         lost(),
         Some(word),
-        false,
-        false,
-        true,
-        true,
-        true,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: true,
+        },
     );
     assert_eq!(
         end,
@@ -178,11 +190,13 @@ fn a_word_that_says_nothing_left_stays_while_nothing_left() {
         Method::Mint,
         lost(),
         Some(word.clone()),
-        false,
-        false,
-        true,
-        true,
-        false,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
     );
     assert_eq!(
         end,
@@ -197,11 +211,13 @@ fn the_unread_of_a_refused_answer_stands_over_the_word_of_the_plugin() {
         Method::SignedIn,
         whole(),
         Some(p::Outcome::Forbidden),
-        true,
-        false,
-        true,
-        true,
-        false,
+        GateReads {
+            unread: true,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
     );
     assert_eq!(
         end,
@@ -219,11 +235,13 @@ fn the_sites_own_refusal_stands_over_the_word_of_the_plugin() {
             why: Passing::Server,
             sent: Sent::Maybe,
         }),
-        false,
-        true,
-        true,
-        true,
-        true,
+        GateReads {
+            unread: false,
+            refused: true,
+            gate_refused: true,
+            asked: true,
+            out: true,
+        },
     );
     assert_eq!(
         end,
@@ -238,11 +256,13 @@ fn the_sites_own_refusal_stands_over_the_unread() {
         Method::SignedIn,
         whole(),
         None,
-        true,
-        true,
-        false,
-        true,
-        false,
+        GateReads {
+            unread: true,
+            refused: true,
+            gate_refused: false,
+            asked: true,
+            out: false,
+        },
     );
     assert_eq!(
         end,
@@ -257,11 +277,13 @@ fn a_plugin_that_asked_nothing_ends_the_call_with_its_own_word() {
         Method::Mint,
         whole(),
         Some(p::Outcome::Refused(p::Refusal::Invalid)),
-        false,
-        false,
-        false,
-        false,
-        false,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: false,
+            asked: false,
+            out: false,
+        },
     );
     assert_eq!(
         end,
@@ -276,11 +298,13 @@ fn a_plugin_that_asked_nothing_and_spoke_nothing_ends_readonly() {
         Method::Mint,
         whole(),
         None,
-        false,
-        false,
-        false,
-        false,
-        false,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: false,
+            asked: false,
+            out: false,
+        },
     );
     assert_eq!(
         end,
@@ -291,7 +315,18 @@ fn a_plugin_that_asked_nothing_and_spoke_nothing_ends_readonly() {
 
 #[test]
 fn the_export_answers_for_the_app_call_and_no_reading_overthrows_it() {
-    let end = credential_end(Method::App, lost(), None, false, false, true, true, false);
+    let end = credential_end(
+        Method::App,
+        lost(),
+        None,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
+    );
     assert_eq!(
         end,
         lost(),
