@@ -4355,3 +4355,421 @@ fn no_record_no_told_line_and_no_outcome_carries_a_credential_byte() {
         }
     }
 }
+
+/// The five credential calls' entry rows, as a vetted entry gives them:
+/// the App read, the mint's read of the grant and write of the token,
+/// the exchange and the person read, the group question, and the made
+/// conversion. Each row names its one call in `methods`, and the laws
+/// beside this walk each call through the entry's own opening
+/// ([`Gate::begin_entry`]) to the wire, where the request that leaves
+/// is held to the row. The group question's variable wears the name
+/// the host's argument arm reads, as the published row must: the arm
+/// fills name, code and back alone, so a row that named its variable
+/// another word could never send.
+fn entry_reach() -> tehas_ports::Reach {
+    use std::collections::BTreeMap;
+    use tehas_ports::reach::{Answer, Member, Shape};
+    let exact_row = |method: &str,
+                     path: &str,
+                     credential: tehas_ports::Class,
+                     vars: Vec<(&str, &str, tehas_ports::Source)>,
+                     body: Option<Shape>,
+                     methods: Vec<&str>,
+                     take: Vec<(&str, Vec<&str>)>| {
+        tehas_ports::Exact {
+            origin: s("api"),
+            method: s(method),
+            path: s(path),
+            vars: vars
+                .into_iter()
+                .map(|(name, ty, source)| {
+                    (
+                        name.to_string(),
+                        tehas_ports::Var {
+                            ty: ty.to_string(),
+                            source,
+                            after: None,
+                        },
+                    )
+                })
+                .collect(),
+            keys: BTreeMap::new(),
+            body,
+            credential,
+            search: None,
+            methods: methods.into_iter().map(str::to_string).collect(),
+            at: None,
+            answer: (!take.is_empty()).then_some(Answer {
+                take: take
+                    .into_iter()
+                    .map(|(word, place)| {
+                        (
+                            word.to_string(),
+                            place
+                                .into_iter()
+                                .map(|m| Member::Word(m.to_string()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                equal: BTreeMap::new(),
+                standings: BTreeMap::new(),
+                show: None,
+            }),
+            app: None,
+            grants: None,
+            needs: None,
+            pages: None,
+            form: None,
+        }
+    };
+    use tehas_ports::Source::{Argument, Instance, Taken};
+    tehas_ports::Reach {
+        roots: vec![tehas_ports::Root {
+            origin: s("api"),
+            path: s("/spaces/{owner}/{name}"),
+            barred: vec![],
+        }],
+        locators: vec![],
+        exact: vec![
+            exact_row(
+                "GET",
+                "/app",
+                tehas_ports::Class::App,
+                vec![],
+                None,
+                vec!["credentials.app"],
+                vec![],
+            ),
+            exact_row(
+                "GET",
+                "/repos/{owner}/{name}/installation",
+                tehas_ports::Class::App,
+                vec![("owner", "word", Instance), ("name", "word", Instance)],
+                None,
+                vec!["credentials.mint"],
+                vec![("grant", vec!["id"])],
+            ),
+            exact_row(
+                "POST",
+                "/app/installations/{grant}/access_tokens",
+                tehas_ports::Class::App,
+                vec![("grant", "number", Taken), ("name", "text(100)", Instance)],
+                Some(Shape::Map(
+                    [(
+                        "repository".to_string(),
+                        Shape::Text("{name}".to_string()),
+                    )]
+                    .into_iter()
+                    .collect(),
+                )),
+                vec!["credentials.mint"],
+                vec![
+                    ("token", vec!["access_token"]),
+                    ("until", vec!["expires_at"]),
+                ],
+            ),
+            exact_row(
+                "POST",
+                "/login/oauth/access_token",
+                tehas_ports::Class::None,
+                vec![("code", "code", Argument)],
+                Some(Shape::Map(
+                    [("code".to_string(), Shape::Text("{code}".to_string()))]
+                        .into_iter()
+                        .collect(),
+                )),
+                vec!["credentials.signed_in"],
+                vec![("token", vec!["access_token"]), ("until", vec!["expires_at"])],
+            ),
+            exact_row(
+                "GET",
+                "/user",
+                tehas_ports::Class::Taken,
+                vec![],
+                None,
+                vec!["credentials.signed_in"],
+                vec![("login", vec!["login"])],
+            ),
+            exact_row(
+                "GET",
+                "/users/{name}",
+                tehas_ports::Class::None,
+                vec![("name", "login", Argument)],
+                None,
+                vec!["credentials.is_group"],
+                vec![],
+            ),
+            exact_row(
+                "POST",
+                "/app-manifests/{code}/conversions",
+                tehas_ports::Class::None,
+                vec![("code", "code", Argument)],
+                None,
+                vec!["credentials.app_made"],
+                vec![],
+            ),
+        ],
+        chosen: vec![],
+        persisted: None,
+        search: None,
+        authored: None,
+        answers: None,
+        headers: Default::default(),
+    }
+}
+
+/// The gate of the entry's opening laws: the grant's reach is the five
+/// entry rows, and the holder's assertion stands where a law signs.
+fn entry_gate(app: Option<&str>) -> Gate<FakeWire, CredKeys> {
+    Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        cred_grant(entry_reach()),
+        Limits::default(),
+        FakeWire::default(),
+        CredKeys {
+            app: app.map(|a| token(a, 3600)),
+            app_asks: 0,
+        },
+    )
+}
+
+/// One route of the entry's plan as the host makes it: the place, the
+/// verb and the bounds of the row, with the variables, the query and
+/// the persisted document empty, for the host fills the row and the
+/// gate holds it by the row itself (tehas-app/tehas-factory#5533).
+fn entry_route(method: &str, path: &str, body: Option<u32>) -> Route {
+    let write = matches!(method, "POST" | "PATCH" | "PUT" | "DELETE");
+    Route {
+        origin: s("api"),
+        method: s(method),
+        path: s(path),
+        vars: vec![],
+        query: vec![],
+        body,
+        write,
+        idempotent: !write,
+        persisted: None,
+    }
+}
+
+/// The App call through the entry's opening: the one row the entry
+/// carries leaves as that row, over the holder's assertion and nothing
+/// else, with no variable of the component's in its place
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_app_entry_call_sends_the_request_of_its_row() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under("credentials.app", vec![entry_route("GET", "/app", None)]),
+        soon(),
+    )
+    .expect("the App read of the entry begins");
+    g.arm_credential(cred_values());
+    g.request(get("/app", &[])).expect("the App read leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1, "the call of one row sends one request");
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[0].url, "https://api.example.com/app");
+    assert_eq!(
+        seen[0].credential.as_deref(),
+        Some(APP_ASSERTION),
+        "the App row goes over the holder's assertion"
+    );
+    g.end();
+}
+
+/// The group question through the entry's opening: it asks no
+/// credential, so its request leaves with none, and the account it
+/// asks about stands in the place the row named, filled whole
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_group_question_entry_call_sends_the_request_of_its_row() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "credentials.is_group",
+            vec![entry_route("GET", "/users/{name}", None)],
+        ),
+        soon(),
+    )
+    .expect("the group question of the entry begins");
+    let mut values = cred_values();
+    values.name = Some("octo-cat".to_string());
+    g.arm_credential(values);
+    g.request(get("/users/{name}", &[]))
+        .expect("the group question leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(
+        seen[0].url, "https://api.example.com/users/octo-cat",
+        "the account fills the place the row named"
+    );
+    assert_eq!(
+        seen[0].credential, None,
+        "the group question asks no credential and carries none"
+    );
+    g.end();
+}
+
+/// The mint through the entry's opening: the read of the grant leaves
+/// first over the holder's assertion, the write of the token follows
+/// with the figure that read took, in the very place the row named,
+/// its body naming the repository the instance gave and nothing else
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_mint_entry_call_sends_the_requests_of_its_rows() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.mint",
+            vec![
+                entry_route("GET", "/repos/{owner}/{name}/installation", None),
+                entry_route(
+                    "POST",
+                    "/app/installations/{grant}/access_tokens",
+                    Some(4096),
+                ),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the mint of the entry begins");
+    g.arm_credential(cred_values());
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"id":7,"permissions":{"contents":"write"}}"#)));
+    g.request(get("/repos/{owner}/{name}/installation", &[]))
+        .expect("the read of the grant leaves");
+    g.wire_mut().script.push_back(Ok(ok(
+        format!(
+            "{{\"access_token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\"}}",
+            expires_in_an_hour()
+        )
+        .as_bytes(),
+    )));
+    let mut ask = get("/app/installations/{grant}/access_tokens", &[]);
+    ask.method = s("POST");
+    g.request(ask).expect("the write of the token leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 2, "the mint sends its read and then its write");
+    assert_eq!(
+        seen[0].url,
+        "https://api.example.com/repos/acme/widgets/installation",
+        "the instance's words fill the grant's place whole"
+    );
+    assert_eq!(seen[0].credential.as_deref(), Some(APP_ASSERTION));
+    assert_eq!(
+        seen[1].url,
+        "https://api.example.com/app/installations/7/access_tokens",
+        "the figure the read took stands where the write's row named it"
+    );
+    assert_eq!(seen[1].credential.as_deref(), Some(APP_ASSERTION));
+    let body = String::from_utf8_lossy(seen[1].body.as_deref().unwrap_or_default()).into_owned();
+    assert!(
+        body.contains("widgets") && body.contains("repository"),
+        "the body names the instance's repository by the row's template: {body}"
+    );
+    g.end();
+}
+
+/// The sign-in through the entry's opening: the exchange leaves with
+/// no credential and the code the call gave riding in the body the row
+/// holds; the person read follows under the token that exchange took,
+/// the token of the answer and never one the component named
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_sign_in_entry_call_sends_the_requests_of_its_rows() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "credentials.signed_in",
+            vec![
+                entry_route("POST", "/login/oauth/access_token", Some(4096)),
+                entry_route("GET", "/user", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the sign-in of the entry begins");
+    g.arm_credential(cred_values());
+    g.wire_mut().script.push_back(Ok(ok(
+        format!(
+            "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
+            expires_in_an_hour()
+        )
+        .as_bytes(),
+    )));
+    let mut exchange = get("/login/oauth/access_token", &[]);
+    exchange.method = s("POST");
+    g.request(exchange).expect("the exchange leaves");
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"login":"tehas-person","id":77}"#)));
+    g.request(get("/user", &[])).expect("the person read leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 2, "the exchange and then the read of the person");
+    assert_eq!(seen[0].url, "https://api.example.com/login/oauth/access_token");
+    assert_eq!(
+        seen[0].credential, None,
+        "the exchange asks no credential: it is the one that buys it"
+    );
+    let body = String::from_utf8_lossy(seen[0].body.as_deref().unwrap_or_default()).into_owned();
+    assert!(
+        body.contains(CODE),
+        "the code the call gave rides the body the row holds: {body}"
+    );
+    assert_eq!(seen[1].url, "https://api.example.com/user");
+    assert_eq!(
+        seen[1].credential.as_deref(),
+        Some(EXCHANGE_TOKEN),
+        "the person read goes under the token the exchange took"
+    );
+    g.end();
+}
+
+/// The made conversion through the entry's opening: it asks no
+/// credential, the setup code rides the place the row named, and the
+/// request that leaves holds no other byte the call was armed with
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_app_made_entry_call_sends_the_request_of_its_row() {
+    let mut g = entry_gate(None);
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app_made",
+            vec![entry_route("POST", "/app-manifests/{code}/conversions", None)],
+        ),
+        soon(),
+    )
+    .expect("the made conversion of the entry begins");
+    let mut values = cred_values();
+    values.client = Some(tehas_ports::reach::edge::Client {
+        id: "cli-9f8e7d".to_string(),
+        secret: Secret::new("cl13nt-s3cr3t"),
+    });
+    g.arm_credential(values);
+    let mut ask = get("/app-manifests/{code}/conversions", &[]);
+    ask.method = s("POST");
+    g.request(ask).expect("the made conversion leaves");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "POST");
+    assert!(
+        seen[0].url.starts_with("https://api.example.com/app-manifests/")
+            && seen[0].url.ends_with("/conversions")
+            && seen[0].url.contains(CODE),
+        "the code rides the place the row named: {}",
+        seen[0].url
+    );
+    assert_eq!(seen[0].credential, None, "the conversion asks no credential");
+    let line = format!("{} {}", seen[0].url, seen[0].method);
+    assert!(
+        !line.contains("cl13nt-s3cr3t") && !line.contains("cli-9f8e7d"),
+        "the holder's client words stand in no leaving request: {line}"
+    );
+    g.end();
+}
