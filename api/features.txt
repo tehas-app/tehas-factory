@@ -39,5 +39,5 @@ config-set
 plugins
 adapter
 adapter-upstream
-lean
 adapter-upstream-login
+lean

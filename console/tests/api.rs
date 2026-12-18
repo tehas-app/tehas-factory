@@ -198,7 +198,7 @@ fn json_the_version_the_release_the_repository_and_the_features() {
             format!("{gone} null")
         );
     }
-    assert_eq!(raw(".features | last", o), "adapter-upstream-login");
+    assert_eq!(raw(".features | last", o), "lean");
     assert_eq!(raw(".features | length", o), "39");
     assert_eq!(raw(r#".features | index("host-bridge-tokens")"#, o), "null");
     // Every word of features is in the manual's example and has its own
@@ -355,11 +355,11 @@ fn json_flags_names_every_registered_feature_lean_on_and_the_building_ones_off()
         "null"
     );
     // The shipped words come next, in the registry's order: the three 2.1
-    // ships, then lean, which 2.2 adds after them; the word of the
-    // upstream's bot login closes the list.
+    // ships and the word of the upstream's bot login, which closed 2.1's
+    // list, then lean, which ships after them.
     assert_eq!(
         raw(r#".features[-5:] | join(" ")"#, &r.out),
-        "plugins adapter adapter-upstream lean adapter-upstream-login"
+        "plugins adapter adapter-upstream adapter-upstream-login lean"
     );
     assert_eq!(
         raw(r#"keys_unsorted | join(" ")"#, &r.out),

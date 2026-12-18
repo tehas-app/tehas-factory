@@ -41,8 +41,8 @@
     "plugins",
     "adapter",
     "adapter-upstream",
-    "lean",
-    "adapter-upstream-login"
+    "adapter-upstream-login",
+    "lean"
   ],
   "flags": {
     "plugins": false,
