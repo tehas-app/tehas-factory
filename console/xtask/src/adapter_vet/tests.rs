@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tehas_core::features::AdapterPin;
 use tehas_core::plugin::dist;
-use tehas_core::plugin::vetted::{parse_defaults, DefaultEntry, Defaults, Entry};
+use tehas_core::plugin::vetted::{parse_defaults, DefaultEntry, Defaults, Entry, Origin};
 
 const TAG: &str = "v2.0.0-alpha.9";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -366,6 +366,66 @@ fn a_wider_reach_is_named() {
             .iter()
             .any(|l| l.what == "entry.reach" && l.verdict == "wider"),
         "{lines:?}"
+    );
+}
+
+/// An entry that gains a row saying factory on an origin the table
+/// gives no credential (tehas-app/tehas-factory#5515) is wider: such a
+/// row lets the factory's token onto a host that stands bare today,
+/// and nothing on the closed list covers it.
+#[test]
+fn an_entry_that_gains_a_token_row_on_an_origin_of_none_is_wider() {
+    let d = derived(&fixture());
+    let mut now = d.entry.clone();
+    now.origins.as_mut().unwrap().push(Origin {
+        id: "web".to_string(),
+        host: "pages.example".to_string(),
+        credential: false,
+    });
+    now.reach.as_mut().unwrap().exact.push(tehas_ports::Exact {
+        origin: "web".to_string(),
+        method: "GET".to_string(),
+        path: "/files/{no}/{file}".to_string(),
+        vars: [
+            (
+                "no".to_string(),
+                tehas_ports::Var {
+                    ty: "number".to_string(),
+                    source: tehas_ports::Source::Argument,
+                    after: None,
+                },
+            ),
+            (
+                "file".to_string(),
+                tehas_ports::Var {
+                    ty: "text(255)".to_string(),
+                    source: tehas_ports::Source::Argument,
+                    after: None,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        keys: Default::default(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: vec!["board.file".to_string()],
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    });
+    let base = d.entry;
+    let lines = diff::entry_differences(&base, &now);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.what == "entry.reach" && l.verdict == "wider"),
+        "a gained token row is named wider: {lines:?}"
     );
 }
 
