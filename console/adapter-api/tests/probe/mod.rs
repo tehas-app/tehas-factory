@@ -37,7 +37,7 @@ use wasmtime::{
     Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
 };
 use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldItem};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId, WorldItem};
 
 fn dir(path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -253,9 +253,41 @@ fn aliased_tags(
     )
 }
 
+/// The credential interface `world` exports, each function a trap: these
+/// laws ask no component for a credential, but a component of the world
+/// carries the interface whole. Nothing where the world does not name it.
+fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
+    let mut funcs = String::new();
+    for item in resolve.worlds[world].exports.values() {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        if resolve.interfaces[*id].name.as_deref() != Some("credential") {
+            continue;
+        }
+        let name = resolve.id_of(*id).expect("the credential's name");
+        for f in resolve.interfaces[*id].functions.values() {
+            let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
+            assert_eq!(
+                (sig.params.as_slice(), sig.results.as_slice()),
+                (&[][..], &[WasmType::I32][..]),
+                "{} takes nothing and answers by one number",
+                f.name
+            );
+            writeln!(
+                funcs,
+                "(func (export \"{name}#{}\") (result i32) unreachable)",
+                f.name
+            )
+            .unwrap();
+        }
+    }
+    funcs
+}
+
 /// The probe's core module of `kind`, as WAT, from the site interface of
 /// `resolve`.
-fn module(resolve: &Resolve, kind: &Kind) -> String {
+fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
     // A foreign world's extra imports (Kind::Foreign): instance and
     // function name, each a `func(n: u32) -> u32`. Every one is asked in
     // the dtors below, so the encoder keeps it in the component.
@@ -471,6 +503,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         )
         .unwrap();
     }
+    funcs.push_str(&credential_traps(resolve, world));
     format!(
         "(module\n{imports}\
          (memory (export \"memory\") 1)\n\
@@ -549,7 +582,7 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         .map(|(id, _)| id)
         .expect("the world has a site");
     let site = resolve.id_of(site).expect("the site's name");
-    let wat = module(&resolve, &kind);
+    let wat = module(&resolve, world, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,
