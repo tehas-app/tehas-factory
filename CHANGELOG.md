@@ -21,7 +21,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.2.0-alpha.9 (2026-12-18)
 
-The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the factory: its crate leaves, the plan's filing and the update's carry read the operator's own code host through the adapter host, the route table reads the credential source words the plugin writes, the credential calls of the gate, the desk, the socket and the client move onto the credential port, and the adapter's default name comes from the release's own entries. For test hosts only: interfaces may still change between alphas.
+The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the factory: filing a plan and the pause carried by an update now go through the operator's adapter host, the route table reads the credential words the plugin writes, and every credential call goes through the credential port. For test hosts only: interfaces may still change between alphas.
 
 ### Changes
 
@@ -34,13 +34,12 @@ The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the 
 
 ### Known issues
 
-- The start program's approval cases stand red: the approval of an open issue from the host, the release host's read of GitHub, and the withdrawal of a waiting approval answer "no site serves the tickets port" where the removed client answered directly (tehas-app/tehas-factory#5079).
-- A first install does not carry a live pause of the old control issue to the host flag: the carry read needs the site (tehas-app/tehas-factory#5079).
-- The fresh install's exact file list still expects the ready label's creation, which left with the built-in label ensure (tehas-app/tehas-factory#5181, tehas-app/tehas-factory#5183).
-- The shared build's count still counts the removed crate (tehas-app/tehas-factory#5255).
-- A second dispatch-lock run asks the store for one project-pin read more than the built-in path needed, asked by the update carry's pinned handle read; a law update riding the follow of tehas-app/tehas-factory#5178 cures it.
-- The release read of the console update command stands red on the alpha red list until its change brings it onto the plugin's answers (tehas-app/tehas-factory#5218).
-- Signing in with a person's token does not yet complete: its exchange through the credential port waits in tehas-app/tehas-factory#5230, and the second pass of the code host interface with it in tehas-app/tehas-factory#5223.
+- Signing in does not complete yet: the gate's exchange through the credential port lands next (tehas-app/tehas-factory#5230).
+- Where no adapter host serves the tickets, tehas start cannot approve an open issue from the host or withdraw a waiting approval; it stops and starts nothing (tehas-app/tehas-factory#5079).
+- A first install does not carry a pause set on the old control issue over to the host: pause the host by hand after the install (tehas-app/tehas-factory#5079).
+- A fresh install no longer makes the tehas:ready label in the repository: make it by hand before the first issue is labelled (tehas-app/tehas-factory#5181).
+- The update page of the console does not read the newest release yet (tehas-app/tehas-factory#5218).
+- The pins task of the checkout refuses its reads of releases and tags (tehas-app/tehas-factory#5444).
 
 ### Adopter action
 
