@@ -386,7 +386,8 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             _ => None,
         };
         let flat = matches!(answer, Some(Type::Bool));
-        assert!(flat || import.retptr, "{} answers through memory", f.name);
+        let said = if flat { "directly" } else { "through memory" };
+        assert_eq!(import.retptr, !flat, "{} must answer {}", f.name, said);
         if matches!(kind, Kind::Stub) {
             if f.name == "realms" {
                 // The empty list, as the answer's memory: the ok tag and a
