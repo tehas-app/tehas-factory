@@ -5255,6 +5255,13 @@ fn signed_location(pairs: &[(&str, &str)]) -> String {
     format!("https://objects.example.net{STORE_PATH}?{}", q.join("&"))
 }
 
+/// The store's answer address with these query pairs, at a path written
+/// as the server wrote it: the dash plain, or the dash percent-written.
+fn signed_at(path: &str, pairs: &[(&str, &str)]) -> String {
+    let q: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("https://objects.example.net{path}?{}", q.join("&"))
+}
+
 /// The store's download route: a read of the asset path, no key listed,
 /// as the published table holds it.
 fn store_route(origin: &str, query: Vec<(String, Type)>) -> Route {
@@ -5518,6 +5525,68 @@ fn a_hop_where_a_row_of_another_credential_word_stands_is_refused() {
         let a = sink_follow(&mut g, &signed_location(&SIGNED_PAIRS)).expect("the hop is carried");
         assert_eq!(a.status, 200);
     }
+}
+
+/// The attachment read of the call: the published table's download row
+/// path, at the store's origin, of no key listed.
+fn attachment_route(origin: &str) -> Route {
+    Route {
+        origin: s(origin),
+        method: s("GET"),
+        path: s("/user-attachments/assets/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::BigId))],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+/// The download call of the attachment law: the asset read of the api
+/// beside the attachment read of the store origin, of no key listed.
+fn attachment_downloads() -> Call {
+    call(
+        Credential::Factory,
+        vec![asset_route("api"), attachment_route("objects")],
+        0,
+    )
+}
+
+#[test]
+fn a_signed_hop_to_the_attachment_row_is_refused_whichever_way_the_dash_is_written() {
+    // The carry fence compares the arriving path decoded, as the fill
+    // rules read the very same hop: the row of a credential word at the
+    // attachment place refuses the carried keys whether the server wrote
+    // the dash plain or percent-written, and only the percent-written
+    // answer tells the two readings apart (tehas-app/tehas-factory#5526).
+    for written in ["/user%2Dattachments/assets/7", "/user-attachments/assets/7"] {
+        let mut g = place_gate(p_row(
+            "/user-attachments/assets/{id}",
+            tehas_ports::Class::Person,
+        ));
+        g.begin(attachment_downloads(), soon(), None).unwrap();
+        assert_eq!(
+            after_send(sink_follow(&mut g, &signed_at(written, &SIGNED_PAIRS))),
+            Rule::Redirect,
+            "the row at the place refuses the hop written {written}"
+        );
+        assert_eq!(g.wire().seen.len(), 1, "only the read went out: {written}");
+    }
+    // With the row of none at the place the percent-written hop is
+    // carried: the refusal above is the row's, not a rule of the path.
+    let mut g = place_gate(p_row(
+        "/user-attachments/assets/{id}",
+        tehas_ports::Class::None,
+    ));
+    g.begin(attachment_downloads(), soon(), None).unwrap();
+    let a = sink_follow(
+        &mut g,
+        &signed_at("/user%2Dattachments/assets/7", &SIGNED_PAIRS),
+    )
+    .expect("with no row of a word the written dash is carried whole");
+    assert_eq!(a.status, 200, "the file came whole past the written dash");
+    assert_eq!(g.wire().seen.len(), 2, "the read and the carried hop");
 }
 
 #[test]
