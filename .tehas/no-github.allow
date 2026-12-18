@@ -29,6 +29,7 @@ api/vetted-list.sample.json # 4
 api/vetted-list.revoked.json # 4
 api/plugins-signers # 4 the signers of the list
 api/plugins-signers.sample.json # 4
+api/plugins-hosts # 4 the git hosts the release names
 
 # 5. The loaders' tables of old names
 console/core/src/settings/renamed.rs # 5

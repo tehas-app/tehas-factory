@@ -971,7 +971,8 @@ mod tests {
         // its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
         // above name by its pattern; those of the runner commands, still
-        // being built; and the vetted list and its signers.
+        // being built; the vetted list, its signers and the hosts the
+        // release names for plugin distribution.
         named.extend([
             "work-order",
             "adapter-operations",
@@ -1000,6 +1001,7 @@ mod tests {
             "remote-token",
             "vetted-list",
             "plugins-signers",
+            "plugins-hosts",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {

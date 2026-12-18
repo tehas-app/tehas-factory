@@ -455,6 +455,7 @@ fn events_that_cannot_be_read_start_no_cycle_exit_4_said_on_the_issue() {
     );
     assert_eq!(docker_runs(&w), 0);
     assert_eq!(w.calls("curl"), "");
+    w.denied_nothing();
     has(
         &w.notes(),
         "Tehas started no cycle: the issue's label events could not be read",
@@ -576,6 +577,7 @@ fn a_comment_that_cannot_be_posted_does_not_stop_the_cycle() {
         &cycle_line(&w),
         &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
     );
+    w.denied_nothing();
 }
 
 #[test]
