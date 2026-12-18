@@ -2035,7 +2035,7 @@ mod plugin_laws_tests;
 mod credential_laws;
 
 #[cfg(test)]
-mod pinworld_laws;
+mod pinworld_downloads;
 
 #[cfg(test)]
 mod tests {
