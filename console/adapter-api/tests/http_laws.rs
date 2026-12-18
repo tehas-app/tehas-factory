@@ -4425,7 +4425,7 @@ fn entry_reach() -> tehas_ports::Reach {
         }
     };
     use tehas_ports::Source::{Argument, Instance, Taken};
-    tehas_ports::Reach {
+    let mut reach = tehas_ports::Reach {
         roots: vec![tehas_ports::Root {
             origin: s("api"),
             path: s("/spaces/{owner}/{name}"),
@@ -4517,7 +4517,58 @@ fn entry_reach() -> tehas_ports::Reach {
         authored: None,
         answers: None,
         headers: Default::default(),
+    };
+    // The two mint rows carry the App's shape of the mint, the scopes it
+    // may ask and what full cannot do without, as the desk fixture has
+    // them: a mint row with none of the three is refused when the grant
+    // is made (tehas-app/tehas-factory#5533).
+    let mint_grants = || {
+        let perms = |list: &[(&str, &str)]| {
+            list.iter()
+                .map(|(n, l)| (n.to_string(), l.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        [
+            (
+                "full".to_string(),
+                perms(&[
+                    ("contents", "write"),
+                    ("issues", "write"),
+                    ("pull_requests", "write"),
+                ]),
+            ),
+            ("read".to_string(), perms(&[("contents", "read")])),
+            ("files".to_string(), perms(&[("contents", "read")])),
+        ]
+        .into_iter()
+        .collect()
+    };
+    for row in reach.exact.iter_mut() {
+        if row.methods.iter().any(|m| m == "credentials.mint") {
+            row.app = Some(tehas_ports::AppSpec {
+                assertion: "jwt-rs256".to_string(),
+                levels: ["read", "write", "admin"]
+                    .iter()
+                    .map(|w| w.to_string())
+                    .collect(),
+                beside: [("metadata".to_string(), "read".to_string())]
+                    .into_iter()
+                    .collect(),
+            });
+            row.grants = Some(mint_grants());
+            row.needs = Some(
+                [
+                    ("contents", "write"),
+                    ("issues", "write"),
+                    ("pull_requests", "write"),
+                ]
+                .iter()
+                .map(|(n, l)| (n.to_string(), l.to_string()))
+                .collect(),
+            );
+        }
     }
+    reach
 }
 
 /// The gate of the entry's opening laws: the grant's reach is the five
