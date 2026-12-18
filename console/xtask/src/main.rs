@@ -506,13 +506,14 @@ fn polyfills(args: &[String]) -> ExitCode {
 
 /// `pins check|move --root <dir> [--release <tag>]`: src/pins/. Its
 /// anonymous code host reads are plain anonymous `curl` calls of this
-/// program's own (src/pins/curl.rs), one page each, run with no
-/// credential, with the run's budget of one releases read and one tags
-/// read per named project.
+/// program's own (src/pins/curl.rs), one page each run with no
+/// credential, the pins taking each page with its full flag, with the
+/// run's budget of one releases read and one tags read per named
+/// project.
 fn pins_task(args: &[String]) -> ExitCode {
     let curl = pins::AnonCurl::on_path();
-    let anon = curl.anon();
-    ExitCode::from(pins::main(args, &*anon))
+    let pages = curl.pages();
+    ExitCode::from(pins::main(args, &pages))
 }
 
 fn test(args: &[String]) -> ExitCode {

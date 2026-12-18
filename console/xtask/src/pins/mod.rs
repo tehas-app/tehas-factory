@@ -42,7 +42,7 @@ mod solid;
 mod text;
 mod tools;
 
-pub use curl::AnonCurl;
+pub use curl::{AnonCurl, Page, Pages, PAGE};
 
 #[cfg(test)]
 mod tests;
@@ -53,16 +53,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::outln;
-use tehas_ports::{CodeHost, Got, Outcome, Release, Sent, Tag, Whole, ALL_MAX};
+use tehas_ports::{Outcome, Release, Sent, Tag};
 use text::{Held, Moved, Ver};
 use tools::{World, CADDY_FILES, TOOLS};
 
-/// The code host handle of the public project `repo` (`owner/name`), for
-/// its releases and tags, read without a credential. The wiring makes it;
-/// the tests give a fake.
-pub type AnonHost = dyn Fn(&str) -> Got<Box<dyn CodeHost + Send>> + Send + Sync;
-
-pub fn main(given: &[String], anon: &AnonHost) -> u8 {
+pub fn main(given: &[String], pages: &Pages) -> u8 {
     let (cmd, rest) = match given.split_first() {
         Some((c, r)) if c == "check" || c == "move" => (c.as_str(), r),
         _ => return usage(),
@@ -80,7 +75,10 @@ pub fn main(given: &[String], anon: &AnonHost) -> u8 {
         }
     }
     let Some(root) = root else { return usage() };
-    let world = Curl { anon, curl: "curl" };
+    let world = Curl {
+        pages,
+        curl: "curl",
+    };
     let result = if cmd == "check" {
         check(&root, &world).map(|lines| lines.into_iter().for_each(|l| outln!("{l}")))
     } else {
@@ -111,8 +109,9 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Each tool's pin and what its source offers: (tool, pinned, newest of the
-/// major, newest later major).
-type Plan = Vec<(&'static tools::Tool, Ver, Ver, Option<Ver>)>;
+/// major, newest later major, whether the code host's page came back
+/// full).
+type Plan = Vec<(&'static tools::Tool, Ver, Ver, Option<Ver>, bool)>;
 
 fn plan(env: &str, world: &dyn World) -> Result<Plan, String> {
     let mut out = Vec::new();
@@ -121,9 +120,10 @@ fn plan(env: &str, world: &dyn World) -> Result<Plan, String> {
             .ok_or_else(|| format!("host/versions.env has no {}", tool.key))?;
         let current =
             Ver::parse(&pinned).ok_or_else(|| format!("{}={pinned} is not X.Y.Z", tool.key))?;
-        let found = tools::versions(tool, world).map_err(|e| format!("{}: {e}", tool.name))?;
+        let (found, full) =
+            tools::versions(tool, world, current.0).map_err(|e| format!("{}: {e}", tool.name))?;
         let (pin, later) = text::choose(current, &found);
-        out.push((tool, current, pin, later));
+        out.push((tool, current, pin, later, full));
     }
     Ok(out)
 }
@@ -133,7 +133,14 @@ fn check(root: &Path, world: &dyn World) -> Result<Vec<String>, String> {
     let held = |later: Option<Ver>| later.map(|v| format!(" held {v}")).unwrap_or_default();
     let mut out: Vec<String> = plan(&env, world)?
         .into_iter()
-        .map(|(tool, current, pin, later)| format!("{} {current} {pin}{}", tool.name, held(later)))
+        .map(|(tool, current, pin, later, full)| {
+            let said = if full {
+                format!(" (read {PAGE})")
+            } else {
+                String::new()
+            };
+            format!("{} {current} {pin}{}{said}", tool.name, held(later))
+        })
         .collect();
     for c in solid::plan(&read(&root.join(solid::MAIN_RS))?, world)? {
         let kept = c
@@ -160,7 +167,7 @@ fn run(root: &Path, release: Option<&str>, world: &dyn World) -> Result<Vec<Stri
     let solid_plan = solid::plan(&main_was, world)?;
     let mut moved = Vec::new();
     let mut held = Vec::new();
-    for (tool, current, pin, later) in plan(&env, world)? {
+    for (tool, current, pin, later, _) in plan(&env, world)? {
         if let Some(v) = later {
             held.push(Held {
                 name: tool.name.into(),
@@ -312,7 +319,8 @@ const LIMIT_OUT: &str = "%{stderr}\\ntehas-limit: %header{x-ratelimit-remaining}
 
 /// The world through curl, tar, npm and the code host's anonymous reads.
 struct Curl<'a> {
-    anon: &'a AnonHost,
+    /// The consumer's page readers of the run, as the wiring hands them.
+    pages: &'a Pages,
     /// The curl it runs: `curl` on PATH, or a test's stub by its path, so
     /// no test changes the PATH every other test spawns by.
     curl: &'a str,
@@ -369,18 +377,12 @@ impl World for Curl<'_> {
         Ok(out.stdout)
     }
 
-    fn gh_releases(&self, repo: &str) -> Result<Vec<Release>, String> {
-        let mut host = (self.anon)(repo).map_err(|o| cannot(repo, &o))?;
-        host.releases(ALL_MAX)
-            .map(Whole::into_items)
-            .map_err(|o| cannot(repo, &o))
+    fn gh_releases(&self, repo: &str) -> Result<Page<Release>, String> {
+        (self.pages.0)(repo).map_err(|o| cannot(repo, &o))
     }
 
-    fn gh_tags(&self, repo: &str) -> Result<Vec<Tag>, String> {
-        let mut host = (self.anon)(repo).map_err(|o| cannot(repo, &o))?;
-        host.tags(ALL_MAX)
-            .map(Whole::into_items)
-            .map_err(|o| cannot(repo, &o))
+    fn gh_tags(&self, repo: &str) -> Result<Page<Tag>, String> {
+        (self.pages.1)(repo).map_err(|o| cannot(repo, &o))
     }
 
     fn unpack(&self, archive: &[u8], member: &str) -> Result<String, String> {

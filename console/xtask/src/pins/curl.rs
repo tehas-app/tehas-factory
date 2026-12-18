@@ -18,7 +18,10 @@
 //! bounded read, said as the ports say a read cut past its bound, never
 //! vouched whole and never answered as none, asked at the page's own
 //! count or past it alike. A page with room left is the whole list within
-//! the bound.
+//! the bound: the handle keeps that strict answer for the ports' road.
+//! The pins' consumer does not ride it: it takes the one page with its
+//! full flag, and a pin older than a full page is refused in the
+//! consumer's own words, never said absent.
 //!
 //! The budget is kept per run: each named project gets at most one
 //! releases read and one tags read, however many pinned tools name it. A
@@ -37,7 +40,7 @@ use tehas_ports::{
     Reports, Rev, Sent, Tag, TagName, Took, Unread, WebLink, Whole, Window,
 };
 
-use super::{AnonHost, LIMIT_OUT};
+use super::LIMIT_OUT;
 
 /// Why one curl read did not bring its answer: our words for the task's
 /// stderr, and the outcome the ports' road carries.
@@ -70,7 +73,44 @@ const TOKEN_VARS: [&str; 4] = [
 
 /// The one page size every read asks for. The site answers at most this
 /// many items in one call; a read is one page, never a paginated list.
-const PAGE: u32 = 100;
+pub const PAGE: u32 = 100;
+
+/// The one page as the pins' consumer reads it: the items it brought
+/// and the flag that says the page came back full, meaning the list may
+/// continue past what was read.
+#[derive(Debug)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub full: bool,
+}
+
+impl<T> Page<T> {
+    /// The page of a list's answer, as far as the one read reaches.
+    pub fn of(items: Vec<T>) -> Page<T> {
+        let full = items.len() >= PAGE as usize;
+        Page {
+            items: items.into_iter().take(PAGE as usize).collect(),
+            full,
+        }
+    }
+}
+
+/// One project's anonymous handle made on demand: the shape the strict
+/// road of the ports is asked in. The consumer's readers below are the
+/// road the task rides; the maker stands for the laws that vouch the
+/// handle's strictness.
+#[cfg(test)]
+pub type AnonHost = dyn Fn(&str) -> Got<Box<dyn CodeHost + Send>> + Send + Sync;
+
+/// The consumer's reader of one project's releases: its page, with its
+/// full flag.
+pub type AnonReleases = dyn Fn(&str) -> Got<Page<Release>> + Send + Sync;
+
+/// The consumer's reader of one project's tags, as the releases reader.
+pub type AnonTags = dyn Fn(&str) -> Got<Page<Tag>> + Send + Sync;
+
+/// The consumer's two readers of a run, as the wiring hands them over.
+pub type Pages = (Box<AnonReleases>, Box<AnonTags>);
 
 /// The read url of one project's `what` (`releases` or `tags`): the public
 /// API of GitHub, asked anonymously, one page.
@@ -114,8 +154,12 @@ impl AnonCurl {
         }
     }
 
-    /// The anonymous handle maker the pins World is given: a handle of
-    /// `repo` per asking, all serving from this run's budget.
+    /// The anonymous handle maker of the ports' road: a handle of
+    /// `repo` per asking, all serving from this run's budget. The
+    /// handle answers a full page as a read cut past its bound, at any
+    /// asking; the laws vouch that strictness, and the consumer's page
+    /// readers are the road the task rides.
+    #[cfg(test)]
     pub fn anon(&self) -> Box<AnonHost> {
         let curl = self.clone();
         Box::new(move |repo: &str| {
@@ -124,6 +168,34 @@ impl AnonCurl {
                 repo: repo.to_string(),
             }) as Box<dyn CodeHost + Send>)
         })
+    }
+
+    /// The consumer's page readers of this run: each takes the run's
+    /// one read of the project and keeps the page with its full flag.
+    /// The consumer does not ride the strict handle above: a full page
+    /// is its answer, not a cut.
+    pub fn pages(&self) -> Pages {
+        let releases = {
+            let curl = self.clone();
+            Box::new(move |repo: &str| {
+                let host = Host {
+                    curl: curl.clone(),
+                    repo: repo.to_string(),
+                };
+                Ok(Page::of(host.read_releases()?))
+            }) as Box<AnonReleases>
+        };
+        let tags = {
+            let curl = self.clone();
+            Box::new(move |repo: &str| {
+                let host = Host {
+                    curl: curl.clone(),
+                    repo: repo.to_string(),
+                };
+                Ok(Page::of(host.read_tags()?))
+            }) as Box<AnonTags>
+        };
+        (releases, tags)
     }
 
     /// The project's releases, once per run: the first asking runs the
@@ -166,6 +238,26 @@ struct Host {
     repo: String,
 }
 
+impl Host {
+    /// The run's one releases read of this project, as items: the
+    /// consumer's road, which takes the full page as its answer.
+    fn read_releases(&self) -> Got<Vec<Release>> {
+        self.curl.releases(&self.repo)
+    }
+
+    /// The run's one tags read of this project, as items.
+    fn read_tags(&self) -> Got<Vec<Tag>> {
+        self.curl.tags(&self.repo)
+    }
+}
+
+/// One item of a list's JSON answer, read by serde: the small private
+/// shape the reads take in place of a bare value.
+#[derive(Debug)]
+pub(super) struct Item {
+    doc: serde_json::Value,
+}
+
 /// The JSON array one curl read brings, or why it did not. The call is the
 /// family the pins World runs its curl by, `-q` first so the person's curl
 /// file is never read, with nothing that names a credential and the netrc
@@ -173,7 +265,7 @@ struct Host {
 /// naming the program; a read the site did not grant is a `cannot get`
 /// line naming the project through its url, said as the operations library
 /// says a failed curl; an answer that is not a JSON array does not read.
-pub(super) fn read_array(program: &str, url: &str) -> Result<Vec<Value>, CurlRead> {
+pub(super) fn read_array(program: &str, url: &str) -> Result<Vec<Item>, CurlRead> {
     let mut cmd = Command::new(program);
     cmd.args([
         "-q",
@@ -214,10 +306,9 @@ pub(super) fn read_array(program: &str, url: &str) -> Result<Vec<Value>, CurlRea
             why,
         ));
     }
-    serde_json::from_slice::<Value>(&out.stdout)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .ok_or_else(|| {
+    serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout)
+        .map(|docs| docs.into_iter().map(|doc| Item { doc }).collect())
+        .map_err(|_| {
             CurlRead::say(
                 format!("cannot get {url}: the answer does not read"),
                 Outcome::Unread(Unread::Malformed),
@@ -227,13 +318,14 @@ pub(super) fn read_array(program: &str, url: &str) -> Result<Vec<Value>, CurlRea
 
 /// One release as the list gives it, into the ports' shape; an item that
 /// does not read fails the read closed.
-fn to_release(v: &Value) -> Got<Release> {
+fn to_release(item: &Item) -> Got<Release> {
+    let v = &item.doc;
     let mal = || Outcome::Unread(Unread::Malformed);
     let id = v["id"].as_u64().ok_or_else(mal)?;
     let tag = TagName::new(v["tag_name"].as_str().ok_or_else(mal)?).map_err(|_| mal())?;
     let link = WebLink::new(v["html_url"].as_str().ok_or_else(mal)?).map_err(|_| mal())?;
     let mut r = Release::new(ReleaseId::new(id.to_string()), tag, link);
-    r.title = text(v, "name")?;
+    r.title = text(item, "name")?;
     r.draft = v["draft"].as_bool().ok_or_else(mal)?;
     r.prerelease = v["prerelease"].as_bool().ok_or_else(mal)?;
     r.published = match &v["published_at"] {
@@ -241,7 +333,7 @@ fn to_release(v: &Value) -> Got<Release> {
         Value::String(t) => Some(At::new(tehas_core::time::from_iso(t).ok_or_else(mal)?)),
         _ => return Err(mal()),
     };
-    r.notes = text(v, "body")?;
+    r.notes = text(item, "body")?;
     r.files = v["assets"]
         .as_array()
         .ok_or_else(mal)?
@@ -258,8 +350,8 @@ fn to_release(v: &Value) -> Got<Release> {
 
 /// A list field that is text or not there: absent and null read as the
 /// empty text the ports' field holds for it; anything else does not read.
-fn text(v: &Value, field: &str) -> Got<String> {
-    match &v[field] {
+fn text(item: &Item, field: &str) -> Got<String> {
+    match &item.doc[field] {
         Value::String(s) => Ok(s.clone()),
         Value::Null => Ok(String::new()),
         _ => Err(Outcome::Unread(Unread::Malformed)),
@@ -269,7 +361,8 @@ fn text(v: &Value, field: &str) -> Got<String> {
 /// One tag as the list gives it, into the ports' shape. The list names
 /// no tag's time and no annotation, so `at` stays None and `annotated`
 /// false; its commit is peeled, as the list gives it.
-fn to_tag(v: &Value) -> Got<Tag> {
+fn to_tag(item: &Item) -> Got<Tag> {
+    let v = &item.doc;
     let mal = || Outcome::Unread(Unread::Malformed);
     let name = TagName::new(v["name"].as_str().ok_or_else(mal)?).map_err(|_| mal())?;
     let commit = CommitId::new(v["commit"]["sha"].as_str().ok_or_else(mal)?).map_err(|_| mal())?;
