@@ -2653,8 +2653,10 @@ fn the_credential_gate_holds_the_account_read_unsent_as_it_holds_a_repository_re
 
 /// The credential ports' own row, as the published table gives it, held
 /// to its five bounds by the reader: taken figures of the ports'
-/// operation, beside an ordinary read of the same operation the call
-/// goes on making. One table for the three laws of the host's wall.
+/// operation. Every route of a ports' operation leaves the plan with
+/// it, so the method's one working route rides a component operation
+/// of its own — an ordinary read the call goes on making. One table
+/// for the three laws of the host's wall.
 fn ports_pair() -> Table {
     let routes = vec![
         rest_vars(
@@ -2664,9 +2666,12 @@ fn ports_pair() -> Table {
             &[],
             &[("grant", "number", "taken"), ("code", "code", "taken")],
         ),
-        rest("credentials.probe", "GET", comments(), &[]),
+        rest("read.comments", "GET", comments(), &[]),
     ];
-    let table = table_file(&routes, &[("credentials.probe", &["credentials.probe"])]);
+    let table = table_file(
+        &routes,
+        &[("credentials.probe", &["credentials.probe", "read.comments"])],
+    );
     loaded_with(&table, None, &corpus_reach())
 }
 
@@ -2697,9 +2702,9 @@ fn a_ports_row_is_in_no_call() {
     }
     let call = t
         .call("credentials.probe", &given(&[]))
-        .expect("the ordinary route answers");
-    assert_eq!(call.routes.len(), 1, "the ordinary route alone");
-    assert_eq!(call.routes[0].path, comments(), "the ordinary read");
+        .expect("the component route answers");
+    assert_eq!(call.routes.len(), 1, "the component route alone");
+    assert_eq!(call.routes[0].path, comments(), "the component read");
     assert_eq!(
         call.credential,
         tehas_adapter_api::http::grant::Credential::None,
@@ -2707,8 +2712,9 @@ fn a_ports_row_is_in_no_call() {
     );
 }
 
-/// The method's other route goes on working: the call it makes is
-/// whole, and the gate granted the table's origins begins it.
+/// The method's component route goes on working: the call it makes is
+/// whole, and the gate granted the table's origins begins it. Only a
+/// ports' operation loses its routes, and this route names another.
 #[test]
 fn a_ports_method_keeps_its_other_route() {
     let t = ports_pair();
@@ -2750,11 +2756,16 @@ fn cred_rest_vars(
 /// with the component's word as its argument. The reader admits them,
 /// the instance law and the fit hold them as every other row, and the
 /// host leaves each out of the plan: no call of the component carries
-/// them, the methods of the ports stand, and the ordinary read of the
-/// same operation goes on working beside them.
+/// them, the methods of the ports stand, and the component read each
+/// method also names goes on working beside them — a ports' operation
+/// loses every route of its own, so the working route rides another
+/// operation.
 #[test]
 fn every_route_of_the_credential_ports_stands_out_of_the_plan() {
-    let mut reach = corpus_reach();
+    // The laws' reach, not the corpus': its search rule holds a scope
+    // of its own, so the instance word the rows below bind is in no
+    // other list.
+    let mut reach = cred_reach();
     let mut app_row = cred_row(lock(), tehas_ports::Class::App);
     app_row.methods = vec!["credentials.installation".to_string()];
     reach.exact.push(app_row);
@@ -2766,7 +2777,7 @@ fn every_route_of_the_credential_ports_stands_out_of_the_plan() {
             "app",
             &[("name", "word", "instance")],
         ),
-        cred_rest("credentials.installation", "GET", comments(), "none"),
+        cred_rest("read.installations", "GET", comments(), "none"),
         cred_rest_vars(
             "credentials.group",
             "GET",
@@ -2774,7 +2785,7 @@ fn every_route_of_the_credential_ports_stands_out_of_the_plan() {
             "none",
             &[("who", "login", "argument")],
         ),
-        cred_rest("credentials.group", "GET", comments(), "none"),
+        cred_rest("read.groups", "GET", comments(), "none"),
     ];
     let table = cred_table(
         &routes,
@@ -2783,9 +2794,14 @@ fn every_route_of_the_credential_ports_stands_out_of_the_plan() {
                 "credentials.installation",
                 "none",
                 0,
-                &["credentials.installation"],
+                &["credentials.installation", "read.installations"],
             ),
-            ("credentials.group", "none", 0, &["credentials.group"]),
+            (
+                "credentials.group",
+                "none",
+                0,
+                &["credentials.group", "read.groups"],
+            ),
         ],
     );
     let t = loaded_with(&table, None, &reach);
@@ -2798,9 +2814,9 @@ fn every_route_of_the_credential_ports_stands_out_of_the_plan() {
     }
     let call = t
         .call("credentials.group", &given(&[]))
-        .expect("the ordinary read of the group question answers");
-    assert_eq!(call.routes.len(), 1, "the ordinary route alone");
-    assert_eq!(call.routes[0].path, comments(), "the ordinary read");
+        .expect("the component read of the group question answers");
+    assert_eq!(call.routes.len(), 1, "the component route alone");
+    assert_eq!(call.routes[0].path, comments(), "the component read");
 }
 
 /// A rest route of `credential` under the laws' root: the instance's
@@ -3135,26 +3151,15 @@ fn the_methods_naming_a_route_stand_across_its_rows() {
     );
 }
 
-/// Two rows of one place and one credential stand when their methods
-/// are apart, and a method named by both is refused: one method, one
-/// row. Two rows that differ by nothing at all are the same row twice.
+/// Two rows of one place stand when their methods are apart: under one
+/// credential, the standing read beside the assignable, and across two
+/// credentials, each row naming its own method alone — a call finds its
+/// row by its method, so methods apart answer whoever the rows wear.
+/// The refusal side, one method named by two rows of one place whatever
+/// their credentials, stands in the reach's own law,
+/// `a_method_at_one_place_under_two_credentials_is_refused`.
 #[test]
 fn two_rows_of_one_place_and_one_credential_stand_apart_only() {
-    let mut reach = cred_reach();
-    // The entry's search rule qualifies the documents' searches; the
-    let first = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
-    let mut first = first;
-    first.methods = vec!["tickets.preview".to_string()];
-    reach.exact.push(first.clone());
-    reach.exact.push(first);
-    let why = reach
-        .check()
-        .err()
-        .expect("a method named by two rows of one place is refused");
-    assert!(
-        why.contains("tickets.preview: two rows of one place and one credential name it"),
-        "{why}"
-    );
     // The standing row beside the assignable row stands: same place,
     // same credential, same variables, and their methods are apart.
     let mut reach = cred_reach();
@@ -3167,6 +3172,19 @@ fn two_rows_of_one_place_and_one_credential_stand_apart_only() {
     reach
         .check()
         .unwrap_or_else(|why| panic!("two rows of apart methods stand: {why}"));
+    // The same place under two credentials stands when the methods are
+    // apart: the read of the assignable under none's word, and the
+    // standing read under the person's, each riding its row alone.
+    let mut reach = cred_reach();
+    let mut mine = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::None);
+    mine.methods = vec!["tickets.preview".to_string()];
+    reach.exact.push(mine);
+    let mut theirs = cred_row("/repos/{owner}/{repo}/preview", tehas_ports::Class::Person);
+    theirs.methods = vec!["tickets.standing".to_string()];
+    reach.exact.push(theirs);
+    reach
+        .check()
+        .unwrap_or_else(|why| panic!("methods apart across credentials stand: {why}"));
 }
 
 /// A route that binds a taken value is never planned. Where a method of
