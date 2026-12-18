@@ -25,11 +25,14 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::words::Stamp;
 use tehas_ports::{self as p, At, Outcome, Secret, Token};
 
-use super::{CredentialDesk, Held, Runtime, limits};
+use super::{limits, CredentialDesk, Held, Runtime};
 
 /// The marked copy, read from the crate's own directory: the shipped
 /// entry with the two rows the rig cures, and a `_rig` word naming it.
-const CURED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pinworld-entry-cured.json");
+const CURED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/pinworld-entry-cured.json"
+);
 
 /// The shipped entry of this checkout, beside the crate.
 const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/plugins-default");
@@ -98,19 +101,20 @@ impl Wire for Github {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         let path = out.url.path().to_string();
         let body = out.body.map(<[u8]>::to_vec).unwrap_or_default();
-        self.seen
-            .lock()
-            .expect("one lock")
-            .push((out.method.to_string(), out.url.to_string(), body));
-        let answer = self
-            .answered(out.method, &path)
-            .unwrap_or_else(|| panic!("the rig was asked an unscripted request: {} {path}", out.method));
+        self.seen.lock().expect("one lock").push((
+            out.method.to_string(),
+            out.url.to_string(),
+            body,
+        ));
+        let answer = self.answered(out.method, &path).unwrap_or_else(|| {
+            panic!(
+                "the rig was asked an unscripted request: {} {path}",
+                out.method
+            )
+        });
         Ok(Incoming {
             status: answer.0,
-            headers: vec![(
-                "content-type".to_string(),
-                "application/json".to_string(),
-            )],
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: answer.1.clone().into_bytes(),
             peer: None,
         })
@@ -245,12 +249,6 @@ impl Script {
         }
     }
 
-    /// The shapes and their answers, every path concrete as the rows
-    /// render it from the instance and the words the calls carry.
-    pub(super) fn table(&self) -> BTreeMap<String, (u16, String)> {
-        self.table_at(REPO)
-    }
-
     /// The table for an instance speaking `repo`.
     pub(super) fn table_at(&self, repo: &str) -> BTreeMap<String, (u16, String)> {
         let mut out: BTreeMap<String, (u16, String)> = BTreeMap::new();
@@ -261,7 +259,10 @@ impl Script {
             };
             out.insert(shape, (status, body));
         };
-        put(format!("GET /repos/{repo}/installation"), self.installation.as_ref());
+        put(
+            format!("GET /repos/{repo}/installation"),
+            self.installation.as_ref(),
+        );
         put(
             format!("POST /app/installations/{GRANT}/access_tokens"),
             Some(&self.token),
@@ -332,7 +333,9 @@ pub(super) fn rig_at(
     let (ours, theirs) = UnixStream::pair().expect("the line is paired");
     desk.attach(ours);
     desk.open(1, None, None, None, Stamp::default(), None);
-    let caller = std::thread::spawn(|| serve_holder(theirs, "rig-assertion-jwt", "Iv1.abc123", "s3cr3t-v4lu3"));
+    let caller = std::thread::spawn(|| {
+        serve_holder(theirs, "rig-assertion-jwt", "Iv1.abc123", "s3cr3t-v4lu3")
+    });
     let d = CredentialDesk::new_with_wire(Arc::new(rt), false, move || {
         Box::new(Github::new(answers.clone(), seen_of_wire.clone()))
     });
@@ -350,7 +353,7 @@ pub(super) struct Rig {
     pub(super) d: CredentialDesk,
     pub(super) desk: Desk,
     seen: Arc<Mutex<Handed>>,
-    caller: std::thread::JoinHandle<()>,
+    pub(super) caller: std::thread::JoinHandle<()>,
 }
 
 impl Rig {
@@ -395,7 +398,10 @@ fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
         BOT,
         "the account the host reads for itself, out of the rows its hops took"
     );
-    assert!(facts.here, "the component saw the installation and says here");
+    assert!(
+        facts.here,
+        "the component saw the installation and says here"
+    );
     assert!(
         facts
             .grants
@@ -422,13 +428,7 @@ fn the_group_answer_is_the_component_s() {
     let Some(dir) = staged() else { return };
     let group = |script: Script, want: Result<Item, Outcome>| {
         let rig = rig(&dir, script);
-        let got = rig.call(
-            Method::IsGroup,
-            None,
-            Some(ORG.to_string()),
-            None,
-            None,
-        );
+        let got = rig.call(Method::IsGroup, None, Some(ORG.to_string()), None, None);
         assert_eq!(got, want, "the group ended {got:?}");
         drop(rig.d);
         drop(rig.desk);
@@ -475,7 +475,11 @@ fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
         "the token ends after now, at the end the answer named"
     );
     assert_eq!(minted.project.as_str(), REPO);
-    assert_eq!(minted.id.as_str(), "9001", "the id rides the list the request named");
+    assert_eq!(
+        minted.id.as_str(),
+        "9001",
+        "the id rides the list the request named"
+    );
     assert_eq!(minted.scope, p::Scope::Files);
     let seen = rig.handed();
     let mint_body = seen
@@ -594,9 +598,15 @@ fn the_made_app_ends_with_its_key_and_its_client() {
         )
         .expect("the made app ends");
     let made = cred::of_app_made(&got).expect("the caller reads the app back");
-    assert_eq!(made.app, "500", "the id the row took as a number ends as text");
+    assert_eq!(
+        made.app, "500",
+        "the id the row took as a number ends as text"
+    );
     assert_eq!(made.login.as_str(), "tehas-new");
-    assert!(made.key.expose().starts_with("-----BEGIN RSA PRIVATE KEY-----"));
+    assert!(made
+        .key
+        .expose()
+        .starts_with("-----BEGIN RSA PRIVATE KEY-----"));
     let client = made.client.expect("the answer carried the client");
     assert_eq!(client.id, "Iv1.abc123");
     assert_eq!(client.secret.expose(), "s3cr3t-v4lu3");
@@ -622,7 +632,10 @@ fn no_installation_ends_the_app_installed_nowhere() {
         .call(Method::App, None, None, None, None)
         .expect("the app ends");
     let facts = cred::of_app(&got).expect("the caller reads the facts back");
-    assert!(!facts.here, "the App stands installed nowhere, not as a fault");
+    assert!(
+        !facts.here,
+        "the App stands installed nowhere, not as a fault"
+    );
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
@@ -641,10 +654,12 @@ fn no_installation_ends_the_app_installed_nowhere() {
 /// (tehas-app/tehas-factory#5533).
 #[test]
 fn the_marked_copy_names_the_rows_it_cured() {
-    let shipped: serde_json::Value = serde_json::from_slice(&std::fs::read(SHIPPED).expect("the shipped entry reads"))
-        .expect("the shipped entry is JSON");
+    let shipped: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(SHIPPED).expect("the shipped entry reads"))
+            .expect("the shipped entry is JSON");
     let copy: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(CURED).expect("the copy reads")).expect("the copy is JSON");
+        serde_json::from_slice(&std::fs::read(CURED).expect("the copy reads"))
+            .expect("the copy is JSON");
     let rows = |all: &serde_json::Value| -> Vec<(String, String, String)> {
         all["entries"][0]["entry"]["reach"]["exact"]
             .as_array()
@@ -707,9 +722,7 @@ fn the_marked_copy_names_the_rows_it_cured() {
     );
     let mark = copy.get("_rig").expect("the copy is marked");
     assert!(
-        mark["cured"]
-            .as_array()
-            .is_some_and(|a| a.len() == 4),
+        mark["cured"].as_array().is_some_and(|a| a.len() == 4),
         "the mark names the four rows: {mark}"
     );
 }

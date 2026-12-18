@@ -367,7 +367,11 @@ impl CredentialHost for CredentialDesk {
         // assertion is asked at the rows that sign, by the gate.
         let client = matches!(method, Method::SignedIn)
             .then(|| desk.clone().client(instant_of(end)))
-            .flatten();
+            .flatten()
+            .map(|c| edge::Client {
+                id: c.id,
+                secret: c.secret,
+            });
         let values = edge::Values {
             project: project.clone(),
             scope: args.scope,
@@ -426,8 +430,13 @@ impl CredentialHost for CredentialDesk {
         adapter.with_data_mut(|d| {
             let unread = d.gate.credential_unread();
             let refused = d.gate.credential_refused();
-            let got =
-                credential_item(method, answer, d.gate.credential_taken(), &project, args.scope);
+            let got = credential_item(
+                method,
+                answer,
+                d.gate.credential_taken(),
+                &project,
+                args.scope,
+            );
             d.gate.end();
             if unread {
                 // An answer the row would not take stands above every
@@ -513,10 +522,7 @@ fn credential_item(
             // the way the account id does (tehas-app/tehas-factory#5533).
             let app = match row.number(cred::row::APP) {
                 Some(n) => n.to_string(),
-                None => row
-                    .text(cred::row::APP)
-                    .ok_or_else(unread)?
-                    .to_string(),
+                None => row.text(cred::row::APP).ok_or_else(unread)?.to_string(),
             };
             let login = row
                 .text(cred::row::LOGIN)
@@ -1824,7 +1830,7 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
     // Given no way out at all, the pass gets the direct wire of no
     // entry: it dials nothing, as the pass of a held adapter must.
     let way = way.unwrap_or_else(|| Way::Direct(direct::Direct::empty()));
-    let mut data = Data::new(
+    let data = Data::new(
         &rt.plugin,
         &rt.instance,
         rt.table.clone(),
@@ -3137,17 +3143,13 @@ mod tests {
     #[test]
     fn a_row_with_no_take_is_an_answer_the_host_cannot_read() {
         for (method, scope, answer) in [
-            (
-                Method::App,
-                None,
-                Some(Ok(app_answer(&[], &[], true))),
-            ),
+            (Method::App, None, Some(Ok(app_answer(&[], &[], true)))),
             (Method::Mint, Some(p::Scope::Files), None),
             (Method::SignedIn, None, None),
             (Method::AppMade, None, None),
         ] {
             let answer = match answer {
-                Some(a) => a,
+                Some(a) => Some(a),
                 None => Some(Ok(shim::CredentialAnswer::Unit)),
             };
             assert_eq!(

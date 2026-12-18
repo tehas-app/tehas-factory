@@ -493,64 +493,62 @@ fn decode_credential_result(
     val: &wasmtime::component::Val,
 ) -> Result<CredentialAnswer, tehas_ports::Outcome> {
     // The five functions of `api/adapter/credential.wit` each give a
-    // result: lifted, that is a `Val::Result` of the ok half (a bool for
-    // `is-group`, the record for `app`, the unit of the three host-read
-    // calls) and the err half, which is the `outcome` variant. Take the
-    // two apart first: asked for a variant at the top, the result was
-    // never read and every call ended unread (tehas-app/tehas-factory#5533).
-    let wasmtime::component::Val::Result(ok, err) = val else {
+    // result. Lifted, `Val::Result` carries the one field of a result:
+    // the ok half (a bool for `is-group`, the record for `app`, the
+    // unit of the three host-read calls) or the err half, which is the
+    // `outcome` variant, each an optional boxed value. Ask which half
+    // it is, then read the value inside it: asked for a variant at the
+    // top, the result was never read and every call ended unread
+    // (tehas-app/tehas-factory#5533).
+    let wasmtime::component::Val::Result(res) = val else {
         return Err(tehas_ports::Outcome::Unread(
             tehas_ports::Unread::Inconsistent,
         ));
     };
-    if let Some(outcome) = err.as_deref() {
-        let wasmtime::component::Val::Variant(tag, payload) = outcome else {
-            return Err(tehas_ports::Outcome::Unread(
-                tehas_ports::Unread::Inconsistent,
-            ));
-        };
-        return Err(match tag.as_str() {
-            "not-found" => tehas_ports::Outcome::NotFound,
-            "forbidden" => tehas_ports::Outcome::Forbidden,
-            "signed-out" => tehas_ports::Outcome::SignedOut,
-            "conflict" => tehas_ports::Outcome::Conflict(tehas_ports::Lost::Changed),
-            "refused" => tehas_ports::Outcome::Refused(refusal_of(word(
-                payload.as_deref(),
-            ))),
-            "unread" => tehas_ports::Outcome::Unread(unread_of(word(
-                payload.as_deref(),
-            ))),
-            "spent" => tehas_ports::Outcome::Spent {
-                pool: tehas_ports::Pool::Unknown,
-                until: tehas_ports::At::new(num(payload.as_deref(), "until")),
-            },
-            "unavailable" => tehas_ports::Outcome::Unavailable {
-                why: passing_of(word_of(payload.as_deref(), "why")),
-                sent: cred_sent_of(word_of(payload.as_deref(), "sent")),
-            },
-            _ => tehas_ports::Outcome::Unread(tehas_ports::Unread::Inconsistent),
-        });
+    match res {
+        Err(outcome) => {
+            let Some(wasmtime::component::Val::Variant(tag, payload)) = outcome.as_deref() else {
+                return Err(tehas_ports::Outcome::Unread(
+                    tehas_ports::Unread::Inconsistent,
+                ));
+            };
+            Err(match tag.as_str() {
+                "not-found" => tehas_ports::Outcome::NotFound,
+                "forbidden" => tehas_ports::Outcome::Forbidden,
+                "signed-out" => tehas_ports::Outcome::SignedOut,
+                "conflict" => tehas_ports::Outcome::Conflict(tehas_ports::Lost::Changed),
+                "refused" => tehas_ports::Outcome::Refused(refusal_of(word(payload.as_deref()))),
+                "unread" => tehas_ports::Outcome::Unread(unread_of(word(payload.as_deref()))),
+                "spent" => tehas_ports::Outcome::Spent {
+                    pool: tehas_ports::Pool::Unknown,
+                    until: tehas_ports::At::new(num(payload.as_deref(), "until")),
+                },
+                "unavailable" => tehas_ports::Outcome::Unavailable {
+                    why: passing_of(word_of(payload.as_deref(), "why")),
+                    sent: cred_sent_of(word_of(payload.as_deref(), "sent")),
+                },
+                _ => tehas_ports::Outcome::Unread(tehas_ports::Unread::Inconsistent),
+            })
+        }
+        Ok(ok) => Ok(match ok.as_deref() {
+            // The group answer crosses as a plain bool.
+            Some(wasmtime::component::Val::Bool(b)) => CredentialAnswer::Group(*b),
+            // The unit answer of the three host-read calls, and the
+            // app-facts record of the App: told apart by shape.
+            None => CredentialAnswer::Unit,
+            Some(wasmtime::component::Val::Record(fields)) if fields.is_empty() => {
+                CredentialAnswer::Unit
+            }
+            Some(wasmtime::component::Val::Record(fields)) => decode_app_facts(fields).ok_or(
+                tehas_ports::Outcome::Unread(tehas_ports::Unread::Inconsistent),
+            )?,
+            Some(_) => {
+                return Err(tehas_ports::Outcome::Unread(
+                    tehas_ports::Unread::Inconsistent,
+                ))
+            }
+        }),
     }
-    Ok(match ok.as_deref() {
-        // The group answer crosses as a plain bool.
-        Some(wasmtime::component::Val::Bool(b)) => CredentialAnswer::Group(*b),
-        // The unit answer of the three host-read calls, and the
-        // app-facts record of the App: told apart by shape.
-        None => CredentialAnswer::Unit,
-        Some(wasmtime::component::Val::Record(fields)) if fields.is_empty() => {
-            CredentialAnswer::Unit
-        }
-        Some(wasmtime::component::Val::Record(fields)) => {
-            decode_app_facts(fields).ok_or(tehas_ports::Outcome::Unread(
-                tehas_ports::Unread::Inconsistent,
-            ))?
-        }
-        Some(_) => {
-            return Err(tehas_ports::Outcome::Unread(
-                tehas_ports::Unread::Inconsistent,
-            ))
-        }
-    })
 }
 
 /// The first enum word of a payload: a payload that is itself an enum,

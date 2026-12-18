@@ -1562,8 +1562,11 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 }
                 None => Vec::new(),
             };
-            let headers: &[(String, String)] =
-                if row.is_some() { &entry_headers } else { &b.headers };
+            let headers: &[(String, String)] = if row.is_some() {
+                &entry_headers
+            } else {
+                &b.headers
+            };
             let out = Outgoing {
                 origin: &origin_id,
                 method: &method,

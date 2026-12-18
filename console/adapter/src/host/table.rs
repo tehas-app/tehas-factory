@@ -24,7 +24,6 @@
 
 use std::collections::BTreeMap;
 
-use tehas_adapter_api::credential as cred;
 use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_core::features::{release_routes_sha256, AdapterPin};
