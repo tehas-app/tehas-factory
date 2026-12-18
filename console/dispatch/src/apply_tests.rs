@@ -662,7 +662,8 @@ fn the_released_start_goes_alone_says_so_and_leaves_the_record_standing() {
         "the second start stays held by the standing record: {calls:?}"
     );
     assert!(
-        a.log.iter().any(|l| l == &format!(
+        a.log.iter().any(|l| l
+            == &format!(
             "starting #{n} alone: the sandbox could not push at {OLD}, and this start asks again",
             n = 7
         )),

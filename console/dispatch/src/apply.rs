@@ -38,12 +38,11 @@ use tehas_ports::{Body, ChangeNo, NoBlobs, Outcome, Receipt, Refusal, TicketKey,
 pub struct Writer {
     pub repo: String,
     pub home: PathBuf,
-    pub gh: String,
     pub docker: String,
-    /// The store's calls, journal and records.
+    /// The store's calls, journal and records. The Writer has no gh side:
+    /// its calls run no program of GitHub, whose reads and writes the ports
+    /// alone answer.
     pub calls: Calls,
-    /// `Wiring::gh_on_host`: false where the site is the operator's.
-    pub gh_on_host: bool,
     /// The poll's row, from poll-begin: what each action names. 0 until the
     /// first write begins it.
     pub poll_at: i64,
@@ -151,11 +150,6 @@ pub struct Wiring {
     /// why when it could not be resolved, and the claim then goes without
     /// an assignee.
     pub assignee: Option<Result<tehas_ports::AccountId, String>>,
-    /// Whether the poll runs gh and the App's token program on this host:
-    /// the built-in site. False where the site is the operator's: the poll
-    /// then reads the repository's name through the code host, runs no gh
-    /// and asks for no token.
-    pub gh_on_host: bool,
 }
 
 /// The wiring's word for a label as a mark, read through the map the host
@@ -167,17 +161,10 @@ pub struct Wiring {
 pub type MarkOf = std::sync::Arc<dyn Fn(&str) -> Option<tehas_ports::Mark> + Send + Sync>;
 
 /// The wiring's map of the poll, made as [`HandlesOf`] makes the handles,
-/// from the same token and bound: the host builds the word to mark map at
+/// from the same bound: the host builds the word to mark map at
 /// the site open and hands it to the poll (#3325). The library names
 /// no adapter (R8): the program's main.rs opens the site and inverts.
-pub type MarksOf = fn(
-    home: &Path,
-    repo: &str,
-    gh: &str,
-    token: Option<&str>,
-    bound: Duration,
-    calls: Arc<AtomicU64>,
-) -> MarkOf;
+pub type MarksOf = fn(home: &Path, repo: &str, bound: Duration, calls: Arc<AtomicU64>) -> MarkOf;
 
 /// The wiring's word for a mark as the site spells its label. The queue's
 /// mapping renders marks back to the words the snapshot names them by.
@@ -189,17 +176,13 @@ pub type MarkerText = fn(&tehas_ports::Marker) -> String;
 
 pub use tehas_core::journal::Handles;
 
-/// The wiring's handles of repository `repo` for the factory of `home`: the
-/// program `gh` given the poll's token, when it took one, each call bounded
-/// by `bound`. The library names no adapter (R8): the program's main.rs
-/// makes them.
-/// Each call of gh the handles make is counted into `calls`, for the
-/// poll's cost.
+/// The wiring's handles of repository `repo` for the factory of `home`, each
+/// call bounded by `bound`, asked of the operator's site the program kept.
+/// The library names no adapter (R8): the program's main.rs makes them.
+/// Each call the handles make is counted into `calls`, for the poll's cost.
 pub type HandlesOf = fn(
     home: &Path,
     repo: &str,
-    gh: &str,
-    token: Option<&str>,
     bound: Duration,
     calls: Arc<AtomicU64>,
 ) -> tehas_ports::Got<Handles>;
@@ -209,8 +192,6 @@ pub type HandlesOf = fn(
 pub type BoardOf = fn(
     home: &Path,
     repo: &str,
-    gh: &str,
-    token: Option<&str>,
     bound: Duration,
     calls: Arc<AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>;

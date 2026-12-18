@@ -192,18 +192,24 @@ fn main() {
     // The poll's own libexec, which the refine brief's path is named by.
     env["libexec"] = json!(tehas_dispatch::poll::here(Path::new(&home)));
     let settings = Settings::parse(&env);
-    // The branch of the poll's ports is settled here, before the poll runs
-    // and before its wiring resolves the assignee: with the adapter host
-    // installed, the operator's realm question is asked on the bare
+    // The operator's site is settled here, before the poll runs and before
+    // its wiring resolves the assignee: with the adapter host installed, the
+    // operator's realm question is asked on the bare
     // connection now, so a host that is down, silent or unreadable stops the poll
-    // before its lock, before any write and before a gh runs, with no
+    // before its lock and before any write, with no
     // request of its own sent and no write handle asked anywhere.
     if let Err(why) = preflight(&tehas_core::features::env_lookup, Path::new(&home)) {
         eprintln!("tehas-dispatch: the adapter is not reachable: {why}");
         std::process::exit(78);
     }
-    // A statement of its own: this lock kept across the pass would deadlock the poll.
-    let gh_on_host = OPERATOR.lock().unwrap().is_none();
+    // The poll has no gh side: with no site kept no port stands for the
+    // ticket reads, so the poll stops here, as the console stops where no
+    // site serves the port, naming the cure. It takes no lock and runs
+    // nothing on this road.
+    if let Some(line) = poll_refusal(OPERATOR.lock().unwrap().is_some()) {
+        eprintln!("tehas-dispatch: {line}");
+        std::process::exit(78);
+    }
     std::process::exit(tehas_dispatch::poll::run_poll(
         &PathBuf::from(&home),
         &settings,
@@ -216,9 +222,21 @@ fn main() {
             mark_name,
             marker_text,
             assignee: assignee(),
-            gh_on_host,
         },
     ));
+}
+
+/// Why the poll stops when the preflight kept no site: with no site standing
+/// no port answers the ticket reads and the poll could decide from no queue.
+/// The line says what failed and what a person does next, as the console
+/// says it where no site serves the tickets port: the cure is to stand up
+/// the operator site of the adapter host.
+fn poll_refusal(site_kept: bool) -> Option<&'static str> {
+    (!site_kept).then(|| {
+        "no site serves the ticket reads: stand up the operator site of the \
+         adapter host, the install of the plugin's host for this instance, \
+         and the poll reads and writes through it"
+    })
 }
 
 /// The site the operator's adapter gave at start-up, kept on the adapter
@@ -232,10 +250,10 @@ fn main() {
 static OPERATOR: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
     std::sync::Mutex::new(None);
 
-/// Whether the poll takes the operator's adapter host: only where it is
-/// installed and the host's own units give the poll its socket directory, and
-/// otherwise it reads GitHub directly
-/// (`tehas_core::features::adapter_host_in`).
+/// Whether the poll can take the operator's adapter host: only where it is
+/// installed and the host's own units give the poll its socket directory;
+/// otherwise no site stands and `poll_refusal` stops the poll naming the
+/// cure (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
     tehas_core::features::adapter_host_in(lookup, Some(home))
 }
@@ -304,8 +322,6 @@ fn poll_site() -> tehas_ports::Got<std::sync::Arc<dyn tehas_ports::Site>> {
 fn mark_of(
     _home: &Path,
     _repo: &str,
-    _gh: &str,
-    _token: Option<&str>,
     _bound: std::time::Duration,
     _calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_dispatch::apply::MarkOf {
@@ -374,8 +390,6 @@ fn assignee_of(login: &str) -> Option<Result<tehas_ports::AccountId, String>> {
 fn board(
     _home: &Path,
     _repo: &str,
-    _gh: &str,
-    _token: Option<&str>,
     _bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
@@ -397,8 +411,6 @@ fn board_of() -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
 fn handles(
     _home: &Path,
     _repo: &str,
-    _gh: &str,
-    _token: Option<&str>,
     _bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
@@ -793,6 +805,18 @@ mod tests {
             vec![tehas_core::features::GH_STUB_VAR.to_string()]
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// With no site kept the poll stops before its lock: the line says what
+    /// failed and what a person does next, and it is the only refusal the
+    /// program has on that road. With a site kept nothing is refused.
+    #[test]
+    fn the_poll_without_a_site_stops_naming_the_operator_site() {
+        let line = poll_refusal(false).expect("a run with no site stops");
+        assert!(line.contains("no site serves the ticket reads"), "{line}");
+        assert!(line.contains("operator site"), "{line}");
+        assert!(line.contains("adapter host"), "{line}");
+        assert!(poll_refusal(true).is_none(), "a kept site is refused");
     }
 
     /// The one test that takes the adapter branch: the operator's site it
