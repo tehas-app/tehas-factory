@@ -924,13 +924,20 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
     // The manifest's module set, whole or nothing: more modules than
     // one run could ever load, or a module the read cannot answer at
     // its size or in its bytes, is the gate's failed no answer: the
-    // start holds, the door hears nothing, and never a half set.
-    let the_modules = || -> Option<Vec<ModuleBytes>> {
+    // start holds, the door hears nothing, and never a half set. A
+    // component ask carries its code beside the set, so it skips
+    // exactly the module whose path is the entry: those bytes ride once,
+    // as the ask's code at the component cap, and `wasm.load` and
+    // `run.module` answer no component whatever the set held.
+    let the_modules = |skip: Option<&str>| -> Option<Vec<ModuleBytes>> {
         if m.wasm.len() > MODULES_MAX {
             return None;
         }
         let mut modules: Vec<ModuleBytes> = Vec::new();
         for module in &m.wasm {
+            if skip == Some(module.path.as_str()) {
+                continue;
+            }
             modules.push(ModuleBytes {
                 name: module.name.clone(),
                 bytes: read_bytes(&module.path, MODULE_BYTES_MAX)?,
@@ -943,7 +950,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         match link::reaches(&entry, &read) {
             Err(_) => return Gated::Unavailable(NoAnswer::Failed),
             Ok(paths) => {
-                let Some(modules) = the_modules() else {
+                let Some(modules) = the_modules(None) else {
                     return Gated::Unavailable(NoAnswer::Failed);
                 };
                 (
@@ -966,7 +973,7 @@ fn ask_the_door(home: &Path, sock: Option<&Path>, x: &mut dyn Exec, a: AskOf<'_>
         // one word the asker and the operator agree on without the
         // engine (H5). The entry the operator keeps is named by it.
         let code_key = tehas_core::sum::sha256_hex(&code);
-        let Some(modules) = the_modules() else {
+        let Some(modules) = the_modules(Some(&entry)) else {
             return Gated::Unavailable(NoAnswer::Failed);
         };
         code_key_of = Some(code_key);

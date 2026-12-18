@@ -6,7 +6,8 @@
 //! those commands, the way `test` runs for `tehas plugin test`, so the
 //! console links no wasmtime or engine of its own. It reads the plugin's
 //! folder as `test` reads it: regular files reached through no link, each
-//! file at most its area's cap.
+//! file at most its area's cap, the gate's one component at the door's
+//! component cap.
 //!
 //! The answer, api 1: `engine` names why no engine answered, `parsed`
 //! holds one entry for each JavaScript file of `dist/` and `audited` one
@@ -228,7 +229,7 @@ pub fn folder(dir: &Path) -> Result<Answer, String> {
     let audited = listed
         .into_iter()
         .map(
-            |(path, component)| match regular(&dir.join(&path), dist::read_max(&path)) {
+            |(path, component)| match regular(&dir.join(&path), dist::read_max_of(&m, &path)) {
                 Ok(bytes) => {
                     let whys = audit(&bytes, component);
                     Fact {

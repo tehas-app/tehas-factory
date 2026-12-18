@@ -317,6 +317,141 @@ fn a_core_module_at_the_gate_entry_is_refused() {
     );
 }
 
+/// Pad `b` to `len` bytes with a custom section: id 0, its size in
+/// LEB128, a short name, then zeros. A decoder reads it in a module and
+/// in a component alike, so the audit keeps the bytes it pads.
+fn pad(b: &mut Vec<u8>, len: usize) {
+    const NAME: &[u8] = b"vet-pad";
+    fn leb(mut n: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if n == 0 {
+                return out;
+            }
+        }
+    }
+    let name = leb(NAME.len() as u64);
+    for size_len in 1..=5 {
+        // The size covers the name's length, the name and the zeros:
+        // the section content whole, not the zeros alone.
+        let Some(content) = len.checked_sub(b.len() + 1 + size_len) else {
+            continue;
+        };
+        if content < name.len() + NAME.len() {
+            continue;
+        }
+        if leb(content as u64).len() != size_len {
+            continue;
+        }
+        b.push(0);
+        b.extend(leb(content as u64));
+        b.extend(name.clone());
+        b.resize(len, 0);
+        return;
+    }
+    unreachable!("no custom section reaches {len}");
+}
+
+/// The probe padded past the 8 MiB of a core module by a component
+/// custom section: the size a componentize-js hook stands at, held as
+/// bytes here and never committed as a large file.
+fn enlarged_probe() -> Vec<u8> {
+    let mut b = component();
+    pad(&mut b, (8 << 20) + 4096);
+    assert!(b.len() > (8 << 20));
+    b
+}
+
+/// A gate hook's component the size a componentize-js build stands at is
+/// kept by vetting: the one module the door compiles is held to the
+/// door's component cap, not to the 8 MiB of a core module. The core
+/// module beside it is kept as itself.
+#[test]
+fn a_gate_hook_component_past_a_module_s_cap_is_kept_by_vetting() {
+    let d = tehas_core::testdir::TestDir::new("operator-vet-gate-component-large");
+    let entry = "dist/wasm/gate.wasm";
+    gated_plugin(&d, entry, &enlarged_probe(), &module(&ALLOWED, true));
+    let out = operator(&["vet", &d.to_string_lossy()]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout {text} stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (ok, whys, sha) = audited(&text, entry);
+    assert!(ok, "the door's cap, not a module's, holds it: {whys:?}");
+    assert_eq!(sha, tehas_core::sum::sha256_hex(&enlarged_probe()));
+    assert!(audited(&text, "dist/wasm/score.wasm").0);
+}
+
+/// The same large component listed where the gate runs no component is
+/// an ordinary module, refused at 8 MiB: the door's cap belongs to the
+/// one entry the gate asks, and to nothing else.
+#[test]
+fn a_large_component_listed_off_the_gate_entry_is_refused_at_a_module_s_cap() {
+    let d = tehas_core::testdir::TestDir::new("operator-vet-large-listed");
+    std::fs::create_dir_all(d.join("dist/hook")).unwrap();
+    std::fs::write(
+        d.join("dist/hook/before.js"),
+        "export function run(c) { return c; }\n",
+    )
+    .unwrap();
+    gated_plugin(
+        &d,
+        "dist/wasm/gate.wasm",
+        &enlarged_probe(),
+        &module(&ALLOWED, true),
+    );
+    std::fs::write(
+        d.join("tehas-plugin.json"),
+        serde_json::json!({
+            "plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo",
+            "asks": ["product", GATE], "timeout": 60, "driver": "dist/driver/main.js",
+            "hooks": [{"at": GATE, "entry": "dist/hook/before.js"}],
+            "wasm": {"gate": {"path": "dist/wasm/gate.wasm"},
+                     "score": {"path": "dist/wasm/score.wasm"}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = operator(&["vet", &d.to_string_lossy()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        audited(&text, "dist/wasm/gate.wasm").1,
+        ["over 8388608 bytes"],
+        "the module's cap holds a module, by path and manifest"
+    );
+    assert!(audited(&text, "dist/wasm/score.wasm").0);
+}
+
+/// A core module past its cap under `dist/wasm/` stays refused, with a
+/// gate hook standing at its entry beside it: the gate's cap is one
+/// path's, not the area's.
+#[test]
+fn a_core_module_past_its_cap_under_dist_wasm_is_still_refused() {
+    let d = tehas_core::testdir::TestDir::new("operator-vet-large-core");
+    let entry = "dist/wasm/gate.wasm";
+    let mut big = module(&ALLOWED, true);
+    pad(&mut big, (8 << 20) + 4096);
+    gated_plugin(&d, entry, &component(), &big);
+    let out = operator(&["vet", &d.to_string_lossy()]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        audited(&text, "dist/wasm/score.wasm").1,
+        ["over 8388608 bytes"]
+    );
+    assert!(audited(&text, entry).0, "the entry's own component is kept");
+}
+
 /// The adapter's vetting is unchanged by the gate's component: the
 /// adapter's one component is still kept as the component of part 10.1,
 /// and the modules its `wasm` list holds are still audited as core
