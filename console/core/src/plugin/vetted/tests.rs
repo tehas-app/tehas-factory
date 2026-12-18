@@ -2372,9 +2372,10 @@ fn a_certificate_under_another_address_matches_no_entry() {
 }
 
 /// The released list of today verifies with the shipped file, byte for
-/// byte as before (the manager's msg 9178): the file parses and answers
-/// exactly the identity the hand-built rows hold, and the certificate
-/// that verifies today verifies with it.
+/// byte as the shipped file has always answered it
+/// (tehas-app/tehas-factory#5087): the file parses and answers exactly
+/// the identity the hand-built rows hold, and the certificate that
+/// verifies today verifies with it.
 #[test]
 fn the_released_list_verifies_with_the_shipped_file_byte_for_byte() {
     let shipped = parse_signers(api("plugins-signers").to_string().as_bytes())
@@ -2390,9 +2391,9 @@ fn the_released_list_verifies_with_the_shipped_file_byte_for_byte() {
     );
 }
 
-/// The SHIPPED file fits its schema and gives the address (the manager's
-/// msg 9586): no rule of schema or reader leaves the release's own file
-/// outside.
+/// The SHIPPED file fits its schema and gives the address
+/// (tehas-app/tehas-factory#5087): no rule of schema or reader leaves the
+/// release's own file outside.
 #[test]
 fn the_shipped_signers_file_fits_its_schema_and_gives_the_address() {
     let shipped = api("plugins-signers");
@@ -2410,7 +2411,7 @@ fn the_shipped_signers_file_fits_its_schema_and_gives_the_address() {
 /// Two rows with their addresses swapped match nothing: the certificate
 /// stands on one host and its repository on another's rows, where each
 /// row's own address bares only its own certificate
-/// (tehas-app/tehas-factory#5087, the manager's msg 9586).
+/// (tehas-app/tehas-factory#5087).
 #[test]
 fn two_rows_with_their_addresses_swapped_match_nothing() {
     let other = AllowedIdentity {

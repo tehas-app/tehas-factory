@@ -3706,7 +3706,7 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
     // One https address of one host, ending with a slash, the same host
     // rule as api/plugins-hosts: a plain domain whose last label begins
     // with a letter, so 127.0.0.1 stands no signer
-    // (tehas-app/tehas-factory#5087, the manager's msg 9586).
+    // (tehas-app/tehas-factory#5087).
     let host = row
         .address
         .strip_prefix("https:")
