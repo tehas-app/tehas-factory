@@ -2477,30 +2477,6 @@ pub mod from {
     }
 }
 
-/// What an answer of names a reader keeps: each name's `at + len` stands
-/// inside `text`, at a byte the text splits at, at or after the last
-/// name's end, so the batch is in order and none overlaps the next. One
-/// name past the rule makes the whole answer no names: an answer that
-/// miscounts its own text is trusted nowhere in it.
-pub fn kept(names: Vec<tehas_ports::Named>, text: &str) -> Vec<tehas_ports::Named> {
-    let mut last = 0usize;
-    for n in &names {
-        let at = usize::try_from(n.at).unwrap_or(usize::MAX);
-        let Some(end) = at.checked_add(usize::try_from(n.len).unwrap_or(usize::MAX)) else {
-            return Vec::new();
-        };
-        if end > text.len()
-            || at < last
-            || !text.is_char_boundary(at)
-            || !text.is_char_boundary(end)
-        {
-            return Vec::new();
-        }
-        last = end;
-    }
-    names
-}
-
 /// The world's names, read and kept: a name that does not read, as much
 /// as one past the batch's rule, is the whole answer's fault and names
 /// nothing.
@@ -2512,7 +2488,7 @@ pub fn kept_names(
         .into_iter()
         .map(from::named)
         .collect::<Result<Vec<_>, _>>()
-        .map_or_else(|_| Vec::new(), |names| kept(names, text))
+        .map_or_else(|_| Vec::new(), |names| crate::kept(names, text))
 }
 
 #[cfg(test)]
