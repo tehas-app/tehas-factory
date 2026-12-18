@@ -1557,6 +1557,28 @@
           },
           "description": "The hosts a container may reach, each a lowercase domain."
         },
+        "kit_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The sha256 of the kit file the plugin ships under dist/kit/. The same shape the kit reader holds (console/core/src/plugin/kit.rs) and the vetted entry carries."
+        },
+        "kit_names": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "description": "The kit's names, each a word: the programs and tools of the kit file, no more and no fewer. The same shape the kit reader holds and the vetted entry carries."
+        },
         "token_shapes": {
           "type": [
             "array",

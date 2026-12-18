@@ -22,6 +22,7 @@ pub(crate) mod fixtures;
 pub mod gate;
 pub mod gitcall;
 pub mod grant;
+pub mod kit;
 pub mod manifest;
 pub mod modelcall;
 pub mod narrow;
