@@ -1803,6 +1803,41 @@ fn a_search_variable_the_adapter_gives_is_held_to_the_search_rule() {
     );
 }
 
+/// The published count document names its query variable `q`, as the
+/// reach's search key has it, while the search field's argument is
+/// `query`: it is the operation's own search variables, answered of the
+/// text at the making, that say which name the adapter may give, never
+/// the field's argument word. The count begins, the string is held to
+/// the search rule, and the given one rides.
+#[test]
+fn the_search_variable_the_adapters_gave_by_name_are_held_of_the_text() {
+    let doc = "query SearchCount($q: String!, $first: Int!) { hits: search(type: ISSUE, first: $first, query: $q) { issueCount } }";
+    let r = route(
+        op("SearchCount", Kind::Query, doc),
+        false,
+        vec![
+            (s("q"), Var::Adapter(Type::Text(256))),
+            arg("first", Type::Number, "5"),
+        ],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    let give = |v: &str| {
+        post(&serde_json::json!({"operation": "SearchCount", "variables": {"q": v}}).to_string())
+    };
+    assert_eq!(
+        refused(g.request(give("is:issue"))),
+        Rule::Body,
+        "a string of no repository"
+    );
+    nothing_sent(&g, Rule::Body);
+    g.request(give("repo:acme/widgets is:issue")).unwrap();
+    assert_eq!(
+        sent(&g, 0, "/variables/q"),
+        js("repo:acme/widgets is:issue")
+    );
+}
+
 /// The reach answers which class a path is, and the gate judges with its
 /// answer: what the reach fits as the persisted document or a root sends
 /// from a route of that class, and what it fits as nothing takes no

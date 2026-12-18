@@ -388,9 +388,31 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
         }
         let method = method_word(r.method);
         let segs: Vec<&str> = raw.clone();
-        // An exact row, first: a route of a row is the row.
+        // An exact row, first: a route of a row is that row whole. And
+        // the row of a route is the row of its origin, its method, its
+        // path AND its credential: a row of another credential standing
+        // at the place is no row of the route, and never reaches its
+        // holds. Where rows of the route's own credential stand at its
+        // place, one of them must equal the route whole — `row_equal` is
+        // what stands between them — and where such rows stand yet none
+        // equals the route the table is refused with the reason of the
+        // nearest, so no route slips past a row that shares its place by
+        // taking the root law instead. A route of the factory's
+        // credential or the person's or none goes on to the root law
+        // where no row of its word stands at its place, as any route
+        // under a root. A route of the App's credential or of the taken
+        // one has no row of its own and is refused outright, under a
+        // root as elsewhere: those two words are the credential ports'
+        // own. Save one kind of that refusal's company: a route that
+        // binds a taken or holder value is never planned, and where a
+        // method of the component still names it, as `identity.standing`
+        // names the route that binds the caller's standing, the fit
+        // passes that name over for this kind of route alone and asks
+        // instead that the row name at least one credentials method —
+        // the read the route rests on, which is all a route of this kind
+        // may call.
         if let Some(method) = method {
-            if let Some(row) = reach.exact.iter().find(|row| {
+            let at_place = |row: &&tehas_ports::Exact| {
                 row.origin == r.origin && row.method == method && {
                     let rs: Vec<&str> = row.path.split('/').skip(1).collect();
                     rs.len() == segs.len()
@@ -398,8 +420,9 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
                             seg_fits(x, y)
                                 && match (bound(x), bound(y)) {
                                     // A literal standing at the row's
-                                    // place is of the kind the row names
-                                    // its variable: `repos` is no id.
+                                    // place is of the kind the row
+                                    // names its variable: `repos` is
+                                    // no id.
                                     (Some(word), None) => {
                                         row.vars.get(word).is_some_and(|v| literal_of(&v.ty, y))
                                     }
@@ -407,11 +430,86 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
                                 }
                         })
                 }
-            }) {
-                if let Some(why) = row_equal(r, row, &segs, &named_by(&r.operation)) {
+            };
+            let own: Vec<&tehas_ports::Exact> = reach
+                .exact
+                .iter()
+                .filter(|row| at_place(row) && credential_of(row.credential) == r.credential)
+                .collect();
+            if !own.is_empty() {
+                // The rows of the route are all the rows of its origin,
+                // method, path and credential whose variables and keys
+                // equal it, the methods left aside. Where such rows
+                // stand and none equals the route whole, the table is
+                // refused with the reason of the nearest.
+                let held: Vec<&tehas_ports::Exact> = own
+                    .iter()
+                    .filter(|row| row_equal(r, row, &segs, &[]).is_none())
+                    .copied()
+                    .collect();
+                if held.is_empty() {
+                    let why = own
+                        .iter()
+                        .find_map(|row| row_equal(r, row, &segs, &[]))
+                        .expect("a row that is not the route says why");
                     return Some(format!("{}: {why}", at(r)));
                 }
+                // Every port method that names the route must stand in
+                // one of these rows, the methods of the component read
+                // together across the rows of one place: the standing
+                // method may ride its own row alone, beside the row that
+                // holds the assignable. Save the name of a route that
+                // binds a taken or holder value, which is passed over
+                // for this kind of route alone — and then the rows must
+                // name at least one credentials method between them, the
+                // read the route rests on.
+                let naming = named_by(&r.operation);
+                // The question is of the route's variables, never of its
+                // credential word: a route whose every place stands on
+                // the instance's own words is planned and sent, whoever
+                // names it, and only a route that binds a taken or
+                // holder value is the credential ports' own.
+                let binds = routes::is_ports_row(r) && !naming.is_empty();
+                if !binds {
+                    if let Some(m) = naming
+                        .iter()
+                        .find(|m| !held.iter().any(|row| row.methods.iter().any(|x| x == *m)))
+                    {
+                        return Some(format!(
+                            "the table is refused: {} {} {} gives no row to {m}",
+                            r.origin,
+                            method,
+                            r.path.as_deref().unwrap_or("")
+                        ));
+                    }
+                } else if !held
+                    .iter()
+                    .flat_map(|row| row.methods.iter())
+                    .any(|m| m.split('.').next() == Some("credentials"))
+                {
+                    return Some(format!(
+                        "{}: a route that binds a taken or holder value rests on rows naming no credentials method",
+                        at(r)
+                    ));
+                }
                 continue;
+            }
+            match r.credential {
+                routes::Credential::App => {
+                    return Some(format!(
+                        "{}: a route of the app credential has no row of its own, under a root as elsewhere",
+                        at(r)
+                    ));
+                }
+                routes::Credential::Taken => {
+                    return Some(format!(
+                        "{}: a route of the taken credential has no row of its own, under a root as elsewhere",
+                        at(r)
+                    ));
+                }
+                routes::Credential::Factory
+                | routes::Credential::Person
+                | routes::Credential::None => {}
             }
         }
         // A root on the route's origin.

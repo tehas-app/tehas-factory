@@ -427,6 +427,120 @@ fn an_exact_row_no_route_uses_is_refused() {
 }
 
 #[test]
+fn two_rows_of_one_place_each_used_by_one_route_are_both_read_used() {
+    // The wall of the first match: two rows of one place, methods
+    // apart, each sent by a route of its own. The use was asked at the
+    // first row the path alone found, so of two rows of one shape only
+    // the first was ever read used and the second was called idle. The
+    // use is asked at the place, on the credential and through a
+    // shared method now, and both rows stand.
+    let mut r = reach();
+    for (word, method) in [("one", "place.first"), ("two", "place.second")] {
+        r["exact"].as_array_mut().unwrap().push(json!({
+            "origin": "api", "method": "GET", "path": format!("/v9/many/{{{word}}}"),
+            "vars": {word: {"ty": "login", "source": "argument"}},
+            "keys": {}, "body": null, "credential": "factory",
+            "methods": [method]
+        }));
+    }
+    let mut table = routes(true);
+    for (word, op, method) in [
+        ("one", "ManyOne", "place.first"),
+        ("two", "ManyTwo", "place.second"),
+    ] {
+        table["routes"].as_array_mut().unwrap().push(json!({
+            "operation": op, "kind": "rest", "method": "GET",
+            "path": format!("/v9/many/{{{word}}}"), "origin": "api",
+            "pools": ["calls"], "credential": "factory",
+            "variables": [{ "name": word, "ty": "login", "source": "argument" }]
+        }));
+        table["methods"][method] =
+            json!({"credential": "factory", "writes": 0, "operations": [op]});
+    }
+    let a = files(
+        &m_with_reach(&manifest(None), r),
+        &table,
+        &operations(KEEP),
+        None,
+    );
+    let d = derive::entry(&a, &pin()).expect("the pair derives");
+    let refusals = laws::check(&d);
+    assert!(
+        refusals.is_empty(),
+        "each row is used by its own route: {refusals:?}"
+    );
+}
+
+#[test]
+fn a_credentials_row_used_by_place_verb_and_credential_is_read_used() {
+    // The wall of the published table: its methods name no credentials
+    // method, so the shared method test can never hold for a row the
+    // credential ports answer alone. Place, verb and the credential the
+    // route itself wears decide such a row, and it stands used.
+    let mut r = reach();
+    r["exact"].as_array_mut().unwrap().push(json!({
+        "origin": "api", "method": "GET", "path": "/v9/vaults",
+        "vars": {}, "keys": {}, "body": null, "credential": "app",
+        "methods": ["credentials.vaults"]
+    }));
+    let mut table = routes(true);
+    table["routes"].as_array_mut().unwrap().push(json!({
+        "operation": "credentials.vaults", "kind": "rest", "method": "GET",
+        "path": "/v9/vaults", "origin": "api",
+        "pools": ["calls"], "credential": "app", "variables": []
+    }));
+    let a = files(
+        &m_with_reach(&manifest(None), r),
+        &table,
+        &operations(KEEP),
+        None,
+    );
+    let d = derive::entry(&a, &pin()).expect("it derives");
+    let refusals = laws::check(&d);
+    assert!(
+        refusals.is_empty(),
+        "the route of the row's own credential stands at its place: {refusals:?}"
+    );
+}
+
+#[test]
+fn a_component_row_is_still_refused_without_a_shared_method() {
+    // The other way of the two laws: the shared method test stays for
+    // every row the credential ports do not answer alone. A route of
+    // the row's place, verb and credential, yet no entry of the table's
+    // methods naming the route for any method of the row, leaves the
+    // component's row idle and the vet says so.
+    let mut r = reach();
+    r["exact"].as_array_mut().unwrap().push(json!({
+        "origin": "api", "method": "GET", "path": "/v9/quiet/{key}",
+        "vars": {"key": {"ty": "label", "source": "argument"}},
+        "keys": {}, "body": null, "credential": "factory",
+        "methods": ["quiet.read"]
+    }));
+    let mut table = routes(true);
+    table["routes"].as_array_mut().unwrap().push(json!({
+        "operation": "Quiet", "kind": "rest", "method": "GET",
+        "path": "/v9/quiet/{key}", "origin": "api",
+        "pools": ["calls"], "credential": "factory",
+        "variables": [{"name": "key", "ty": "label", "source": "argument"}]
+    }));
+    let a = files(
+        &m_with_reach(&manifest(None), r),
+        &table,
+        &operations(KEEP),
+        None,
+    );
+    let d = derive::entry(&a, &pin()).expect("it derives");
+    let refusals = laws::check(&d);
+    assert!(
+        refusals
+            .iter()
+            .any(|w| w.contains("/v9/quiet") && w.contains("no route")),
+        "{refusals:?}"
+    );
+}
+
+#[test]
 fn a_field_the_tool_does_not_know_is_wider() {
     let d = derived(&fixture());
     let mut list = json!({

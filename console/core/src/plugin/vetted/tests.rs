@@ -803,6 +803,28 @@ fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
     assert_eq!(run.commit, d.entries[0].entry.commit);
 }
 
+/// The shipped `api/plugins-default` names, for the adapter it runs,
+/// the label a person sees: one to twenty four characters, no control or
+/// hidden character, none of the markup characters. Nothing calls the
+/// reader of the label on the path that picks the entry yet; this law is
+/// what makes the compiled entry answer to it.
+#[test]
+fn the_shipped_default_entry_names_a_label_the_reader_accepts() {
+    let d = parse_defaults(api("plugins-default").to_string().as_bytes())
+        .expect("the shipped default entries parse");
+    let label = d.entries[0]
+        .entry
+        .label
+        .as_deref()
+        .expect("the shipped entry names its label");
+    assert!(
+        is_label(label),
+        "the shipped entry's label is refused: it must be one to twenty \
+         four characters, no control or hidden character, none of the \
+         markup characters"
+    );
+}
+
 fn entry_json_adapter(commit: &str) -> String {
     let mut s = entry_json(commit, &[], &adapter_world());
     s = s.replace("\"blessed\":false", "\"blessed\":true");
@@ -2764,9 +2786,9 @@ fn full_list() -> VettedList {
 /// holds it.
 fn fixture_reach() -> tehas_ports::Reach {
     use tehas_ports::{
-        Answer, AnswerIdentity, AnswerRoot, Answers, AppSpec, Authored, Chosen, Class, Exact, Form,
-        Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source, StandingLevel,
-        Var,
+        Answer, AnswerIdentity, AnswerRoot, Answers, AppSpec, Authored, Carrier, Chosen, Class,
+        Exact, Form, Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source,
+        StandingLevel, Var,
     };
     let w = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
     let text = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
@@ -2906,7 +2928,16 @@ fn fixture_reach() -> tehas_ports::Reach {
         chosen: vec![Chosen {
             method: "POST".to_string(),
             path: "/v9/comment".to_string(),
-            carried: None,
+            // The schema names the carrier of the chosen write, so the
+            // fixture fills it: the figure of the write's path variable
+            // comes from the answer of the read, under its own field.
+            carried: Some(Carrier {
+                variable: "note-id".to_string(),
+                read: "credentials.seek".to_string(),
+                field: "account-id".to_string(),
+                read_arg: "term".to_string(),
+                write_arg: "note".to_string(),
+            }),
         }],
         persisted: Some(Persisted {
             origin: "depot".to_string(),

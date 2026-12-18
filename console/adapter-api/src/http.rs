@@ -90,7 +90,9 @@ use url::Url;
 
 use crate::bindings::tehas::adapter::http::{Answer, Error, Host, Outbound, Rule};
 use crate::bindings::tehas::adapter::outcome as w;
-use grant::{adapter_ok, writes, Body, Call, Credential, Grant, Limits, Route, Type, Var};
+use grant::{
+    adapter_ok, names_path, writes, Body, Call, Credential, Grant, Limits, Route, Type, Var,
+};
 use wire::{Cause, Decision, Fault, Keys, Outgoing, Record, Stamp, Wire};
 
 /// The request gate of one adapter instance, for one pass.
@@ -203,14 +205,15 @@ struct Hit {
 
 impl Hit {
     /// The routes of `routes` on `origin` with `method` that name `path`,
-    /// or None where none does or two of them differ in class.
+    /// or None where none does or two of them differ in class. A file
+    /// tail is named by its whole path, folders and all: the charging
+    /// asks [`grant::names_path`], which stretches the overlap over a
+    /// tail and otherwise stays the overlap itself.
     fn of(routes: &[Route], origin: &str, method: &str, path: &str) -> Option<Hit> {
         let named: Vec<(usize, &Route)> = routes
             .iter()
             .enumerate()
-            .filter(|(_, r)| {
-                r.origin == origin && r.method == method && rules::overlap(&r.path, path)
-            })
+            .filter(|(_, r)| r.origin == origin && r.method == method && names_path(r, path))
             .collect();
         let (_, one) = named.first()?;
         let (write, idempotent) = (one.write, one.idempotent);
@@ -1318,13 +1321,35 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 } else {
                     path.as_str()
                 };
-                self.grant
+                // Two rows of one place stand apart by a variable, as
+                // the reach laws allow; the call's own method says which
+                // row this call is, so the choice is by the method of the
+                // credential call, never by the path alone. A place with
+                // one row answers as ever.
+                let rows: Vec<&tehas_ports::Exact> = self
+                    .grant
                     .reach()?
                     .exact
                     .iter()
-                    .find(|r| r.origin == origin_id && r.method == method && r.path == named)
+                    .filter(|r| r.origin == origin_id && r.method == method && r.path == named)
+                    .collect();
+                // No fallback: a call whose method stands in no row of
+                // the place has no row, and no row means refused.
+                rows.iter()
+                    .find(|r| r.methods.iter().any(|m| m == &f.call.method))
+                    .cloned()
                     .cloned()
             });
+            if f.credential.is_some() && row.is_none() {
+                // The place holds no row that names the method of the
+                // call: nothing is sent, as for a place of no row at all.
+                let e = Error::Refused(Rule::Route);
+                return Err(if hops > 0 {
+                    self.refusal(req, &path, hops, Rule::Route, started)
+                } else {
+                    self.unsent(req, &path, Decision::Held, started, e)
+                });
+            }
             let path = row.as_ref().map_or_else(|| path.clone(), |r| r.record());
             let kind = if attach {
                 match row.as_ref().map(|r| r.credential) {
@@ -2047,6 +2072,70 @@ mod tests {
         fn secret_in(&self, _: &[u8]) -> bool {
             false
         }
+    }
+
+    /// A file tail under the fixture root: a GET read whose last segment
+    /// the adapter fills with text, `write` held by the route.
+    fn tail_route(write: bool) -> Route {
+        Route {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: "/workspaces/{owner}/{name}/files/{path}".to_string(),
+            vars: vec![
+                ("owner".to_string(), Var::Instance("acme".to_string())),
+                ("name".to_string(), Var::Instance("kit".to_string())),
+                ("path".to_string(), Var::Adapter(Type::Text(1024))),
+            ],
+            query: vec![],
+            body: None,
+            write,
+            idempotent: true,
+            persisted: None,
+        }
+    }
+
+    #[test]
+    fn the_charging_knows_the_file_tail() {
+        let routes = [tail_route(false)];
+        let long = Hit::of(
+            &routes,
+            "api",
+            "GET",
+            "/workspaces/acme/kit/files/src/a/b.txt",
+        );
+        assert!(
+            long.is_some_and(|h| h.routes == vec![0]),
+            "the whole tail path is charged to the tail route"
+        );
+        assert!(
+            Hit::of(&routes, "api", "GET", "/workspaces/acme/kit/files").is_none(),
+            "one segment short of the template names nothing"
+        );
+        let post = [Route {
+            method: "POST".to_string(),
+            ..tail_route(false)
+        }];
+        assert!(
+            Hit::of(
+                &post,
+                "api",
+                "POST",
+                "/workspaces/acme/kit/files/src/a/b.txt"
+            )
+            .is_none(),
+            "a write route never becomes a tail"
+        );
+        let write = [tail_route(true)];
+        assert!(
+            Hit::of(
+                &write,
+                "api",
+                "GET",
+                "/workspaces/acme/kit/files/src/a/b.txt"
+            )
+            .is_none(),
+            "a write never becomes a tail"
+        );
     }
 
     /// The reach these tests read: the search words and the authored

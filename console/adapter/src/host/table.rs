@@ -286,6 +286,22 @@ impl Table {
         }
         let mut planned = Vec::new();
         for r in &read.routes().routes {
+            // The credential ports' own routes, wholly: the one that
+            // binds a taken figure or a holder value, the one that asks
+            // by the App's credential or a taken one, and the one that
+            // names one of the ports' operations. The reader has held
+            // them to their bounds, the instance law and the fit have
+            // held them as every other row, and only the vetted entry's
+            // exact rows send them. The host loads such a route and
+            // leaves it out of every call, so the component's call never
+            // carries a taken figure or a holder value, also where a
+            // method names it: the named operation is simply not of the
+            // call's routes, and a request for it is refused as one off
+            // them. The arms inside `planned_of` keep their own refusal
+            // as the second wall for every route that reaches the plan.
+            if routes::is_ports_route(r) {
+                continue;
+            }
             let p = planned_of(r, &made, repository)
                 .map_err(|why| format!("{}: {}: {why}", routes::ROUTES, r.operation))?;
             planned.extend(p);
@@ -898,10 +914,10 @@ fn planned_of(
             (routes::Source::Carried, true, false) => {
                 return Err(format!("{}: a carried figure stands on no persisted route", v.name))
             }
-            // The credential ports' own words: the reader of the table
-            // refuses a route that binds either, and these arms keep the
-            // refusal whole on this side too, each naming its source and
-            // no other.
+            // The second wall: the load leaves the credential ports'
+            // rows out of every call, so no row of theirs reaches this
+            // plan; should one ever stand here, the refusal stays whole,
+            // each naming its source and no other.
             (routes::Source::Taken, _, _) => {
                 return Err(format!("{}: a taken value stands in no route", v.name))
             }

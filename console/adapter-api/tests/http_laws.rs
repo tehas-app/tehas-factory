@@ -398,6 +398,77 @@ fn asset_route(origin: &str) -> Route {
     }
 }
 
+/// A file tail under the fixture root: a GET read whose last segment
+/// the adapter fills with text.
+fn file_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/files/{path}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("path"), Var::Adapter(Type::Text(1024))),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+#[test]
+fn a_file_of_a_project_is_sent_by_its_whole_path() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![file_route()], 0),
+        soon(),
+        None,
+    )
+    .expect("the tail route begins");
+    let a = g.request(get(
+        "/spaces/{space}/{project}/files/{path}",
+        &[("path", "src/a/b.txt")],
+    ));
+    assert!(a.is_ok(), "the gate refused it: {a:?}");
+    g.end();
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1, "one request went out");
+    assert_eq!(
+        seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/files/src/a/b.txt"
+    );
+}
+
+#[test]
+fn a_file_tail_beside_a_route_of_another_class_never_begins() {
+    let deep = Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/files/{a}/{b}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("a"), Var::Adapter(Type::Label)),
+            (s("b"), Var::Adapter(Type::Label)),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: false,
+        persisted: None,
+    };
+    for routes in [vec![file_route(), deep.clone()], vec![deep, file_route()]] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 0), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert!(g.wire().seen.is_empty(), "nothing begins");
+    }
+}
+
 fn call(credential: Credential, routes: Vec<Route>, writes: u32) -> Call {
     Call {
         method: s("tickets.ticket"),
@@ -3912,14 +3983,24 @@ fn cred_route(method: &str, path: &str, body: Option<u32>) -> Route {
 }
 
 fn cred_call(routes: Vec<Route>) -> Call {
+    cred_call_under("credentials.signed_in", routes)
+}
+
+/// The call as the host enters it under one method name: the row of
+/// the call is the row that names it, with no fallback to a row of
+/// another method at the same place, so each law enters under the
+/// method its own row carries.
+fn cred_call_under(method: &str, routes: Vec<Route>) -> Call {
     let writes = routes
         .iter()
         .filter(|r| r.write)
         .count()
         .try_into()
         .expect("the writes of a call");
+    // The method of a call has one name against the rows, with the
+    // underscore, as the rows and the design have it.
     Call {
-        method: s("credentials.signed-in"),
+        method: s(method),
         credential: Credential::None,
         routes,
         writes,
@@ -3955,7 +4036,10 @@ fn cred_last<K: tehas_adapter_api::http::wire::Keys>(g: &Gate<FakeWire, K>) -> D
 fn the_made_row_is_recorded_by_its_template_and_signs_with_the_holders_assertion() {
     let mut g = cred_gate(Some(APP_ASSERTION));
     g.begin(
-        cred_call(vec![cred_route("POST", "/apps/{code}/token", Some(1024))]),
+        cred_call_under(
+            "credentials.app_made",
+            vec![cred_route("POST", "/apps/{code}/token", Some(1024))],
+        ),
         soon(),
         None,
     )
@@ -4004,7 +4088,10 @@ fn the_made_row_is_recorded_by_its_template_and_signs_with_the_holders_assertion
 fn a_holder_with_no_assertion_sends_no_row_that_signs() {
     let mut g = cred_gate(None);
     g.begin(
-        cred_call(vec![cred_route("POST", "/apps/{code}/token", Some(1024))]),
+        cred_call_under(
+            "credentials.app_made",
+            vec![cred_route("POST", "/apps/{code}/token", Some(1024))],
+        ),
         soon(),
         None,
     )
@@ -4012,7 +4099,14 @@ fn a_holder_with_no_assertion_sends_no_row_that_signs() {
     g.arm_credential(cred_values());
     let mut ask = get("/apps/{code}/token", &[]);
     ask.method = s("POST");
-    assert!(g.request(ask).is_err(), "the row is not sent");
+    // The row is found by the call's own method, so the refusal below
+    // is the holder's: a class App row goes only under the holder's
+    // assertion, and this holder has none to give.
+    assert_eq!(
+        g.request(ask),
+        Err(Error::Unavailable(WSent::No)),
+        "the row is held unsent for want of the holder's assertion, not refused at the route"
+    );
     assert!(g.wire().seen.is_empty(), "nothing left the host");
     assert_eq!(
         cred_last(&g),

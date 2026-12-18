@@ -461,8 +461,9 @@ fn root_own(doc: &Document, f: &Field, instance: &[String], out: &mut Vec<String
     }
 }
 
-/// The found root: one search of one held variable, named by the reach's
-/// search rule.
+/// The found root: the search of one held variable, named by the
+/// reach's search rule, and whatever plain arguments the search may
+/// carry beside it.
 fn root_found(doc: &Document, f: &Field, search: Option<&Search>, out: &mut Vec<String>) {
     let why = |m: &str| format!("{}: {m}", doc.name);
     let Some(s) = search else {
@@ -477,25 +478,62 @@ fn root_found(doc: &Document, f: &Field, search: Option<&Search>, out: &mut Vec<
             )));
         }
     }
-    if f.args.len() != 1 {
-        out.push(why("a found root of other than one search"));
-        return;
-    }
-    let (name, value) = &f.args[0];
-    if let Some(argument) = &s.argument {
-        if name != argument {
-            out.push(why(&format!(
-                "a found root searched by {name}, no search argument {argument}"
-            )));
+    let Some(argument) = &s.argument else {
+        // The reach names no argument of its own: the law stays as it
+        // is, one argument alone, the searched variable.
+        if f.args.len() != 1 {
+            out.push(why("a found root of other than one search"));
+            return;
         }
-    }
-    match declared(value) {
-        Some(var) if doc.holds(var) => {}
-        Some(var) => out.push(why(&format!("a found root searched by undeclared ${var}"))),
-        None => out.push(why(&format!(
-            "a found root searched by {}, no variable",
-            shown_value(value)
-        ))),
+        match declared(&f.args[0].1) {
+            Some(var) if doc.holds(var) => {}
+            Some(var) => out.push(why(&format!("a found root searched by undeclared ${var}"))),
+            None => out.push(why(&format!(
+                "a found root searched by {}, no variable",
+                shown_value(&f.args[0].1)
+            ))),
+        }
+        return;
+    };
+    // A search may carry other arguments: exactly one argument bears
+    // the name the reach gives its search, and it holds the searched
+    // variable, a declared one. Every other argument is a plain
+    // literal or a declared variable that is not that one — the
+    // searched word rides its argument alone.
+    let searched: Vec<&(String, String)> = f.args.iter().filter(|(n, _)| n == argument).collect();
+    let [one] = searched.as_slice() else {
+        out.push(why(&format!(
+            "a found root of {} arguments named {argument}, the search rides one argument alone",
+            searched.len()
+        )));
+        return;
+    };
+    let var = match declared(&one.1) {
+        Some(var) if doc.holds(var) => var,
+        Some(var) => {
+            out.push(why(&format!("a found root searched by undeclared ${var}")));
+            return;
+        }
+        None => {
+            out.push(why(&format!(
+                "a found root searched by {}, no variable",
+                shown_value(&one.1)
+            )));
+            return;
+        }
+    };
+    for (name, value) in &f.args {
+        if name == argument {
+            continue;
+        }
+        match declared(value) {
+            None => {}
+            Some(v) if v == var => out.push(why(&format!(
+                "a found root of ${v} in {name} beside its own search argument"
+            ))),
+            Some(v) if doc.holds(v) => {}
+            Some(v) => out.push(why(&format!("a found root of undeclared ${v} in {name}"))),
+        }
     }
 }
 
@@ -603,8 +641,19 @@ fn reference_law(doc: &Document, f: &Field, path: &str, a: &Answers, out: &mut V
     if fragments.is_empty() {
         identity_branch(doc, inner, path, a, out);
     } else {
+        // The fields that stand beside the fragments are keys of each
+        // branch too: a word no branch can answer for rides every
+        // branch of the reference alike.
+        let beside: Vec<&Item> = inner
+            .iter()
+            .filter(|i| matches!(i, Item::Field(_)))
+            .collect();
         for fr in fragments {
-            identity_branch(doc, &fr.sel, &format!("{path} on {}", fr.ty), a, out);
+            let mut sel = fr.sel.clone();
+            for item in &beside {
+                sel.push((*item).clone());
+            }
+            identity_branch(doc, &sel, &format!("{path} on {}", fr.ty), a, out);
         }
     }
 }
@@ -623,6 +672,21 @@ fn identity_branch(
         .into_iter()
         .find(|(_, f)| holds(&a.identity.at, &f.name));
     let Some((_, f)) = id else {
+        // A branch of no identity stands when every key of it is one
+        // of the answers' bare figures and none of them holds a
+        // selection: that is what the host's own answer walk does at
+        // run time with a node of no identity, which answers by its
+        // bare figures alone. Empty bare figures loosen nothing — a
+        // branch then has no word to stand on — and the stub keys are
+        // not taken in: a stub without its identity stays refused.
+        let own = fields(sel);
+        if !own.is_empty()
+            && own
+                .iter()
+                .all(|(k, x)| x.sel.is_none() && holds(&a.bare_keys, k))
+        {
+            return;
+        }
         out.push(why(format!("{path}: no identity of its own")));
         return;
     };
@@ -762,13 +826,87 @@ mod tests {
     }
 
     #[test]
-    fn a_found_root_searches_one_held_variable_alone() {
+    fn a_found_root_carries_its_search_beside_plain_arguments() {
+        // The ruled truth of the search: exactly one argument bears the
+        // name the reach gives its search, and it holds the searched
+        // variable, a declared one. Every other argument is a plain
+        // literal or a declared variable that is not that one.
         let held = "query Q($text: String!) { seek(text: $text) { shedId } }";
         assert_eq!(laws_of(held, &[]), Vec::<String>::new());
-        let two = "query Q($text: String!) { seek(text: $text, first: 5) { shedId } }";
-        let got = laws_of(two, &[]);
+        let paged = "query Q($text: String!, $cursor: String) { seek(type: ISSUE, text: $text, first: 100, after: $cursor) { shedId } }";
+        assert_eq!(laws_of(paged, &[]), Vec::<String>::new());
+        let missing = "query Q($text: String!) { seek(first: 100) { shedId } }";
+        let got = laws_of(missing, &[]);
         assert!(
-            got.iter().any(|l| l.contains("other than one search")),
+            got.iter().any(|l| l.contains("0 arguments named text")),
+            "{got:?}"
+        );
+        let twice = "query Q($text: String!) { seek(text: $text, text: $text) { shedId } }";
+        let got = laws_of(twice, &[]);
+        assert!(
+            got.iter().any(|l| l.contains("2 arguments named text")),
+            "{got:?}"
+        );
+        let literal = "query Q($text: String!) { seek(text: \"is:open\", first: 5) { shedId } }";
+        let got = laws_of(literal, &[]);
+        assert!(got.iter().any(|l| l.contains("no variable")), "{got:?}");
+        let twice_word = "query Q($text: String!) { seek(text: $text, after: $text) { shedId } }";
+        let got = laws_of(twice_word, &[]);
+        assert!(
+            got.iter()
+                .any(|l| l.contains("beside its own search argument")),
+            "{got:?}"
+        );
+        let idle = "query Q($text: String!) { seek(text: $text, after: $gone) { shedId } }";
+        let got = laws_of(idle, &[]);
+        assert!(
+            got.iter().any(|l| l.contains("undeclared $gone")),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_reference_branch_of_bare_figures_alone_needs_no_identity() {
+        // The closer of the Commit shape, of bare figures: a branch
+        // with no identity stands when every key of it is one of the
+        // answers' bare figures and holds no selection, as the host's
+        // own answer walk takes such a node at run time. The fields
+        // beside the fragments are keys of each branch; empty bare
+        // figures loosen nothing; a stub of no identity stays refused,
+        // and the stub keys are not taken in beside the bare ones.
+        let kept = "query Q { shed(owner: $o, name: $n) { shedId shedPath ledgers { ... on Commit { bare } } } }";
+        assert_eq!(laws_of(kept, &["o", "n"]), Vec::<String>::new());
+        let titled = "query Q { shed(owner: $o, name: $n) { shedId shedPath ledgers { title ... on Commit { bare } } } }";
+        let got = laws_of(titled, &["o", "n"]);
+        assert!(
+            got.iter().any(|l| l.contains("no identity of its own")),
+            "{got:?}"
+        );
+        let object = "query Q { shed(owner: $o, name: $n) { shedId shedPath ledgers { ... on Commit { bare { shedId } } } } }";
+        let got = laws_of(object, &["o", "n"]);
+        assert!(
+            got.iter().any(|l| l.contains("no identity of its own")),
+            "{got:?}"
+        );
+        let stubbed = "query Q { shed(owner: $o, name: $n) { shedId shedPath ledgers { ... on Commit { stub } } } }";
+        let got = laws_of(stubbed, &["o", "n"]);
+        assert!(
+            got.iter().any(|l| l.contains("no identity of its own")),
+            "{got:?}"
+        );
+        // Empty bare figures loosen nothing: the very branch that stood
+        // has then no word to stand on.
+        let mut a = answers();
+        a.bare_keys.clear();
+        let doc = parse(kept).expect("the closer reads");
+        let got = laws(
+            &doc,
+            &a,
+            Some(&search()),
+            &["o".to_string(), "n".to_string()],
+        );
+        assert!(
+            got.iter().any(|l| l.contains("no identity of its own")),
             "{got:?}"
         );
     }
