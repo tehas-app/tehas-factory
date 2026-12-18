@@ -704,7 +704,6 @@ pub fn served_dir(w: &World) -> Option<PathBuf> {
 /// fixtures of old held no default branch until the law put one.
 pub fn served(name: &str) -> World {
     let w = host(name);
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     w.env(tehas_core::features::TEST_VAR, "adapter");
     w.store_home();
     let world = Arc::new(w.site_code(|_| {}));
