@@ -1810,24 +1810,28 @@ fn fills_from(name: &str, g: &str, repo: &str) -> bool {
 
 /// Whether the path is this root's, on the instance's repository: its
 /// first segments are the root's, filled by the instance's own owner
-/// and name, and whatever follows holds neither the root's first
-/// literal nor a barred word, at any depth, case folded.
+/// and name, and neither the root's first literal nor a barred word
+/// stands where a word could open another shape: on a bound segment,
+/// or on the first segment past the root. Deeper they are plain words:
+/// a folder may be called repos or networks, and the token reaches the
+/// one repository anyhow. Dots, empty segments and an encoded slash
+/// stand on nothing at any depth, as ever.
 fn root_fills(root: &Root, path: &str, repo: &str) -> bool {
     let template = segments(&root.path);
     let given = segments(path);
     if given.len() < template.len() {
         return false;
     }
-    let clear = |s: &str| {
-        !root.barred.iter().any(|w| w.eq_ignore_ascii_case(s))
-            && !s.eq_ignore_ascii_case(template[0])
+    let held = |s: &str| {
+        root.barred.iter().any(|w| w.eq_ignore_ascii_case(s))
+            || s.eq_ignore_ascii_case(template[0])
     };
     template.iter().zip(&given).all(|(t, g)| {
         match t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-            Some(name) => clear(g) && fills_from(name, g, repo),
+            Some(name) => !held(g) && fills_from(name, g, repo),
             None => t == g,
         }
-    }) && given[template.len()..].iter().all(|s| clear(s))
+    }) && !given.get(template.len()).is_some_and(|s| held(s))
 }
 
 /// Whether a path that is not a root keeps clear of the roots: past a
@@ -1847,9 +1851,7 @@ fn check_free_of_roots(reach: &Reach, path: &str, at: &str) -> Result<(), String
             continue;
         }
         for s in &given[template.len()..] {
-            if s.eq_ignore_ascii_case(template[0])
-                || root.barred.iter().any(|w| w.eq_ignore_ascii_case(s))
-            {
+            if *s == template[0] || root.barred.iter().any(|w| w.as_str() == *s) {
                 return Err(format!("{at} walks back into the root on {s}: {path}"));
             }
         }
