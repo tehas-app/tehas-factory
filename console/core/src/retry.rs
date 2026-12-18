@@ -14,7 +14,6 @@ pub const ATTEMPTS_PER_CALL: u32 = 2;
 /// than made, and the budget stops it rather than the adapter.
 pub const RETRIES_PER_CALLS: u32 = 6;
 
-
 /// The whole seconds a limit that named no reset time holds its budget out.
 /// An `until` not ahead of now holds nothing at all: the pool reads healthy
 /// again at once and a limited host asks again. A minute is the span the
@@ -167,7 +166,7 @@ mod tests {
     /// are not.
     #[test]
     fn a_passing_read_is_asked_once_more_and_a_refusal_never() {
-        use tehas_ports::{At, Outcome, Passing, Pool, Refusal, Unread};
+        use tehas_ports::{At, Outcome, Passing, Pool, Refusal, Sent, Unread};
         let passing = [
             Outcome::Unavailable {
                 why: Passing::Server,
@@ -263,7 +262,6 @@ mod tests {
         assert_eq!(Budget::default(), Budget::new());
         assert_eq!(Budget::default().left(), RETRIES_PER_CALLS);
     }
-
 }
 
 /// The bound of a `Budget`: no spending underflows it and none pays out what

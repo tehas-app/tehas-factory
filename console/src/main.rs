@@ -567,34 +567,6 @@ mod wiring {
         }
     }
 
-    /// The blueprints handles as the factory, from the operator's site the
-    /// instance has: the site knows the factory's account by what `home`
-    /// records of its bot. The in-process site of the built-in code host
-    /// left with that crate, so where no site stands the handles are
-    /// refused as an unreachable host answers, and gh runs on no other way.
-    pub(crate) fn blueprints(
-        _repo: &str,
-        _program: &str,
-        _bound: Duration,
-        home: &std::path::Path,
-    ) -> tehas_ports::Got<(
-        Box<dyn tehas_ports::Blueprints>,
-        Box<dyn tehas_ports::BlueprintWrites>,
-    )> {
-        use tehas_ports::{Actor, Caller, Outcome, Passing, Scope, Sent};
-        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
-        let pin = tehas_ops::operator::project_pin(home);
-        match operator_settle(Some(home), pin) {
-            // The operator's site answers, and its refusal of a port passes
-            // through as it is: the direct build never stands behind it.
-            Settled::Site(site) => Ok((site.blueprints(&by, c)?, site.blueprint_writes(&by, c)?)),
-            Settled::Direct | Settled::Refused(_) => Err(Outcome::Unavailable {
-                why: Passing::Unreachable,
-                sent: Sent::No,
-            }),
-        }
-    }
-
     /// The settle of the operator's site, the shape of
     /// `tehas_ops::github::operator_site_in`: the environment `lookup`, the
     /// instance's `home` and the project's `pin` on record answer the site,
@@ -619,8 +591,8 @@ mod wiring {
         Site(std::boxed::Box<dyn tehas_ports::Site>),
     }
 
-    /// The one settle the plan's writes follow, beside `blueprints`: the
-    /// branch of the start, held as one function a law can drive. The pair
+    /// The one settle the plan's writes follow: the branch of the start,
+    /// held as one function a law can drive. The pair
     /// (`home`, `pin`) is `home_pin`'s, given by the caller so a law hands
     /// its own, and `ask` is `tehas_ops::github::operator_site_in` where the
     /// command runs. The console reads no socket directory of its own: the
