@@ -50,9 +50,9 @@ t_case "a first install with an app and no GH_TOKEN records the ids through the 
 # The shim is not in place before the ids are recorded, so gh (signed out
 # without GH_TOKEN, exit 4) has only the token made from the app's key (#1714).
 fresh
-instance TEHAS_GITHUB_APP_ID=5452597
+instance TEHAS_ADAPTER_APP_ID=5452597
 always=("${T_ENV_ALWAYS[@]}"); T_ENV_ALWAYS=(); for w in "${always[@]}"; do [[ $w == GH_TOKEN=* ]] || T_ENV_ALWAYS+=("$w"); done
-mkdir -p "$home/.config/tehas" && printf 'a key\n' >"$home/.config/tehas/github-app.pem"
+mkdir -p "$home/.config/tehas" && printf 'a key\n' >"$home/.config/tehas/adapter-app.pem"
 t_stub openssl '[ "$1" != dgst ] || { cat >/dev/null; printf signature; }'
 t_stub curl 'cat >/dev/null; case "$*" in *access_tokens*) printf "{\"token\":\"ghs_minted\",\"expires_at\":\"%s\"}" "$(date -u -d "+1 hour" +%FT%TZ)" ;; */installation*) printf "{\"id\":174742089}" ;; */app*) printf "{\"slug\":\"tehas-app-bot\"}" ;; esac'
 # The carry runs signed out, before the ids are recorded: this stub answers

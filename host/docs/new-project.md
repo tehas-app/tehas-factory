@@ -231,7 +231,7 @@ socket.
 
 ### 2. What setup asks for
 
-- The identity the factory acts as on GitHub: [a GitHub App](/github-app),
+- The identity the factory acts as on GitHub: [a GitHub App](/adapter-app),
   one per factory. Its tokens last an hour, reach only the repositories it is
   installed on, and are renewed by tehas. `tehas setup --new-app` makes it in
   your browser; `--app-id` and `--app-key-file` take one you have.
@@ -262,8 +262,8 @@ fails, it:
    write its contents, issues and pull requests, names any other repository
    of the instance it does not reach;
 2. writes `~/.config/tehas/instance.env` with the required settings and
-   `TEHAS_GITHUB_APP_ID`, `models.json`, the app's key in
-   `~/.config/tehas/github-app.pem` and the model key in
+   `TEHAS_ADAPTER_APP_ID`, `models.json`, the app's key in
+   `~/.config/tehas/adapter-app.pem` and the model key in
    `~/.config/tehas/env`, mode 600;
 3. gives git the bot's name and noreply address, unless it has one; the bot
    is `<slug>[bot]`;

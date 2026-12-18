@@ -29,7 +29,7 @@ use tehas_ports::{Act, Happened, Mark};
 fn host(name: &str) -> Host {
     let mut h = Host::new(name);
     h.instance_with(&[
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_REPO=acme/widget",
         "TEHAS_CONTROL_ISSUE=7",
         "TEHAS_ALLOWED_LABELERS=alice",
@@ -533,7 +533,7 @@ fn a_setting_of_no_number_is_marked_and_passed_over() {
     // never called.
     let mut h = Host::new("not-a-number");
     h.instance_with(&[
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_REPO=acme/widget",
         "TEHAS_CONTROL_ISSUE=7x",
         "TEHAS_ALLOWED_LABELERS=alice",
@@ -625,7 +625,7 @@ fn an_install_which_stopped_at_69_finishes_with_no_unit_restarted() {
     // status is of the shell (test/install_first_test.sh).
     let mut h = Host::new("finish-69");
     h.instance_with(&[
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_REPO=acme/widget",
         "TEHAS_CONTROL_ISSUE=7",
         "TEHAS_ALLOWED_LABELERS=alice",

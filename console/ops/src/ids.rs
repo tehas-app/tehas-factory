@@ -36,7 +36,7 @@
 //! neither the App's credential nor the person's is used, and a GH_TOKEN
 //! of the person's is replaced. On the direct path, with an app named and
 //! no GH_TOKEN, gh is given the app's token, made from its key as
-//! `tehasbot github-token` makes it. A first install runs this before the
+//! `tehasbot adapter-token` makes it. A first install runs this before the
 //! shim is in place, so gh has no other token. A token that cannot be had
 //! stops with 78, except on the upstream path and only there: when no
 //! token could be minted through the upstream the record ends with its
@@ -453,7 +453,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
     // exports it for one that did. It is the person's own word, not a
     // credential: it goes to the process before the guard and stays, so
     // the update's later children (the finisher's `tehasbot
-    // github-token --cycle`) find the mint port as they did before the
+    // adapter-token --cycle`) find the mint port as they did before the
     // guard existed.
     if upstream {
         crate::github::give_the_process_the_adapter_socket();

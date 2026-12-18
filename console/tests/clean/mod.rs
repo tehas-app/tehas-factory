@@ -109,7 +109,7 @@ echo "/dev/x 60000000 1 $answer 1% /""#;
 /// The values of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
 pub const MINIMAL: &[&str] = &[
-    "TEHAS_GITHUB_APP_ID=1",
+    "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",

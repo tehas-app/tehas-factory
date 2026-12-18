@@ -1908,7 +1908,7 @@ mod upstream_bot_tests {
     ) -> (crate::settings::load::Vars, Vec<String>, Result<(), String>) {
         let home_dir = home.display().to_string();
         let mut lines = vec![
-            "TEHAS_GITHUB_APP_ID=1".to_string(),
+            "TEHAS_ADAPTER_APP_ID=1".to_string(),
             "TEHAS_REPO=acme/widget".to_string(),
             "TEHAS_ALLOWED_LABELERS=alice".to_string(),
             "PI_ENSEMBLE_SUBAGENT_MODEL=test-model".to_string(),

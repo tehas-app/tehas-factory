@@ -185,7 +185,7 @@ t_rc=0
 # Values a minimal valid instance needs. A case that lowers TEHAS_WORK_TIMEOUT
 # below the child bound's default names TEHAS_CHILD_TIMEOUT with it: the load
 # refuses a child that may outlive the cycle.
-T_MINIMAL=(TEHAS_GITHUB_APP_ID=1 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice
+T_MINIMAL=(TEHAS_ADAPTER_APP_ID=1 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice
   PI_ENSEMBLE_SUBAGENT_MODEL=test-model PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider)
 
 t_after=""
@@ -236,9 +236,9 @@ t_lacks() { case "$1" in *"$2"*) t_bad "'$2' should not be in: $1" ;; esac; }
 t_app_world() {
   local home=$T/home/tehas dir until
   until=$(($(date +%s) + 86400))
-  for dir in github github-cycle github-session; do
+  for dir in github adapter-cycle adapter-session; do
     mkdir -p "$home/state/$dir"
-    printf 'ghs_%s\n' "$([ "$dir" = github ] && echo app || echo "${dir#github-}")" >"$home/state/$dir/token"
+    printf 'ghs_%s\n' "$([ "$dir" = github ] && echo app || echo "${dir#adapter-}")" >"$home/state/$dir/token"
     printf '%s\n' "$until" >"$home/state/$dir/token.expires"
   done
   printf '%s\n' "${1:-tehas-bot}[bot]" >"$home/state/github/login"

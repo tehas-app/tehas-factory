@@ -1,7 +1,7 @@
 //! The factory's GitHub App: an installation token, made from the app's key
 //! and kept fresh in one file (docs/specs/2026-10-24-github-app.md).
 //!
-//!   console tehasbot github-token [--cycle | --session | --access | --release] [--check] [--login]
+//!   console tehasbot adapter-token [--cycle | --session | --access | --release] [--check] [--login]
 //!
 //! Prints a token with at least 10 minutes left, making one when the kept one
 //! has less. --check says when the token runs out and whether it reaches its
@@ -12,16 +12,16 @@
 //! app's manifest, and with an upstream named the cycle's token
 //! minted through the port instead. --cycle is the cycle's token
 //! (#1814): made from the same app, narrowed to TEHAS_REPO alone with
-//! Contents and Pull requests write and Issues read, kept in state/github-cycle.
+//! Contents and Pull requests write and Issues read, kept in state/adapter-cycle.
 //! --access is the plugin gate's, for its access questions alone (spec 10.5):
-//! TEHAS_REPO with Metadata read, kept in state/github-access. --release is
+//! TEHAS_REPO with Metadata read, kept in state/adapter-access. --release is
 //! the update's read of tehas's releases: TEHAS_RELEASE_REPO with Contents
-//! read, kept in state/github-release with its own installation and login, so
+//! read, kept in state/adapter-release with its own installation and login, so
 //! a release repository of another owner never rewrites the app's lookup.
 //! A planning turn and a dev session are given the same body in
-//! state/github-session (--session), which a thread of the command keeps
+//! state/adapter-session (--session), which a thread of the command keeps
 //! fresh while the container runs, as `tehas-cycle renew` keeps a cycle's
-//! (`renew_session`). A container is given one of those, never the app's own. `tehasbot github-token` is what
+//! (`renew_session`). A container is given one of those, never the app's own. `tehasbot adapter-token` is what
 //! the gh shim, the poll and `tehas-cycle renew` ask: `console run` loads the
 //! settings and comes here.
 //!
@@ -61,9 +61,9 @@
 //! what a cycle's container is given read-only: a new token is moved over the
 //! old one, and a mount of the file would keep showing the old. One mint at a
 //! time: state/github/lock, waited for up to 30 seconds. GitHub is asked at
-//! TEHAS_GITHUB_API [https://api.github.com, from the environment; the tests
-//! point it away]. The key is TEHAS_GITHUB_APP_KEY, which tehas setup uses for
-//! a key it has not installed yet, else ~/.config/tehas/github-app.pem.
+//! TEHAS_ADAPTER_API [https://api.github.com, from the environment; the tests
+//! point it away]. The key is TEHAS_ADAPTER_APP_KEY, which tehas setup uses for
+//! a key it has not installed yet, else ~/.config/tehas/adapter-app.pem.
 //!
 //! A JWT or a token goes to curl on standard input, never on a command line.
 //! A token is only ever printed to standard output, never logged.
@@ -99,7 +99,7 @@ use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Sent, Unread};
 
 const USAGE: &str =
-    "usage: tehasbot github-token [--cycle | --session | --access | --release] [--check] [--login]";
+    "usage: tehasbot adapter-token [--cycle | --session | --access | --release] [--check] [--login]";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
 const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -115,7 +115,7 @@ fn api() -> String {
 
 /// The API base as the settings `lookup` gives it.
 fn api_with(lookup: &dyn Fn(&str) -> Option<String>) -> String {
-    lookup("TEHAS_GITHUB_API")
+    lookup("TEHAS_ADAPTER_API")
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| "https://api.github.com".to_string())
 }
@@ -246,17 +246,19 @@ impl App {
         App::loaded_with(&|name| env::var(name).ok())
     }
 
-    /// The app the settings `lookup` gives name.
+    /// The app the settings `lookup` gives name. A 2.1 home whose key still
+    /// bears the old name answers with it, under the carry notice (carry.rs).
     fn loaded_with(lookup: &dyn Fn(&str) -> Option<String>) -> App {
-        let key = lookup("TEHAS_GITHUB_APP_KEY")
+        let key = lookup("TEHAS_ADAPTER_APP_KEY")
             .filter(|k| !k.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(lookup("HOME").unwrap_or_default())
-                    .join(".config/tehas/github-app.pem")
+                let fresh = PathBuf::from(lookup("HOME").unwrap_or_default())
+                    .join(".config/tehas/adapter-app.pem");
+                tehas_core::carry::readable(&fresh).unwrap_or(fresh)
             });
         App {
-            id: lookup("TEHAS_GITHUB_APP_ID").unwrap_or_default(),
+            id: lookup("TEHAS_ADAPTER_APP_ID").unwrap_or_default(),
             key,
         }
     }
@@ -1586,12 +1588,12 @@ fn check(app: &App, dir: &Path, lookup: &Path, token: &str, repo: &str) -> u8 {
         .map_or_else(|| "an expiry that cannot be read".to_string(), time::iso);
     say(&format!("token good until {until}"));
     let Some(found) = reaches_any(token, repo) else {
-        eprintln!("tehas github-token: the token could not list its repositories");
+        eprintln!("tehas adapter-token: the token could not list its repositories");
         return 1;
     };
     if !found {
         eprintln!(
-            "tehas github-token: the app's installation does not reach {repo}; install the app on it"
+            "tehas adapter-token: the app's installation does not reach {repo}; install the app on it"
         );
         return 1;
     }
@@ -1644,7 +1646,7 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
     Ok(ask)
 }
 
-const NEEDS: [&str; 3] = ["TEHAS_HOME", "TEHAS_GITHUB_APP_ID", "TEHAS_REPO"];
+const NEEDS: [&str; 3] = ["TEHAS_HOME", "TEHAS_ADAPTER_APP_ID", "TEHAS_REPO"];
 
 /// The environment names through which gh reads a person's own
 /// credentials: a factory acting through the upstream gives gh none of
@@ -1993,7 +1995,7 @@ pub use crate::operator::{operator_site_in, operator_tickets};
 /// The token of the update's read of tehas's own releases, when the instance
 /// names a release repository of its own (TEHAS_RELEASE_REPO, other than the
 /// one built in): Contents read on that repository alone, kept in
-/// state/github-release with its own installation and login. None when the
+/// state/adapter-release with its own installation and login. None when the
 /// instance names none, when the settings name no app, or when no token
 /// could be had (said on standard error): the read then goes through the gh
 /// the host finds, as before, and a private release repository it cannot
@@ -2139,7 +2141,7 @@ pub fn give_session_tokens(who: &'static str) -> Result<(), u8> {
 }
 
 /// The narrowed token of a planning turn's or a dev session's container, kept
-/// in state/github-session: the product repository, Contents and Pull
+/// in state/adapter-session: the product repository, Contents and Pull
 /// requests write, Issues read. The command keeps the app's own token (see
 /// `token_env`) for what it writes to the tracker itself.
 fn session_token_env() -> Result<String, u8> {
@@ -2165,15 +2167,15 @@ fn session_token_env() -> Result<String, u8> {
     token(&App::loaded(), &session, &kept_in(false), &narrowing).ok_or(1)
 }
 
-/// Keeps state/github-session fresh for the rest of this process, as
+/// Keeps state/adapter-session fresh for the rest of this process, as
 /// `tehas-cycle renew` keeps a cycle's token: a thread asks `tehasbot
-/// github-token --session` every TEHAS_GITHUB_RENEW_EVERY seconds, as
+/// adapter-token --session` every TEHAS_ADAPTER_RENEW_EVERY seconds, as
 /// `renew::every` reads it, the first one period after the start, and
 /// `renew::RETRY` seconds after a failed ask. A planning turn and a dev session
 /// run their container in this process, so the thread ends with them.
 fn renew_session() {
     static NEVER: AtomicBool = AtomicBool::new(false);
-    let every = renew::every(&env::var("TEHAS_GITHUB_RENEW_EVERY").unwrap_or_default());
+    let every = renew::every(&env::var("TEHAS_ADAPTER_RENEW_EVERY").unwrap_or_default());
     let cmd = home_dir("bin/tehasbot");
     session_renewer(cmd, every, renew::RETRY, &NEVER, renew::epoch_seconds);
 }
@@ -2188,7 +2190,7 @@ fn session_renewer(
     std::thread::spawn(move || {
         // The command has just made the token: the first ask is one period on.
         renew::stand_still(every, stop, now);
-        let args = ["github-token".to_string(), "--session".to_string()];
+        let args = ["adapter-token".to_string(), "--session".to_string()];
         renew::renew(&cmd, &args, every, retry, stop, now);
     })
 }
@@ -2232,7 +2234,7 @@ pub fn main(given: &[String]) -> u8 {
     let (narrowing, dir, lookup) = match chosen(&ask, &repo, &release, read_only::on()) {
         Ok(chosen) => chosen,
         Err(line) => {
-            eprintln!("tehas github-token: {line}");
+            eprintln!("tehas adapter-token: {line}");
             return 78;
         }
     };
@@ -2284,7 +2286,7 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
 
-    /// The process's settings (`TEHAS_GITHUB_API` and the rest) belong to
+    /// The process's settings (`TEHAS_ADAPTER_API` and the rest) belong to
     /// one law at a time: every law that reads them through a running
     /// `main` or a mint holds this. A law elsewhere that must read the
     /// environment takes a child of the test binary instead, as the laws
@@ -2832,14 +2834,14 @@ mod tests {
 
     #[test]
     fn a_cycles_token_is_kept_apart_from_the_apps() {
-        assert!(kept_in(true).ends_with("state/github-cycle"));
+        assert!(kept_in(true).ends_with("state/adapter-cycle"));
         assert!(kept_in(false).ends_with("state/github"));
-        assert!(token_dir(TokenDir::Session).ends_with("state/github-session"));
+        assert!(token_dir(TokenDir::Session).ends_with("state/adapter-session"));
     }
 
     // A turn or a session that runs past one renewal period reads a token
     // made after it started: the stand-in for tehasbot writes a new one each
-    // time it is asked, as github-token --session does once the kept one is
+    // time it is asked, as adapter-token --session does once the kept one is
     // near its end. It writes the token before it notes the ask, so two asks
     // noted mean the second token is in place. The clock moves a period at
     // every reading, so no wait stands on the wall.
@@ -2856,7 +2858,7 @@ mod tests {
         fs::write(kept.join("token"), "ghs_first\n").unwrap();
         let cmd = d.path().join("tehasbot");
         tehas_core::testing::write_exe(&cmd, format!(
-                "#!/bin/sh\n[ \"$*\" = \"github-token --session\" ] || exit 64\nn=$(($(cat '{0}/asked' 2>/dev/null | wc -l) + 1))\nprintf 'ghs_%s\\n' \"$n\" >'{1}/token.new' && mv '{1}/token.new' '{1}/token'\necho \"$*\" >>'{0}/asked'\n",
+                "#!/bin/sh\n[ \"$*\" = \"adapter-token --session\" ] || exit 64\nn=$(($(cat '{0}/asked' 2>/dev/null | wc -l) + 1))\nprintf 'ghs_%s\\n' \"$n\" >'{1}/token.new' && mv '{1}/token.new' '{1}/token'\necho \"$*\" >>'{0}/asked'\n",
                 d.path().display(),
                 kept.display()
             ),
@@ -2995,9 +2997,9 @@ mod tests {
 
     fn against<T>(fake: &Fake, run: impl FnOnce() -> T) -> T {
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
-        env::set_var("TEHAS_GITHUB_API", &fake.url);
+        env::set_var("TEHAS_ADAPTER_API", &fake.url);
         let out = run();
-        env::remove_var("TEHAS_GITHUB_API");
+        env::remove_var("TEHAS_ADAPTER_API");
         out
     }
 
@@ -3317,8 +3319,8 @@ mod tests {
         let lookup = |name: &str| match name {
             "TEHAS_HOME" => Some(home.clone()),
             "TEHAS_REPO" => Some("acme/widget".to_string()),
-            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
-            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+            "TEHAS_ADAPTER_APP_KEY" => Some(key_at.clone()),
             "TEHAS_ADAPTER_UPSTREAM" => Some("https://adapter.example.org".to_string()),
             _ => None,
         };
@@ -3361,8 +3363,8 @@ mod tests {
         let base = |name: &str| match name {
             "TEHAS_HOME" => Some(home.clone()),
             "TEHAS_REPO" => Some("acme/widget".to_string()),
-            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
-            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+            "TEHAS_ADAPTER_APP_KEY" => Some(key_at.clone()),
             _ => None,
         };
         // No upstream named: the mint's lender, not the stamp.
@@ -3410,8 +3412,8 @@ mod tests {
         let lookup = |name: &str| match name {
             "TEHAS_HOME" => Some(home.clone()),
             "TEHAS_REPO" => Some("acme/widget".to_string()),
-            "TEHAS_GITHUB_APP_ID" => Some("77".to_string()),
-            "TEHAS_GITHUB_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+            "TEHAS_ADAPTER_APP_KEY" => Some(key_at.clone()),
             "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
             _ => None,
         };
@@ -3468,10 +3470,10 @@ mod tests {
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
         env::remove_var("TEHAS_BOT_LOGIN");
         env::set_var("TEHAS_MILLWRIGHT_LOGIN", "someone");
-        env::set_var("TEHAS_GITHUB_API", &f.url);
+        env::set_var("TEHAS_ADAPTER_API", &f.url);
         let tokens = d.join("tokens");
         let got = token(&app, &tokens, d.path(), &writer());
-        env::remove_var("TEHAS_GITHUB_API");
+        env::remove_var("TEHAS_ADAPTER_API");
         let (bot, wright) = (
             env::var("TEHAS_BOT_LOGIN"),
             env::var("TEHAS_MILLWRIGHT_LOGIN"),
@@ -3507,9 +3509,9 @@ mod tests {
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
         env::set_var("TEHAS_BOT_LOGIN", "acme-old[bot]");
         env::set_var("TEHAS_MILLWRIGHT_LOGIN", "someone");
-        env::set_var("TEHAS_GITHUB_API", &f.url);
+        env::set_var("TEHAS_ADAPTER_API", &f.url);
         let got = token(&app, &d.join("tokens"), d.path(), &writer());
-        env::remove_var("TEHAS_GITHUB_API");
+        env::remove_var("TEHAS_ADAPTER_API");
         let (bot, wright) = (
             env::var("TEHAS_BOT_LOGIN"),
             env::var("TEHAS_MILLWRIGHT_LOGIN"),
@@ -3905,8 +3907,8 @@ mod tests {
         let key = app.key.display().to_string();
         let settings = move |name: &str| match name {
             "TEHAS_HOME" => Some(home.clone()),
-            "TEHAS_GITHUB_APP_ID" => Some("5".to_string()),
-            "TEHAS_GITHUB_APP_KEY" => Some(key.clone()),
+            "TEHAS_ADAPTER_APP_ID" => Some("5".to_string()),
+            "TEHAS_ADAPTER_APP_KEY" => Some(key.clone()),
             "TEHAS_REPO" => Some("acme/widget".to_string()),
             _ => None,
         };
@@ -4005,11 +4007,11 @@ mod tests {
         for file in files {
             let text = fs::read_to_string(&file).unwrap();
             for word in [
-                "github-token",
+                "adapter-token",
                 "installation_token",
                 "access_tokens",
                 ".mint(",
-                "github-app.pem",
+                "adapter-app.pem",
                 "with_installation",
             ] {
                 assert!(

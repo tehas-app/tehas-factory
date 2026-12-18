@@ -117,7 +117,7 @@ fn rc(r: &Run, want: i32) {
 #[test]
 fn without_the_repository_nothing_is_called_exit_78() {
     let w = host("no-repo");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    w.instance(&["TEHAS_ADAPTER_APP_ID=1"]);
     // The words of the marks come from the served site before any setting
     // is read: the site stands, the repository is missing, and nothing is
     // asked of it.
@@ -147,7 +147,7 @@ fn a_tehas_tidy_wait_that_is_no_number_of_seconds_stops_it_before_the_first_call
 #[test]
 fn an_unknown_argument_is_refused_before_the_settings_are_read_exit_64() {
     let w = host("unknown");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    w.instance(&["TEHAS_ADAPTER_APP_ID=1"]);
     let _st = w.serve(FakeWorld::new());
     let r = tidy(&w, "--dryrun");
     rc(&r, 64);
@@ -158,7 +158,7 @@ fn an_unknown_argument_is_refused_before_the_settings_are_read_exit_64() {
 #[test]
 fn help_prints_the_usage_and_calls_nothing() {
     let w = host("help");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    w.instance(&["TEHAS_ADAPTER_APP_ID=1"]);
     // The usage names the label of a merge as the site spells it: the words
     // are asked, and no read of any port follows.
     let _st = w.serve(FakeWorld::new());
@@ -178,7 +178,7 @@ fn a_home_with_no_site_to_answer_is_a_stop_that_names_the_road_it_lacks_exit_78(
     // of its own now, so the road it lacks is the site, and the words say
     // so before any read is asked.
     let w = host("no-site");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
+    w.instance(&["TEHAS_ADAPTER_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     let r = tidy(&w, "");
     rc(&r, 78);
     has(&r.out, "no site");

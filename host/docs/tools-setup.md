@@ -25,16 +25,16 @@ exit 78, since the shell that sources the file would read it otherwise.
 | --- | --- |
 | `--repo <owner/name>` | The product repository |
 | `--labelers "<a> <b>"` | The logins whose labels count, written to `TEHAS_ALLOWED_LABELERS`. Never the bot |
-| `--new-app` | Make the [GitHub App](/github-app) the factory acts as (below) |
+| `--new-app` | Make the [GitHub App](/adapter-app) the factory acts as (below) |
 | `--app-owner <login>` | The organisation or user that owns the new app. Without it, the repository's owner |
 | `--app-name <name>` | The new app's name, up to 34 characters. Without it, `<repository>-factory` |
 | `--app-id <id>`, `--app-key-file <file>` | A GitHub App you have, in place of `--new-app`: its ID and its private key. Both or neither, and not with `--new-app`, else exit 64 |
-| `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/github-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. They are written to `~/.config/tehas/github-app.client-id` and `github-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`. Both or neither, and not with `--new-app`, else exit 64 |
+| `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. They are written to `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`. Both or neither, and not with `--new-app`, else exit 64 |
 | `--endpoint <url>` | The OpenAI-compatible model endpoint, with its `/v1`. Its models are read from `<url>/models` |
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
-| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them and takes out of `instance.env` the three companion lines an earlier upstream run left, saying each one as it goes; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the GitHub App step: it asks no App question, makes no App, writes no `TEHAS_GITHUB_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before. The path through an adapter upstream is still being built, does no work in this release, and a factory that has to work names no upstream |
+| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them and takes out of `instance.env` the three companion lines an earlier upstream run left, saying each one as it goes; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the GitHub App step: it asks no App question, makes no App, writes no `TEHAS_ADAPTER_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before. The path through an adapter upstream is still being built, does no work in this release, and a factory that has to work names no upstream |
 | `--upstream-spki "<pin>[ <pin>]"` | One or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space. Written to `TEHAS_ADAPTER_UPSTREAM_SPKI` double quoted, held to the setting's rule |
 | `--upstream-cert <path>` | The absolute path of the client certificate the adapter host presents to the upstream. Written to `TEHAS_ADAPTER_UPSTREAM_CERT`. The path is checked by the setting's rule and the file is never opened: root owns it and setup runs as the person |
 | `--upstream-cert-key <path>` | The absolute path of that certificate's key. Written to `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, checked as a path and never opened like the certificate |
@@ -47,8 +47,8 @@ each exits 64 and says why. `--labellers` is now `--labelers`; the factory
 acts as a GitHub App, so there is no token file; the app's installation on
 the repository is looked up. Run again on an instance that
 names an app and has its key, setup checks that app; `--new-app` then makes
-none. A key in `~/.config/tehas/github-app.pem` with no
-`TEHAS_GITHUB_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
+none. A key in `~/.config/tehas/adapter-app.pem` with no
+`TEHAS_ADAPTER_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
 names `--app-id` and `--app-key-file`.
 
 With an upstream given, or kept in an `instance.env` of an earlier run,
@@ -84,10 +84,10 @@ after the endpoint check:
 - It sends the code to `POST /app-manifests/<code>/conversions` (no
   authentication; the code goes to curl on standard input). A code lasts an
   hour and works once. The answer's key is written to
-  `~/.config/tehas/github-app.pem` (a new file, mode 600) and the app's ID to
-  `instance.env` as `TEHAS_GITHUB_APP_ID` in the same step, and the page is
+  `~/.config/tehas/adapter-app.pem` (a new file, mode 600) and the app's ID to
+  `instance.env` as `TEHAS_ADAPTER_APP_ID` in the same step, and the page is
   removed. The answer's client id and client secret go to
-  `~/.config/tehas/github-app.client-id` and `github-app.client-secret`,
+  `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`,
   mode 600, for the plugins' sign-in; an answer without them, or a write that
   fails, is said and does not stop setup. The key and the app's secrets are
   never printed.
@@ -114,16 +114,16 @@ In order, stopping at the first step that fails:
    `--new-app` wrote. The token is kept in no file.
 2. It writes the instance directory (`~/.config/tehas`, or the one
    `~/.config/tehas/instance-dir` names): `instance.env` with the five required
-   settings and `TEHAS_GITHUB_APP_ID`, and `models.json` with the provider's `api`,
+   settings and `TEHAS_ADAPTER_APP_ID`, and `models.json` with the provider's `api`,
    `baseUrl`, `apiKey` and the model's `id`. The directory is mode 700, the
-   files 600. A given key is installed at `~/.config/tehas/github-app.pem`,
-   mode 600, and `instance.env` gets `TEHAS_GITHUB_APP_ID`. Another key or
+   files 600. A given key is installed at `~/.config/tehas/adapter-app.pem`,
+   mode 600, and `instance.env` gets `TEHAS_ADAPTER_APP_ID`. Another key or
    another app ID is replaced only with `--force`, which also drops the token
    kept for the old key, and for another app what was looked up for it. The
    app's login goes to `~/tehas/state/github/login`, so the first poll knows
    the bot. From here `gh` runs through `~/tehas/shim/gh`,
    which reads the app from these files and keeps the account of what the
-   factory writes ([GitHub App identity](/github-app)).
+   factory writes ([GitHub App identity](/adapter-app)).
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
    unless git already has a name or an email, which it keeps. git's credential
@@ -165,7 +165,7 @@ In order, stopping at the first step that fails:
 7. It writes the timer's drop-in for `TEHAS_POLL_SECS`, or removes it at the
    default, and enables `tehas-dispatch.timer` and `tehas-dispatch.path`,
    restarting the timer when the drop-in changed. It starts the docs
-   server, runs `tehas github check` (one mint, the login, the reach
+   server, runs `tehas adapter check` (one mint, the login, the reach
    of `TEHAS_REPO`, never the token). It then records the repository's
    id in the state store: GitHub's list of the app's repositories
    answers the id of `TEHAS_REPO`, and the store keeps the first id it

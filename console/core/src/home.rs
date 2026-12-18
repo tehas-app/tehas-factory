@@ -167,8 +167,8 @@ impl State {
             State::EgressLock => "state/egress.lock",
             State::FirstInstall => "state/first-install",
             State::GateHeld => "state/gate-held.json",
-            State::GithubFailures => "state/github-failures",
-            State::GithubWrites => "state/github-writes.log",
+            State::GithubFailures => "state/adapter-failures",
+            State::GithubWrites => "state/adapter-writes.log",
             State::HostMessages => "state/host-messages.json",
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
@@ -240,11 +240,11 @@ impl TokenDir {
     pub const fn relative(self) -> &'static str {
         match self {
             TokenDir::App => "state/github",
-            TokenDir::Cycle => "state/github-cycle",
-            TokenDir::Session => "state/github-session",
-            TokenDir::Access => "state/github-access",
-            TokenDir::Release => "state/github-release",
-            TokenDir::Logins => "state/github-logins",
+            TokenDir::Cycle => "state/adapter-cycle",
+            TokenDir::Session => "state/adapter-session",
+            TokenDir::Access => "state/adapter-access",
+            TokenDir::Release => "state/adapter-release",
+            TokenDir::Logins => "state/adapter-logins",
         }
     }
 }
@@ -405,7 +405,7 @@ impl Home {
         self.root.join(t.relative())
     }
 
-    /// `state/github-logins/<login>`, the token directory of one caller's
+    /// `state/adapter-logins/<login>`, the token directory of one caller's
     /// login, as the caller of it has folded and checked the login.
     pub fn login_token_dir(&self, login: &str) -> PathBuf {
         self.token_dir(TokenDir::Logins).join(login)
@@ -517,8 +517,8 @@ mod tests {
             (State::EgressLock, "/h/state/egress.lock"),
             (State::FirstInstall, "/h/state/first-install"),
             (State::GateHeld, "/h/state/gate-held.json"),
-            (State::GithubFailures, "/h/state/github-failures"),
-            (State::GithubWrites, "/h/state/github-writes.log"),
+            (State::GithubFailures, "/h/state/adapter-failures"),
+            (State::GithubWrites, "/h/state/adapter-writes.log"),
             (State::HostMessages, "/h/state/host-messages.json"),
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),
@@ -628,11 +628,11 @@ mod tests {
     fn each_token_dir_is_its_directory() {
         let cases = [
             (TokenDir::App, "/h/state/github"),
-            (TokenDir::Cycle, "/h/state/github-cycle"),
-            (TokenDir::Session, "/h/state/github-session"),
-            (TokenDir::Access, "/h/state/github-access"),
-            (TokenDir::Release, "/h/state/github-release"),
-            (TokenDir::Logins, "/h/state/github-logins"),
+            (TokenDir::Cycle, "/h/state/adapter-cycle"),
+            (TokenDir::Session, "/h/state/adapter-session"),
+            (TokenDir::Access, "/h/state/adapter-access"),
+            (TokenDir::Release, "/h/state/adapter-release"),
+            (TokenDir::Logins, "/h/state/adapter-logins"),
         ];
         for (t, want) in cases {
             assert_eq!(at(h().token_dir(t)), want, "{t:?}");
@@ -641,16 +641,16 @@ mod tests {
             TokenDir::ALL.map(|t| t.relative()),
             [
                 "state/github",
-                "state/github-cycle",
-                "state/github-session",
-                "state/github-access",
-                "state/github-release",
-                "state/github-logins"
+                "state/adapter-cycle",
+                "state/adapter-session",
+                "state/adapter-access",
+                "state/adapter-release",
+                "state/adapter-logins"
             ]
         );
         assert_eq!(
             at(h().login_token_dir("alice")),
-            "/h/state/github-logins/alice"
+            "/h/state/adapter-logins/alice"
         );
     }
 }

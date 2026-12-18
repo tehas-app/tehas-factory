@@ -711,7 +711,7 @@ files=(
   "lib/paths.sh|$TEHAS_HOME/lib/paths.sh|644"
   "lib/refine-brief.md|$TEHAS_HOME/lib/refine-brief.md|644"
   "lib/issue-brief.md|$TEHAS_HOME/lib/issue-brief.md|644"
-  "lib/github-app.sh|$TEHAS_HOME/lib/github-app.sh|644"
+  "lib/adapter-app.sh|$TEHAS_HOME/lib/adapter-app.sh|644"
   # The key a release signature is checked with. It is here so the copy an
   # adopter verifies against is the one the repository holds and not one that
   # came inside the download it is checking.
@@ -1357,13 +1357,13 @@ if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
         done
       fi
       # The sweep takes the factory's pairs with the person's, and those
-      # are how lib/github-app.sh gives git the factory's credential
+      # are how lib/adapter-app.sh gives git the factory's credential
       # helper (host/env.sh sources it): this ask reaches github.com, so
       # the helper must stand. The pairs are asked of the same function
       # the login shell calls, in a shell of its own so none of its
       # exports reaches this script, and they go after the sweep.
       factory=()
-      if [ -r "$root/lib/github-app.sh" ]; then
+      if [ -r "$root/lib/adapter-app.sh" ]; then
         while IFS= read -r -d '' kv; do
           case $kv in GIT_CONFIG_*) factory+=("$kv") ;; esac
         done < <(
@@ -1372,7 +1372,7 @@ if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
           # shellcheck disable=SC2016 # the inner shell reads $1 itself
           env -i PATH="$PATH" TEHAS_HOME="$TEHAS_HOME" "${BASH:-bash}" \
             -c '. "$1" >/dev/null 2>&1 && tehas_github_app_env && env -0' \
-            bash "$root/lib/github-app.sh" 2>/dev/null
+            bash "$root/lib/adapter-app.sh" 2>/dev/null
         )
       fi
       own_home=(

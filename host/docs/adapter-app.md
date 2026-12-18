@@ -15,7 +15,7 @@ every poll fails. That happened to tehas-tehas on 2026-10-24.
 An app is not a user. Its installation tokens last one hour, reach only the
 repositories it is installed on, and its writes show as `<slug>[bot]`. tehas
 makes and renews the tokens itself: nothing on the host holds a long-lived
-GitHub token. The factory is named by one setting, `TEHAS_GITHUB_APP_ID`. The
+GitHub token. The factory is named by one setting, `TEHAS_ADAPTER_APP_ID`. The
 installation and the bot's login are looked up at GitHub and kept in
 `~/tehas/state/github`; they are not settings.
 
@@ -30,8 +30,8 @@ should own the app: GitHub shows the app's name and permissions, filled in.
 Press **Create GitHub App**. GitHub then opens a page whose address ends in
 `?code=...&state=...`. Paste that address (or the code alone) at setup's
 prompt. Setup turns the code into the app, writes the key to
-`~/.config/tehas/github-app.pem` (mode 600) and the app's ID to `instance.env`
-as `TEHAS_GITHUB_APP_ID`, keeps the app's client id and client secret beside
+`~/.config/tehas/adapter-app.pem` (mode 600) and the app's ID to `instance.env`
+as `TEHAS_ADAPTER_APP_ID`, keeps the app's client id and client secret beside
 the key for the plugins' sign-in, and prints the install link. Install the app on the
 product repository. Setup waits up to 10 minutes for that, then goes on.
 
@@ -55,7 +55,7 @@ repository, who signs in through the app's web flow
 two things of the app: a callback URL and a client secret. `tehas setup
 --new-app` sets the callback in the manifest when `instance.env` has
 `TEHAS_DOMAIN`, and keeps the client id and secret GitHub returns in
-`~/.config/tehas/github-app.client-id` and `github-app.client-secret`, mode
+`~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode
 600. With `TEHAS_EDGE_ONE_LEVEL=on` the name is `plugins-<sub>.<domain>`.
 
 An app made before has neither. On the app's settings page, **General**:
@@ -78,7 +78,7 @@ lifted: the gate reads the two files, so nothing reads them until the
 feature is on and the gate runs.
 
 [tehas setup](/tools-setup#tehas-setup) lists every step. Setup ends with
-`tehas github check`.
+`tehas adapter check`.
 
 ## Make the app by hand
 
@@ -123,13 +123,13 @@ Then give the app to the host with `tehas setup --app-id <App ID>
 --app-key-file <key>`, or by hand as the tehas user:
 
 ```bash
-install -m 600 <downloaded>.private-key.pem ~/.config/tehas/github-app.pem
+install -m 600 <downloaded>.private-key.pem ~/.config/tehas/adapter-app.pem
 ```
 
 and one line in the instance's `instance.env`:
 
 ```bash
-TEHAS_GITHUB_APP_ID=<App ID>
+TEHAS_ADAPTER_APP_ID=<App ID>
 ```
 
 The key stays in `~/.config/tehas`, outside the instance directory, and is
@@ -152,7 +152,7 @@ Then check it:
 
 ```bash
 . ~/tehas/env.sh
-tehas github check
+tehas adapter check
 ```
 
 It prints the app, the installation, the bot's login, when the token runs out
@@ -175,7 +175,7 @@ needs these repository permissions on the app for it:
 When GitHub refuses the read, the poll says so once each poll:
 
 ```text
-WARN: the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/github-app.md#the-permission-to-read-the-checks)
+WARN: the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/adapter-app.md#the-permission-to-read-the-checks)
 ```
 
 The check is then unreadable, never passed: the poll also says `the check
@@ -215,7 +215,7 @@ named stops every command with exit 78; take them out too.
 
 ## What tehas does with it
 
-- `tehasbot github-token` signs a short JSON Web Token with the key, exchanges
+- `tehasbot adapter-token` signs a short JSON Web Token with the key, exchanges
   it for an installation token, and keeps that in `~/tehas/state/github/token`
   (mode 600) until fewer than 10 minutes are left.
 - `env.sh` puts `~/tehas/shim` first on `PATH`. Its `gh` asks for the token at
@@ -228,16 +228,16 @@ named stops every command with exit 78; take them out too.
   poll's record.
 - A cycle's container is never given the app's own token. It gets a second
   token from the same app, narrowed to the product repository with Contents
-  and Pull requests write and Issues read (#1814): `tehasbot github-token --cycle`
-  makes it and keeps it in `~/tehas/state/github-cycle`. The container is
+  and Pull requests write and Issues read (#1814): `tehasbot adapter-token --cycle`
+  makes it and keeps it in `~/tehas/state/adapter-cycle`. The container is
   given that directory read-only, and the token as its first `GH_TOKEN`. The
   cycle's pull request and comments carry the app's `<slug>[bot]` login, so no
   user account is behind a cycle and none can be suspended. Without the
   narrowed token no cycle starts. A planning turn's and a manual session's container is given a token
   of the same body, made when the command starts, minted through the
   upstream when one is named, renewed every 5 minutes
-  while the container runs (`tehasbot github-token --session`) and kept in
-  `~/tehas/state/github-session`, read-only, never the key or the app's own
+  while the container runs (`tehasbot adapter-token --session`) and kept in
+  `~/tehas/state/adapter-session`, read-only, never the key or the app's own
   token, and the image's own `gh` reads the token there at every call.
   Neither token can label an issue or comment on one: the issue writes of a
   container are not made with it. A cycle's `gh issue create`, `gh issue edit`
@@ -268,7 +268,7 @@ named stops every command with exit 78; take them out too.
   `TEHAS_MILLWRIGHT_APP` names a second app, and only a second app's labels
   can start an epic's parts (see [the millwright](/operating#the-millwright)).
 - When a new token finds the app renamed (see
-  [the commands page](/tools-github)), the bot's user id in
+  [the commands page](/tools-adapter)), the bot's user id in
   `~/tehas/state/account-ids` is recorded under the new login before
   `~/tehas/state/github/login` is rewritten; the old pair stays. If that
   record cannot be written, the old login is kept and the next token tries
@@ -279,7 +279,7 @@ named stops every command with exit 78; take them out too.
 The shim's `gh` keeps an account of what the factory writes. A call that writes
 to GitHub - a comment, a label, an `api` call that posts, patches, puts or
 deletes, a GraphQL `mutation` - appends one tab-separated line to
-`~/tehas/state/github-writes.log` before it hands gh's own output back: the
+`~/tehas/state/adapter-writes.log` before it hands gh's own output back: the
 time in UTC, the kind (`api POST`, `issue comment`, ...), the repository, the
 issue or PR number, gh's exit status, and `403` or `429` when gh's error stream
 says so, else `-`. It holds nothing else: not the token, not a body, not a
@@ -291,12 +291,13 @@ so adds no line. Which call is a write, and the line, are decided by
 `console gh`, which the shim execs; a read goes on to gh at once. A host whose
 console is missing or cannot be run still has a working `gh`, with the token,
 and logs nothing until the console is repaired. The poll line of `tehas
-status` counts it, and `tehas github writes` shows the last day by hour and
-by its busiest minute against GitHub's limits. A write GitHub refuses for a
+status` counts it: the poll reads the lines the gh shim wrote to
+`~/tehas/state/adapter-writes.log`, and the upkeep of the state directory
+rotates that file. A write GitHub refuses for a
 rate limit is sent once more after a minute, and only that call
-([the commands page](/tools-github#tehas-github-writes)).
+([the commands page](/tools-adapter#tehas-adapter-writes)).
 
-[The commands page](/tools-github#tehasbot-github-token) has the details.
+[The commands page](/tools-adapter#tehasbot-adapter-token) has the details.
 
 ## Which tokens are narrowed, and which are not
 

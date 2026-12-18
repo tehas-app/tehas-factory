@@ -23,7 +23,7 @@ world() { # a batch squashed on the tip, its head's run green
   answer actions_runs_9_jobs '{"jobs": [{"name": "names", "conclusion": "success", "labels": ["ubuntu-24.04"]},
     {"name": "verify", "conclusion": "success", "labels": ["self-hosted", "speedlane"]}]}'
 }
-seen="TEHAS_GITHUB_API=https://api.test '$T_ROOT/scripts/seen-tree.sh' o/r SQ v22_riphub"
+seen="TEHAS_ADAPTER_API=https://api.test '$T_ROOT/scripts/seen-tree.sh' o/r SQ v22_riphub"
 
 t_case "a batch's squash on the same tree as its green head is seen"
 world
@@ -40,7 +40,7 @@ t_contains "$t_out" "SQ is not the squash of one release batch into v22_riphub"
 
 t_case "a squash into another branch is not seen"
 world
-t_run "TEHAS_GITHUB_API=https://api.test '$T_ROOT/scripts/seen-tree.sh' o/r SQ main"
+t_run "TEHAS_ADAPTER_API=https://api.test '$T_ROOT/scripts/seen-tree.sh' o/r SQ main"
 t_contains "$t_out" "passed=false"
 
 t_case "a tree other than the head's is not seen"

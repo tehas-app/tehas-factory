@@ -868,7 +868,7 @@ fn upkeep_removes_old_logs_backs_up_and_prunes() {
     assert!(!logs.join("dispatch.log.1").exists());
     assert!(!Home::new(home.path())
         .state_dir()
-        .join("github-writes.log.1")
+        .join("adapter-writes.log.1")
         .exists());
 }
 

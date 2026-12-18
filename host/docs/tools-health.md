@@ -247,7 +247,7 @@ minutes old, which is what a failed read leaves, and then it warns of nothing.
 | `status` | Meaning                                                                                  | HTTP |
 | -------- | ---------------------------------------------------------------------------------------- | ---- |
 | `pass`   | Taking work, idle or in a cycle                                                          | 200  |
-| `warn`   | The queue snapshot is more than ten minutes old: GitHub did not answer the last polls, and `output` says how old. Or GitHub failed three calls or more in the last ten minutes (`checks.github`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
+| `warn`   | The queue snapshot is more than ten minutes old: GitHub did not answer the last polls, and `output` says how old. Or GitHub failed three calls or more in the last ten minutes (`checks.adapter`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
 | `fail`   | The last cycle ended as anything but `merged` or `handoff` and no cycle has started since (a running cycle with no `startedAt` counts as started since), or there is no queue snapshot, or the sandbox cannot push (`checks.pushFault`) and the factory is not paused | 503  |
 
 `output` says the same in a sentence. `checks.queue` has the time its lists
@@ -255,14 +255,18 @@ were read (`queueAt`, or the snapshot's time when it has none, whichever is
 older) and the counts in line, building, in review and stopped, and `stale`
 when the snapshot kept a part from an earlier read: the age of the snapshot is
 the age of its lists, so lists kept through ten minutes of failed reads warn as
-an old snapshot does. `checks.github` is `{failed, windowSeconds, lastAt, last}`:
-the GitHub reads the poll, `tehasbot status` and `console tidy run` could not make
-in the last ten minutes, from `~/tehas/state/github-failures`, and the newest
-of them. `last` is a fixed line in tehas's words for the kind of failure, not
-gh's text: `GitHub's rate limit was reached`, `GitHub failed with a server
-error`, `GitHub refused the call`, `GitHub did not answer in time`, `GitHub
-could not be reached`, `GitHub's answer could not be read`, or `a call to
-GitHub failed`. The log line of the poll and of the tidy's search still
+an old snapshot does. `checks.adapter` carries the failed calls beside `on`
+and `installed`, as `{failed, windowSeconds, lastAt, last}`: the GitHub reads
+the poll, `tehasbot status` and `console tidy run` could not make in the last
+ten minutes, from `~/tehas/state/adapter-failures`, and the newest of them.
+2.2 merged these fields out of `checks.github` into `checks.adapter`; a health
+file written before the merge keeps them there, and `tehasbot status` reads the
+old name with a notice until 2.3 takes it away. `last` is a fixed line in
+tehas's words for the kind of failure, not gh's text: `GitHub's rate limit
+was reached`, `GitHub failed with a server error`, `GitHub refused the
+call`, `GitHub did not answer in time`, `GitHub could not be reached`,
+`GitHub's answer could not be read`, or `a call to GitHub failed`. The log
+line of the poll and of the tidy's search still
 names gh's words; a read through the tickets port, such as status's read of the
 shipped issues and of the issues in work, names the port's
 outcome, and its kind here is named from that answer: a spent budget is
@@ -369,13 +373,14 @@ without --lab-build goes back.`, and a release says the variable is set and not
 read, so take it out of the units' environment. See [proving a building
 feature on a lab host](/tools-update#proving-a-building-feature-on-a-lab-host).
 
-`checks.adapter` is `{on, installed}` while the adapter is on, which it is
-by default: `installed` is whether the adapter host, `libexec/tehas-adapter`,
+`checks.adapter` is `{on, installed}`, with the failed calls of the last ten
+minutes beside them (above), while the adapter is on, which it is by default:
+`installed` is whether the adapter host, `libexec/tehas-adapter`,
 is in the home. When it is not, `reason` says why: `tehas-adapter is not
 installed: the adapter is on, but this tree carries no adapter component,
 which only a release carries`. An install from a checkout leaves it out. It
-raises no warning and leaves the status as it was. A `checks.adapter` of
-`{on, installed}` says the adapter host is installed and selected, not that
+raises no warning and leaves the status as it was. A `checks.adapter` whose
+`installed` is true says the adapter host is installed and selected, not that
 the callers use it: until the host's units give them its socket directory
 they read GitHub directly.
 

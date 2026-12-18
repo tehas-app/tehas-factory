@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for lib/github-app.sh and the bash around the app's token: the settings
+# Tests for lib/adapter-app.sh and the bash around the app's token: the settings
 # that name the app, tehas_github_app_env, the gh shim and env.sh. The token
-# itself, tehasbot github-token, tehas github check and console ids record are
+# itself, tehasbot adapter-token, tehas adapter check and console ids record are
 # tested in Rust (console/tests/github_app.rs).
 # openssl and curl are stubs: no key is read, no network is asked.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
@@ -12,8 +12,8 @@ t_console || t_bad "no console: $t_console_why"
 # The console the commands under test run.
 T_ENV_ALWAYS=(TEHAS_CONSOLE="$T_CONSOLE" TEHAS_CONSOLE_CMD="$T_CONSOLE")
 
-lib=". '$T_ROOT/lib/config.sh' && . '$T_ROOT/lib/github-app.sh' && tehas_load"
-key=$T/home/.config/tehas/github-app.pem
+lib=". '$T_ROOT/lib/config.sh' && . '$T_ROOT/lib/adapter-app.sh' && tehas_load"
+key=$T/home/.config/tehas/adapter-app.pem
 
 # openssl: dgst signs with a fixed signature.
 t_stub openssl 'case "$1" in dgst) cat >/dev/null; printf "signature" ;; esac'
@@ -27,7 +27,7 @@ case "$*" in
 */app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
 esac'
 
-app=(TEHAS_REPO=acme/widget TEHAS_GITHUB_APP_ID=5452597)
+app=(TEHAS_REPO=acme/widget TEHAS_ADAPTER_APP_ID=5452597)
 reset() {
   rm -rf "$T"/calls/* "$T/home/tehas/state" "$T/home/.config" "$T/mints"
   mkdir -p "$T/home/.config/tehas"
@@ -43,12 +43,12 @@ t_case "the app ID loads, and the login comes from the kept file"
 reset
 mkdir -p "$T/home/tehas/state/github"
 printf 'tehas-app-bot[bot]\n' >"$T/home/tehas/state/github/login"
-t_run "$lib && echo \"\$TEHAS_GITHUB_APP_ID \$TEHAS_BOT_LOGIN \$TEHAS_MILLWRIGHT_LOGIN\""
+t_run "$lib && echo \"\$TEHAS_ADAPTER_APP_ID \$TEHAS_BOT_LOGIN \$TEHAS_MILLWRIGHT_LOGIN\""
 t_eq "$t_rc" 0
 t_eq "$t_out" "5452597 tehas-app-bot[bot] tehas-app-bot[bot]"
 
 t_case "an ID that is not a number is refused"
-for bad in "TEHAS_GITHUB_APP_ID=app" "TEHAS_GITHUB_APP_ID=0"; do
+for bad in "TEHAS_ADAPTER_APP_ID=app" "TEHAS_ADAPTER_APP_ID=0"; do
   t_instance TEHAS_REPO=acme/widget "$bad"
   t_run "$lib"
   t_eq "$t_rc" 78
@@ -60,7 +60,7 @@ done
 installed() {
   local h=$T/home/tehas
   mkdir -p "$h/lib" "$h/libexec" "$h/bin" "$h/shim"
-  cp "$T_ROOT/lib/config.sh" "$T_ROOT/lib/github-app.sh" "$T_ROOT/lib/paths.sh" "$h/lib/"
+  cp "$T_ROOT/lib/config.sh" "$T_ROOT/lib/adapter-app.sh" "$T_ROOT/lib/paths.sh" "$h/lib/"
   cp "$T_ROOT/bin/tehasbot" "$h/bin/"
   ln -sf "$T_CONSOLE" "$h/libexec/console"
   cp "$T_ROOT/host/shim/gh" "$h/shim/gh"
@@ -84,7 +84,7 @@ t_case "the shim runs no gh when no token could be had"
 reset
 installed
 T_ENV=(CURL_FAILS=1)
-t_run "TEHAS_GITHUB_APP_ID=5452597 $T/home/tehas/shim/gh pr list"
+t_run "TEHAS_ADAPTER_APP_ID=5452597 $T/home/tehas/shim/gh pr list"
 t_eq "$t_rc" 1
 t_lacks "$t_out" "gh pr list"
 

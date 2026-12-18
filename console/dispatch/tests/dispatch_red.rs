@@ -287,7 +287,7 @@ fn red_a_call_that_fails_hangs_or_answers_nonsense_starts_cycles_and_says_why() 
 /// lack a permission and where the setup page says which.
 #[test]
 fn red_a_refused_read_is_unreadable_and_says_the_permission_once() {
-    let line = "the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/github-app.md#the-permission-to-read-the-checks)";
+    let line = "the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/adapter-app.md#the-permission-to-read-the-checks)";
     for (refused, op) in [
         ("head-refused", CodeHostOp::Branch),
         ("checks-refused", CodeHostOp::Checks),

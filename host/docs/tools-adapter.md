@@ -75,10 +75,10 @@ Exit 64 and 78 print no object. `api/refresh.schema.json` in the source says
 what the object holds, and `api/refresh.asked.json`, `api/refresh.declined.json`
 and `api/refresh.failed.json` are samples of it. The old name `tehasbot refresh --pr N --json` prints the same object.
 
-## tehas github check
+## tehas adapter check
 
 ```
-tehas github check              # when the app's token runs out, and whether it reaches TEHAS_REPO
+tehas adapter check              # when the app's token runs out, and whether it reaches TEHAS_REPO
 ```
 
 Makes one token of the app and prints the app, the installation, the bot's
@@ -90,20 +90,20 @@ passed; 1 no token could be had, or it does not reach `TEHAS_REPO`; 64 an
 argument it does not know; 78 settings that are missing, malformed or name no
 app.
 
-## tehasbot github-token
+## tehasbot adapter-token
 
 ```
-tehasbot github-token           # print the app's token
-tehasbot github-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
-tehasbot github-token --session # the same body, for a planning turn or a manual session
-tehasbot github-token --access  # Metadata read on TEHAS_REPO, for the plugin gate
-tehasbot github-token --release # Contents read on TEHAS_RELEASE_REPO, for the update
+tehasbot adapter-token           # print the app's token
+tehasbot adapter-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
+tehasbot adapter-token --session # the same body, for a planning turn or a manual session
+tehasbot adapter-token --access  # Metadata read on TEHAS_REPO, for the plugin gate
+tehasbot adapter-token --release # Contents read on TEHAS_RELEASE_REPO, for the update
 ```
 
 What the gh shim, the poll and the cycles run for a token. A person checks
-the token with [tehas github check](#tehas-github-check).
+the token with [tehas adapter check](#tehas-adapter-check).
 
-Makes the installation token of the GitHub App named by `TEHAS_GITHUB_APP_ID`.
+Makes the installation token of the GitHub App named by `TEHAS_ADAPTER_APP_ID`.
 The host's own token asks nothing at the mint: its body is empty and GitHub
 gives it the permissions the installation holds, over every repository the App
 is installed on. Only the tokens given to containers are narrowed: their ask
@@ -111,7 +111,7 @@ names one repository and the container's own permissions and nothing else, and
 GitHub refuses a mint that names a permission the installation does not hold.
 An app that holds fewer permissions than the manifest asks still gets the host
 token, because the installation's own permissions are what answer an empty ask.
-See [Which tokens are narrowed, and which are not](/github-app#which-tokens-are-narrowed-and-which-are-not).
+See [Which tokens are narrowed, and which are not](/adapter-app#which-tokens-are-narrowed-and-which-are-not).
 The app's installation on `TEHAS_REPO` and its login are looked up at GitHub
 with the app's key and kept in `~/tehas/state/github/installation` and
 `~/tehas/state/github/login`. Each new token asks GitHub for the login again
@@ -121,17 +121,17 @@ needs `console ids record` for its new login: until then `state/account-ids`
 holds the old one, and the millwright's labels do not count. If the app is not
 installed on `TEHAS_REPO`, the command names the repository and the install
 link. It signs a JSON Web
-Token with the app's key, `~/.config/tehas/github-app.pem` (mode 600, never
+Token with the app's key, `~/.config/tehas/adapter-app.pem` (mode 600, never
 given to a container), and exchanges it at GitHub for a token that lasts an
 hour. The token is kept in `~/tehas/state/github/token` (mode 600) and made
 again when fewer than 10 minutes are left; one command makes it at a time.
 Until then the kept token is used without asking GitHub: when the app loses
 `TEHAS_REPO`, or is installed again, commands fail with the old token for up
 to 50 minutes. Removing `~/tehas/state/github/token` and
-`~/tehas/state/github-cycle/token` makes the next command make a new one.
+`~/tehas/state/adapter-cycle/token` makes the next command make a new one.
 The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
-is [tehas github check](#tehas-github-check).
+is [tehas adapter check](#tehas-adapter-check).
 
 Exit 0 a token or a check that passed; 1 no token could be had, or it does not
 reach `TEHAS_REPO`; 64 an argument it does not know; 78 settings that are
@@ -141,26 +141,26 @@ missing, malformed or name no app.
 of the same installation for the repository of `TEHAS_REPO` alone, with
 Contents and Pull requests write, Issues read and nothing else; on a
 [read-only](/operating#read-only) instance all three are read. It is kept
-apart, in `~/tehas/state/github-cycle`, and made again the same way. A planning
+apart, in `~/tehas/state/adapter-cycle`, and made again the same way. A planning
 turn and a manual session get a token of the same body, made when the command
-starts and kept in `~/tehas/state/github-session` (`--session`). The command
+starts and kept in `~/tehas/state/adapter-session` (`--session`). The command
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
 
 `--access` makes a token of Metadata read on `TEHAS_REPO` alone, kept in
-`~/tehas/state/github-access`. `--release` makes a token of Contents read on
+`~/tehas/state/adapter-access`. `--release` makes a token of Contents read on
 the release repository alone (`TEHAS_RELEASE_REPO`, else the one built in), kept in
-`~/tehas/state/github-release` with that repository's own installation and
+`~/tehas/state/adapter-release` with that repository's own installation and
 login; `tehas update` reads a private release repository with it.
 `tehas setup` with another app or key drops the tokens kept in
-`~/tehas/state/github`, `~/tehas/state/github-access` and
-`~/tehas/state/github-release`.
+`~/tehas/state/github`, `~/tehas/state/adapter-access` and
+`~/tehas/state/adapter-release`.
 
 With an app named, the host acts as the app. `env.sh` puts `~/tehas/shim`
-first on `PATH`: its `gh` takes a token from `tehasbot github-token` at every
+first on `PATH`: its `gh` takes a token from `tehasbot adapter-token` at every
 call and runs `~/tehas/bin/gh`, so a command that runs for hours never holds an
 expired token. One exception: a call given `TEHAS_GH_TOKEN` in its environment
-uses that as `GH_TOKEN` and runs no `github-token` at all. The dispatcher's
+uses that as `GH_TOKEN` and runs no `adapter-token` at all. The dispatcher's
 poll takes the token once at its start and gives it to every `gh` it runs that
 way, and to `tidy`, `status` and `health` when it runs them, so twenty calls of
 a poll ask for one token and not twenty (#938, #965). The name of the token is
@@ -177,8 +177,8 @@ GitHub who it is.
 
 A cycle's container is never given the app's own token, its directory or the
 key. `tehas work` makes the cycle's token with
-`tehasbot github-token --cycle` and gives the container
-`~/tehas/state/github-cycle` read-only at `/run/tehas/github`, and the token as
+`tehasbot adapter-token --cycle` and gives the container
+`~/tehas/state/adapter-cycle` read-only at `/run/tehas/github`, and the token as
 its first `GH_TOKEN` (#1814). What a cycle pushes, opens and comments carries
 the app's `<slug>[bot]` login, the same as the host's. `tehas work` renews the
 cycle's token every 5 minutes while the cycle runs. If it cannot make the
@@ -194,12 +194,12 @@ cycle has at most 50 such writes. Labels, assignees, milestones, projects,
 state changes, another repository, any text with `<!-- tehas:` in it and any
 text that reads as the factory's used-approval mark are refused with the
 reason. An edit is made only if the issue's title and body
-did not change while the host read it (see [the relay](/github-app#the-relay-is-a-security-channel)).
+did not change while the host read it (see [the relay](/adapter-app#the-relay-is-a-security-channel)).
 What it posts is masked as the console masks a log, and its `@` mentions
 notify nobody.
 
 A planning turn's and a manual session's container is given
-`~/tehas/state/github-session` read-only at `/run/tehas/github`, never the key
+`~/tehas/state/adapter-session` read-only at `/run/tehas/github`, never the key
 or the app's own token, and that token as its `GH_TOKEN`, minted
 through the upstream when one is named. The
 image's `gh` (`host/sandbox/gh-shim`, before `/usr/bin/gh` on its `PATH`) reads
@@ -218,7 +218,7 @@ for, a query among them, so the method says nothing there and the shim reads
 the first word of the document instead: a query, a fragment, or a document that
 names no operation reads and is not logged, and only a `mutation` adds a line
 of kind `api POST`. An idle poll of the dispatcher asks nothing but queries, so
-it writes nothing. See [GitHub App identity](/github-app).
+it writes nothing. See [GitHub App identity](/adapter-app).
 
 A write that GitHub refuses for a rate limit is sent once more after 60
 seconds (`TEHAS_GH_RETRY_WAIT`), and only that call: gh shows no `Retry-After`,
@@ -253,19 +253,13 @@ found, it is sent once; a read that failed sends nothing until a later read.
 Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
 time-out or a reset beats the limit's words, because GitHub may have taken it.
 
-## tehas github writes
+## tehas adapter writes
 
-```
-tehas github writes             # the writes of the 24 hours to now, by hour
-```
-
-Reads `~/tehas/state/github-writes.log` and prints the writes and the refused
-writes (403 or 429) of the last 24 hours, the busiest minute and the busiest
-hour, beside GitHub's limits for writes (about 80 a minute and 500 an hour),
-and then one row per clock hour with its writes, its refused writes and its
-busiest minute. It needs no settings and changes nothing. `tehasbot
-github-writes` is the same command under its old name, kept through 1.x.
-
-Exit 0 the writes were printed; 1 neither `TEHAS_HOME` nor `HOME` is set; 64
-an argument it does not know.
+The command is gone with the built in code host that kept the list: no
+command of either program prints the writes of a day any more. `tehas
+github writes` and `tehasbot github-writes` answer with exit 1 and the plain
+reason that the factory no longer keeps a list of the writes of a gh shim:
+the operator adapter makes them. The log file
+`~/tehas/state/adapter-writes.log` keeps its name: the gh shim writes its
+lines, the poll of `tehas status` reads it and the upkeep rotates it.
 

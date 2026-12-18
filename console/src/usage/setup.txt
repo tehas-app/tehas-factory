@@ -51,9 +51,9 @@ installation is looked up.
 
 Then, in this order, stopping at the first step that fails:
   1. checks the endpoint offers the model. With --new-app it makes the app:
-     the app's key goes to ~/.config/tehas/github-app.pem, mode 600, and
-     TEHAS_GITHUB_APP_ID to instance.env at once, its client id and secret
-     to github-app.client-id and github-app.client-secret beside the key,
+     the app's key goes to ~/.config/tehas/adapter-app.pem, mode 600, and
+     TEHAS_ADAPTER_APP_ID to instance.env at once, its client id and secret
+     to adapter-app.client-id and adapter-app.client-secret beside the key,
      mode 600; with TEHAS_DOMAIN in instance.env the app's callback URL is
      https://plugins.<domain>/_auth/callback. Then it waits up to 10
      minutes for the app to be installed. It checks the app is installed on
@@ -61,9 +61,9 @@ Then, in this order, stopping at the first step that fails:
      names any other repository the instance names that the app does not
      reach.
   2. writes ~/.config/tehas (or the directory instance-dir names):
-     instance.env with the required settings, TEHAS_GITHUB_APP_ID and the
+     instance.env with the required settings, TEHAS_ADAPTER_APP_ID and the
      upstream's lines when one is given or kept, models.json, the app's
-     key in ~/.config/tehas/github-app.pem, the
+     key in ~/.config/tehas/adapter-app.pem, the
      client of --app-client-id and --app-secret-file beside it and the
      model key in env, mode 600, and the app's login in
      ~/tehas/state/github/login. The later steps run gh through
@@ -80,7 +80,7 @@ Then, in this order, stopping at the first step that fails:
   6. builds the sandbox image unless it is there, and runs the product's
      gates in it with tehas check-product --sandbox where that is installed
   7. enables the dispatch timer and path, starts the docs server, runs
-     tehas github check and prints the dashboard's address
+     tehas adapter check and prints the dashboard's address
 
 A second run changes nothing that is right, and a second --new-app on an
 instance that names an app checks that app and makes none. A setting that

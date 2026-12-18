@@ -195,7 +195,7 @@ t_run "$load && echo \"\$TEHAS_REPO\""
 t_eq "$t_out" "acme/widget"
 
 t_case "a setting only in the environment is not used"
-t_instance TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_ADAPTER_APP_ID=1
 T_ENV=(TEHAS_REPO=other/thing TEHAS_SITE_INDEXING=1 PI_ENSEMBLE_DEBUG=1)
 t_run "$load && echo \"[\${TEHAS_REPO:-}] [\$TEHAS_SITE_INDEXING] [\${PI_ENSEMBLE_DEBUG:-}]\""
 t_eq "$t_out" "[] [0] []"
@@ -266,7 +266,7 @@ t_contains "$t_out" "no instance.env in $T/home/.config/tehas"
 export TEHAS_INSTANCE_DIR=$saved
 
 t_case "tehas_require_instance_settings names an unset setting and exits 78"
-t_instance TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_ADAPTER_APP_ID=1
 t_run "$load && tehas_require_instance_settings; echo not-reached"
 t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: TEHAS_REPO is not set (see $T/instance/instance.env)"
@@ -594,20 +594,20 @@ t_run "$load; echo rc=\$?"
 t_eq "$t_out" "rc=0"
 T_ENV=()
 
-t_case "an instance without TEHAS_GITHUB_APP_ID is refused and the line says where it comes from"
+t_case "an instance without TEHAS_ADAPTER_APP_ID is refused and the line says where it comes from"
 t_instance "${T_MINIMAL[@]:1}"
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_GITHUB_APP_ID is not set: run tehas setup"
+t_contains "$t_out" "tehas: TEHAS_ADAPTER_APP_ID is not set: run tehas setup"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
-t_case "with an upstream named the load needs no TEHAS_GITHUB_APP_ID, and without one it still does"
+t_case "with an upstream named the load needs no TEHAS_ADAPTER_APP_ID, and without one it still does"
 t_instance "${T_MINIMAL[@]:1}" "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org" "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
 t_run "$load; echo rc=\$?"
 t_eq "$t_out" "rc=0"
 t_instance "${T_MINIMAL[@]:1}"
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_GITHUB_APP_ID is not set: run tehas setup"
+t_contains "$t_out" "tehas: TEHAS_ADAPTER_APP_ID is not set: run tehas setup"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 

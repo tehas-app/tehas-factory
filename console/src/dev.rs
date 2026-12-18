@@ -1042,8 +1042,8 @@ mod tests {
         .env("TEHAS_DEV_TOKEN_SAY", home.join("said"))
         .env("TEHAS_HOME", home)
         .env("TEHAS_REPO", "acme/widget")
-        .env("TEHAS_GITHUB_APP_ID", "77")
-        .env("TEHAS_GITHUB_RENEW_EVERY", "3600")
+        .env("TEHAS_ADAPTER_APP_ID", "77")
+        .env("TEHAS_ADAPTER_RENEW_EVERY", "3600")
         .env_remove("TEHAS_ADAPTER_UPSTREAM")
         .env_remove("TEHAS_ADAPTER_SOCK_DIR")
         .env_remove("GH_TOKEN")
@@ -1082,7 +1082,7 @@ mod tests {
         let mut cmd = tokens_cmd(home);
         cmd.env(tehas_core::features::TEST_VAR, "adapter")
             .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"))
-            .env("TEHAS_GITHUB_APP_KEY", home.join("no-such-key.pem"));
+            .env("TEHAS_ADAPTER_APP_KEY", home.join("no-such-key.pem"));
         ran(&mut cmd)
     }
 

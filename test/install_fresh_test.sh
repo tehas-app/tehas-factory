@@ -96,10 +96,10 @@ t_contains "$t_out" "tehas: the ids of the accounts come with the first update, 
 t_case "a first upstream install whose record ends 78 stops with 78, not with the first-update word"
 fresh
 instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
-mkdir -p "$th/state/github-cycle"
-printf '%s\n' ghs_planted_upstream_token >"$th/state/github-cycle/token"
-printf '%s\n' $(( $(date +%s) + 3600 )) >"$th/state/github-cycle/token.expires"
-: >"$th/state/github-cycle/token.upstream"
+mkdir -p "$th/state/adapter-cycle"
+printf '%s\n' ghs_planted_upstream_token >"$th/state/adapter-cycle/token"
+printf '%s\n' $(( $(date +%s) + 3600 )) >"$th/state/adapter-cycle/token.expires"
+: >"$th/state/adapter-cycle/token.upstream"
 t_gh_fail 1 1 "gh: Not Found (HTTP 404)"
 t_run "$install"
 t_eq "$t_rc" 78

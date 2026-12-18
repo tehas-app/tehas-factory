@@ -1063,7 +1063,7 @@ fn no_token_to_be_had_starts_no_container() {
     p.w.set_env(&[
         &format!("TEHAS_CGROUP_ROOT={}", p.t().join("cgroup").display()),
         &format!(
-            "TEHAS_GITHUB_APP_KEY={}",
+            "TEHAS_ADAPTER_APP_KEY={}",
             p.t().join("no-such-key.pem").display()
         ),
     ]);
