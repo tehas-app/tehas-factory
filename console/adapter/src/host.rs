@@ -465,17 +465,20 @@ impl CredentialHost for CredentialDesk {
                 );
                 return Err(own.unwrap_or(p::Outcome::Refused(p::Refusal::ReadOnly)));
             }
-            if unread {
-                // An answer the row would not take stands above every
-                // other reading: fail closed, unread.
-                return Err(p::Outcome::Unread(p::Unread::Inconsistent));
-            }
             if refused {
                 // The code host refused the call at its own edge, a
                 // 200 of the exchange with an error word and no
                 // token: the sign-in ends forbidden, as the design
-                // has a refused code end (tehas-app/tehas-factory#5533).
+                // has a refused code end. The gate keeps the call
+                // unread as the fail-closed first; the sites own no
+                // stands above it, else this end were unreachable
+                // (tehas-app/tehas-factory#5533).
                 return Err(p::Outcome::Forbidden);
+            }
+            if unread {
+                // An answer the row would not take stands above every
+                // other reading: fail closed, unread.
+                return Err(p::Outcome::Unread(p::Unread::Inconsistent));
             }
             got
         })

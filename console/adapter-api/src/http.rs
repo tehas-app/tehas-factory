@@ -1734,9 +1734,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         // refused at the site, and the call ends as a
                         // refusal. The component is refused this
                         // answer as with any other fault of it; only
-                        // the end differs (tehas-app/tehas-factory#5533).
+                        // the end differs. The call keeps unread as
+                        // the fail-closed first: an answer the row
+                        // would not take stands unread whatever the
+                        // callers end, and the refusal rides above it
+                        // only where the site itself said no
+                        // (tehas-app/tehas-factory#5533).
                         if let Some(f) = self.call.as_mut() {
                             f.refused = true;
+                            f.unread = true;
                         }
                         self.refuse_last(Rule::Body);
                         return Err(Error::RefusedAfterSend(Rule::Body));
