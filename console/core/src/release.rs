@@ -47,6 +47,14 @@ pub enum Holder<'a> {
 
 /// What an update says when it reads from the former name.
 pub fn moved(repo: &str, holder: Holder) -> Option<String> {
+    moved_on(repo, holder, &crate::plugin::hosts::shipped().listed())
+}
+
+/// [`moved`], with the hosts the release's file names as `hosts`: the old
+/// name answers through a redirect only where GitHub serves it, so with a
+/// second host in the file the notice says no redirect
+/// (tehas-app/tehas-factory#5087).
+fn moved_on(repo: &str, holder: Holder, hosts: &[&str]) -> Option<String> {
     repo.eq_ignore_ascii_case(FORMER_REPO).then(|| {
         let (named, fix) = match holder {
             Holder::Setting => (
@@ -58,8 +66,13 @@ pub fn moved(repo: &str, holder: Holder) -> Option<String> {
                 "set its URL to the new one",
             ),
         };
+        let redirect = if hosts.len() == 1 && hosts[0] == "github.com" {
+            ", which works only while GitHub redirects it"
+        } else {
+            ""
+        };
         format!(
-            "the repository {FORMER_REPO} is now {}; {named} still names the old one, which works only while GitHub redirects it: {fix}",
+            "the repository {FORMER_REPO} is now {}; {named} still names the old one{redirect}: {fix}",
             pinned_repo()
         )
     })
@@ -130,6 +143,27 @@ mod tests {
             assert_eq!(moved(other, Holder::Setting), None, "{other}");
             assert_eq!(moved(other, Holder::Origin("/p")), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_second_host_in_the_file_keeps_the_redirect_out_of_the_notice() {
+        // The shipped file names one host, so the word above keeps the
+        // redirect; with a second host the release may answer elsewhere.
+        assert_eq!(crate::plugin::hosts::shipped().listed(), ["github.com"]);
+        let said = moved_on(
+            "tehas-app/tehas",
+            Holder::Setting,
+            &["github.com", "gitlab.com"],
+        )
+        .unwrap();
+        assert!(
+            !said.contains("GitHub"),
+            "the notice must not speak of a redirect by GitHub: {said}"
+        );
+        assert_eq!(
+            said,
+            "the repository tehas-app/tehas is now tehas-app/tehas-factory; TEHAS_RELEASE_REPO still names the old one: remove the line or name the new one"
+        );
     }
 
     #[test]

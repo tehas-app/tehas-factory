@@ -1722,6 +1722,9 @@ impl World {
             .env("TEHAS_TEST_GH_STUB", "1")
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
+            // The slice check of every run waits long enough for a slow
+            // machine; the bound's own laws name short waits of their own.
+            .env("TEHAS_SLICE_WAIT", "120")
             .envs(self.env.borrow().iter().map(|(k, v)| (k, v)))
             .envs(self.always.borrow().iter().map(|(k, v)| (k, v)))
             .envs(self.odd.borrow().iter().map(|(k, v)| (k, v)));
