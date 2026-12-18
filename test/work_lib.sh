@@ -238,7 +238,7 @@ printf '[user]\n\tname = Test Bot\n\temail = bot@example.com\n' >"$T/home/.gitco
 caps_table() {
   jq -n --arg v "$1" --argjson verbs "$2" --argjson features "$3" \
     '{schemaVersion: 3, version: $v, commit: null,
-    contracts: {exitCodes: {version: 1}, resultSchema: {version: 5}, ndjson: {version: 1, stable: {version: 1}}},
+    contracts: {exitCodes: {version: 2}, resultSchema: {version: 5}, ndjson: {version: 1, stable: {version: 1}}},
     verbs: $verbs,
     inputs: ([("SANDBOX_MODE", "WORKSPACE_ROOT") | {name: "PI_ENSEMBLE_\(.)", scope: "sandbox"}]
       + [("MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS", "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS", "SUBAGENT_MODEL",
@@ -249,11 +249,11 @@ caps_table() {
       + [{name: "PI_ENSEMBLE_SUBAGENT_MODE", scope: "internal"}]),
     features: $features}' >"$T/caps.json"
 }
-# What a runner at pi-rukas 1.0.0 answers to --capabilities, cut to what the
-# tests use: the lean verb with the flags of the 1.0 answer, the old verb
+# What a runner at pi-rukas 2.0.0 answers to --capabilities, cut to what the
+# tests use: the lean verb with its flags, the old verb
 # still listed beside it for the reader, and the lean feature names.
 caps_good() {
-  caps_table 1.0.0 \
+  caps_table 2.0.0 \
     '{"work-lean": {"flags": ["--json", "--merge", "--spec-intake", "--verify-full", "--verify-test", "--verify-roster", "--test-dir", "--test-glob", "--timeout", "--unprepared"]},
       "work-classic": {"flags": ["--restart", "--continue-pr", "--json", "--timeout"]}}' \
     '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true, "workLeanResultSchema": 5, "leanDeadline": true, "leanHandoffHost": true}'
