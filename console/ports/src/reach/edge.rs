@@ -509,7 +509,7 @@ impl Exact {
                     .map(|c| c.expose().to_string())
                     .ok_or("the call gave no code")?,
                 "back" => v.back.clone().ok_or("the call gave no callback")?,
-                "name" => v.name.clone().ok_or("the call gave no name")?,
+                "group" => v.name.clone().ok_or("the call gave no name")?,
                 _ => {
                     if var.ty == "scope" {
                         return Err("a scope becomes the object of permissions, never a string");
