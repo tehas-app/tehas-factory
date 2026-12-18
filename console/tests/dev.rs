@@ -493,10 +493,7 @@ exit $?"#,
     fn is_helper_ask(&self, path: &std::path::Path) -> bool {
         let text = read(path);
         let lines: Vec<&str> = text.lines().collect();
-        lines.iter().any(|l| *l == "-x")
-            && lines
-                .iter()
-                .any(|l| *l == tehas_core::sandbox::CREDENTIAL_HELPER)
+        lines.contains(&"-x") && lines.contains(&tehas_core::sandbox::CREDENTIAL_HELPER)
     }
 
     /// The words of the docker calls that asked the image about its
