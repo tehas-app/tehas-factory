@@ -1725,14 +1725,21 @@ mod tests {
     // value the host puts into a row must pass the check of the kind
     // the row declared, an unknown kind is refused, and a value that
     // goes into a path holds no slash, no question mark, no hash sign,
-    // no percent sign and no control character. Nothing is encoded on
-    // the way: the route check sees the very bytes that are sent.
+    // no percent sign and no control character, the literal behind it
+    // included. Nothing is encoded on the way: the route check sees the
+    // very bytes that are sent. Each check is the gate's own, called
+    // where it stands in the ports (msg 8621); the law beside
+    // `each_type_refuses_what_is_outside_it` in `adapter-api` pairs the
+    // kind word with the gate's type and says both sides take the same
+    // values.
 
     /// One row with one taken variable of kind `ty` in its one path
     /// part, for the laws of the fill.
-    fn typed_row(name: &str, ty: &str) -> Exact {
+    fn typed_row_with(name: &str, ty: &str, after: Option<&str>) -> Exact {
+        let mut v = var(ty, super::super::Source::Taken);
+        v.after = after.map(|a| a.to_string());
         let mut vars = BTreeMap::new();
-        vars.insert(name.to_string(), var(ty, super::super::Source::Taken));
+        vars.insert(name.to_string(), v);
         Exact {
             origin: "depot".to_string(),
             method: "GET".to_string(),
@@ -1750,6 +1757,19 @@ mod tests {
             needs: None,
             pages: None,
             form: None,
+        }
+    }
+
+    fn typed_row(name: &str, ty: &str) -> Exact {
+        typed_row_with(name, ty, None)
+    }
+
+    /// The same row with the variable filling the body alone: the
+    /// separators of the path rule do not reach it, the kind check does.
+    fn typed_body_row(name: &str, ty: &str) -> Exact {
+        Exact {
+            body: Some(super::super::Shape::Text(format!("{{{name}}}"))),
+            ..typed_row(name, ty)
         }
     }
 
@@ -1778,57 +1798,88 @@ mod tests {
         );
     }
 
+    fn filled_in_body_ok(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        typed_body_row("x", ty)
+            .render(&r, &v, &taken("x", value))
+            .expect("a value of the kind its row declared fills its body");
+    }
+
+    fn filled_in_body_refused(ty: &str, value: &str) {
+        let r = reach();
+        let v = values();
+        assert!(
+            typed_body_row("x", ty)
+                .render(&r, &v, &taken("x", value))
+                .is_err(),
+            "a {ty} of {value:?} is refused, not sent"
+        );
+    }
+
     #[test]
-    fn a_number_is_digits_alone() {
+    fn a_number_is_ten_digits() {
         filled_ok("number", "42");
+        filled_ok("number", "1234567890");
         filled_refused("number", "4a");
         filled_refused("number", "-1");
         filled_refused("number", "");
+        filled_refused("number", "12345678901");
     }
 
     #[test]
-    fn a_bigid_is_digits_alone() {
-        filled_ok("bigid", "1234567890123");
+    fn a_bigid_is_twenty_digits() {
+        filled_ok("bigid", "12345678901234567890");
         filled_refused("bigid", "1_2");
         filled_refused("bigid", "");
+        filled_refused("bigid", "123456789012345678901");
     }
 
     #[test]
-    fn a_sha_is_forty_or_sixty_four_hex() {
+    fn a_sha_is_forty_lowercase_hex() {
         filled_ok("sha", &"a".repeat(40));
-        filled_ok(
-            "sha",
-            &"0123456789abcdef0123456789ABCDEF01234567".to_string(),
-        );
+        filled_ok("sha", "0123456789abcdef0123456789abcdef01234567");
         filled_refused("sha", &"z".repeat(40));
+        filled_refused("sha", &"A".repeat(40));
         filled_refused("sha", &"a".repeat(39));
+        filled_refused("sha", &"a".repeat(64));
     }
 
     #[test]
     fn a_ref_holds_refname_bytes() {
-        filled_ok("ref", "v22_riphub-rc.1");
-        filled_refused("ref", "bad ref");
-        filled_refused("ref", "");
+        // A branch name may carry the slash of its folders, so it fills
+        // the body; the path rule below is what refuses it there.
+        filled_in_body_ok("ref", "release/v1");
+        filled_in_body_ok("ref", "v22_riphub-rc.1");
+        filled_in_body_refused("ref", "bad ref");
+        filled_in_body_refused("ref", "a..b");
+        filled_in_body_refused("ref", "");
     }
 
     #[test]
     fn a_tag_holds_tag_bytes() {
         filled_ok("tag", "v1.0.0");
-        filled_refused("tag", "v1 0");
-        filled_refused("tag", "");
+        filled_in_body_refused("tag", "v1/0");
+        filled_in_body_refused("tag", "v1 0");
+        filled_in_body_refused("tag", "");
     }
 
     #[test]
-    fn a_label_is_a_short_printable_word() {
-        filled_ok("label", "bug-fix");
+    fn a_label_is_fifty_word_characters() {
+        filled_ok("label", "kind:bug");
+        filled_ok("label", &"l".repeat(50));
+        filled_refused("label", "a b");
         filled_refused("label", "a\nb");
         filled_refused("label", &"l".repeat(51));
     }
 
     #[test]
     fn a_login_is_an_account_word() {
-        filled_ok("login", "janit");
+        filled_ok("login", "octo-cat");
+        filled_ok("login", "app[bot]");
         filled_refused("login", "-lead");
+        filled_refused("login", "a--b");
+        filled_refused("login", "");
         filled_refused("login", &"a".repeat(40));
     }
 
@@ -1836,6 +1887,7 @@ mod tests {
     fn a_datetime_is_the_site_word() {
         filled_ok("datetime", "2027-01-01T00:00:00Z");
         filled_refused("datetime", "yesterday");
+        filled_refused("datetime", "2027-13-01T00:00:00Z");
     }
 
     #[test]
@@ -1843,20 +1895,17 @@ mod tests {
         filled_ok("bool", "true");
         filled_ok("bool", "false");
         filled_refused("bool", "yes");
+        filled_refused("bool", "TRUE");
     }
 
     #[test]
     fn a_cursor_is_a_base64_word() {
         filled_ok("cursor", "abc-123_X=");
+        filled_in_body_ok("cursor", "a1+/=_-");
+        filled_ok("cursor", &"x".repeat(256));
         filled_refused("cursor", "a b");
         filled_refused("cursor", "");
-    }
-
-    #[test]
-    fn an_id_is_a_node_word() {
-        filled_ok("id", "MDQ6VXNlcjE");
-        filled_refused("id", "a b");
-        filled_refused("id", "");
+        filled_in_body_refused("cursor", &"x".repeat(257));
     }
 
     #[test]
@@ -1868,10 +1917,13 @@ mod tests {
 
     #[test]
     fn an_unknown_kind_is_refused() {
-        // The closed list of the reader has no fifth word for the fill
-        // to trust: a kind outside it says false, never true.
+        // The closed list of the gate has no word for these kinds and
+        // the fill trusts none outside it: a kind the checks answer not
+        // says false, never true. The table's reader gives no `id` a
+        // type either, so the fill refuses it as any other unknown word.
         filled_refused("shard", "anything");
         filled_refused("text", "without its bound");
+        filled_refused("id", "MDQ6VXNlcjE");
     }
 
     #[test]
@@ -1886,5 +1938,25 @@ mod tests {
         filled_refused("text(20)", "a%2Fb");
         filled_refused("text(20)", "a\u{0}b");
         filled_ok("text(20)", "a-b_x.1");
+    }
+
+    #[test]
+    fn a_literal_behind_a_value_crosses_into_the_path_too() {
+        // The eight characters behind a value are part of the part sent:
+        // the literal of the bot row stands, a separator behind a value
+        // is refused as one inside it.
+        let r = reach();
+        let v = values();
+        typed_row_with("x", "login", Some("[bot]"))
+            .render(&r, &v, &taken("x", "octocat"))
+            .expect("the bot's literal behind its account stands");
+        for suffix in ["#z", "?z", "%z", "/z"] {
+            assert!(
+                typed_row_with("x", "word", Some(suffix))
+                    .render(&r, &v, &taken("x", "value"))
+                    .is_err(),
+                "the literal {suffix:?} would cross into the path"
+            );
+        }
     }
 }
