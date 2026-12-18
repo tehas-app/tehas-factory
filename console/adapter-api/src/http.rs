@@ -1308,6 +1308,32 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             };
             let origin_id = origin.id.clone();
             let attach = origin.credential && origin_id == first;
+            // The token rides an origin of no credential on the first
+            // hop alone, and only on an exact row of the entry that
+            // names this origin, GET, the path template as the
+            // component spoke it and the calling method, and says
+            // factory (tehas-app/tehas-factory#5515). It stands apart
+            // from the row of the credential call: it answers one
+            // question and takes nothing from the call. A redirect
+            // never rides it: the arm is of the first hop, not of the
+            // first origin, and a hop past the first speaks a built
+            // path, never a template.
+            let vetted = !origin.credential
+                && hops == 0
+                && method == "GET"
+                && req.query.is_empty()
+                && req.body.is_none()
+                && self.grant.reach().is_some_and(|reach| {
+                    reach.exact.iter().any(|r| {
+                        r.origin == origin_id
+                            && r.method == method
+                            && r.path == req.path
+                            && r.keys.is_empty()
+                            && r.body.is_none()
+                            && r.credential == tehas_ports::Class::Factory
+                            && r.methods.iter().any(|m| m == &f.call.method)
+                    })
+                });
             // The exact row of the credential call in flight, named by
             // its template: the row's class signs, not the call's, the
             // row is recorded by its template, and the row is rendered
@@ -1358,6 +1384,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     Some(tehas_ports::Class::None) => Credential::None,
                     _ => f.call.credential,
                 }
+            } else if vetted {
+                Credential::Factory
             } else {
                 Credential::None
             };
@@ -1678,7 +1706,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     }
                 }
             }
-            let credentialed = attach.then_some(origin_id.as_str());
+            let credentialed = (attach || vetted).then_some(origin_id.as_str());
             self.note_author(&url, &method, incoming.status, &incoming.body, credentialed);
             let headers = incoming
                 .headers
