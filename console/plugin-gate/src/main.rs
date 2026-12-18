@@ -1258,14 +1258,37 @@ mod tests {
             .to_string()
     }
 
+    /// The folder of a law: it removes the folder when the value drops, as
+    /// `TestDir` of tehas-core does, so a law that stops early takes it too.
+    struct Folder(PathBuf);
+
+    impl std::ops::Deref for Folder {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Folder {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A home with the config folder of the host's user alone, and a
-    /// socket directory beside it for the direct exchange.
-    fn client_homes(tag: &str) -> (PathBuf, PathBuf) {
-        let home = temp(tag);
+    /// socket directory beside it, each held by a value that removes it.
+    fn client_homes(tag: &str) -> (Folder, Folder) {
+        let home = Folder(temp(tag));
         let dir = home.join(".config/tehas");
         std::fs::create_dir_all(&dir).expect("the directory is made");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("tight");
-        let sock = temp(&format!("{tag}-sock"));
+        let sock = Folder(temp(&format!("{tag}-sock")));
         std::fs::create_dir_all(&sock).expect("the directory is made");
         (home, sock)
     }
