@@ -3940,7 +3940,10 @@ fn cred_reach() -> tehas_ports::Reach {
                         (
                             word.to_string(),
                             path.into_iter()
-                                .map(|m| Member::Word(m.to_string()))
+                                .map(|m| match m.parse::<u8>() {
+                                    Ok(digit) => Member::Zero(digit),
+                                    Err(_) => Member::Word(m.to_string()),
+                                })
                                 .collect(),
                         )
                     })
@@ -3961,10 +3964,13 @@ fn cred_reach() -> tehas_ports::Reach {
         "POST",
         "/apps/{code}/token",
         tehas_ports::Class::App,
-        vec![("code", "code"), ("repo", "text(100)")],
+        vec![("code", "code"), ("name", "text(100)")],
         Some(Shape::Map(
             [
-                ("repository".to_string(), Shape::Text("{repo}".to_string())),
+                (
+                    "repositories".to_string(),
+                    Shape::List(vec![Shape::Text("{name}".to_string())]),
+                ),
                 (
                     "scopes".to_string(),
                     Shape::Text("{permissions}".to_string()),
@@ -3976,8 +3982,8 @@ fn cred_reach() -> tehas_ports::Reach {
         vec!["credentials.app_made"],
         vec![
             ("token", vec!["access_token"]),
-            ("project", vec!["repository"]),
-            ("project-id", vec!["id"]),
+            ("project", vec!["repositories", "0", "full_name"]),
+            ("project-id", vec!["repositories", "0", "id"]),
             ("permissions", vec!["permissions"]),
             ("until", vec!["expires_at"]),
         ],
@@ -3999,7 +4005,7 @@ fn cred_reach() -> tehas_ports::Reach {
         .collect(),
     );
     made_row.vars.insert(
-        "repo".to_string(),
+        "name".to_string(),
         tehas_ports::Var {
             ty: "text(100)".to_string(),
             source: tehas_ports::Source::Instance,
@@ -4133,7 +4139,7 @@ fn the_made_row_is_recorded_by_its_template_and_signs_with_the_holders_assertion
     g.arm_credential(cred_values_under(Some(tehas_ports::Scope::Read)));
     g.wire_mut().script.push_back(Ok(ok(
         format!(
-            "{{\"access_token\":\"m4de-tok3n\",\"repository\":\"acme/widgets\",\"id\":7,\"permissions\":{{\"metadata\":\"read\"}},\"expires_at\":\"{}\"}}",
+            "{{\"access_token\":\"m4de-tok3n\",\"repositories\":[{{\"full_name\":\"acme/widgets\",\"id\":7}}],\"permissions\":{{\"metadata\":\"read\"}},\"expires_at\":\"{}\"}}",
             expires_in_an_hour()
         )
         .as_bytes(),
@@ -4302,6 +4308,10 @@ fn v_row(
     methods: &[&str],
     board: bool,
 ) -> tehas_ports::Exact {
+    // The kind words are the words of the route's own types: the arm
+    // asks the row's variables to be the route's, kind and source
+    // (tehas-app/tehas-factory#5515), so the standing row of these
+    // laws must read as the table reads.
     let var = |ty: &str| tehas_ports::Var {
         ty: ty.to_string(),
         source: tehas_ports::Source::Adapter,
@@ -4310,9 +4320,9 @@ fn v_row(
     let mut vars: std::collections::BTreeMap<String, tehas_ports::Var> =
         std::collections::BTreeMap::new();
     if board {
-        vars.insert(s("board"), var("login"));
+        vars.insert(s("board"), var("label"));
     }
-    vars.insert(s("id"), var("number"));
+    vars.insert(s("id"), var("bigid"));
     tehas_ports::Exact {
         origin: s(PAGES),
         method: s("GET"),
@@ -4613,17 +4623,107 @@ fn a_row_speaks_for_its_own_path_and_every_neighbour_goes_bare() {
     assert_eq!(g.keys_asked(), 1, "one mint, for the row's hop alone");
 }
 
+/// The row speaks for its variables as well as its template: a row
+/// that stands on the route's path with a variable of another kind is
+/// no row of the route, and its origin rides bare with no mint spent.
+#[test]
+fn a_row_of_another_kind_than_the_route_ride_bare() {
+    let mut reach = vetted_reach();
+    reach.exact[0].vars.insert(
+        s("board"),
+        tehas_ports::Var {
+            ty: s("sha"),
+            source: tehas_ports::Source::Adapter,
+            after: None,
+        },
+    );
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vetted_grant_origins(),
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            reach,
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew),
+    );
+    g.begin(v_call(vec![thread_route(PAGES, vec![])]), soon(), None)
+        .expect("the call begins");
+    g.request(thread(PAGES)).expect("the request goes");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].credential, None,
+        "the row's board is no board of the route"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint for a row that is not the route's"
+    );
+}
+
+/// The source of a variable speaks too: a row whose variable the host
+/// fills from an intent the route does not name is no row of the
+/// route, and the origin rides bare.
+#[test]
+fn a_row_of_another_source_than_the_route_ride_bare() {
+    let mut reach = vetted_reach();
+    reach.exact[0].vars.insert(
+        s("board"),
+        tehas_ports::Var {
+            ty: s("label"),
+            source: tehas_ports::Source::Intent,
+            after: None,
+        },
+    );
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vetted_grant_origins(),
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            reach,
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew),
+    );
+    g.begin(v_call(vec![thread_route(PAGES, vec![])]), soon(), None)
+        .expect("the call begins");
+    g.request(thread(PAGES)).expect("the request goes");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].credential, None,
+        "the row's board is filled by another hand than the route's"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint for a row that is not the route's"
+    );
+}
+
 #[test]
 fn a_redirect_back_to_the_row_hops_bare() {
     // The redirect comes back to the very origin of the first hop: the
-    // arm may not lean on that sameness, only on the hop count.
+    // arm may not lean on that sameness, only on the hop count. The
+    // row's own route names the filled path the redirect arrives by,
+    // so the call carries the row's route alone: the riding hop needs
+    // no twin beside it (a twin with no variables would keep the token
+    // home, which its own law says).
     let mut g = vetted_gate();
-    g.begin(
-        v_call(vec![thread_route(PAGES, vec![]), literal_route()]),
-        soon(),
-        None,
-    )
-    .expect("the call begins");
+    g.begin(v_call(vec![thread_route(PAGES, vec![])]), soon(), None)
+        .expect("the call begins");
     g.wire_mut()
         .script
         .extend([redirect_to("/boards/other/threads/9"), Ok(ok(b"page"))]);
@@ -4857,31 +4957,64 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
             thread_route(PAGES, vec![]),
             plain_route(),
             sheet_route(),
-            literal_route(),
         ]),
         soon(),
         None,
     )
     .expect("the call begins");
     g.request(thread(PAGES)).unwrap();
+    // The row's own path riding bare is the twin route's door and
+    // stands under its own law
+    // a_second_route_naming_the_row_path_with_no_variable_keeps_the_token_home;
+    // a twin of the call would bend this law's row hop bare too.
     for (path, args) in [
         (
             "/boards/{board}/plain/{id}",
             vec![(s("board"), s("other")), (s("id"), s("9"))],
         ),
         ("/sheets/{sheet}", vec![(s("sheet"), s("first"))]),
-        ("/boards/other/threads/9", vec![]),
     ] {
         let mut bare = thread(PAGES);
         bare.path = s(path);
         bare.args = args;
         g.request(bare).unwrap();
     }
-    assert_eq!(g.wire().seen.len(), 4);
+    assert_eq!(g.wire().seen.len(), 3);
     assert_eq!(
         g.keys_asked(),
         1,
         "the tokens asked for: one, for the row's hop"
+    );
+}
+
+/// The closed side of the row pairing: a call that carries a second
+/// route naming the same path with no variable cannot tell the gate
+/// which route it asked by, and the row's braces are not that route's,
+/// so the arm reads every route that names the path and the call asks
+/// no mint. The published table of the plugin spells no braceless twin
+/// beside any of its rows (tehas-app/tehas-plugin-github@v2.0.0-alpha.11),
+/// so this closes a door and bends no road
+/// (tehas-app/tehas-factory#5515).
+#[test]
+fn a_second_route_naming_the_row_path_with_no_variable_keeps_the_token_home() {
+    let mut g = vetted_gate();
+    g.begin(
+        v_call(vec![thread_route(PAGES, vec![]), literal_route()]),
+        soon(),
+        None,
+    )
+    .expect("the call begins");
+    g.request(thread(PAGES)).unwrap();
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].credential, None,
+        "the twin route keeps the row's hop bare"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint for a call whose routes cannot all be the row's"
     );
 }
 

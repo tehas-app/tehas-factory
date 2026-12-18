@@ -711,10 +711,11 @@ mod tests {
     }
 
     /// The route table and the persisted operations as the github plugin's
-    /// release carries them: the same fixture files the adapter host's own
-    /// laws read.
-    const TABLE: &str = include_str!("../../adapter/tests/fixtures/github-replay/routes.json");
-    const OPS: &str = include_str!("../../adapter/tests/fixtures/github-replay/operations.json");
+    /// release carries them: the same fixture files the packer's laws read.
+    const TABLE: &str =
+        include_str!("../../adapter/tests/fixtures/recorded/github-replay/routes.json");
+    const OPS: &str =
+        include_str!("../../adapter/tests/fixtures/recorded/github-replay/operations.json");
 
     /// The commit of the plugin's release this root names.
     const RELEASED: &str = "692efffd6569326a15f4e35f997bc8b429f9b562";

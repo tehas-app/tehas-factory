@@ -160,10 +160,6 @@ pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_FINISH_CMD", "a test's finish"),
     ("TEHAS_DISPATCH_CMD", "a test's dispatcher"),
     ("TEHAS_HEALTH_CMD", "a test's health"),
-    (
-        "TEHAS_PUSH_PROBE_CMD",
-        "a test's probe of the sandbox's push",
-    ),
     ("TEHAS_TIDY_WAIT", "a test's bound on the tidy"),
     ("TEHAS_ANALYTICS_WAIT", "a test's bound on analytics"),
     ("TEHAS_FROM_POLL", "handed by the poll to tehasbot status"),

@@ -22,6 +22,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use tehas_core::home::State;
+use tehas_core::plugin::hosts;
 
 /// A row that bends a sample: the jq that bends it, what the check must
 /// print, and the sample it bends when not the surface's own.
@@ -675,7 +676,9 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
 /// console/tests/remote_contract.rs the runner commands' objects;
-/// console/core/src/plugin/vetted.rs the vetted list and its signers.
+/// console/core/src/plugin/vetted.rs the vetted list and its signers, and
+/// the law `the_named_hosts_file_fits_its_schema` of this file the hosts
+/// the release names for plugin distribution and their file.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
@@ -707,6 +710,7 @@ const ELSEWHERE: &[&str] = &[
     "remote-token",
     "vetted-list",
     "plugins-signers",
+    "plugins-hosts",
 ];
 
 /// The keywords test/schema.jq knows.
@@ -1142,6 +1146,88 @@ fn the_samples_of_each_pinned_schema_fit_it() {
             assert_eq!(errors, "", "{}", file.display());
         }
     }
+}
+
+/// The shipped file of the hosts the release names is held to the schema
+/// that describes it: the schema is no picture, it keeps that file beside
+/// the reader's own laws (tehas-app/tehas-factory#5087).
+#[test]
+fn the_named_hosts_file_fits_its_schema() {
+    assert_eq!(
+        schema_errors("plugins-hosts", &read(&api("plugins-hosts"))),
+        "",
+        "the shipped hosts file does not fit its schema"
+    );
+}
+
+/// The reader of the hosts file and the schema of that file hold one
+/// shape: a path part of any character the schema's path keeps (letters,
+/// digits, dot, dash, slash, underline, tilde and braces) parses and
+/// fits, a part of a character outside that set is refused by both, and
+/// the last label of a row host and of a file host begins with a letter
+/// in both, so an address of numbers names no host while 163.com stands
+/// (tehas-app/tehas-factory#5087).
+#[test]
+fn the_reader_and_the_schema_hold_the_named_hosts_to_one_shape() {
+    let row = |host: &str, file: &str| {
+        format!(r#"{{"api":1,"git":[{{"host":"{host}","file":"{file}"}}]}}"#)
+    };
+    let file_of = |authority: &str, part: &str| {
+        format!("https://{authority}/{part}/{{owner}}/{{repo}}/{{commit}}/{{file}}")
+    };
+    for c in ['.', '_', '~', '-', '/', 'a', '7'] {
+        let json = row("github.com", &file_of("raw.example", &format!("x{c}y")));
+        assert!(
+            hosts::parse(json.as_bytes()).is_ok(),
+            "the reader refused {c:?}"
+        );
+        assert_eq!(
+            schema_errors("plugins-hosts", &json),
+            "",
+            "the schema refused {c:?}"
+        );
+    }
+    for c in ['%', '@', ':', '!', '*', ' ', '?', '#', '+', '='] {
+        let json = row("github.com", &file_of("raw.example", &format!("x{c}y")));
+        assert!(
+            hosts::parse(json.as_bytes()).is_err(),
+            "the reader took {c:?}"
+        );
+        assert!(
+            !schema_errors("plugins-hosts", &json).is_empty(),
+            "the schema took {c:?}"
+        );
+    }
+    for bad_host in ["127.0.0.1", "0x7f.0.0.1", "github.0x7f"] {
+        let json = row(bad_host, &file_of("raw.example", "x"));
+        assert!(
+            hosts::parse(json.as_bytes()).is_err(),
+            "the reader took the host {bad_host}"
+        );
+        assert!(
+            !schema_errors("plugins-hosts", &json).is_empty(),
+            "the schema took the host {bad_host}"
+        );
+        let json = row("github.com", &file_of(bad_host, "x"));
+        assert!(
+            hosts::parse(json.as_bytes()).is_err(),
+            "the reader took the file host {bad_host}"
+        );
+        assert!(
+            !schema_errors("plugins-hosts", &json).is_empty(),
+            "the schema took the file host {bad_host}"
+        );
+    }
+    let json = row("163.com", &file_of("163.com", "x"));
+    assert!(
+        hosts::parse(json.as_bytes()).is_ok(),
+        "the reader refused 163.com"
+    );
+    assert_eq!(
+        schema_errors("plugins-hosts", &json),
+        "",
+        "the schema refused 163.com"
+    );
 }
 
 /// The conditional required of the preview schema: of the ok state the

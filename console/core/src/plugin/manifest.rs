@@ -806,11 +806,16 @@ pub fn upstream(s: &str) -> Option<Upstream> {
             && p.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     };
+    // A lone dot and a double dot are no owner and no name: refused at
+    // the reading, before any address is filled with them
+    // (tehas-app/tehas-factory#5087).
+    let dots = |p: &str| !matches!(p, "." | "..");
     let commit_holds = commit.len() == 40
         && commit
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-    if !commit_holds || !holds(host) || !holds(owner) || !holds(repo) {
+    if !commit_holds || !holds(host) || !holds(owner) || !holds(repo) || !dots(owner) || !dots(repo)
+    {
         return None;
     }
     Some(Upstream::Git {
@@ -827,12 +832,17 @@ fn is_upstream(s: &str) -> bool {
 }
 
 /// The address one file of an upstream is read at, built only from the
-/// parsed form: the public npm registry for a tarball, and the commit of
-/// the named git host for a commit. Part 3: the host builds the fetch URL
-/// from the form, never from text in the manifest. `file` is the file's
-/// name as the manifest's vendor lists it. Err: the file's name is not a
-/// plain path, which vetting of `dist/` refuses too.
-pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
+/// parsed form: the public npm registry for a tarball, and the named git
+/// host's own file line, of the file `hosts` reads, for a commit. Part 3:
+/// the host builds the fetch URL from the form, never from text in the
+/// manifest. `file` is the file's name as the manifest's vendor lists it.
+/// Err: the file's name is not a plain path, which vetting of `dist/`
+/// refuses too, or the host names no address to build.
+pub fn upstream_url(
+    u: &Upstream,
+    file: &str,
+    hosts: &super::hosts::Hosts,
+) -> Result<String, String> {
     let plain = !file.is_empty()
         && !file.starts_with('/')
         && file
@@ -842,11 +852,13 @@ pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
     if !plain {
         return Err(format!("not a file name: {}", shown(file, false)));
     }
-    Ok(match u {
+    match u {
         Upstream::Npm { name, version } => {
             let bare = name.strip_prefix('@').unwrap_or(name);
             let base = bare.rsplit('/').next().unwrap_or(bare);
-            format!("https://registry.npmjs.org/{name}/-/{base}-{version}.tgz#{file}")
+            Ok(format!(
+                "https://registry.npmjs.org/{name}/-/{base}-{version}.tgz#{file}"
+            ))
         }
         Upstream::Git {
             host,
@@ -854,19 +866,15 @@ pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
             repo,
             commit,
         } => {
-            // The release names github.com today: this is the address that
-            // host reads one file of one commit at, built only from the
-            // parsed parts. Another host has no address to build, and
-            // vetting of `dist/` refuses the library before anything asks.
-            if host != "github.com" {
-                return Err(format!(
-                    "no address to build for the host {}",
-                    shown(host, true)
-                ));
-            }
-            format!("https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{file}")
+            // The address is the named host's own file line, filled from
+            // the parsed parts alone. A host the file does not name has
+            // no address to build, and vetting of `dist/` refuses the
+            // library before anything asks.
+            hosts
+                .file_url(host, owner, repo, commit, file)
+                .ok_or_else(|| format!("no address to build for the host {}", shown(host, true)))
         }
-    })
+    }
 }
 
 /// The world id of the adapter, 10.1 :1339: a scheme, a local name and a
@@ -2425,13 +2433,19 @@ mod tests {
             })
         );
         assert_eq!(
-            super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "lib/pad.js").unwrap(),
+            super::upstream_url(
+                &super::upstream("npm:pad@1.0.0").unwrap(),
+                "lib/pad.js",
+                crate::plugin::hosts::shipped()
+            )
+            .unwrap(),
             "https://registry.npmjs.org/pad/-/pad-1.0.0.tgz#lib/pad.js"
         );
         assert_eq!(
             super::upstream_url(
                 &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
-                "x.js"
+                "x.js",
+                crate::plugin::hosts::shipped()
             )
             .unwrap(),
             format!("https://raw.githubusercontent.com/o/r/{commit}/x.js")
@@ -2453,18 +2467,75 @@ mod tests {
         }
         // A file that is not a plain path, and a host the release does
         // not name, build no address.
-        assert!(
-            super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "../x.js").is_err()
-        );
-        assert!(super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "").is_err());
+        assert!(super::upstream_url(
+            &super::upstream("npm:pad@1.0.0").unwrap(),
+            "../x.js",
+            crate::plugin::hosts::shipped()
+        )
+        .is_err());
+        assert!(super::upstream_url(
+            &super::upstream("npm:pad@1.0.0").unwrap(),
+            "",
+            crate::plugin::hosts::shipped()
+        )
+        .is_err());
         assert_eq!(
             super::upstream_url(
                 &super::upstream(&format!("git:git.example/o/r@{commit}")).unwrap(),
-                "x.js"
+                "x.js",
+                crate::plugin::hosts::shipped()
             )
             .unwrap_err(),
             "no address to build for the host git.example"
         );
+    }
+
+    /// The fetch builds its address from the list it is given, never one
+    /// it keeps: with a made up list of two hosts the second stands and
+    /// github.com finds no address while the list does not name it
+    /// (tehas-app/tehas-factory#5087).
+    #[test]
+    fn the_fetch_builds_from_the_list_it_is_given_and_not_one_it_keeps() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let two = crate::plugin::hosts::parse(
+            br#"{"api":1,"git":[
+                {"host":"example.org","file":"https://raw.example.org/{owner}/{repo}/{commit}/{file}"},
+                {"host":"example.net","file":"https://raw.example.net/{owner}/{repo}/{commit}/{file}"}
+            ]}"#,
+        )
+        .expect("the made up list of two hosts parses");
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:example.net/o/r@{commit}")).unwrap(),
+                "x.js",
+                &two
+            )
+            .unwrap(),
+            format!("https://raw.example.net/o/r/{commit}/x.js")
+        );
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
+                "x.js",
+                &two
+            )
+            .unwrap_err(),
+            "no address to build for the host github.com"
+        );
+    }
+
+    #[test]
+    fn an_upstream_whose_owner_or_name_is_a_dot_or_a_double_dot_is_no_upstream() {
+        let commit = "a".repeat(40);
+        for bad in [
+            &format!("git:github.com/./r@{commit}"),
+            &format!("git:github.com/../r@{commit}"),
+            &format!("git:github.com/o/.@{commit}"),
+            &format!("git:github.com/o/..@{commit}"),
+        ] {
+            assert_eq!(super::upstream(bad), None, "{bad}");
+            assert!(!super::is_upstream(bad), "{bad}");
+        }
     }
 
     /// The manifest is read, or the test panics with every reason.
@@ -6247,7 +6318,12 @@ mod tests {
                 true,
                 Box::new(|t| {
                     let npm = super::upstream("npm:pad@1.0.0").unwrap();
-                    vec![super::upstream_url(&npm, &format!("{t}/..")).unwrap_err()]
+                    vec![super::upstream_url(
+                        &npm,
+                        &format!("{t}/.."),
+                        crate::plugin::hosts::shipped(),
+                    )
+                    .unwrap_err()]
                 }),
             ),
             (
@@ -6255,7 +6331,10 @@ mod tests {
                 false,
                 Box::new(move |t| {
                     let git = super::upstream(&format!("git:{t}/o/r@{commit}")).unwrap();
-                    vec![super::upstream_url(&git, "x.js").unwrap_err()]
+                    vec![
+                        super::upstream_url(&git, "x.js", crate::plugin::hosts::shipped())
+                            .unwrap_err(),
+                    ]
                 }),
             ),
         ];

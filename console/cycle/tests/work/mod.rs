@@ -1086,8 +1086,10 @@ impl World {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TEHAS_TEST_GH_STUB", "1")
-            .env("TMPDIR", self.t.join("tmp"));
+            .env("TMPDIR", self.t.join("tmp"))
+            // The slice check of every run waits long enough for a slow
+            // machine; the bound has its laws elsewhere.
+            .env("TEHAS_SLICE_WAIT", "120");
         if self.instance_on.get() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }
@@ -1158,9 +1160,14 @@ impl World {
     }
 
     /// The runs take the operator's ports rather than the gh on the PATH:
-    /// this clears the test's gh stub, so a run whose site is on (issue_is)
-    /// keeps its site through the preflight (tehas-cycle/src/main.rs) and
-    /// its writes reach the fake, where `notes` reads them.
+    /// the harness sets no stub variable any more (tehas-app/tehas-factory#5222),
+    /// and this clear keeps a run whose site is on (issue_is) through the
+    /// preflight (tehas-cycle/src/main.rs) even against a case that names the
+    /// variable itself, so its writes reach the fake, where `notes` reads
+    /// them. It stays until tehas-app/tehas-factory#5522 changes the relay
+    /// of the cycle: while a case can still name the variable, only this
+    /// clear answers for the site, and the laws that use it prove what the
+    /// fake took, the notes it recorded for the run and nothing else.
     pub fn writes_to_site(&self) {
         self.env("TEHAS_TEST_GH_STUB", "");
     }
@@ -1168,7 +1175,10 @@ impl World {
     /// The served site answers calls of `op` with `fault`, as the laws of
     /// the served read fault the fake (console/attach/src/take_tests.rs):
     /// a law whose stub once refused a read faults the port that answers
-    /// that read instead.
+    /// that read instead. The faulted code host stands here, not behind an
+    /// answering stub: the stub gh that answered such laws left with
+    /// tehas-app/tehas-factory#5222, and the roads of the programs
+    /// themselves to gh fall under tehas-app/tehas-factory#5522.
     pub fn site_refuses(&self, op: tehas_ports::fake::Op, fault: tehas_ports::fake::Fault) {
         self.site.faults.borrow_mut().push((op, fault));
     }
@@ -1870,8 +1880,8 @@ impl World {
     /// `console/dispatch/tests/dispatch_adapter_reads.rs` does by hand:
     /// the served sockets and their environment pair onto every later
     /// run, the adapter feature, the empty home file the feature check
-    /// reads, and the stub gh gone so the denied recorder is the first
-    /// gh on the PATH.
+    /// reads, and no gh of its own on the PATH: the denied recorder of the
+    /// harness is the first gh a run can meet.
     pub fn serve_with(
         &self,
         fake: FakeWorld,
@@ -1907,9 +1917,6 @@ impl World {
         self.env(tehas_core::features::TEST_VAR, &names);
         // The feature check reads this file; no program stands behind it.
         self.home_file("libexec/tehas-adapter", "");
-        // The stub gh goes: the denied recorder is then the first gh on
-        // the PATH, and a served run that asks GitHub fails the test.
-        self.unstub("gh");
         // This stand is the site of every later run: the world the issue
         // fixture serves, if one was made, answers no more.
         self.site.on.set(false);

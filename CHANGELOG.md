@@ -19,6 +19,62 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.13 (2026-12-18)
+
+The thirteenth alpha of the 2.2 line. A sandbox that could not push no longer stops the factory for good, the dispatcher and a running cycle have no `gh` road left, and a token is asked for exactly one project. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- When a sandbox could not push, the dispatcher lets one start go once the record of it is ten minutes old, and that start asks again. If the push works, the queue goes on by itself. The dispatcher runs no check of its own any more, and the setting `TEHAS_PUSH_PROBE_CMD` is gone (tehas-app/tehas-factory#5231)
+- Where no adapter host serves the project, the dispatcher's poll stops before it takes the lock, and says what to set up. An issue write of a running cycle is refused there in the same way. Neither of them falls back to `gh` (tehas-app/tehas-factory#5522)
+- The adapter host refuses to ask for a token that names no project, more than one, or another one than the call is about. The row of the plugin used a word that GitHub does not read; no released program uses that row yet (tehas-app/tehas-factory#5533)
+- A gateway lets a request through that the adapter host would send itself: a file name with a space or an accent, a branch name with a slash, a search in the project. It refused them before (tehas-app/tehas-factory#5551)
+- The adapter host may carry the factory's token to a site that has no credential of its own, but only on the exact download row the vetted entry names, and never along a redirect (tehas-app/tehas-factory#5515)
+- The release names in `api/plugins-hosts` from which git hosts the library of a plugin may be fetched. The vetting and the fetch both read it now; they held the host in the code before (tehas-app/tehas-factory#5087)
+- Each signer in `api/plugins-signers` names the web address that its certificate writes before the repository. A signer without one is refused; the address stood in the code before (tehas-app/tehas-factory#5087)
+- The recorded answers of GitHub leave the factory. The plugin holds what they showed (tehas-app/tehas-factory#5225)
+
+### Known issues
+
+- Signing in and every other credential call are refused: the host does not find them in the plugin's table yet (tehas-app/tehas-factory#5533).
+- No attachment of a text arrives yet: the adapter host does not plan the download rows (tehas-app/tehas-factory#5557, tehas-app/tehas-factory#5526).
+- `tehas update` on a host that runs the tenth alpha or a later one cannot download the next release through the adapter host. Install the next one from its package by hand. Coming from 2.1 is not affected (tehas-app/tehas-factory#5526, tehas-app/tehas-factory#5557).
+
+### Adopter action
+
+- Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.13`. `latest` never points at a pre-release. A host that runs the tenth alpha or a later one installs this one from its package by hand.
+- If `state/push-fault.json` was removed by hand because of the known issue of the twelfth alpha, nothing more is needed. It need not be removed any more.
+- Remove `TEHAS_PUSH_PROBE_CMD` from the settings if it was set. Nothing reads it, and tehas warns of it.
+- A factory behind an industry stays where it is: it needs tehas-industry v2.2.0-alpha.10, which follows this alpha. Upgrade the industry first, once it is out.
+- Coming from 2.1 or from an alpha before the tenth, do first what the section of v2.2.0-alpha.10 asks.
+
+## v2.2.0-alpha.12 (2026-12-18)
+
+The twelfth alpha of the 2.2 line. The dispatcher's poll needs no `gh`, the adapter host checks every value it puts into an address, and git in a container gets a credential helper of its own. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The dispatcher's poll runs no `gh` any more. Where no adapter host serves the tickets, a record that needs one waits and the step says that the issue could not be read (tehas-app/tehas-factory#5224)
+- The adapter host checks each value it fills into a row of a plugin's reach against the type the row declares. It refuses a type it does not know, and a value that would change the shape of an address (tehas-app/tehas-factory#5533)
+- The image carries `tehas-git-credential`, a credential helper for git that answers for one origin alone. Git does not ask it yet (tehas-app/tehas-factory#5203)
+- The folder with a container's token is mounted at `/run/tehas/adapter`, beside `/run/tehas/github`, which stays for images of before (tehas-app/tehas-factory#5203)
+- `api/plugins-hosts` is a new file of the release. It names each git host a plugin may be distributed from. The release reads its own remote through it (tehas-app/tehas-factory#5087)
+- The factory runs on the github plugin v2.0.0-alpha.11. Its entry names the stores that GitHub sends a download on to, and the addresses of the files and pictures a text links to. A project with a dot in its name, or an owner that begins with a digit, is no longer refused by the entry (tehas-app/tehas-factory#5070)
+
+### Known issues
+
+- Signing in and every other credential call are refused: the host does not find them in the plugin's table yet (tehas-app/tehas-factory#5533).
+- No attachment of a text arrives yet. The entry names their addresses now, and the host follows in a later alpha (tehas-app/tehas-factory#5515, tehas-app/tehas-factory#5526).
+- `tehas update` on a host that runs the tenth alpha or a later one cannot download the next release through the adapter host: the host refuses the address GitHub sends the download on to. Install the next one from its package by hand. Coming from 2.1 is not affected (tehas-app/tehas-factory#5526).
+- A host whose sandbox once could not push starts no cycle again by itself. When the cause is cured, remove `state/push-fault.json` in the factory's home (tehas-app/tehas-factory#5231).
+
+### Adopter action
+
+- Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.12`. `latest` never points at a pre-release. A host that runs the tenth or the eleventh alpha installs this one from its package by hand.
+- A factory behind an industry stays where it is: it needs tehas-industry v2.2.0-alpha.10, which is not out yet. Upgrade the industry first, once it is.
+- The sandbox image is built anew with this upgrade.
+- Coming from 2.1 or from an alpha before the tenth, do first what the section of v2.2.0-alpha.10 asks.
+
 ## v2.2.0-alpha.11 (2026-12-18)
 
 The eleventh alpha of the 2.2 line. The dispatcher and two panels of the console read through the adapter, a factory behind an industry speaks the second version of its protocol, and the crate that tehas-industry links builds again. For test hosts only: interfaces may still change between alphas.

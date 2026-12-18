@@ -8,6 +8,8 @@
 # (console/dispatch/tests/fixtures/host_start.json).
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
+# shellcheck source=test/serve_lib.sh
+. "$(dirname "$0")/serve_lib.sh" || exit 1
 
 t_console || t_bad "$t_console_why"
 T_ENV_ALWAYS=(TEHAS_CONSOLE="$T_CONSOLE")
@@ -15,58 +17,6 @@ start_cmd="$T_ROOT/bin/tehas start"
 th=$T/home/tehas
 # The time of an approval, as a line prints it.
 ISO='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
-
-# The fake provider of this file: serve-fake binds the caller sockets of
-# one directory and answers the ports from the fakes of tehas-ports
-# (console/adapter-api/src/bin/serve_fake.rs). A file run alone builds it
-# here, once, as lib.sh does the console, and runs a copy: another cargo
-# of the workspace replaces the target's.
-if [ -z "${T_SERVE_BIN:-}" ] && [ -z "${T_STORE_WHY:-}" ] && command -v cargo >/dev/null 2>&1 &&
-  cargo build --locked --offline --quiet --manifest-path "$T_ROOT/console/Cargo.toml" \
-    --target-dir "$T_TARGET" -p tehas-adapter-api --bin serve_fake >"$T/serve-build.log" 2>&1 &&
-  cp "$T_TARGET/debug/serve_fake" "$T/serve-fake-bin"; then
-  export T_SERVE_BIN=$T/serve-fake-bin
-fi
-
-# The directory the sockets of the case stand in.
-SERVE_DIR=$T/site
-
-# t_serve <world.json>: answer the ports from the world until the case
-# ends it. The run is given the directory by TEHAS_ADAPTER_SOCK_DIR and
-# the adapter program of a release install stands in its home (reset puts
-# it there), so the start takes the operator's road. With no answering
-# stub and the stub variable empty, a stray gh reaches the deny shim of
-# lib.sh and fails the case: that is the law that the read runs no gh.
-t_serve() {
-  [ -n "${T_SERVE_BIN:-}" ] || t_bad "serve-fake did not build offline: $(tail -n 1 "$T/serve-build.log" 2>/dev/null)"
-  exec 9>&-
-  rm -rf "$SERVE_DIR" "$T/serve-in"
-  mkdir -p "$SERVE_DIR" && chmod 700 "$SERVE_DIR"
-  mkfifo -m 600 "$T/serve-in"
-  "$T_SERVE_BIN" "$1" "$SERVE_DIR" <"$T/serve-in" >"$T/serve.log" 2>&1 &
-  t_serve_pid=$!
-  exec 9<>"$T/serve-in"
-  local waited=0
-  while [ ! -e "$SERVE_DIR/ready" ]; do
-    kill -0 "$t_serve_pid" 2>/dev/null || { t_bad "serve-fake stopped before binding: $(cat "$T/serve.log")"; return; }
-    waited=$((waited + 1))
-    [ "$waited" -lt 200 ] || { t_bad "serve-fake did not bind in time: $(cat "$T/serve.log")"; return; }
-    sleep 0.05
-  done
-}
-
-# End the served run: the fake writes what it was asked and what it was
-# told to write into its directory and stops. The asked and wrote helpers
-# read those files afterwards.
-t_serve_end() {
-  exec 9>&-
-  wait "$t_serve_pid" || t_bad "serve-fake exited $?: $(cat "$T/serve.log")"
-  [ -e "$SERVE_DIR/asked.json" ] || t_bad "serve-fake wrote no asked.json: $(cat "$T/serve.log")"
-  [ -e "$SERVE_DIR/writes.json" ] || t_bad "serve-fake wrote no writes.json"
-}
-asked_count() { jq -r --arg op "$1" '[.[] | select(.op == $op)] | length' "$SERVE_DIR/asked.json"; }
-asked_total() { jq -r 'length' "$SERVE_DIR/asked.json"; }
-writes_total() { jq -r 'length' "$SERVE_DIR/writes.json"; }
 
 # The worlds the cases seed: #12 open with the text the approval sums,
 # #12 closed, and #12 a change rather than an issue. A number the world
