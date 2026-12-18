@@ -4258,7 +4258,7 @@ fn vetted_reach() -> tehas_ports::Reach {
         // travels and no row of theirs can hide under it.
         roots: vec![tehas_ports::Root {
             origin: s("api"),
-            path: s("/boards"),
+            path: s("/boards/{owner}/{repo}"),
             barred: vec![],
         }],
         locators: vec![],
