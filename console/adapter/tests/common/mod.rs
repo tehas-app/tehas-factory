@@ -240,6 +240,7 @@ fn laws_release_words(wasm: &[u8], table: &str, reach: &str) -> (String, Vec<u8>
         "origins".to_string(),
         serde_json::json!([{"id": "api", "host": "api.example.com", "credential": true}]),
     );
+    entry["git_root"] = serde_json::Value::Null;
     entry.insert(
         "reach".to_string(),
         serde_json::from_str(reach).expect("the reach reads"),

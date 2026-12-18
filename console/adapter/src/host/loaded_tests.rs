@@ -685,15 +685,27 @@ fn entry_edited(text: &[(&str, &str)], nulls: &[&str]) -> Vec<u8> {
 fn an_entry_of_no_routes_hash_holds_the_adapter() {
     // An entry of the plugin world names no routes hash and no origins:
     // what the reader of the defaults takes for a plugin that is no
-    // adapter. The entry the release ships names container hosts and its
-    // label, which belong to an adapter only, so the plugin's world
-    // reads those null beside the routes hash and origins: the refusal
-    // is the missing hash, not a field an ordinary plugin's entry never
-    // carries. The policy word is written from concat as the vetting
-    // module writes its worlds, so the state words keep their one owner.
+    // adapter. The entry the release ships names container hosts, its
+    // label, its operations, its reach and its git root, which belong to
+    // an adapter only, beside its docs word and its token shapes, so
+    // the plugin's world reads those null beside the routes hash and
+    // origins: the refusal is the missing hash, not a field an ordinary
+    // plugin's entry never carries. The policy word is
+    // written from concat as the vetting module writes its worlds, so
+    // the state words keep their one owner.
     let defaults = entry_edited(
         &[("policy", concat!("tehas", ":plugin@2.0.0"))],
-        &["routes_sha256", "origins", "container_hosts", "label"],
+        &[
+            "routes_sha256",
+            "origins",
+            "container_hosts",
+            "label",
+            "operations",
+            "reach",
+            "git_root",
+            "docs",
+            "token_shapes",
+        ],
     );
     let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
     let why = release_routes_sha256(COMPONENT_PIN, &defaults, &pinned.component)

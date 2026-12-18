@@ -1638,6 +1638,7 @@ fn laws_release(wasm: &[u8], routes_sha: &str, reach: &tehas_ports::Reach) -> (S
         "origins".to_string(),
         serde_json::to_value(table_tests::laws_origins()).expect("the origins write"),
     );
+    entry["git_root"] = serde_json::Value::Null;
     entry.insert(
         "reach".to_string(),
         serde_json::to_value(reach).expect("the reach writes"),
