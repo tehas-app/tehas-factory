@@ -116,6 +116,11 @@ struct Planned {
     operation: String,
     route: Route,
     fills: Vec<Fill>,
+    /// The row's own words as a download: the accept it asks and the
+    /// size it expects, set for a sink row alone. The host walls the
+    /// streaming path with them: the size holds the bytes written and
+    /// the accept is the accept that goes out (10.2).
+    sink: Option<(String, u64)>,
 }
 
 /// The carrier of the table's one carried figure, as the entry's reach
@@ -394,6 +399,22 @@ impl Table {
                     .next()
                     .is_some_and(|last| routes::names(last, word))
             })
+    }
+
+    /// The bounds of the table's download row the request of `origin`,
+    /// `method` and template `path` fits: the accept and the expect size
+    /// the row itself names, None where the table plans no download row
+    /// of them. The host walls the streaming path with the row's own
+    /// words, and answers the parsed path of a row it plans as bytes
+    /// with a refusal (10.2, tehas-app/tehas-factory#5557).
+    fn download(&self, origin: &str, method: &str, path: &str) -> Option<(String, u64)> {
+        self.methods
+            .values()
+            .flat_map(|m| m.routes.iter())
+            .find(|p| {
+                p.route.origin == origin && p.route.method == method && p.route.path == path
+            })
+            .and_then(|p| p.sink.clone())
     }
 
     /// The call port method `method` begins the gate with, each variable
@@ -852,23 +873,47 @@ fn held_to_the_reach(
 }
 
 /// The gate's route of table route `r`, its operation made from `made`,
-/// or why there is none. A sink makes none: it is no request the gate
-/// begins, and the gate refuses a request of it as off the call's routes.
-/// The fit has already put the route under a root, on a row or at the
-/// entry's document; this turns what it found into the call's typed parts.
+/// or why there is none. The fit has already put the route under a root,
+/// on a row or at the entry's document; this turns what it found into the
+/// call's typed parts. A sink is a download the gate begins: it asks with
+/// its GET method on its path, names the media it accepts and the size
+/// it expects, and is planned like any other reading, held to those
+/// words by the host's streaming wall. A download row that names none of
+/// them refuses the table at the load: it is not passed over in silence,
+/// for silence is what hid every download from every law (10.2,
+/// tehas-app/tehas-factory#5557).
 fn planned_of(
     r: &routes::Route,
     made: &BTreeMap<String, Operation>,
     repository: Option<&str>,
 ) -> Result<Option<Planned>, String> {
-    if r.kind == routes::RouteKind::Sink {
-        return Ok(None);
-    }
+    let sink = r.kind == routes::RouteKind::Sink;
     let persisted = r.kind == routes::RouteKind::Graphql;
     let (Some(method), Some(path)) = (r.method, r.path.as_ref()) else {
         return Err("a route names its method and its path".to_string());
     };
     let method = method_of(method);
+    let mut bounds = None;
+    if sink {
+        // A download row names its four words whole, or the load falls:
+        // the GET that asks, the path it asks on (the arm above), the
+        // media it accepts and the size it expects, a plain decimal
+        // above zero. A row of another method asks for no bytes.
+        if method != "GET" {
+            return Err("a download row asks with GET".to_string());
+        }
+        let accept = r
+            .accept
+            .as_deref()
+            .filter(|a| !a.is_empty())
+            .ok_or("a download row names the media it accepts")?;
+        let size = r
+            .expect_size
+            .as_deref()
+            .and_then(canonical)
+            .ok_or("a download row names the size it expects")?;
+        bounds = Some((accept.to_string(), size));
+    }
     let mut vars = Vec::new();
     let mut fills = Vec::new();
     for v in &r.variables {
@@ -970,6 +1015,7 @@ fn planned_of(
             persisted: op,
         },
         fills,
+        sink: bounds,
     }))
 }
 
