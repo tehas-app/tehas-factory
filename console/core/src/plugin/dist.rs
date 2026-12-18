@@ -545,14 +545,12 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
             at(r)
         ));
     }
-    // A row of the factory's credential on an origin the table gives no
-    // credential is the one way the token rides that origin
-    // (tehas-app/tehas-factory#5515): it is a plain GET of no query key
-    // and no body, and it begins with a fixed part of the path, or with
-    // the project's own owner and name filled by the host, both, in that
-    // order, as its first two places. A row that begins with a value of
-    // the plugin, or with the host-filled owner alone, is refused with
-    // the table.
+    // The one way the token rides an origin the table gives no
+    // credential (tehas-app/tehas-factory#5515): its row of the
+    // factory word is a plain GET of no key and no body, and it begins
+    // with a fixed part, or with the project's owner and name filled by
+    // the host, both, in that order. A row that opens with a value of
+    // the plugin, or with the host-filled owner alone, is refused.
     for row in &reach.exact {
         if row.credential != tehas_ports::Class::Factory || !credentialless(&row.origin) {
             continue;
