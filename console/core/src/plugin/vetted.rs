@@ -801,12 +801,15 @@ fn is_hex_shape(s: &str) -> bool {
 }
 
 /// The label a person sees: 1 to 24 characters, no control character
-/// and no line break, as the manifest holds its own.
+/// and no line break, no character a reader does not see
+/// ([`crate::text::hidden`]) and none of `<`, `>`, `&`, `"` or the
+/// backtick: the label goes into people's words and onto pages, so it
+/// carries no markup a page would read and nothing a reader cannot see.
 pub(crate) fn is_label(s: &str) -> bool {
     (1..=24).contains(&s.chars().count())
-        && !s
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        && !s.chars().any(|c| {
+            c.is_control() || crate::text::hidden(c) || matches!(c, '<' | '>' | '&' | '"' | '`')
+        })
 }
 
 /// The name of a persisted operation: a letter, then word characters.
@@ -1331,6 +1334,39 @@ pub fn default_adapter<'a>(
         ));
     }
     Ok(of)
+}
+
+/// The label of the release's default adapter entry, the word people's
+/// texts read: the bytes of `api/plugins-default` read through
+/// [`parse_defaults`], the one adapter entry among them asked for the
+/// label it copied from its manifest, held to [`is_label`]. Each
+/// refusal is the reader's own and names its reason: no adapter entry,
+/// more than one, and an entry that names no usable label. There is no
+/// fallback word: the host's take and the vetting tool refuse an
+/// adapter entry with no label, so a release whose entry names none
+/// has no name to give people, and says so.
+pub fn default_adapter_label(bytes: &[u8]) -> Result<String, String> {
+    let read = parse_defaults(bytes)?;
+    let found: Vec<&DefaultEntry> = read
+        .entries
+        .iter()
+        .filter(|d| policy_is_adapter(&d.entry.policy))
+        .collect();
+    let of = match found.len() {
+        1 => found[0],
+        0 => return Err("the default entries name no adapter entry".to_string()),
+        n => return Err(format!("the default entries name {n} adapter entries")),
+    };
+    of.entry
+        .label
+        .clone()
+        .filter(|l| is_label(l))
+        .ok_or_else(|| {
+            format!(
+                "the default adapter entry of {} names no label",
+                super::shown(&of.plugin, true)
+            )
+        })
 }
 
 /// The bytes the release's default entry of `plugin` rides to the port:
