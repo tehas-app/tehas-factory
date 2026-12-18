@@ -738,9 +738,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
             // The list names the sources the call fills, negated, so a
             // source word added to the enumeration later is refused by
             // default.
-            if !v.words.is_empty()
-                && !matches!(v.source, Source::Argument | Source::Intent)
-            {
+            if !v.words.is_empty() && !matches!(v.source, Source::Argument | Source::Intent) {
                 return Err(format!(
                     "{}: words rows stand on a variable the call fills",
                     super::super::shown(&r.operation, true)
