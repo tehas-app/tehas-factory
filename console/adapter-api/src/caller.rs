@@ -68,6 +68,23 @@ pub struct Down {
 /// alone; any other handle, and a caller with no lender, is refused.
 pub type Renewer<'a> = &'a mut dyn FnMut(u64) -> Option<Item>;
 
+/// What answers the host's holder questions of a credential call: `app`
+/// for the App's signed assertion, `client` for its client, each
+/// answered from the caller's holder or refused (tehas-app/
+/// tehas-factory#5179). A caller with no holder answers nothing, and
+/// the host sends nothing that needs it.
+pub type Holder<'a> = &'a mut dyn FnMut(&str) -> Option<Item>;
+
+/// What a stream call owes while it runs: its clock keys, its renewals,
+/// the holder's answers where the call is one of the credential port,
+/// and the stream's own bound where it named one.
+pub(crate) struct Lend<'a, 'b> {
+    pub at: (Option<At>, Option<At>),
+    pub renew: Renewer<'a>,
+    pub hold: Option<Holder<'b>>,
+    pub bound: Option<StreamBound<'b>>,
+}
+
 /// What a streamed call named for its own bytes: the most it can hold,
 /// and where they go as they come. The caller enforces it beside the
 /// host (10.5), so a stream that runs past the bound ends there and
@@ -199,6 +216,32 @@ impl Connection {
     /// `Unavailable { Broken, Maybe }`, what was written staying written.
     /// Either way the connection is left broken, never read on out of
     /// step (10.5: the caller holds the limit too, not only the host).
+    /// One call of the credential port: the frames of [`Connection::call`]
+    /// with the holder questions answered on the way, and the `for`
+    /// entry among the arguments where the caller names a project the
+    /// settings row's host takes.
+    pub fn call_credential(
+        &mut self,
+        method: &str,
+        args: Vec<(String, Item)>,
+        until: Option<At>,
+        renew: Renewer<'_>,
+        hold: Holder<'_>,
+    ) -> Result<End, Outcome> {
+        self.stream_of(
+            Port::Credential,
+            method,
+            args,
+            Lend {
+                at: (until, None),
+                renew,
+                hold: Some(hold),
+                bound: None,
+            },
+        )
+        .map(|(end, _)| end)
+    }
+
     pub(crate) fn stream(
         &mut self,
         port: Port,
@@ -206,9 +249,29 @@ impl Connection {
         args: Vec<(String, Item)>,
         at: (Option<At>, Option<At>),
         renew: Renewer<'_>,
-        mut bound: Option<StreamBound<'_>>,
+        bound: Option<StreamBound<'_>>,
     ) -> Result<(End, Vec<u8>), Outcome> {
-        let (until, deadline) = at;
+        self.stream_of(
+            port,
+            method,
+            args,
+            Lend {
+                at,
+                renew,
+                hold: None,
+                bound,
+            },
+        )
+    }
+
+    pub(crate) fn stream_of(
+        &mut self,
+        port: Port,
+        method: &str,
+        args: Vec<(String, Item)>,
+        mut lend: Lend<'_, '_>,
+    ) -> Result<(End, Vec<u8>), Outcome> {
+        let (until, deadline) = lend.at;
         if self.broken {
             // An earlier call left the connection out of step: nothing
             // more goes out on it, and nothing more is read from it.
@@ -249,7 +312,7 @@ impl Connection {
         }
         let answer = self
             .put(&frame, &encoded)
-            .and_then(|()| self.answer(call, renew, bound.as_mut()));
+            .and_then(|()| self.answer(call, &mut lend));
         if answer.is_err() {
             self.broken = true;
         }
@@ -303,13 +366,8 @@ impl Connection {
     /// gathered where none is; either way only `max_bytes` of them are
     /// taken: past it the call answers the ports' too large, or, of a
     /// writer, the file cut short, and what went unsaid stays unread.
-    fn answer(
-        &mut self,
-        call: u64,
-        renew: Renewer<'_>,
-        bound: Option<&mut StreamBound<'_>>,
-    ) -> Result<(End, Vec<u8>), Outcome> {
-        let (max_bytes, mut into) = match bound {
+    fn answer(&mut self, call: u64, lend: &mut Lend<'_, '_>) -> Result<(End, Vec<u8>), Outcome> {
+        let (max_bytes, mut into) = match &mut lend.bound {
             None => (None, None),
             Some(b) => (Some(b.max_bytes), b.into.as_deref_mut()),
         };
@@ -327,18 +385,28 @@ impl Connection {
             match frame.kind {
                 Kind::End => return Ok((read_end(&frame.body), bytes)),
                 Kind::Callback => {
-                    // Today the host's only question is a token renewal
-                    // (10.2); a refusal leaves the call with no token, and
-                    // the host sends nothing that needs one.
+                    // The host's questions: a token renewal (10.2), and,
+                    // inside a credential call alone, the App's assertion
+                    // and its client (tehas-app/tehas-factory#5179). A
+                    // refusal leaves the call without what it needs, and
+                    // the host then sends nothing that needs it.
                     let asked = frame
                         .body
                         .get("id")
                         .and_then(|i| i.int())
                         .and_then(|id| u64::try_from(id).ok());
+                    let refused = Body::map(vec![("refused".to_string(), Item::Bool(true))]);
                     let answer = match (frame.body.text("why"), asked) {
-                        (Some("token"), Some(id)) => match renew(id) {
+                        (Some("token"), Some(id)) => match (lend.renew)(id) {
                             Some(handle) => Body::item(handle),
-                            None => Body::map(vec![("refused".to_string(), Item::Bool(true))]),
+                            None => refused,
+                        },
+                        (Some(why @ ("app" | "client")), None) => match &mut lend.hold {
+                            Some(h) => match h(why) {
+                                Some(item) => Body::item(item),
+                                None => refused,
+                            },
+                            None => refused,
                         },
                         _ => {
                             return Err(broken("the host asked a question this end cannot answer"));

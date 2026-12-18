@@ -102,15 +102,12 @@ pub const PORTS: World = World {
         "marker_text",
     ],
     // No secret crosses into the engine (10.2): core mints the tokens and
-    // keeps a person's sign-in, and answers these itself. A deadline is
-    // the host's too: the view `until` makes carries it, and the http gate
-    // refuses a request past it with `timeout(no)`.
-    cores: &[
-        ("Identity", "token"),
-        ("Identity", "token_over"),
-        ("Identity", "signed_in"),
-        ("Site", "until"),
-    ],
+    // keeps a person's sign-in, and the credential port answers those
+    // calls outside the world (tehas-app/tehas-factory#5179), so no
+    // identity token method is a core any more. A deadline is the host's
+    // too: the view `until` makes carries it, and the http gate refuses a
+    // request past it with `timeout(no)`.
+    cores: &[("Site", "until")],
     later: &[
         // The code host's public fact, asked of identity by the plugin
         // gate: host only for all of 2.x (tehas-app/tehas-factory#3325),

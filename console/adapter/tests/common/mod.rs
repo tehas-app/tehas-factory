@@ -118,6 +118,7 @@ pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
     }
 }
 

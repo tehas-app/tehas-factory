@@ -82,12 +82,11 @@ use tehas_ports::{
     Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, Identity,
     InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
     MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewTicket, OpenWork,
-    Outcome, Part, Passing, PortName, Posted, ProjectId, ProjectName, Proposal, ProposalPart,
-    Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment,
-    Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, Standing, Step, StepPart, Sum,
-    Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Window,
-    WithCloser, Within, WorkItem,
+    Outcome, Part, Passing, PortName, Posted, ProjectId, Proposal, ProposalPart, Proposed, Realm,
+    Refusal, Release, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Sent, Site,
+    Standing, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink,
+    Whole, Window, WithCloser, Within, WorkItem,
 };
 use url::Url;
 use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
@@ -418,6 +417,122 @@ include!(concat!(env!("OUT_DIR"), "/site_name.rs"));
 /// there, beside the site's own name (`name_repository`).
 const NAMING: &str = "configure-instance";
 
+/// The credential interface the host calls raw on the component, by the
+/// name `api/adapter/credential.wit` gives it: the five credential
+/// exports answer off the instance, untyped, as the naming does
+/// (tehas-app/tehas-factory#5179).
+const CREDENTIAL: &str = "credential";
+
+/// The result one credential export gave, read off the variant: `ok`
+/// is the unit answer, and the ports' outcome the `err` variant carries
+/// reads back from the world's words. A variant this copy does not know
+/// is the ports' unread: nothing unreadable reads as an answer.
+fn decode_credential_result(val: &wasmtime::component::Val) -> Result<(), tehas_ports::Outcome> {
+    let wasmtime::component::Val::Variant(tag, payload) = val else {
+        return Err(tehas_ports::Outcome::Unread(
+            tehas_ports::Unread::Inconsistent,
+        ));
+    };
+    match tag.as_str() {
+        "ok" => Ok(()),
+        "not-found" => Err(tehas_ports::Outcome::NotFound),
+        "forbidden" => Err(tehas_ports::Outcome::Forbidden),
+        "signed-out" => Err(tehas_ports::Outcome::SignedOut),
+        "conflict" => Err(tehas_ports::Outcome::Conflict(tehas_ports::Lost::Changed)),
+        "refused" => Err(tehas_ports::Outcome::Refused(refusal_of(word(
+            payload.as_deref(),
+        )))),
+        "unread" => Err(tehas_ports::Outcome::Unread(unread_of(word(
+            payload.as_deref(),
+        )))),
+        "spent" => Err(tehas_ports::Outcome::Spent {
+            pool: tehas_ports::Pool::Unknown,
+            until: tehas_ports::At::new(num(payload.as_deref(), "until")),
+        }),
+        "unavailable" => Err(tehas_ports::Outcome::Unavailable {
+            why: passing_of(word_of(payload.as_deref(), "why")),
+            sent: cred_sent_of(word_of(payload.as_deref(), "sent")),
+        }),
+        _ => Err(tehas_ports::Outcome::Unread(
+            tehas_ports::Unread::Inconsistent,
+        )),
+    }
+}
+
+/// The first enum word of a payload: a payload that is itself an enum,
+/// or the named field of a record that is.
+fn word(payload: Option<&wasmtime::component::Val>) -> Option<&str> {
+    match payload? {
+        wasmtime::component::Val::Enum(tag) => Some(tag.as_str()),
+        wasmtime::component::Val::Record(entries) => match entries.first() {
+            Some((_, wasmtime::component::Val::Enum(tag))) => Some(tag.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn word_of<'a>(payload: Option<&'a wasmtime::component::Val>, key: &str) -> Option<&'a str> {
+    match payload? {
+        wasmtime::component::Val::Record(entries) => match entries.iter().find(|(k, _)| k == key) {
+            Some((_, wasmtime::component::Val::Enum(tag))) => Some(tag.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn num(payload: Option<&wasmtime::component::Val>, key: &str) -> i64 {
+    match payload {
+        Some(wasmtime::component::Val::Record(entries)) => entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| match v {
+                wasmtime::component::Val::U64(n) => i64::try_from(*n).ok(),
+                wasmtime::component::Val::S64(n) => Some(*n),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => 0,
+    }
+}
+
+fn refusal_of(word: Option<&str>) -> tehas_ports::Refusal {
+    match word {
+        Some("invalid") => tehas_ports::Refusal::Invalid,
+        Some("cycle") => tehas_ports::Refusal::Cycle,
+        Some(w) if w == crate::caller::HOST_NOT_MERGEABLE => tehas_ports::Refusal::NotMergeable,
+        Some("exists") => tehas_ports::Refusal::Exists,
+        Some("read-only") => tehas_ports::Refusal::ReadOnly,
+        _ => tehas_ports::Refusal::Unsupported,
+    }
+}
+
+fn unread_of(word: Option<&str>) -> tehas_ports::Unread {
+    match word {
+        Some("cut") => tehas_ports::Unread::Cut,
+        Some("too-large") => tehas_ports::Unread::TooLarge,
+        Some("malformed") => tehas_ports::Unread::Malformed,
+        _ => tehas_ports::Unread::Inconsistent,
+    }
+}
+
+fn passing_of(word: Option<&str>) -> tehas_ports::Passing {
+    match word {
+        Some("timeout") => tehas_ports::Passing::Timeout,
+        Some("unreachable") => tehas_ports::Passing::Unreachable,
+        Some("server") => tehas_ports::Passing::Server,
+        _ => tehas_ports::Passing::Broken,
+    }
+}
+
+fn cred_sent_of(word: Option<&str>) -> tehas_ports::Sent {
+    match word {
+        Some("no") => tehas_ports::Sent::No,
+        _ => tehas_ports::Sent::Maybe,
+    }
+}
+
 /// The pass now entering a call of the adapter: its store is bounded to
 /// the earlier of the deadline the call carries and the host's bound of
 /// one call (10.9), both for the `http` gate the call runs under and for
@@ -715,6 +830,43 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             ("name".to_string(), Val::String(name.to_string())),
         ])];
         func.call(&mut *store, &words, &mut []).is_ok()
+    }
+
+    /// The pass's data, read from outside the store: the adapter host
+    /// reads its own data's gate state through this.
+    pub fn with_data<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let pass = lock(&self.pass);
+        f(pass.store.data())
+    }
+
+    /// The pass's data, written from outside the store: the adapter host
+    /// arms its own data for a credential call through this.
+    pub fn with_data_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut pass = lock(&self.pass);
+        f(pass.store.data_mut())
+    }
+
+    /// One call of the component's `credential` export, named by its
+    /// function word. The call is raw and untyped as the naming is: the
+    /// host's own view of the world is written without the export, and
+    /// the component that answers the credential calls carries it (the
+    /// socket's pass). None where the component has no such export, or
+    /// the call trapped; else the export's result: the unit answer, or
+    /// the ports' outcome read off the variant the component gave.
+    pub fn credential_call(&self, name: &str) -> Option<Result<(), tehas_ports::Outcome>> {
+        let mut pass = lock(&self.pass);
+        bound_pass(&mut pass, self.until, None);
+        let Pass {
+            store, instance, ..
+        } = &mut *pass;
+        let iface = instance.get_export_index(&mut *store, None, CREDENTIAL)?;
+        let fun = instance.get_export_index(&mut *store, Some(&iface), name)?;
+        let func = instance.get_func(&mut *store, fun)?;
+        let mut results = [Val::Record(Vec::new())];
+        if func.call(&mut *store, &[], &mut results).is_err() {
+            return None;
+        }
+        Some(decode_credential_result(&results[0]))
     }
 
     /// A call of the site's own exports, or None where it gave no answer:
@@ -1417,44 +1569,6 @@ impl<T: Given + Send + 'static> Identity for IdentityHandle<T> {
             Box::new(move |g, s, h| g.identity().call_assignable(s, h, &who)),
             Ok,
         )
-    }
-
-    /// Core mints the factory's tokens (10.2). Past the deadline, a token
-    /// is not answered either.
-    fn token(&mut self, _scope: Scope) -> Got<Token> {
-        past(self.0.until)?;
-        Err(Outcome::Refused(Refusal::Unsupported))
-    }
-
-    /// Core mints the factory's tokens (10.2). Past the deadline, a token
-    /// is not answered either.
-    fn token_over(&mut self, _scope: Scope, _projects: &[ProjectName]) -> Got<Token> {
-        past(self.0.until)?;
-        Err(Outcome::Refused(Refusal::Unsupported))
-    }
-
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        let entry = Entry::of(
-            "identity.sign_in_link",
-            vec![("state", as_text(state.as_str()))],
-        );
-        let state = state.as_str().to_string();
-        // `&self`: the trap is not counted, as the trait gives no handle
-        // to count it on.
-        match self.0.raw(
-            Some(&entry),
-            Box::new(move |g, s, h| g.identity().call_sign_in_link(s, h, &state)),
-        ) {
-            Ok(Ok(text)) => from::web_link(text),
-            Ok(Err(o)) => Err(from::outcome(o)),
-            Err(fault) => Err(self.0.failed_at(&fault)),
-        }
-    }
-
-    /// Core keeps a person's sign-in (10.2, 10.10).
-    fn signed_in(&mut self, _code: &SignInCode) -> Got<(Account, Secret)> {
-        past(self.0.until)?;
-        Err(Outcome::Refused(Refusal::Unsupported))
     }
 }
 
