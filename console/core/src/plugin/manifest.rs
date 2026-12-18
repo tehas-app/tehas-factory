@@ -2572,15 +2572,18 @@ mod tests {
     }
 
     /// The kit pair with the names list given as stated.
-    fn kit_names(list: Value) -> String {
+    fn kit_names(names: &[&str]) -> String {
         let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
-        m["adapter"]["kit_names"] = list;
+        m["adapter"]["kit_names"] = json!(names);
         Value::Object(m).to_string()
     }
 
-    /// Nine names, one past the kit list's bound.
-    fn nine_names() -> Value {
-        json!((0..9).map(|i| format!("n{i}")).collect::<Vec<String>>())
+    /// The kit pair with nine names, one past the kit list's bound.
+    fn kit_names_nine() -> String {
+        let names: Vec<String> = (0..9).map(|i| format!("n{i}")).collect();
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_names"] = json!(names);
+        Value::Object(m).to_string()
     }
 
     /// The sixteen names the standard's §5 gives plain, filled to a count
@@ -3610,12 +3613,12 @@ mod tests {
                 kit_hash(&"a".repeat(63)),
                 false,
             ),
-            ("no kit names", kit_names(json!([])), false),
-            ("a ninth kit name", kit_names(nine_names()), false),
-            ("a kit name of capitals", kit_names(json!(["Build"])), false),
+            ("no kit names", kit_names(&[]), false),
+            ("a ninth kit name", kit_names_nine(), false),
+            ("a kit name of capitals", kit_names(&["Build"]), false),
             (
                 "a kit name named twice",
-                kit_names(json!(["build", "build"])),
+                kit_names(&["build", "build"]),
                 false,
             ),
         ];
@@ -4246,17 +4249,14 @@ mod tests {
         refuses(&kit(true, false), "kit_sha256 and kit_names stand together");
         refuses(&kit(false, true), "kit_sha256 and kit_names stand together");
         refuses(&kit_hash(&"a".repeat(63)), "adapter.kit_sha256: expected");
+        refuses(&kit_names(&[]), "adapter.kit_names: names at least one");
+        refuses(&kit_names_nine(), "adapter.kit_names: at most 8");
         refuses(
-            &kit_names(json!([])),
-            "adapter.kit_names: names at least one",
-        );
-        refuses(&kit_names(nine_names()), "adapter.kit_names: at most 8");
-        refuses(
-            &kit_names(json!(["Build"])),
+            &kit_names(&["Build"]),
             "adapter.kit_names: expected a kit name",
         );
         refuses(
-            &kit_names(json!(["build", "build"])),
+            &kit_names(&["build", "build"]),
             "adapter.kit_names: build is named twice",
         );
     }
