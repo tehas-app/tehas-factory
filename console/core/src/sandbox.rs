@@ -1590,7 +1590,7 @@ mod tests {
             crate::testing::write_exe(&exe, body).unwrap();
             let r = probe_push(
                 &[exe.to_string_lossy().into_owned()],
-                                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(5),
                 &log,
             );
             assert!(!r.ran && !r.ok, "{name}: {:?}", r);
