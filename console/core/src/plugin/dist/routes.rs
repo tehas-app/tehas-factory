@@ -734,8 +734,16 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         }
         for v in &r.variables {
             // Rows turn the words of the call: a variable the component
-            // or the instance fills is turned by no table.
-            if !v.words.is_empty() && matches!(v.source, Source::Instance | Source::Adapter) {
+            // or the instance fills, or one the component carries for
+            // the write, is turned by no table. The two credential
+            // sources are refused by their own read, so the list here
+            // holds every source word.
+            if !v.words.is_empty()
+                && matches!(
+                    v.source,
+                    Source::Instance | Source::Adapter | Source::Carried
+                )
+            {
                 return Err(format!(
                     "{}: words rows stand on a variable the call fills",
                     super::super::shown(&r.operation, true)
@@ -1508,6 +1516,11 @@ mod tests {
             rows(&sample, "/routes/0/variables/0", "adapter").as_deref(),
             held,
             "adapter"
+        );
+        assert_eq!(
+            rows(&sample, "/routes/0/variables/0", "carried").as_deref(),
+            held,
+            "carried"
         );
         assert_eq!(
             rows(&sample, "/routes/0/variables/0", "intent"),
