@@ -23,6 +23,7 @@ pub fn app_world(h: &Host) {
         ("adapter-session", "session"),
     ] {
         fs::create_dir_all(state.join(dir)).unwrap();
+        fs::write(state.join(dir).join("user"), "tehas-bot[bot]\n").unwrap();
         fs::write(state.join(dir).join("token"), format!("ghs_{token}\n")).unwrap();
         fs::write(state.join(dir).join("token.expires"), format!("{until}\n")).unwrap();
     }

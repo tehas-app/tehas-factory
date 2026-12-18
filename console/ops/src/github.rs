@@ -52,12 +52,14 @@
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
 //! kept in state/github/installation (`<owner> <id>`, looked up again for
 //! another owner) and state/github/login; the cycle's token uses the same two
-//! files, so a cycle's own directory holds a token and nothing else. A new
+//! files, so a cycle's own directory holds its token, its expiry and the
+//! name git sends with it, and nothing else. A new
 //! token asks for the login again and rewrites the file when the app was
 //! renamed (`App::login_now`).
 //!
 //! The token is $TEHAS_HOME/state/github/token (mode 600), its expiry
-//! token.expires (epoch seconds) beside it. The directory, not the file, is
+//! token.expires (epoch seconds) and the name git sends with it, user,
+//! beside it. The directory, not the file, is
 //! what a cycle's container is given read-only: a new token is moved over the
 //! old one, and a mount of the file would keep showing the old. One mint at a
 //! time: state/github/lock, waited for up to 30 seconds. GitHub is asked at
@@ -556,7 +558,70 @@ fn kept(dir: &Path, by: i64, read_only: Option<bool>) -> Option<String> {
     if until.parse::<i64>().ok()? < by {
         return None;
     }
+    // A folder that has a token but no name file answers for nothing: the
+    // next mint writes the name under the lock before the container starts.
+    // A container never starts at a folder without both files.
+    if !dir.join("user").is_file() {
+        return None;
+    }
     text(&dir.join("token")).filter(|token| !token.is_empty())
+}
+
+/// The name the mint keeps as `user` beside the token: the word git sends
+/// with the token. The release's vetted entry names a kit by `kit_sha256`;
+/// the kit beside the component that answers to that hash and names a
+/// `git_user` names the word. Otherwise it is the word git signs with
+/// today, read from the source that fills the container's `user.name`
+/// pair: nothing is typed beside it. No word at all is an empty one, and
+/// the container's git helper then answers nothing.
+fn mint_user() -> String {
+    named_kit_user().or_else(signing_word).unwrap_or_default()
+}
+
+/// The name of the kit the release names, when its kit names one. The
+/// entry is read the light way: the pin through
+/// [`tehas_core::features::AdapterPin::parse`] and the default entries
+/// through [`tehas_core::plugin::vetted::parse_defaults`], and the
+/// adapter's entry through [`tehas_core::plugin::vetted::default_adapter`]:
+/// the heavy release-entry path is not asked. A pin that does not read,
+/// entries that do not take, an entry naming no kit, bytes answering to
+/// another hash than the entry's, a kit that does not read and a kit
+/// naming no `git_user` all name no kit.
+fn kit_user_of(defaults: &[u8], pin: &str, kit: &[u8]) -> Option<String> {
+    use tehas_core::plugin::{kit::Kit, vetted};
+    let pinned = tehas_core::features::AdapterPin::parse(pin).ok()?;
+    let read = vetted::parse_defaults(defaults).ok()?;
+    let one = vetted::default_adapter(&read, &pinned).ok()?;
+    let hash = one.entry.kit_sha256.as_deref()?;
+    if tehas_core::sum::sha256_hex(kit) != hash {
+        return None;
+    }
+    Kit::parse(kit).ok()?.git_user
+}
+
+/// The kit's name, read from the kit folder the pack laid beside the
+/// component: the file is the host's, held to the entry's hash above.
+fn named_kit_user() -> Option<String> {
+    let kit = fs::read(home_dir("libexec/adapter/kit/kit.json")).ok()?;
+    kit_user_of(
+        crate::plugin::RELEASE_DEFAULTS.as_bytes(),
+        crate::plugin::RELEASE_PIN,
+        &kit,
+    )
+}
+
+/// The word the container's git signs with today: its `user.name` comes
+/// from the host's global git config, so that is where the word stands.
+/// None when git does not answer, or answers with nothing.
+fn signing_word() -> Option<String> {
+    let out = Command::new("git")
+        .args(["config", "--global", "user.name"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let word = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    (out.status.success() && !word.is_empty()).then_some(word)
 }
 
 /// The token and expiry of GitHub's answer, when the expiry is still ahead.
@@ -651,23 +716,31 @@ fn renamed(old: &str, new: &str) {
 /// Written beside the old one and moved over it: a reader sees the old token
 /// or the new one, never half of one.
 ///
+/// The name file goes first and the token after it, each a whole file moved
+/// into place: a reader that finds a token always finds the name git sends
+/// with it beside it, and never a token alone.
+///
 /// The read-only mark goes before a token that may write and comes after one
 /// that may not, so a read-only reader between the steps finds no mark and
 /// makes its own under the lock: it never sees the mark beside a token that
 /// writes.
-fn keep(dir: &Path, token: &str, until: i64, read_only: Option<bool>) -> bool {
+fn keep(dir: &Path, user: &str, token: &str, until: i64, read_only: Option<bool>) -> bool {
     let mark = dir.join(READ_ONLY_MARK);
     if read_only != Some(true) && fs::remove_file(&mark).is_err() && mark.exists() {
         return false;
     }
+    let user_new = dir.join("user.new");
     let token_new = dir.join("token.new");
     let until_new = dir.join("token.expires.new");
-    let kept = write_new(&token_new, token)
+    let kept = write_new(&user_new, user)
+        && write_new(&token_new, token)
         && write_new(&until_new, &until.to_string())
+        && fs::rename(&user_new, dir.join("user")).is_ok()
         && fs::rename(&token_new, dir.join("token")).is_ok()
         && fs::rename(&until_new, dir.join("token.expires")).is_ok()
         && (read_only != Some(true) || write_new(&mark, "1"));
     if !kept {
+        let _ = fs::remove_file(&user_new);
         let _ = fs::remove_file(&token_new);
         let _ = fs::remove_file(&until_new);
     }
@@ -871,7 +944,7 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
             return None;
         }
     }
-    if !keep(dir, &token, until, read_only) {
+    if !keep(dir, &mint_user(), &token, until, read_only) {
         eprintln!(
             "tehas: the app's token could not be kept in {}",
             dir.display()
@@ -1231,7 +1304,8 @@ impl UpstreamMint {
         };
         match self.ask(&sock, read_only) {
             Ok((token, until)) => {
-                if !keep_line(dir, UPSTREAM_MARK, "1") || !keep(dir, &token, until, Some(read_only))
+                if !keep_line(dir, UPSTREAM_MARK, "1")
+                    || !keep(dir, &mint_user(), &token, until, Some(read_only))
                 {
                     eprintln!(
                         "tehas: the upstream's {what} could not be kept in {}",
@@ -2420,7 +2494,10 @@ mod tests {
         TestDir::new(&format!("github-{name}"))
     }
 
+    /// The three files of a kept token: the name git sends with it, the
+    /// token, and its expiry.
     fn put(d: &TestDir, token: &str, until: &str) {
+        fs::write(d.join("user"), "a-bot[bot]\n").unwrap();
         fs::write(d.join("token"), token).unwrap();
         fs::write(d.join("token.expires"), until).unwrap();
     }
@@ -2574,29 +2651,161 @@ mod tests {
         let d = dir("keep");
         put(&d, "ghs_old\n", "1\n");
         let old = fs::metadata(d.join("token")).unwrap().ino();
-        assert!(keep(d.path(), "ghs_new", 2_000_000_000, None));
+        assert!(keep(d.path(), "a-bot[bot]", "ghs_new", 2_000_000_000, None));
         assert_eq!(fs::read_to_string(d.join("token")).unwrap(), "ghs_new\n");
         assert_eq!(
             fs::read_to_string(d.join("token.expires")).unwrap(),
             "2000000000\n"
         );
+        assert_eq!(fs::read_to_string(d.join("user")).unwrap(), "a-bot[bot]\n");
         assert_ne!(fs::metadata(d.join("token")).unwrap().ino(), old);
-        for name in ["token", "token.expires"] {
+        for name in ["user", "token", "token.expires"] {
             let mode = fs::metadata(d.join(name)).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{name}");
         }
+        assert!(!d.join("user.new").exists());
         assert!(!d.join("token.new").exists());
         assert!(!d.join("token.expires.new").exists());
+    }
+
+    /// A reader of the folder never finds a token without the name beside
+    /// it: the name file is moved into place before the token, so a token
+    /// that cannot be moved leaves the old one, and a folder where the
+    /// name cannot be moved never takes a new token at all.
+    #[test]
+    fn the_name_lands_before_the_token_and_a_reader_never_finds_a_token_alone() {
+        let d = dir("name-first");
+        // The name cannot be moved into place: a new token never follows it.
+        fs::write(d.join("token"), "ghs_old\n").unwrap();
+        fs::write(d.join("token.expires"), "1\n").unwrap();
+        fs::create_dir(d.join("user")).unwrap();
+        assert!(!keep(
+            d.path(),
+            "a-bot[bot]",
+            "ghs_new",
+            2_000_000_000,
+            None
+        ));
+        assert_eq!(fs::read_to_string(d.join("token")).unwrap(), "ghs_old\n");
+        for name in ["user.new", "token.new", "token.expires.new"] {
+            assert!(!d.join(name).exists(), "{name} left behind");
+        }
+        // A folder of the version before this one: a token and its expiry,
+        // no name. A mint fills the name in beside the renewed token.
+        let d = dir("name-first-old");
+        fs::write(d.join("token"), "ghs_old\n").unwrap();
+        fs::write(d.join("token.expires"), "1\n").unwrap();
+        assert!(keep(d.path(), "a-bot[bot]", "ghs_new", 2_000_000_000, None));
+        assert_eq!(fs::read_to_string(d.join("user")).unwrap(), "a-bot[bot]\n");
+        assert_eq!(fs::read_to_string(d.join("token")).unwrap(), "ghs_new\n");
     }
 
     #[test]
     fn a_token_that_cannot_be_moved_leaves_nothing_beside_it() {
         let d = dir("nomove");
         fs::create_dir(d.join("token")).unwrap();
-        assert!(!keep(d.path(), "ghs_new", 2_000_000_000, None));
+        assert!(!keep(
+            d.path(),
+            "a-bot[bot]",
+            "ghs_new",
+            2_000_000_000,
+            None
+        ));
+        assert!(!d.join("user.new").exists());
         assert!(!d.join("token.new").exists());
         assert!(!d.join("token.expires.new").exists());
         assert!(!d.join("token.expires").exists());
+    }
+
+    /// A folder of the version before the name file has a token and no
+    /// name: it answers for nothing, so the start of a container at it
+    /// takes a fresh mint (under the lock the mint already takes) before
+    /// the container starts, and a container never starts at a folder
+    /// without both files.
+    #[test]
+    fn a_token_folder_without_a_name_file_is_never_handed_out() {
+        let d = dir("nameless");
+        fs::write(d.join("token"), "ghs_kept\n").unwrap();
+        fs::write(d.join("token.expires"), "2000000000\n").unwrap();
+        assert_eq!(
+            kept(d.path(), 0, None),
+            None,
+            "a token alone answers nothing"
+        );
+        put(&d, "ghs_kept\n", "2000000000\n");
+        assert_eq!(kept(d.path(), 0, None).as_deref(), Some("ghs_kept"));
+    }
+
+    /// The kit of the release's entry names the word git sends with the
+    /// token: where a kit stands under the entry's hash and names a
+    /// git_user, that word is the folder's name. An entry that names no
+    /// kit, bytes of another hash, and a kit naming no name all name
+    /// none, and the word is then the one the host's git signs with.
+    #[test]
+    fn the_kit_of_the_entry_names_the_word_and_else_the_signing_word_stands() {
+        let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+        use tehas_core::sum::sha256_hex;
+        let program = r#"{"name":"scm","path":"dist/kit/bin/scm","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#;
+        let kit = |git_user: Option<&str>| -> Vec<u8> {
+            let user = git_user
+                .map(|u| format!(r#","git_user":"{u}""#))
+                .unwrap_or_default();
+            format!(r#"{{"kit":1,"programs":[{program}],"tools":[]{user},"env_prefixes":[]}}"#)
+                .into_bytes()
+        };
+        // The release's own entries, with the adapter entry naming a kit
+        // by the hash of these bytes.
+        let mut entry: serde_json::Value =
+            serde_json::from_slice(crate::plugin::RELEASE_DEFAULTS.as_bytes()).unwrap();
+        let pin = crate::plugin::RELEASE_PIN;
+        let bytes = kit(Some("x-access-token"));
+        entry["entries"][0]["entry"]["kit_sha256"] = serde_json::json!(sha256_hex(&bytes));
+        entry["entries"][0]["entry"]["kit_names"] = serde_json::json!(["scm"]);
+        let defaults = serde_json::to_vec(&entry).unwrap();
+        assert_eq!(
+            kit_user_of(&defaults, pin, &bytes).as_deref(),
+            Some("x-access-token"),
+            "the kit's word lands in user"
+        );
+        // A kit of another hash is not the entry's kit: no word.
+        assert_eq!(kit_user_of(&defaults, pin, &kit(Some("other"))), None);
+        // A kit that names no name names no word either.
+        let plain = kit(None);
+        let mut bare = entry.clone();
+        bare["entries"][0]["entry"]["kit_sha256"] = serde_json::json!(sha256_hex(&plain));
+        assert_eq!(
+            kit_user_of(&serde_json::to_vec(&bare).unwrap(), pin, &plain),
+            None,
+            "a kit of no git_user names no word"
+        );
+        // The entry naming no kit names no kit word: the signing word's
+        // source stands, which is the host's git, not a typed word.
+        assert_eq!(
+            kit_user_of(crate::plugin::RELEASE_DEFAULTS.as_bytes(), pin, &bytes),
+            None,
+            "the shipped entry names no kit"
+        );
+        // The signing word is read, never typed: an identity set on the
+        // host answers with itself, and no identity answers with nothing.
+        let d = dir("signing");
+        let old_home = std::env::var_os("HOME");
+        let old_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("HOME", d.path());
+        std::env::set_var("XDG_CONFIG_HOME", d.join("no-config"));
+        fs::write(
+            d.join(".gitconfig"),
+            "[user]\n\tname = tehas-app-bot[bot]\n",
+        )
+        .unwrap();
+        assert_eq!(signing_word().as_deref(), Some("tehas-app-bot[bot]"));
+        fs::remove_file(d.join(".gitconfig")).unwrap();
+        assert_eq!(signing_word(), None, "no identity answers nothing");
+        for (name, old) in [("HOME", old_home), ("XDG_CONFIG_HOME", old_xdg)] {
+            match old {
+                Some(v) => std::env::set_var(name, v),
+                None => std::env::remove_var(name),
+            }
+        }
     }
 
     #[test]
@@ -2818,12 +3027,24 @@ mod tests {
         assert_eq!(kept(d.path(), 0, Some(true)), None);
         assert_eq!(kept(d.path(), 0, None).as_deref(), Some("ghs_writes"));
 
-        assert!(keep(d.path(), "ghs_reads", 2_000_000_000, Some(true)));
+        assert!(keep(
+            d.path(),
+            "a-bot[bot]",
+            "ghs_reads",
+            2_000_000_000,
+            Some(true)
+        ));
         assert!(d.join(READ_ONLY_MARK).exists());
         assert_eq!(kept(d.path(), 0, Some(true)).as_deref(), Some("ghs_reads"));
         assert_eq!(kept(d.path(), 0, Some(false)), None);
 
-        assert!(keep(d.path(), "ghs_writes", 2_000_000_000, Some(false)));
+        assert!(keep(
+            d.path(),
+            "a-bot[bot]",
+            "ghs_writes",
+            2_000_000_000,
+            Some(false)
+        ));
         assert!(!d.join(READ_ONLY_MARK).exists());
         assert_eq!(kept(d.path(), 0, Some(true)), None);
         assert_eq!(

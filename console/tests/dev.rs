@@ -966,6 +966,7 @@ impl Dev {
         ]);
         let dir = self.w.at().token_dir(TokenDir::Session);
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "tehas-bot[bot]\n").unwrap();
         fs::write(dir.join("token"), format!("{UPSTREAM_SESSION}\n")).unwrap();
         let until = tehas_core::time::now() + 3600;
         fs::write(dir.join("token.expires"), format!("{until}\n")).unwrap();

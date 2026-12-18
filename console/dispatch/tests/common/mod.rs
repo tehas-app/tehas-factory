@@ -1595,6 +1595,7 @@ impl World {
         ] {
             let d = home.token_dir(dir);
             fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("user"), "tehas-bot[bot]\n").unwrap();
             fs::write(d.join("token"), format!("ghs_{token}\n")).unwrap();
             fs::write(d.join("token.expires"), format!("{until}\n")).unwrap();
         }

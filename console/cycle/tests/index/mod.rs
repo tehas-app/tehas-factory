@@ -353,6 +353,7 @@ impl Host {
                 (TokenDir::Session, "session"),
             ] {
                 let d = self.home().token_dir(dir);
+                write(d.join("user"), "tehas-bot[bot]\n");
                 write(d.join("token"), &format!("ghs_{token}\n"));
                 write(d.join("token.expires"), &format!("{until}\n"));
             }

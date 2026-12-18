@@ -1018,6 +1018,7 @@ mod tests {
     fn plant(home: &Path, which: tehas_core::home::TokenDir, token: &str, upstream: bool) {
         let dir = tehas_core::home::Home::new(home.to_path_buf()).token_dir(which);
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "tehas-bot[bot]\n").unwrap();
         fs::write(dir.join("token"), format!("{token}\n")).unwrap();
         let until = tehas_core::time::now() + 3600;
         fs::write(dir.join("token.expires"), until.to_string()).unwrap();
