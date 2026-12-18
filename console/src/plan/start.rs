@@ -15,9 +15,9 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use tehas_core::home::{Home, State};
+use tehas_core::models;
 use tehas_core::sandbox::{self, Identity, Kind, Misshaped, Paths};
 use tehas_core::text::disarm;
-use tehas_core::{call, models};
 use tehas_core::{settings, slice, time};
 
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
@@ -131,42 +131,47 @@ fn no_turn(why: &str) -> String {
     format!("Tehas ran no planning turn: {}. This instance gives a session the images a reply links, and a plan made without one of them may be the wrong plan. Reply again to run the turn.", disarm(why))
 }
 
-/// The read and write handles of the blueprints port, as the filing takes
-/// them from one site.
-type GotHandles = (
-    Box<dyn tehas_ports::Blueprints>,
-    Box<dyn tehas_ports::BlueprintWrites>,
-);
+/// The line a notice meets with no site standing, in the words the
+/// dispatcher's poll says: what failed, and that the cure is to stand up the
+/// operator site of the adapter host. The notices of the plan go through it.
+const NO_SITE_WRITES: &str = "no site serves the ticket writes: stand up the \
+    operator site of the adapter host, the install of the plugin's host for \
+    this instance, and the plan's notices go through it";
 
-/// The direct path's maker of the blueprints handles: today's handles of
-/// `wiring::blueprints`, None where the host gives no program to ask, or
-/// `Err` with the words of a shim that cannot be run.
-type DirectHandles = fn() -> Result<Option<GotHandles>, String>;
+/// The line of a filing with no site standing, in the poll's frame: the
+/// filing of the plan runs through the operator site.
+const NO_SITE_FILING: &str = "no site serves the blueprints: stand up the \
+    operator site of the adapter host, the install of the plugin's host for \
+    this instance, and the filing of the plan runs through it";
+
+/// The line of the issue read with no site standing, in the poll's frame:
+/// the plan reads the issue through the operator site.
+const NO_SITE_READS: &str = "no site serves the ticket reads: stand up the \
+    operator site of the adapter host, the install of the plugin's host for \
+    this instance, and the plan reads the issue through it";
 
 /// The writes of a run, with everything the branch settles on given by the
 /// caller so a law can drive it, as the start's laws drive their read: the
 /// environment `lookup`, the instance's `home` and its `pin` on record as
-/// `wiring::home_pin` reads them, the `settle` that gives the operator's
-/// site, and the two handles of the direct path: the gh run and the maker
-/// of the blueprints handles. The command hands the parts of the host with
-/// `Branch::of_the_host`; a law hands its own. The settle runs where a
-/// write is about to happen, never before: a turn that posts no notice and
-/// files nothing opens no site and pays no realm call.
+/// `wiring::home_pin` reads them, and the `settle` that gives the operator's
+/// site. The command hands the parts of the host with `Branch::of_the_host`;
+/// a law hands its own. The settle runs where a write is about to happen,
+/// never before: a turn that posts no notice and files nothing opens no site
+/// and pays no realm call. An answer that gives no site refuses in the
+/// poll's words: the writes of the plan run through the operator site alone
+/// and start no process.
 pub(crate) struct Branch<'a> {
     pub(crate) lookup: &'a dyn Fn(&str) -> Option<String>,
     pub(crate) home: Option<std::path::PathBuf>,
     pub(crate) pin: Result<Option<tehas_ports::ProjectId>, String>,
     pub(crate) settle: crate::wiring::Settle,
-    pub(crate) run_gh: fn(&[&str]) -> call::Ran,
-    pub(crate) direct: DirectHandles,
 }
 
 impl<'a> Branch<'a> {
     /// The writes of a run as the command takes them: the settings answered
-    /// from the environment, the home and the pin of `wiring::home_pin`, the
-    /// operator's site settled by `tehas_ops::operator::operator_site_in` (the
-    /// one rule the start follows too), today's gh under its bound, and
-    /// today's handles, the `wiring::blueprints` of the host's gh shim.
+    /// from the environment, the home and the pin of `wiring::home_pin`, and
+    /// the operator's site settled by `tehas_ops::operator::operator_site_in`
+    /// (the one rule the start follows too).
     pub(crate) fn of_the_host(lookup: &'a dyn Fn(&str) -> Option<String>) -> Branch<'a> {
         let (home, pin) = crate::wiring::home_pin();
         Branch {
@@ -174,17 +179,16 @@ impl<'a> Branch<'a> {
             home,
             pin,
             settle: tehas_ops::operator::operator_site_in,
-            run_gh: gh,
-            direct: direct_handles,
         }
     }
 }
 
-/// A comment on the issue. The direct path runs today's gh, its output
-/// dropped. Where the settle gave the operator's site, the body goes to the
-/// issue's key as a note of the ticket writes port, asked as the factory. A
-/// note that cannot be posted, refused or not, is said once on standard
-/// error and changes nothing else: no notice stops a turn.
+/// A comment on the issue, asked of the operator's site alone: where the
+/// settle gave one, the body goes to the issue's key as a note of the ticket
+/// writes port, asked as the factory. An answer that gives no site is said
+/// once in the poll's words, and a note that cannot be posted, refused or
+/// not, is said once on standard error and changes nothing else: no notice
+/// stops a turn, and none starts a process.
 fn comment_on(branch: &Branch<'_>, issue: &str, body: &str) {
     match crate::wiring::settle(
         branch.lookup,
@@ -192,26 +196,13 @@ fn comment_on(branch: &Branch<'_>, issue: &str, body: &str) {
         branch.pin.clone(),
         branch.settle,
     ) {
-        crate::wiring::Settled::Direct => {
-            let posted = (branch.run_gh)(&[
-                "issue",
-                "comment",
-                issue,
-                "--repo",
-                &var("TEHAS_REPO"),
-                "--body",
-                body,
-            ]);
-            if !posted.ok() {
-                eprintln!("tehas plan: the comment on #{issue} failed");
-            }
-        }
         crate::wiring::Settled::Site(mut site) => {
             if note_on(&mut *site, issue, body).is_err() {
                 eprintln!("tehas plan: the comment on #{issue} failed");
             }
         }
         crate::wiring::Settled::Refused(why) => eprintln!("tehas plan: {why}"),
+        crate::wiring::Settled::Direct => eprintln!("tehas plan: {NO_SITE_WRITES}"),
     }
 }
 
@@ -226,26 +217,6 @@ fn note_on(site: &mut dyn tehas_ports::Site, issue: &str, body: &str) -> Result<
         .note(&TicketKey::Number(no), body, &[])
         .map(|_| ())
         .map_err(|_| ())
-}
-
-/// The blueprints handles of the direct path, as they stood: the host's gh
-/// under its shim and the in-process GitHub site of `wiring::blueprints`.
-/// `Err` is the words of a shim that cannot be run, the stop 78 answers with
-/// before anything is filed.
-fn direct_handles() -> Result<Option<GotHandles>, String> {
-    let home = var("TEHAS_HOME");
-    let path = var("PATH");
-    let program = crate::forge::gh_program(Some(&home), &path, crate::wiring::host_gh())
-        .map_err(|why| why.to_string())?;
-    Ok(program.and_then(|program| {
-        crate::wiring::blueprints(
-            &var("TEHAS_REPO"),
-            &program,
-            call::GH_BOUND,
-            Path::new(&home),
-        )
-        .ok()
-    }))
 }
 
 /// `$(cat file)`, as the shell compared it.
@@ -279,12 +250,12 @@ fn file_plan(w: &Words) -> u8 {
 }
 
 /// The filing driven with its branch given, so a law sees what it asks and
-/// no gh ever runs where the operator's site answers. Files the drafted
-/// plan as the factory and writes the document a turn that filed it writes:
-/// 0 filed, 2 not, with why. A refusal of the settle stops it with 78, in
-/// the settle's own words and with no gh run, as the start refuses; the
-/// look and the open ask the settled site together, the site the settle
-/// gave, always.
+/// nothing runs where the operator's site answers. Files the drafted plan as
+/// the factory and writes the document a turn that filed it writes: 0 filed,
+/// 2 not, with why. A refusal of the settle stops it with 78, in the settle's
+/// own words, as the start refuses; an answer that gives no site stops it the
+/// same way in the poll's words; the look and the open ask the settled site
+/// together, the site the settle gave, always.
 fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
     let (ports, why) = match crate::wiring::settle(
         branch.lookup,
@@ -307,11 +278,7 @@ fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
                 (Err(o), _) | (_, Err(o)) => (None, format!(" ({})", o.line())),
             }
         }
-        crate::wiring::Settled::Direct => match (branch.direct)() {
-            Err(why) => return refuse(format!("tehas plan: {why}")),
-            Ok(Some(ports)) => (Some(ports), String::new()),
-            Ok(None) => (None, String::new()),
-        },
+        crate::wiring::Settled::Direct => return refuse(format!("tehas plan: {NO_SITE_FILING}")),
     };
     let filed = match ports {
         Some((mut read, mut write)) => {
@@ -360,30 +327,39 @@ fn failed(session: &str, why: &str) -> String {
     .to_string()
 }
 
-/// The issue's {title, body}, as gh issue view gives them.
-fn issue_text(issue: &str) -> Option<String> {
-    let out = gh(&[
-        "issue",
-        "view",
-        issue,
-        "--repo",
-        &var("TEHAS_REPO"),
-        "--json",
-        "title,body",
-    ]);
-    out.ok().then_some(out.out)
+/// The issue's {title, body}, read through the tickets port of the settled
+/// site: the plan asks its own code host the way its writes do, and no
+/// command of the host answers this read. An answer that gives no site is
+/// refused in the poll's words, as the writes are; the words a refusal gives
+/// are the whole of what a person reads, so they stay free of the prefix the
+/// caller puts on them.
+fn issue_text(issue: &str, branch: &Branch<'_>) -> Result<String, String> {
+    use tehas_ports::{Actor, Caller, Depth, Scope, TicketKey};
+    let site = match crate::wiring::settle(
+        branch.lookup,
+        branch.home.as_deref(),
+        branch.pin.clone(),
+        branch.settle,
+    ) {
+        crate::wiring::Settled::Site(site) => site,
+        crate::wiring::Settled::Refused(why) => return Err(why),
+        crate::wiring::Settled::Direct => return Err(NO_SITE_READS.to_string()),
+    };
+    let Ok(no) = issue.parse::<std::num::NonZeroU64>() else {
+        return Err("the issue is no number".to_string());
+    };
+    let mut read = site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new("plan"))
+        .map_err(|o| o.line().to_string())?;
+    let got = read
+        .ticket(&TicketKey::Number(no), Depth::Cut { notes: 0 }, None)
+        .map_err(|o| o.line().to_string())?;
+    Ok(serde_json::json!({"title": got.digest.title, "body": got.text}).to_string())
 }
 
-/// gh under its bound, its standard input closed and what it printed held.
-fn gh(args: &[&str]) -> call::Ran {
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    call::run("gh", &args, call::GH_BOUND)
-}
-
-fn update_issue(w: &Words) -> u8 {
-    let said = issue_text(&w.issue)
-        .ok_or_else(String::new)
-        .and_then(|was| update(&w.session, Path::new(&w.keep), &was));
+fn update_issue(w: &Words, branch: &Branch<'_>) -> u8 {
+    let said =
+        issue_text(&w.issue, branch).and_then(|was| update(&w.session, Path::new(&w.keep), &was));
     let new = format!("{}.new", w.out);
     let written = said.and_then(|said| {
         fs::write(&new, format!("{said}\n"))
@@ -615,7 +591,8 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
     if w.brief.is_empty() && chose_update(&w.keep, &w.answer) {
-        return Ok(update_issue(w));
+        let host_lookup = tehas_core::features::env_lookup;
+        return Ok(update_issue(w, &Branch::of_the_host(&host_lookup)));
     }
     if w.brief.is_empty() && chose_file(&w.keep, &w.answer) {
         return Ok(file_plan(w));
@@ -681,9 +658,11 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     if give {
         // The run's writes, with the parts of the branch given once: the
         // settle of the operator's site itself runs only where a write is
-        // about to happen, on each notice. The turn's reads stay on gh,
-        // the issue text and the label events: they need only issue read,
-        // so a turn reads one way and writes the other, by design.
+        // about to happen, on each notice. The turn's read of the label
+        // events stays on the host's gh: it needs only issue read, so a
+        // turn reads one way and writes the other, by design. The issue
+        // text of an update reads through the settled site, asked by
+        // `update_issue` on the same branch.
         let host_lookup = tehas_core::features::env_lookup;
         let writes = Branch::of_the_host(&host_lookup);
         if w.brief.is_empty() {
@@ -1165,44 +1144,20 @@ mod tests {
     // and the counters below: nothing of the outside world is reached.
 
     thread_local! {
-        /// What the direct path ran, one line per call, for the law that
-        /// pins the gh argv.
-        static GH_RUNS: std::cell::RefCell<Vec<String>> =
-            const { std::cell::RefCell::new(Vec::new()) };
         /// How often the settle was asked.
         static SETTLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        /// How often the direct handles were made.
-        static DIRECTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The world the law's fake site answers from.
         static LAW_WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
             const { std::cell::RefCell::new(None) };
     }
 
     fn reset_law_counters() {
-        GH_RUNS.with(|r| r.borrow_mut().clear());
         SETTLES.with(|n| n.set(0));
-        DIRECTS.with(|n| n.set(0));
         LAW_WORLD.with(|w| *w.borrow_mut() = None);
     }
 
-    fn gh_lines() -> Vec<String> {
-        GH_RUNS.with(|r| r.borrow().clone())
-    }
-
-    /// The direct path's gh under a law: recorded, never run.
-    fn record_gh(args: &[&str]) -> call::Ran {
-        GH_RUNS.with(|r| r.borrow_mut().push(args.join("\u{1}")));
-        call::Ran {
-            status: Some(0),
-            out: String::new(),
-            err: String::new(),
-            truncated: false,
-            unread: false,
-        }
-    }
-
     /// A settle that counts the ask and answers with the law's fake site
-    /// over its world, or with the direct path where the law planted none.
+    /// over its world, or with the direct answer where the law planted none.
     fn law_settle(
         _lookup: &dyn Fn(&str) -> Option<String>,
         _home: Option<&std::path::Path>,
@@ -1213,21 +1168,6 @@ mod tests {
         Ok(world.map(|world| {
             Box::new(tehas_ports::fake::FakeSite::new(&world)) as Box<dyn tehas_ports::Site>
         }))
-    }
-
-    /// The direct handles under a law: counted, made over the law's world.
-    fn law_direct_handles() -> Result<Option<GotHandles>, String> {
-        DIRECTS.with(|n| n.set(n.get() + 1));
-        use tehas_ports::{Actor, Caller, Scope, Site};
-        let world = LAW_WORLD.with(|w| w.borrow().clone()).unwrap_or_default();
-        let site = tehas_ports::fake::FakeSite::new(&world);
-        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("plan"));
-        Ok(Some((
-            site.blueprints(&by, c)
-                .map_err(|_| "no blueprints".to_string())?,
-            site.blueprint_writes(&by, c)
-                .map_err(|_| "no blueprint writes".to_string())?,
-        )))
     }
 
     /// A lookup over fixed pairs, as the host's units leave them.
@@ -1279,8 +1219,6 @@ mod tests {
             home,
             pin: Ok(None),
             settle: law_settle,
-            run_gh: record_gh,
-            direct: law_direct_handles,
         }
     }
 
@@ -1312,7 +1250,7 @@ mod tests {
     }
 
     /// Law 1: on the operator's road each of the four notice bodies lands
-    /// on the issue's key as a note, its text alone, and no gh ran.
+    /// on the issue's key as a note, its text alone.
     #[test]
     fn the_image_notices_are_notes_of_the_operators_site() {
         use tehas_ports::{Actor, Caller, Scope, Site, TicketKey};
@@ -1355,14 +1293,12 @@ mod tests {
             took.items.iter().all(|c| c.markers.is_empty()),
             "the notes carry no markers"
         );
-        assert!(gh_lines().is_empty(), "the operator's road runs no gh");
         assert_eq!(SETTLES.with(std::cell::Cell::get), bodies.len());
     }
 
     /// Law 2: the filing opens the plan on the operator's site, the
     /// factory's own, and the look of a retry asks that same site: the
-    /// filed plan is found there and opened once. No gh ran and the
-    /// direct handles never stood in.
+    /// filed plan is found there and opened once, through the site alone.
     #[test]
     fn the_filing_opens_on_the_operators_site() {
         use tehas_ports::{AccountKind, Actor, Caller, Depth, Scope, Site, Within};
@@ -1395,8 +1331,6 @@ mod tests {
             Some(AccountKind::Ours),
             "the filed issue is the factory's"
         );
-        assert_eq!(DIRECTS.with(std::cell::Cell::get), 0, "no direct handle");
-        assert!(gh_lines().is_empty(), "the operator's road runs no gh");
         // The retry of a try that may have filed looks on the same site:
         // it finds the plan there and opens nothing more.
         fs::write(dir.join("filing"), format!("{LAW_PLAN_SESSION}\n")).unwrap();
@@ -1411,37 +1345,33 @@ mod tests {
         assert_eq!(hits.items.len(), 1, "the look and the open asked one site");
     }
 
-    /// Law 3: with the settle answering direct, the notice runs today's gh
-    /// argv byte for byte and the filing takes the direct handles, as at
-    /// the base head.
+    /// Law 3, told over the refusal: an answer that gives no site files
+    /// nothing. The filing stops with 78 in the poll's frame, writes no
+    /// document, and asks for no process; the settle was asked once.
     #[test]
-    fn the_direct_path_runs_todays_gh_and_takes_todays_handles() {
+    fn with_no_site_the_filing_refuses_and_files_nothing() {
         reset_law_counters();
         env::set_var("TEHAS_REPO", "acme/widget");
         let branch = branch_over(&|_| None, None);
-        comment_on(&branch, LAW_ISSUE, "Tehas left out of your reply: gone");
-        assert_eq!(
-            gh_lines(),
-            vec![format!(
-                "issue\u{1}comment\u{1}{LAW_ISSUE}\u{1}--repo\u{1}acme/widget\u{1}--body\u{1}Tehas left out of your reply: gone"
-            )],
-            "the direct notice runs today's issue comment argv"
-        );
-        let dir = keep_with_draft("plan-writes-direct");
+        let dir = keep_with_draft("plan-writes-nosite");
         let out = dir.join("out.json");
         let w = law_words(dir.path(), &out);
-        assert_eq!(file_plan_on(&w, &branch), 0, "the direct path files");
         assert_eq!(
-            DIRECTS.with(std::cell::Cell::get),
-            1,
-            "the filing took the direct handles of the host"
+            file_plan_on(&w, &branch),
+            78,
+            "a filing with no site did not stop at 78"
         );
-        assert_eq!(SETTLES.with(std::cell::Cell::get), 2, "once per write");
+        assert!(!out.exists(), "a refused filing writes no document");
+        assert_eq!(
+            SETTLES.with(std::cell::Cell::get),
+            1,
+            "the settle was asked once"
+        );
     }
 
     /// Law 4: the plan refuses where the start refuses, by the start's own
-    /// rule and in its words, and falls back direct where the start does.
-    /// On a refusal no gh ran and no handle was made.
+    /// rule and in its words, and stops the same way where the start gives
+    /// no site: a filing that no site answers stops at 78 and files nothing.
     #[test]
     fn a_refused_settle_stops_the_filing_at_78_and_says_its_notice() {
         let home = adapter_home("planrefuse");
@@ -1459,8 +1389,6 @@ mod tests {
             home: Some(home.clone()),
             pin: Ok(None),
             settle: tehas_ops::operator::operator_site_in,
-            run_gh: record_gh,
-            direct: law_direct_handles,
         };
         let dir = keep_with_draft("plan-writes-refused");
         let out = dir.join("out.json");
@@ -1484,18 +1412,13 @@ mod tests {
             !dir.join("out.json").exists(),
             "a refusal files nothing and writes no document"
         );
-        assert!(gh_lines().is_empty(), "on a refusal no gh ran");
-        assert_eq!(
-            DIRECTS.with(std::cell::Cell::get),
-            0,
-            "on a refusal no direct handle stands in"
-        );
         // A notice that meets the refusal says its line and the turn goes
         // on: the call returns and stops nothing.
         comment_on(&branch, LAW_ISSUE, &no_turn("gone"));
-        assert!(gh_lines().is_empty(), "a refused notice runs no gh");
-        // Neither the environment nor a drop in names a directory: the
-        // plan goes direct, as the start does.
+        // Neither the environment nor a drop in names a directory: no site
+        // stands, and the filing answers as law 3 tells, at 78 and with no
+        // document. A notice that meets the same answer says its line and
+        // the turn goes on.
         let bare = temp_home("person-planbare");
         let pairs = vec![
             pair(tehas_core::features::TEST_VAR, "adapter"),
@@ -1508,30 +1431,17 @@ mod tests {
             home: Some(home.clone()),
             pin: Ok(None),
             settle: tehas_ops::operator::operator_site_in,
-            run_gh: record_gh,
-            direct: law_direct_handles,
         };
         comment_on(&branch, LAW_ISSUE, "Tehas left out of your reply: gone");
-        assert_eq!(
-            gh_lines(),
-            vec![format!(
-                "issue\u{1}comment\u{1}{LAW_ISSUE}\u{1}--repo\u{1}acme/widget\u{1}--body\u{1}Tehas left out of your reply: gone"
-            )],
-            "with no directory named the notice runs the gh argv of law 3"
-        );
-        let dir = keep_with_draft("plan-writes-fallback");
+        let dir = keep_with_draft("plan-writes-nodir");
         let out = dir.join("out.json");
         let w = law_words(dir.path(), &out);
         assert_eq!(
             file_plan_on(&w, &branch),
-            0,
-            "with no directory named the filing goes direct"
+            78,
+            "with no directory named the filing stops with 78, as the refusal does"
         );
-        assert_eq!(
-            DIRECTS.with(std::cell::Cell::get),
-            1,
-            "the direct path took its own handles"
-        );
+        assert!(!out.exists(), "no site files nothing");
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person);
         let _ = std::fs::remove_dir_all(&bare);
@@ -1568,6 +1478,5 @@ mod tests {
             0,
             "a run that writes nothing settles no site"
         );
-        assert!(gh_lines().is_empty(), "and runs no gh");
     }
 }
