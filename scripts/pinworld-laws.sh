@@ -12,6 +12,9 @@
 # falls the step (tehas-app/tehas-factory#5533).
 set -u
 stage=${1:?usage: scripts/pinworld-laws.sh <staged release dir>}
+# The script stands among the tools of the head and names its own root,
+# so the step runs the same from wherever the desk calls it.
+cd "$(dirname "$0")/.." || exit 1
 laws=$(mktemp)
 trap 'rm -f "$laws"' EXIT
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
