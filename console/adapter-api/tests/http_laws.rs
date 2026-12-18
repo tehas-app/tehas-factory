@@ -4544,6 +4544,13 @@ fn entry_reach() -> tehas_ports::Reach {
         .collect()
     };
     for row in reach.exact.iter_mut() {
+        if let Some(answer) = row.answer.as_mut() {
+            // H16: a row that takes a secret names what is shown, and
+            // the desk shows the expiry of the token it takes.
+            if answer.take.keys().any(|w| w == "token") && answer.show.is_none() {
+                answer.show = Some(vec!["expires_at".to_string()]);
+            }
+        }
         if row.methods.iter().any(|m| m == "credentials.mint") {
             row.app = Some(tehas_ports::AppSpec {
                 assertion: "jwt-rs256".to_string(),
