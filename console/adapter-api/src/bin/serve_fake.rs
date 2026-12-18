@@ -39,12 +39,12 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use tehas_adapter_api::serve::Served;
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
-use tehas_ports::{CloseReason, Mark};
+use tehas_ports::fake::{Call, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::{Actor, CloseReason, Item, Mark, Write};
 
 /// A ticket as the world file seeds it.
 #[derive(Deserialize)]
@@ -167,14 +167,25 @@ fn said(op: &Op) -> String {
 
 /// What a call was: its method, its item, its actor, its going out, and
 /// the write it carried, as the fakes give each.
-fn call(call: &tehas_ports::fake::Call) -> Value {
-    json!({
-        "op": said(&call.op),
-        "item": serde_json::to_value(&call.item).expect("an item is a shape"),
-        "by": serde_json::to_value(&call.by).expect("an actor is a shape"),
-        "sent": call.sent,
-        "write": serde_json::to_value(&call.write).expect("a write is a shape"),
-    })
+#[derive(Serialize)]
+struct Asked<'a> {
+    op: String,
+    item: &'a Option<Item>,
+    by: &'a Actor,
+    sent: bool,
+    write: &'a Option<Write>,
+}
+
+impl<'a> From<&'a Call> for Asked<'a> {
+    fn from(call: &'a Call) -> Self {
+        Asked {
+            op: said(&call.op),
+            item: &call.item,
+            by: &call.by,
+            sent: call.sent,
+            write: &call.write,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -224,14 +235,14 @@ fn main() -> ExitCode {
         eprintln!("serve-fake: standard input: {why}");
         return ExitCode::from(1);
     }
-    let asked: Vec<Value> = site.asked().iter().map(call).collect();
-    let wrote: Vec<Value> = world
-        .wrote()
-        .iter()
-        .map(|wrote| serde_json::to_value(wrote).expect("a write is a shape"))
-        .collect();
-    for (name, evidence) in [("asked.json", &asked), ("writes.json", &wrote)] {
-        let bytes = serde_json::to_vec_pretty(evidence).expect("evidence writes itself");
+    let calls = site.asked();
+    let asked: Vec<Asked> = calls.iter().map(Asked::from).collect();
+    let evidence = [
+        ("asked.json", serde_json::to_vec_pretty(&asked)),
+        ("writes.json", serde_json::to_vec_pretty(&world.wrote())),
+    ];
+    for (name, bytes) in evidence {
+        let bytes = bytes.expect("evidence writes itself");
         if let Err(why) = std::fs::write(dir.join(name), bytes) {
             eprintln!("serve-fake: {}: {why}", dir.display());
             return ExitCode::from(1);
