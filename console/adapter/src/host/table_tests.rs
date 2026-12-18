@@ -9,7 +9,7 @@
 //! when it is loaded, never at a call.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tehas_adapter_api::http::grant::{Body, Call, Grant, Kind, Operation, Type, Var};
@@ -3008,48 +3008,55 @@ fn none_rest(operation: &str, path: &str, credential: &str) -> String {
     )
 }
 
-/// A route of the factory credential on the origin of no credential
-/// loads on an exact row of its own word, and without it the load
-/// refuses the table: the root law never carries that credential there.
-#[test]
-fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
-    let path = "/repos/{owner}/{repo}/assets/{no}";
-    let table = none_table(
-        &[none_rest("assets.read", path, "factory")],
-        &[("assets.read", "factory", 0, &["assets.read"])],
-    );
-    // The row of its own word: the table loads.
-    let mut reach = cred_reach();
-    reach.exact.push(none_row(
-        path,
-        tehas_ports::Class::Factory,
-        &["assets.read"],
+/// The place of the token row of the laws, and the table and reach that
+/// carry it: the setup the load law and the stranger law share.
+const TOKEN_ROW_PATH: &str = "/repos/{owner}/{repo}/assets/{no}";
+
+/// The token row of the laws at its place, of the word `word`, naming
+/// the port methods `methods`: the host fills the project's two words,
+/// the plugin's own number is the adapter's.
+fn token_row(word: tehas_ports::Class, methods: &[&str]) -> tehas_ports::Exact {
+    none_row(
+        TOKEN_ROW_PATH,
+        word,
+        methods,
         &[
             ("owner", "login", "instance"),
             ("repo", "login", "instance"),
             ("no", "number", "adapter"),
         ],
-    ));
-    load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
     )
-    .unwrap_or_else(|why| panic!("the row of its own word carries the route: {why}"));
+}
+
+/// The laws' token-row table and the reach that carries its row.
+fn token_row_laws() -> (String, tehas_ports::Reach) {
+    let table = none_table(
+        &[none_rest("assets.read", TOKEN_ROW_PATH, "factory")],
+        &[("assets.read", "factory", 0, &["assets.read"])],
+    );
+    let mut reach = cred_reach();
+    reach.exact.push(token_row(tehas_ports::Class::Factory, &["assets.read"]));
+    (table, reach)
+}
+
+/// The laws' table loaded on the laws' documents, origins and repository.
+fn none_load(table: &str, reach: &tehas_ports::Reach) -> Result<Table, String> {
+    load_at(table, None, &all_ops(), &none_origins(), reach, Some(REPO))
+}
+
+/// A route of the factory credential on the origin of no credential
+/// loads on an exact row of its own word, and without it the load
+/// refuses the table: the root law never carries that credential there.
+#[test]
+fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
+    let (table, reach) = token_row_laws();
+    // The row of its own word: the table loads.
+    none_load(&table, &reach)
+        .unwrap_or_else(|why| panic!("the row of its own word carries the route: {why}"));
 
     // No row at all at its place: refused.
     let reach = cred_reach();
-    let why = match load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
-    ) {
+    let why = match none_load(&table, &reach) {
         Ok(_) => panic!("the root law must not carry the route"),
         Err(why) => why,
     };
@@ -3061,24 +3068,8 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // A row of another word at its place is no row of the route: refused
     // the same, beside its neighbour on the same origin.
     let mut reach = cred_reach();
-    reach.exact.push(none_row(
-        path,
-        tehas_ports::Class::None,
-        &["assets.read"],
-        &[
-            ("owner", "login", "instance"),
-            ("repo", "login", "instance"),
-            ("no", "number", "adapter"),
-        ],
-    ));
-    let why = match load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
-    ) {
+    reach.exact.push(token_row(tehas_ports::Class::None, &["assets.read"]));
+    let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row of the neighbour's word carries no token"),
         Err(why) => why,
     };
@@ -3092,24 +3083,8 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // load reads the methods, not the path alone, and the route's own
     // method stands outside it.
     let mut reach = cred_reach();
-    reach.exact.push(none_row(
-        path,
-        tehas_ports::Class::Factory,
-        &["assets.list"],
-        &[
-            ("owner", "login", "instance"),
-            ("repo", "login", "instance"),
-            ("no", "number", "adapter"),
-        ],
-    ));
-    let why = match load_at(
-        &table,
-        None,
-        &all_ops(),
-        &none_origins(),
-        &reach,
-        Some(REPO),
-    ) {
+    reach.exact.push(token_row(tehas_ports::Class::Factory, &["assets.list"]));
+    let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row naming another method of the port carries no token for this route"),
         Err(why) => why,
     };
@@ -3250,6 +3225,74 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     assert!(
         why.contains("takes no query key and carries no body"),
         "{why}"
+    );
+}
+
+#[derive(Clone, Default)]
+struct Rode(Arc<std::sync::Mutex<Vec<(bool, tehas_adapter_api::http::grant::Credential)>>>);
+impl Wire for Rode {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.0
+            .lock()
+            .expect("one lock")
+            .push((out.credential.is_some(), out.class));
+        Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The host bares a stranger's call before the gate sees it, and the
+/// gate sends every hop of a bared call bare: driven through the host,
+/// the stranger's read that fits the token row leaves bare
+/// (tehas-app/tehas-factory#5515).
+#[test]
+fn a_strangers_read_of_the_token_row_leaves_the_host_bare() {
+    use super::{now_secs, Data};
+    use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    use tehas_adapter_api::http::grant::Credential as Class;
+    let (table, reach) = token_row_laws();
+    let table = none_load(&table, &reach).expect("the table loads");
+    let rode = Rode::default();
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(table)),
+        Box::new(rode.clone()),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    d.stranger(true);
+    let no = given(&[]);
+    d.enter(
+        Some(("assets.read", &no as &dyn Fn(&str) -> Option<Vec<String>>)),
+        tehas_ports::At::new(now_secs() + 30),
+    );
+    let got = wh::Host::request(
+        &mut d,
+        wh::Outbound {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: TOKEN_ROW_PATH.to_string(),
+            args: vec![("no".to_string(), "7".to_string())],
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        },
+    );
+    assert!(got.is_ok(), "the stranger's read of the row sends: {got:?}");
+    assert_eq!(
+        rode.0.lock().expect("one lock").clone(),
+        vec![(false, Class::None)],
+        "the read left the host once, with no token and no factory class"
     );
 }
 

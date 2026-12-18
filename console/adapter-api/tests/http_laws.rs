@@ -4575,6 +4575,36 @@ fn a_plain_path_of_the_rows_shape_built_by_no_template_goes_bare() {
     assert_eq!(g.keys_asked(), 0);
 }
 
+/// The token of the factory answers the factory's own call alone: the
+/// same row sends no token to a call the host bared for a stranger,
+/// and none to a person's call, which rides their own token alone.
+#[test]
+fn a_bared_call_and_a_persons_call_ride_the_vetted_row_bare() {
+    for (word, class, person) in [
+        ("stranger's", Credential::None, None),
+        ("person's", Credential::Person, Some(token(PERSON, 3600))),
+    ] {
+        let mut g = vetted_gate();
+        let call = Call {
+            credential: class,
+            ..v_call(vec![thread_route(PAGES, vec![])])
+        };
+        g.begin(call, soon(), person)
+            .unwrap_or_else(|e| panic!("the {word} call begins: {e:?}"));
+        g.request(thread(PAGES))
+            .unwrap_or_else(|e| panic!("the {word} read sends: {e:?}"));
+        let seen = &g.wire().seen;
+        assert_eq!(seen.len(), 1, "the {word} read leaves the gate");
+        assert_eq!(
+            seen[0].class,
+            Credential::None,
+            "the {word} hop is no factory hop"
+        );
+        assert_eq!(seen[0].credential, None, "no token rides a {word} call");
+        assert_eq!(g.keys_asked(), 0, "no key is asked for a {word} call");
+    }
+}
+
 #[test]
 fn a_query_added_by_the_component_carries_no_token() {
     let mut g = vetted_gate();
