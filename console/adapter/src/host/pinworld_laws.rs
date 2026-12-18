@@ -219,8 +219,11 @@ impl Script {
     /// repository's name.
     pub(super) fn whole_at(repo: &str) -> Self {
         Script {
+            // The installation answers what the shipped row reads:
+            // the figure of the grant and the permissions, with no
+            // account in the room and no equal to prove (tehas-app/tehas-factory#5533).
             installation: Some(format!(
-                r#"{{"id":{GRANT},"account":{{"id":7,"login":"acme","type":"Organization"}},
+                r#"{{"id":{GRANT},
                  "permissions":{{"contents":"write","issues":"write","metadata":"read","pull_requests":"write"}},
                  "repository_selection":"all"}}"#
             )),
@@ -393,8 +396,7 @@ impl Rig {
     /// with the end it gave, every request the gate recorded with its
     /// decision and rule, and the words the rows took: a rig that says
     /// only Refused(Invalid) costs an hour each time, so the evidence
-    /// rides the panic for good (the managers rule, msg 9875,
-    /// tehas-app/tehas-factory#5533).
+    /// rides the panic for good (tehas-app/tehas-factory#5533).
     pub(super) fn ended(&self, what: &str, got: Result<Item, Outcome>) -> Item {
         match got {
             Ok(item) => item,
@@ -837,6 +839,57 @@ fn no_installation_ends_the_app_installed_nowhere() {
     assert!(
         !facts.here,
         "the App stands installed nowhere, not as a fault"
+    );
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
+/// The App account is the bot's and it must prove both of its words.
+/// An installed App whose bot row speaks a login and no id is an
+/// answer the host cannot read: the end is unread, never an account
+/// guessed from the slug of the App (tehas-app/tehas-factory#5533).
+#[test]
+fn an_app_installed_here_is_unread_when_the_bots_row_proves_no_id() {
+    let Some(dir) = staged() else { return };
+    let rig = rig(
+        &dir,
+        Script {
+            bot: format!(r#"{{"login":"{BOT}","type":"Bot"}}"#),
+            ..Script::whole()
+        },
+    );
+    let ended = rig.call(Method::App, None, None, None, None);
+    assert!(
+        matches!(ended, Err(Outcome::Unread(p::Unread::Inconsistent))),
+        "a bot row that proves no id leaves the installed App unread, never guessed: gave {ended:?}; {}",
+        rig.witness(),
+    );
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
+/// The same stand where nothing stands installed: the here of none
+/// tells the rest nothing, and a plugin that leaves the bot row out
+/// must not have the slug of the App taken for the account of the
+/// call (tehas-app/tehas-factory#5533).
+#[test]
+fn an_app_installed_nowhere_is_unread_when_the_bots_row_proves_no_id() {
+    let Some(dir) = staged() else { return };
+    let rig = rig(
+        &dir,
+        Script {
+            installation: None,
+            bot: format!(r#"{{"login":"{BOT}","type":"Bot"}}"#),
+            ..Script::whole()
+        },
+    );
+    let ended = rig.call(Method::App, None, None, None, None);
+    assert!(
+        matches!(ended, Err(Outcome::Unread(p::Unread::Inconsistent))),
+        "nowhere installed is no leave-out: a bot row without its id leaves the call unread: gave {ended:?}; {}",
+        rig.witness(),
     );
     drop(rig.d);
     drop(rig.desk);

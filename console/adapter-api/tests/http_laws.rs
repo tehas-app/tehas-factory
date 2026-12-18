@@ -5457,7 +5457,7 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
     .expect("the mint of the entry begins");
     g.arm_credential(cred_values_under(Some(tehas_ports::Scope::Files)));
     g.wire_mut().script.push_back(Ok(ok(
-        br#"{"id":7,"repository_selection":"selected","account":{"id":7,"login":"acme"},"permissions":{"contents":"read","metadata":"read"}}"#,
+        br#"{"id":7,"repository_selection":"selected","permissions":{"contents":"read","metadata":"read"}}"#,
     )));
     g.request(get("/repos/{owner}/{name}/installation", &[]))
         .expect("the read of the grant leaves");
@@ -5675,8 +5675,8 @@ fn the_app_made_entry_call_sends_the_request_of_its_row() {
 /// request leaves, not when the answer is read, and a second ask of the
 /// same row, a read as well as a write, meets the refusal before the
 /// first byte of the second request. A hostile plugin that asks the
-/// token row in a loop sends one token, never a hundred (the managers
-/// reader, tehas-app/tehas-factory#5533).
+/// token row in a loop sends one token, never a hundred
+/// (tehas-app/tehas-factory#5533).
 fn a_second_ask_leaves_no_request(
     mut g: Gate<FakeWire, CredKeys>,
     method: &str,
@@ -5743,7 +5743,7 @@ fn a_second_ask_of_the_mint_token_row_leaves_no_request() {
         vec![
             (
                 get("/repos/{owner}/{name}/installation", &[]),
-                br#"{"id":7,"repository_selection":"selected","account":{"id":7,"login":"acme"},"permissions":{"contents":"read","metadata":"read"}}"#.to_vec(),
+                br#"{"id":7,"repository_selection":"selected","permissions":{"contents":"read","metadata":"read"}}"#.to_vec(),
             ),
             (
                 write.clone(),
@@ -5756,6 +5756,92 @@ fn a_second_ask_of_the_mint_token_row_leaves_no_request() {
         ],
         write,
     );
+}
+
+/// The row that has left meets the code host redirect the same stand
+/// as the second ask of the plugin: the walk follows the Location to
+/// the row of the call, finds the row already gone, and refuses the hop
+/// before its first byte: the row stands seen once upon the wire
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn a_redirect_onto_the_row_that_has_left_is_refused() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app",
+            vec![entry_route("api", "GET", "/app", None)],
+        ),
+        soon(),
+    )
+    .expect("the App read of the entry begins");
+    g.arm_credential(cred_values());
+    g.wire_mut().script.push_back(Ok(answer(
+        302,
+        &[("Location", "https://api.example.com/app")],
+        b"",
+    )));
+    let went = g.request(get("/app", &[]));
+    assert!(
+        matches!(went, Err(Error::RefusedAfterSend(Rule::Route))),
+        "the redirect back onto the row that already left is refused: {went:?}"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        1,
+        "the row of the call is seen once: the refused hop never left"
+    );
+    g.end();
+}
+
+/// The bots row of the App call may not carry the assertion back. The
+/// App row goes first and asks the assertion once, so the call keeps
+/// it; the bots row asks no credential and rides none, yet the words
+/// of the call alone, the kept assertion among them, must be read
+/// against its answer: an answer echoing the kept assertion leaves the
+/// whole call unread, and the plugin is never shown the word. The keys
+/// of this law claim no secret of their own, so no reading beside the
+/// words of the call could refuse the echo (tehas-app/tehas-factory#5533).
+#[test]
+fn the_bots_row_of_the_app_call_may_not_echo_the_assertion() {
+    let mut g = entry_gate(Some(APP_ASSERTION));
+    g.begin_entry(
+        cred_call_under(
+            "credentials.app",
+            vec![
+                entry_route("api", "GET", "/app", None),
+                entry_route("api", "GET", "/users/{bot}", None),
+            ],
+        ),
+        soon(),
+    )
+    .expect("the App call of the entry begins");
+    let mut values = cred_values();
+    values.name = Some("acme-ci-bot".to_string());
+    g.arm_credential(values);
+    g.wire_mut()
+        .script
+        .push_back(Ok(ok(br#"{"id":99,"slug":"tehas-factory"}"#)));
+    g.request(get("/app", &[]))
+        .expect("the App row leaves under the kept assertion");
+    g.wire_mut().script.push_back(Ok(ok(format!(
+        r#"{{"id":100,"login":"acme-ci-bot","note":"{APP_ASSERTION}"}}"#
+    )
+    .as_bytes())));
+    let shown = g.request(get("/users/{bot}", &[]));
+    assert!(
+        matches!(shown, Err(Error::RefusedAfterSend(Rule::Secret))),
+        "an answer echoing the kept assertion is refused after the send: {shown:?}"
+    );
+    assert!(
+        g.credential_unread(),
+        "the whole call reads unread, never as an answer half shown"
+    );
+    assert_eq!(
+        g.wire().seen.len(),
+        2,
+        "the two rows left and the echoing answer never reached the plugin"
+    );
+    g.end();
 }
 
 /// The group question asked twice: its one row goes out once.

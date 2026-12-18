@@ -7,7 +7,9 @@
 //! and the code hosts own refusal stand where they stood
 //! (tehas-app/tehas-factory#5533).
 
-use super::{credential_end, GateReads, Item, Method};
+use super::{credential_end, left_host, GateReads, Item, Method};
+use tehas_adapter_api::bindings::tehas::adapter::http::Rule;
+use tehas_adapter_api::http::wire::{Decision, Fault};
 use tehas_ports::{self as p, Passing, Sent};
 
 /// The rows of the call stand taken whole: this is the answer the host
@@ -332,4 +334,82 @@ fn the_export_answers_for_the_app_call_and_no_reading_overthrows_it() {
         lost(),
         "the app facts are the exports to answer: a gate refusal hands the call to no word"
     );
+}
+
+/// The one definition of having left, read against the decisions
+/// themselves: an answer came, the bytes were out before a refusal or
+/// before a failure that may have reached the wire, and an answer that
+/// outgrew its cap had its request out upon the wire. A refusal or a
+/// hold before the first byte asked nothing of it (tehas-app/tehas-factory#5533).
+#[test]
+fn only_the_decisions_that_sent_a_request_say_the_request_left() {
+    for decision in [
+        Decision::Answered,
+        Decision::RefusedAfterSend(Rule::Secret),
+        Decision::Failed(Fault::Timeout(Sent::Maybe)),
+        Decision::Failed(Fault::TooLarge),
+    ] {
+        assert!(
+            left_host(&decision),
+            "this decision sent a request: {decision:?}"
+        );
+    }
+    for decision in [
+        Decision::Refused(Rule::Secret),
+        Decision::Held,
+        Decision::Failed(Fault::Timeout(Sent::No)),
+    ] {
+        assert!(
+            !left_host(&decision),
+            "this decision asked nothing of the wire: {decision:?}"
+        );
+    }
+}
+
+/// The turn belongs to every end of a credential call alike, the
+/// exports own answers among them: an App or group call whose export
+/// said unavailable with sent no ends maybe once a request of the call
+/// left the gate, and keeps its no while nothing left
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_exports_own_unavailable_of_a_component_call_turns_maybe_once_a_request_left() {
+    for method in [Method::App, Method::IsGroup] {
+        let end = credential_end(
+            method,
+            lost(),
+            None,
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: false,
+                asked: true,
+                out: true,
+            },
+        );
+        assert_eq!(
+            end,
+            Err(p::Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::Maybe,
+            }),
+            "the component calls take the last turn too"
+        );
+        let kept = credential_end(
+            method,
+            lost(),
+            None,
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: false,
+                asked: true,
+                out: false,
+            },
+        );
+        assert_eq!(
+            kept,
+            lost(),
+            "while nothing of the call left, the exports word keeps its sent no"
+        );
+    }
 }
