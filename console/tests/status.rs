@@ -12,8 +12,15 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use tehas_core::home::{Live, State};
 use tehas_core::time::{from_iso, iso, now};
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld};
-use tehas_ports::{At, ChangeNo, CloseReason, Closer, Mark, MarkName, State as Site, Write};
+use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld};
+use tehas_ports::{
+    At, ChangeNo, CloseReason, Closer, Mark, MarkName, State as Site, TicketKey, Write,
+};
+
+/// The ticket of the number, as the ports name it.
+fn key(n: u64) -> TicketKey {
+    TicketKey::Number(std::num::NonZeroU64::new(n).expect("a part has a number"))
+}
 
 /// The words the fixture labels carry, in tehas's typed marks: the words
 /// of `host/labels.tsv` as the harness reads them, and any other word a
@@ -148,23 +155,16 @@ fn marked_site(site: &FakeWorld) -> Vec<u64> {
         .collect()
 }
 
-/// `serve_with`, keeping the stub gh of the PATH for the epics and the
-/// MCP tickets reads the ports do not yet own: the sockets and the
-/// adapter's evidence stand as `serve_keeping_gh` leaves them, and the
-/// faults of `faults` are armed on the way to the sockets.
+/// `serve_with`: the sockets and the adapter's evidence stand as
+/// `serve_keeping_gh` leaves them, and the faults of `faults` are armed on
+/// the way to the sockets. The epics and the tickets read the ports like
+/// every other read, so no gh case stands for them.
 fn serve_faults(
     w: &World,
     site: FakeWorld,
     faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
 ) -> Stand {
-    let st = w.serve_with(site, faults);
-    w.gh_stub(
-        r#"case "$*" in
-  *subIssues*) cat "$T/epics-page.json" ;;
-  *closingIssuesReferences*) cat "$T/tickets-page.json" 2>/dev/null || exit 1 ;;
-esac"#,
-    );
-    st
+    w.serve_with(site, faults)
 }
 
 /// jq -r `filter` of `input`, its standard output without the last newline.
@@ -323,17 +323,14 @@ fn status_with_a_setting_not_given_stops_with_78_before_github_and_before_a_writ
 #[test]
 fn status_writes_the_open_epics_and_their_sub_issues_and_not_an_issue_without_any() {
     let w = World::new("epics");
-    w.epics_page(&[
-        r#"{"number":7,"title":"An epic","url":"u7","subIssuesSummary":{"total":2,"completed":1},
-  "subIssues":{"nodes":[{"number":8,"title":"Done","url":"u8","state":"CLOSED","repository":{"nameWithOwner":"acme/widget"}},
-  {"number":9,"title":"To do","url":"u9","state":"OPEN","repository":{"nameWithOwner":"acme/widget"}}]}}"#
-            .to_string(),
-        r#"{"number":3,"title":"Plain","url":"u3","subIssuesSummary":{"total":0,"completed":0},"subIssues":{"nodes":[]}}"#
-            .to_string(),
-    ]);
-    // The epics read is the kept one of the ports not yet answering it:
-    // the stub of the PATH answers it, the queue reads go to the sockets.
-    let _st = w.serve_keeping_gh(open_site());
+    let world = w.sites_from_fixtures();
+    world
+        .clone()
+        .ticket(7, |t| t.title("An epic").part(key(8)).part(key(9)));
+    world
+        .clone()
+        .ticket(8, |t| t.title("Done").closed(CloseReason::Done));
+    world.clone().ticket(9, |t| t.title("To do"));
     let r = w.status();
     ok(&r);
     let epics = live_text(&w, "epics.json");
@@ -355,16 +352,14 @@ fn status_writes_the_open_epics_and_their_sub_issues_and_not_an_issue_without_an
 fn an_open_issue_labelled_epic_with_no_sub_issues_is_listed_apart_and_the_health_file_warns_of_it()
 {
     let w = World::new("unlinked");
-    w.epics_page(&[
-        r#"{"number":7,"title":"An epic","url":"u7","labels":{"nodes":[{"name":"epic"}]},"subIssuesSummary":{"total":1,"completed":0},
-  "subIssues":{"nodes":[{"number":8,"title":"To do","url":"u8","state":"OPEN","repository":{"nameWithOwner":"acme/widget"}}]}}"#
-            .to_string(),
-        r#"{"number":5,"title":"EPIC: Unlinked","url":"u5","labels":{"nodes":[{"name":"epic"}]},"subIssuesSummary":{"total":0,"completed":0},"subIssues":{"nodes":[]}}"#
-            .to_string(),
-        r#"{"number":3,"title":"Plain","url":"u3","labels":{"nodes":[]},"subIssuesSummary":{"total":0,"completed":0},"subIssues":{"nodes":[]}}"#
-            .to_string(),
-    ]);
-    let _st = w.serve_keeping_gh(open_site());
+    let world = w.sites_from_fixtures();
+    world
+        .clone()
+        .ticket(7, |t| t.title("An epic").mark(Mark::Epic).part(key(8)));
+    world.clone().ticket(8, |t| t.title("To do"));
+    world
+        .clone()
+        .ticket(5, |t| t.title("EPIC: Unlinked").mark(Mark::Epic));
     let r = w.status();
     ok(&r);
     assert_eq!(
@@ -383,8 +378,8 @@ fn an_open_issue_labelled_epic_with_no_sub_issues_is_listed_apart_and_the_health
 fn a_read_of_the_epics_that_fails_leaves_the_file_as_it_was_and_the_snapshot_is_still_written() {
     let w = World::new("epics-down");
     w.home_file(w.at().live(Live::Epics), "{\"epics\":\"before\"}\n");
-    w.touch("epics-down");
-    let _st = w.serve_keeping_gh(open_site());
+    w.sites_from_fixtures();
+    w.site_faults(|f| f.on(Op::Board(BoardOp::OpenWork), Fault::Unreachable));
     let r = w.status();
     ok(&r);
     assert_eq!(jq(".epics", &live_text(&w, "epics.json")), r#""before""#);
@@ -413,9 +408,7 @@ fn the_tickets_are_written_for_the_mcp_server_only_while_it_is_on() {
         "tickets-page.json",
         include_str!("fixtures/tickets-page.json").trim_end(),
     );
-    // The MCP tickets read is the kept one of the ports not yet answering
-    // it: the stub of the PATH answers it, the queue reads go to the sockets.
-    let _st = w.serve_keeping_gh(open_site());
+    w.sites_from_fixtures();
     let r = w.status();
     ok(&r);
     let dir = w.home.join("mcp/tickets");
