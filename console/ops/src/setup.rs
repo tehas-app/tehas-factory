@@ -1794,16 +1794,18 @@ fn missing_setting(vars: &Vars) -> Option<String> {
 /// names what to set up: the run starts no gh, and the hygiene has taken
 /// the person's credentials away, so a gh of the person's would answer 401
 /// to an owner the site assigns.
-fn unassignable_owner(vars: &Vars, upstream: bool, adapter: &Path) -> Option<String> {
-    unassignable_owner_over(vars, upstream, adapter, &open_assignee_child)
+fn unassignable_owner(vars: &Vars, adapter: &Path) -> Option<String> {
+    unassignable_owner_over(vars, adapter, &open_assignee_child)
 }
 
 /// `unassignable_owner` with the child host's opener given: the laws of
 /// the child road stand their own identity handle in the real opener's
-/// place, as the labels' laws do their write handle.
+/// place, as the labels' laws do their write handle. The path is judged
+/// from the run's own settings alone, so the check needs no upstream
+/// word of its own: the same loading that chose everything else chooses
+/// the token here.
 fn unassignable_owner_over(
     vars: &Vars,
-    upstream: bool,
     adapter: &Path,
     open: &ChildIdentity<'_>,
 ) -> Option<String> {
@@ -1820,33 +1822,26 @@ fn unassignable_owner_over(
         Some(repo) => repo,
         None => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: TEHAS_REPO does not name owner/name, so no child host answers it (see {dir}/instance.env)"
+                "TEHAS_ASSIGNEE cannot be checked: TEHAS_REPO does not name owner/name, so no adapter host answers it (see {dir}/instance.env)"
             ));
         }
     };
     if !labels_ride_the_child(&look, adapter) {
         return Some(format!(
-            "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance; stand up the operator site of the adapter host, the install of the plugin's host for this instance (see {dir}/instance.env)"
+            "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance; install tehas from a release package, or take TEHAS_ASSIGNEE out until the adapter host stands (see {dir}/instance.env)"
         ));
     }
-    if upstream {
-        crate::github::give_the_process_the_adapter_socket();
-    }
-    // The token is had the way the ids record has it for its child: the
-    // mint port of the host answers on the upstream road, and on the
-    // direct road a token of the person's own stands, the App's made
-    // where none was given.
-    let token = match crate::ids::give_the_child_the_token(
-        upstream,
-        &mut crate::github::token_env,
-        &mut crate::github::give_gh_the_app,
-        &look,
-    ) {
+    // The token is had on the run's own road: the settings this run loaded
+    // answer it, never the environment, which holds no App name of a setup
+    // run and has had the person's token taken out of it. The mint port of
+    // the adapter host answers on the upstream road; on the direct road a
+    // token the load left stands, the App's made where none was left.
+    let token = match crate::github::token_for_the_child(&look) {
         Ok(token) => token,
         Err(missed) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: {why} (see {dir}/instance.env)",
-                why = missed.why
+                "TEHAS_ASSIGNEE cannot be checked: {} (see {dir}/instance.env)",
+                missed.why()
             ));
         }
     };
@@ -1855,7 +1850,7 @@ fn unassignable_owner_over(
         Ok(who) => who,
         Err(why) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: no child host answers for {repo}: {why} (see {dir}/instance.env)"
+                "TEHAS_ASSIGNEE cannot be checked: no adapter host answers for {repo}: {why} (see {dir}/instance.env)"
             ));
         }
     };
@@ -1869,7 +1864,7 @@ fn unassignable_owner_over(
         }
         Err(outcome) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: the child host answered {line} to the read of {owner} in {repo} (see {dir}/instance.env)",
+                "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} to the read of {owner} in {repo} (see {dir}/instance.env)",
                 line = outcome.line()
             ));
         }
@@ -1883,7 +1878,7 @@ fn unassignable_owner_over(
             "TEHAS_ASSIGNEE is not valid: the site does not say {owner} can be assigned issues in {repo} (see {dir}/instance.env)"
         )),
         Some(Err(outcome)) => Some(format!(
-            "TEHAS_ASSIGNEE cannot be checked: the child host answered {line} for {owner} in {repo} (see {dir}/instance.env)",
+            "TEHAS_ASSIGNEE cannot be checked: the adapter host answered {line} for {owner} in {repo} (see {dir}/instance.env)",
             line = outcome.line()
         )),
     }
@@ -2259,31 +2254,24 @@ fn labels_on_child(
             return Err(Stop(78));
         }
     };
-    // The token is had the way the ids record has it for its child: a
-    // token of the person's own stands, and the App's mint answers where
-    // none was given. It is had before the child stands.
-    let token = match look("GH_TOKEN") {
-        Some(token) => token,
-        None => match crate::github::give_gh_the_app() {
-            Ok(()) => std::env::var("GH_TOKEN").unwrap_or_default(),
-            Err(code) => {
-                say(&format!(
-                    "the labels could not be made: no token of the factory's for the child host (exit {code})"
-                ));
-                return Err(Stop(exit::SETTINGS));
-            }
-        },
+    // The token is had on the run's own road, the same one the assignee
+    // ask takes: a token the load left in the settings stands, and the
+    // App's mint answers where none was left, its names read from the
+    // load and never from the environment, which a setup run holds none
+    // of them in. It is had before the child stands.
+    let token = match crate::github::token_for_the_child(look) {
+        Ok(token) => token,
+        Err(missed) => {
+            say(&format!("the labels could not be made: {}", missed.why()));
+            return Err(Stop(exit::SETTINGS));
+        }
     };
-    if token.is_empty() {
-        say("the labels could not be made: no token of the factory's for the child host");
-        return Err(Stop(exit::SETTINGS));
-    }
     let keys = std::sync::Arc::new(crate::ids::ChildToken::new(&token));
     let mut writes = match open(adapter, &repo, keys) {
         Ok(writes) => writes,
         Err(why) => {
             say(&format!(
-                "the labels could not be made: no child host answers for {}: {why}",
+                "the labels could not be made: no adapter host answers for {}: {why}",
                 repo.as_str()
             ));
             return Err(Stop(exit::SETTINGS));
@@ -2380,7 +2368,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
     // longer stops a fresh upstream run before the install on the strength
     // of the shim: the child host answers now. It still runs before the
     // clone, as the shell's law holds it.
-    if let Some(line) = unassignable_owner(vars, upstream, &libexec.join("tehas-adapter")) {
+    if let Some(line) = unassignable_owner(vars, &libexec.join("tehas-adapter")) {
         eprintln!("tehas: {line}");
         return Err(Stop(78));
     }
@@ -5073,7 +5061,7 @@ mod tests {
         let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let asked = opened.clone();
         assert_eq!(
-            unassignable_owner_over(&vars, false, &adapter, &|adapter, repo, keys| {
+            unassignable_owner_over(&vars, &adapter, &|adapter, repo, keys| {
                 assert!(
                     adapter.is_file(),
                     "the run opens the program of its own tree"
@@ -5111,7 +5099,7 @@ mod tests {
             .with_account("dave", AccountKind::Person, Standing::Read)
             .assignable("dave", false);
         let site = FakeSite::new(&world);
-        let line = unassignable_owner_over(&vars, false, &adapter, &|_, _, _| {
+        let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
             use tehas_ports::Site;
             site.identity(
                 &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
@@ -5142,7 +5130,7 @@ mod tests {
         vars.set("TEHAS_ASSIGNEE", "alice");
         vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
         let missing = d.join("no-libexec/tehas-adapter");
-        let line = unassignable_owner_over(&vars, false, &missing, &|_, _, _| {
+        let line = unassignable_owner_over(&vars, &missing, &|_, _, _| {
             panic!("no child is opened where none stands")
         })
         .expect("the ask that cannot run refuses");
@@ -5155,6 +5143,237 @@ mod tests {
         assert!(
             line.contains("instance.env"),
             "the refusal names where to set it up: {line}"
+        );
+    }
+
+    /// The environment names the token roads read, held against the other
+    /// tests of this binary while a case runs a true first setup: the run
+    /// carries every one of them in what it loaded and none in the process
+    /// environment, which the setup itself empties of the person's token.
+    /// The precedent is the bot answer's guard in core (settings.rs).
+    struct FirstRunEnv {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        kept: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    static FIRST_RUN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    impl FirstRunEnv {
+        fn take() -> FirstRunEnv {
+            let lock = FIRST_RUN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+            let names: [&str; 9] = [
+                "TEHAS_HOME",
+                "TEHAS_REPO",
+                "TEHAS_ADAPTER_APP_ID",
+                "TEHAS_ADAPTER_APP_KEY",
+                "TEHAS_ADAPTER_UPSTREAM",
+                "TEHAS_READ_ONLY",
+                "TEHAS_ASSIGNEE",
+                "GH_TOKEN",
+                tehas_adapter_api::operator::SOCK_DIR,
+            ];
+            let kept = names
+                .iter()
+                .map(|n| (*n, std::env::var_os(n)))
+                .collect::<Vec<_>>();
+            for name in names {
+                std::env::remove_var(name);
+            }
+            FirstRunEnv { _lock: lock, kept }
+        }
+    }
+
+    impl Drop for FirstRunEnv {
+        fn drop(&mut self) {
+            for (name, value) in &self.kept {
+                match value {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    /// The tree of the true-first-run laws: `child_tree` without the
+    /// person's token. A first setup from a release package holds no
+    /// `GH_TOKEN` in its vars either: the load carries the App's names,
+    /// and the run emptied the environment of the token (act_as_the_app).
+    fn child_tree_no_token(d: &tehas_core::testdir::TestDir) -> (Vars, PathBuf) {
+        let libexec = d.join("libexec");
+        fs::create_dir_all(&libexec).unwrap();
+        let adapter = libexec.join("tehas-adapter");
+        fs::write(&adapter, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_REPO", "acme/widget");
+        (vars, adapter)
+    }
+
+    /// The token the App kept beside the home, as a step before the ask
+    /// kept it: the ask hands this one out under the lock and mints
+    /// nothing, so no case reaches the network.
+    fn plant_app_token(d: &tehas_core::testdir::TestDir, token: &str) {
+        let dir = tehas_core::home::Home::new(d.path().to_path_buf())
+            .token_dir(tehas_core::home::TokenDir::App);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("token"), token).unwrap();
+        fs::write(
+            dir.join("token.expires"),
+            (tehas_core::time::now() + 3600).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// The token the upstream mint kept under its own mark, as the cycle
+    /// kept it: the ask hands this one out and asks no host.
+    fn plant_upstream_token(d: &tehas_core::testdir::TestDir, token: &str) {
+        let dir = tehas_core::home::Home::new(d.path().to_path_buf())
+            .token_dir(tehas_core::home::TokenDir::Cycle);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("token"), token).unwrap();
+        fs::write(
+            dir.join("token.expires"),
+            (tehas_core::time::now() + 3600).to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("token.upstream"), "1").unwrap();
+    }
+
+    /// A true first run on the direct road ends with a token lent to the
+    /// child: the process environment holds no App name and no token,
+    /// the vars hold the names, and the ask hands the child the App's own
+    /// kept token — never one read back from the environment.
+    #[test]
+    fn the_check_of_a_true_first_run_lends_the_child_the_apps_kept_token() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{AccountKind, Standing};
+        let _first = FirstRunEnv::take();
+        let d = scratch("assignee-first-direct");
+        let (mut vars, adapter) = child_tree_no_token(&d);
+        vars.set("TEHAS_ASSIGNEE", "alice");
+        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+        vars.set("TEHAS_HOME", d.path().display().to_string());
+        vars.set("TEHAS_ADAPTER_APP_ID", "7");
+        plant_app_token(&d, "ghs_app_kept");
+        let world = World::new()
+            .with_account("alice", AccountKind::Person, Standing::Write)
+            .assignable("alice", true);
+        let site = FakeSite::new(&world);
+        assert_eq!(
+            unassignable_owner_over(&vars, &adapter, &|_, _, keys| {
+                let lent = keys
+                    .lend()
+                    .expect("the child is lent the run's own token on a first run");
+                assert_eq!(
+                    lent.secret.expose(),
+                    "ghs_app_kept",
+                    "the ask hands over the kept App token, not an environment read-back"
+                );
+                use tehas_ports::Site;
+                site.identity(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+                    tehas_ports::Caller::new("test"),
+                )
+                .map_err(|why| why.line().to_string())
+            }),
+            None,
+            "the first run that set no environment name takes the assignable owner"
+        );
+    }
+
+    /// A true first run on the upstream road ends with a token lent to the
+    /// child: the process environment holds no upstream, no App name and
+    /// no token, the vars name the upstream, and the ask hands the child
+    /// the cycle's token the mint port kept under its mark.
+    #[test]
+    fn the_check_of_a_true_first_run_lends_the_child_the_upstreams_kept_token() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{AccountKind, Standing};
+        let _first = FirstRunEnv::take();
+        let d = scratch("assignee-first-upstream");
+        let (mut vars, adapter) = child_tree_no_token(&d);
+        vars.set("TEHAS_ASSIGNEE", "alice");
+        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+        vars.set("TEHAS_HOME", d.path().display().to_string());
+        vars.set("TEHAS_ADAPTER_UPSTREAM", "https://up.example");
+        plant_upstream_token(&d, "ghs_up_kept");
+        let world = World::new()
+            .with_account("alice", AccountKind::Person, Standing::Write)
+            .assignable("alice", true);
+        let site = FakeSite::new(&world);
+        assert_eq!(
+            unassignable_owner_over(&vars, &adapter, &|_, _, keys| {
+                let lent = keys
+                    .lend()
+                    .expect("the child is lent the run's own token on a first upstream run");
+                assert_eq!(
+                    lent.secret.expose(),
+                    "ghs_up_kept",
+                    "the ask hands over the upstream's kept token, not the App's road"
+                );
+                use tehas_ports::Site;
+                site.identity(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+                    tehas_ports::Caller::new("test"),
+                )
+                .map_err(|why| why.line().to_string())
+            }),
+            None,
+            "the first upstream run that set no environment name takes the assignable owner"
+        );
+    }
+
+    /// The labels of a true first run ride the child on the App's kept
+    /// token: with no token and no App name in the process environment
+    /// and the load holding the names, the write handle comes with the
+    /// planted token and the prepare makes the marks.
+    #[test]
+    fn the_labels_of_a_true_first_run_ride_the_child_on_the_apps_kept_token() {
+        use tehas_ports::fake::{FakeSite, World};
+        let _first = FirstRunEnv::take();
+        let d = scratch("labels-first-direct");
+        let (mut vars, adapter) = child_tree_no_token(&d);
+        vars.set("TEHAS_HOME", d.path().display().to_string());
+        vars.set("TEHAS_ADAPTER_APP_ID", "7");
+        plant_app_token(&d, "ghs_app_kept");
+        let home = d.path().display().to_string();
+        let world = World::new();
+        said_reset();
+        assert!(
+            matches!(
+                make_the_labels_over(false, &vars, &home, &adapter, &|_, _, keys| {
+                    let lent = keys
+                        .lend()
+                        .expect("the write handle came with the planted token");
+                    assert_eq!(
+                        lent.secret.expose(),
+                        "ghs_app_kept",
+                        "the labels ride the App's kept token, not an environment read-back"
+                    );
+                    let site = FakeSite::new(&world);
+                    use tehas_ports::Site;
+                    site.ticket_writes(
+                        &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                        tehas_ports::Caller::new("test"),
+                    )
+                    .map_err(|why| why.line().to_string())
+                }),
+                Ok(())
+            ),
+            "the first run makes its labels on the child host"
+        );
+        let wrote: Vec<tehas_ports::Write> = world.wrote().into_iter().map(|w| w.what).collect();
+        assert_eq!(
+            wrote,
+            [tehas_ports::Write::Prepare],
+            "the prepare made the marks"
+        );
+        assert!(
+            said_lines()
+                .iter()
+                .any(|l| l.contains("made the tehas labels")),
+            "the make is said: {:?}",
+            said_lines()
         );
     }
 
