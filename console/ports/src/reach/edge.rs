@@ -496,7 +496,8 @@ impl Exact {
             // list or an object alike: what the row reads of the
             // answer is nothing, so no shape is asked of it. The
             // shipped row of the installed list stands here, answered
-            // by a list as GitHub answers it (tehas-app/tehas-factory#5533).
+            // by a list as its code host answers it
+            // (tehas-app/tehas-factory#5533).
             record(t, true, None);
             return Ok(shown(&answer));
         };
