@@ -6,9 +6,7 @@
 
 mod common;
 
-use common::{
-    credited_mark, has, lacks, pin_ready, ready_mark, served_world, READY_PIN,
-};
+use common::{credited_mark, has, lacks, pin_ready, ready_mark, served_world, READY_PIN};
 use tehas_core::time;
 
 /// The ready mark of the site and alice's label event for it, which the
@@ -29,9 +27,7 @@ fn two_ready(name: &str) -> (common::World, tehas_adapter_api::serve::Served) {
             .mark(ready.clone())
             .seeded(asked.clone())
     };
-    let world = site
-        .ticket(7, |t| ticket(7, t))
-        .ticket(8, |t| ticket(8, t));
+    let world = site.ticket(7, |t| ticket(7, t)).ticket(8, |t| ticket(8, t));
     let (w, served) = served_world(&world, name, 2);
     pin_ready(&w);
     (w, served)
@@ -47,7 +43,11 @@ fn an_old_image_holds_every_start_of_the_poll_and_says_the_cure_once() {
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "", "no start with an image that lacks the helper");
+    assert_eq!(
+        w.started(),
+        "",
+        "no start with an image that lacks the helper"
+    );
     assert_eq!(w.marks(Some(7)), 0, "no label moved: {}", r.out);
     assert_eq!(w.marks(Some(8)), 0, "no label moved: {}", r.out);
     assert_eq!(
