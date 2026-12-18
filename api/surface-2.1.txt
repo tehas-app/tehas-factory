@@ -519,3 +519,5 @@ field vetted-list.plugins[].vetted.reach.exact[].pages.sign-in.query
 field adapter-routes.routes[].variables[].words
 field adapter-routes.routes[].variables[].words[].kind
 field adapter-routes.routes[].variables[].words[].word
+field plugin-manifest.adapter.kit_names
+field plugin-manifest.adapter.kit_sha256

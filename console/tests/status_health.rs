@@ -961,6 +961,8 @@ fn poll_record(w: &World, cpu: i64, wall: i64, writes: Option<u32>, starts: u32)
             &(cpu * 1000).to_string(),
             "--gh",
             "0",
+            "--adapter",
+            "0",
             "--writes-log",
             &path.to_string_lossy(),
             "--starts",

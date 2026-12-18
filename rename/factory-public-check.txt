@@ -5,6 +5,7 @@ would rewrite console/ops/src/update/carry.rs (10 names)
 would rewrite console/src/commands.rs (5 names)
 would rewrite console/src/front.rs (8 names)
 would rewrite console/tests/console_run.rs (4 names)
+would rewrite host/docs/adapter-app.md (1 names)
 would rewrite host/docs/tools.md (2 names)
 would rewrite host/env.sh (3 names)
 would rewrite rename/factory-public-check.txt (23 names)
@@ -28,9 +29,9 @@ row github-logins -> adapter-logins: 2 in 2 files; NEW NAME ALREADY IN THE TREE 
 row github-release -> adapter-release: 2 in 2 files; NEW NAME ALREADY IN THE TREE 12 times
 row github-session -> adapter-session: 2 in 2 files; NEW NAME ALREADY IN THE TREE 27 times
 row github-token -> adapter-token: 12 in 6 files; NEW NAME ALREADY IN THE TREE 125 times
-row github-writes -> adapter-writes: 8 in 6 files; NEW NAME ALREADY IN THE TREE 20 times
-row host/docs/github-app.md -> host/docs/adapter-app.md: 2 in 1 files; NEW NAME ALREADY IN THE TREE 7 times
+row github-writes -> adapter-writes: 9 in 7 files; NEW NAME ALREADY IN THE TREE 19 times
+row host/docs/github-app.md -> host/docs/adapter-app.md: 2 in 1 files; NEW NAME ALREADY IN THE TREE 8 times
 row host/docs/tools-github.md -> host/docs/tools-adapter.md: 2 in 1 files; NEW NAME ALREADY IN THE TREE 3 times
 row lib/github-app.sh -> lib/adapter-app.sh: 7 in 3 files; NEW NAME ALREADY IN THE TREE 27 times
 row tehas github -> tehas adapter: 8 in 5 files; NEW NAME ALREADY IN THE TREE 27 times
-apply_map: 11 files, 3 moves, the carry module
+apply_map: 12 files, 3 moves, the carry module

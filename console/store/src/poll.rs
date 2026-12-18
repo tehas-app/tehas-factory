@@ -2,10 +2,11 @@
 //! that held the lock ends, and poll-show, which `tehas status` reads.
 //!
 //!   store poll-record --started <unix[.frac]> --cpu-ms <n> --gh <n>
-//!                     --writes-log <file> [--starts <n>]
+//!                     --adapter <n> --writes-log <file> [--starts <n>]
 //!     One row of poll_cost. The wall time is from --started to now. --cpu-ms
-//!     is the poll's CPU time and its children's, in milliseconds, and --gh
-//!     the gh calls it made. The writes are the lines of the host shim's write
+//!     is the poll's CPU time and its children's, in milliseconds, --gh
+//!     the site calls it made and --adapter the ones of those it made through
+//!     the adapter. The writes are the lines of the host shim's write
 //!     log (host/shim/gh) dated from the second of --started to now, by kind.
 //!     A write log that is not there counts nothing, and the writes are null.
 //!     --starts is the number of cycles the poll started, 0 when it started
@@ -60,6 +61,8 @@ pub struct Record {
     pub started_ms: i64,
     pub cpu_ms: i64,
     pub gh: i64,
+    /// The calls the poll made through the adapter; `gh` holds them too.
+    pub adapter: i64,
     pub writes_log: PathBuf,
     /// The cycles this poll started; None when the caller said nothing.
     pub starts: Option<i64>,
@@ -140,6 +143,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 ("--started", Kind::Value),
                 ("--cpu-ms", Kind::Value),
                 ("--gh", Kind::Value),
+                ("--adapter", Kind::Value),
                 ("--writes-log", Kind::Value),
                 ("--starts", Kind::Value),
             ],
@@ -153,6 +157,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 writes_log: a
                     .path("--writes-log")?
                     .ok_or_else(|| a.usage("--writes-log", "is required"))?,
+                adapter: a.strict_need("--adapter", "a number of calls", verbs::count)?,
                 starts: a.strict("--starts", "a number of cycles", verbs::count)?,
             }))
         }),
@@ -294,6 +299,8 @@ pub struct Last {
     pub wall_ms: i64,
     pub cpu_ms: i64,
     pub gh: i64,
+    /// The calls that poll made through the adapter; `gh` holds them too.
+    pub adapter: i64,
     pub writes: Option<i64>,
     /// The cycles that poll started; None when the row keeps no answer.
     pub starts: Option<i64>,
@@ -311,7 +318,7 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 /// `now` dates the row; `real_ms` is the clock the wall time and the write
 /// log are read against, which a test cannot set.
 pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String, Fail> {
-    let (cpu, gh) = (r.cpu_ms, r.gh);
+    let (cpu, gh, adapter) = (r.cpu_ms, r.gh, r.adapter);
     let wall = (real_ms - r.started_ms).max(0);
     let writes = log_tail(&r.writes_log).map(|log| {
         count_writes(
@@ -324,8 +331,8 @@ pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String,
     let k = |f: fn(&Writes) -> i64| writes.as_ref().map(f);
     verbs::write(home, |c| {
         c.execute(
-            "INSERT INTO poll_cost (at, wall_ms, cpu_ms, gh, writes, label, comment, edit, other, starts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO poll_cost (at, wall_ms, cpu_ms, gh, writes, label, comment, edit, other, starts, adapter)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 now,
                 wall,
@@ -336,7 +343,8 @@ pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String,
                 k(|w| w.comment),
                 k(|w| w.edit),
                 k(|w| w.other),
-                r.starts
+                r.starts,
+                adapter
             ],
         )
         .q()
@@ -347,7 +355,8 @@ pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String,
             ("at", j(now)),
             ("wall_ms", j(wall)),
             ("cpu_ms", j(cpu)),
-            ("adapter", j(gh)),
+            ("gh", j(gh)),
+            ("adapter", j(adapter)),
             ("writes", j(total)),
             ("starts", j(r.starts)),
         ],
@@ -480,7 +489,7 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
     verbs::look(home, |c| {
         let last = c
             .query_row(
-                "SELECT at, wall_ms, cpu_ms, gh, writes, label, comment, edit, other, starts
+                "SELECT at, wall_ms, cpu_ms, gh, writes, label, comment, edit, other, starts, adapter
                  FROM poll_cost ORDER BY at DESC, id DESC LIMIT 1",
                 [],
                 |r| {
@@ -490,6 +499,7 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
                         wall_ms: r.get(1)?,
                         cpu_ms: r.get(2)?,
                         gh: r.get(3)?,
+                        adapter: r.get(10)?,
                         writes: r.get(4)?,
                         starts: r.get(9)?,
                         kinds: match kinds {
@@ -534,6 +544,7 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
                                     ("wallMs", j(l.wall_ms)),
                                     ("cpuMs", j(l.cpu_ms)),
                                     ("gh", j(l.gh)),
+                                    ("adapter", j(l.adapter)),
                                     ("writes", j(l.writes)),
                                     ("starts", j(l.starts)),
                                     (

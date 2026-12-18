@@ -401,7 +401,8 @@ CREATE TABLE poll_cost (
   at INTEGER NOT NULL,
   wall_ms INTEGER NOT NULL, cpu_ms INTEGER NOT NULL, gh INTEGER NOT NULL,
   writes INTEGER, label INTEGER, comment INTEGER, edit INTEGER, other INTEGER,
-  starts INTEGER
+  starts INTEGER,
+  adapter INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX poll_cost_at ON poll_cost (at);
 
