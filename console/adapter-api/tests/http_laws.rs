@@ -3875,7 +3875,7 @@ fn cred_reach() -> tehas_ports::Reach {
         "POST",
         "/apps/{code}/token",
         tehas_ports::Class::App,
-        vec![("code", "code"), ("repo", "repo")],
+        vec![("code", "code"), ("repo", "text(100)")],
         Some(Shape::Map(
             [
                 ("repository".to_string(), Shape::Text("{repo}".to_string())),
@@ -3915,7 +3915,7 @@ fn cred_reach() -> tehas_ports::Reach {
     made_row.vars.insert(
         "repo".to_string(),
         tehas_ports::Var {
-            ty: "repo".to_string(),
+            ty: "text(100)".to_string(),
             source: tehas_ports::Source::Instance,
             after: None,
         },
