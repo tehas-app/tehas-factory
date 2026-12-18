@@ -62,7 +62,7 @@ asked_lines() {
   { [ -e "$SERVE_DIR/asked.json" ] && jq -c '.[]' "$SERVE_DIR/asked.json"
     [ -e "$T/asked-child.json" ] && jq -c '.[]' "$T/asked-child.json"; } 2>/dev/null
 }
-asked_count() { asked_lines | jq -r --arg op "$1" 'select(.op == $op)' | grep -c .; }
+asked_count() { asked_lines | jq -rc --arg op "$1" 'select(.op == $op)' | grep -c .; }
 asked_total() { asked_lines | grep -c .; }
 writes_total() {
   { [ -e "$SERVE_DIR/writes.json" ] && jq -c '.[]' "$SERVE_DIR/writes.json"

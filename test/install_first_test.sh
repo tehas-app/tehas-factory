@@ -47,20 +47,20 @@ if [ -z "\$sock" ] || [ -z "\$owner" ] || [ -z "\$name" ] || [ "\$owner" = "\$fo
 fi
 d=\$(mktemp -d "$T/child-XXXXXX")
 mkfifo "\$d/in"
-$T_SERVE_BIN "$world" "\$d/\$forw" <"\$d/in" 2>/dev/null &
+$T_SERVE_BIN "$world" "\$d" <"\$d/in" 2>/dev/null &
 sf=\$!
 exec 3<>"\$d/in"
-echo "ready \$d"
+for w in \$(seq 200); do [ -e "\$d/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding" >&2; exit 78; }; sleep 0.05; done; echo "ready \$d"  # the fake writes its own ready file after binding
 cat >/dev/null
 exec 3>&-
 wait "\$sf"
 for f in asked writes; do
-  [ -e "\$d/\$forw/\$f.json" ] || continue
+  [ -e "\$d/\$f.json" ] || continue
   if [ -e "$T/\$f-child.json" ]; then
-    $JQ -s 'add // []' "$T/\$f-child.json" "\$d/\$forw/\$f.json" \\
+    $JQ -s 'add // []' "$T/\$f-child.json" "\$d/\$f.json" \\
       >"$T/\$f-child.json.new" && mv "$T/\$f-child.json.new" "$T/\$f-child.json"
   else
-    cp "\$d/\$forw/\$f.json" "$T/\$f-child.json"
+    cp "\$d/\$f.json" "$T/\$f-child.json"
   fi
 done
 EOF
