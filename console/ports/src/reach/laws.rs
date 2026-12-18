@@ -1223,7 +1223,7 @@ fn a_method_at_one_place_under_two_credentials_is_refused() {
     let mut other = exact_marks();
     other.credential = Class::Person;
     r.exact.push(other);
-    let found = r.check().err().expect("one method rides one row alone");
+    let found = r.check().expect_err("one method rides one row alone");
     assert!(
         found.contains("depot.marks"),
         "the refusal names the method: {found}"

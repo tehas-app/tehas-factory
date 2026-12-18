@@ -3074,14 +3074,15 @@ fn a_ticket_method_naming_the_installations_route_is_refused() {
     // The same route with a taken figure in its path is the credential
     // ports' own: the name passes over, the row holds the route whole,
     // and the credentials method it names rests the read.
-    let binds = format!(
-        "{{\"operation\": \"tickets.preview\", \"kind\": \"rest\", \"method\": \"GET\", \
-         \"path\": \"/repos/{{owner}}/{{repo}}/preview/{{account-login}}\", \"origin\": \"api\", \
-         \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"taken\", \
-         \"variables\": [{{\"name\": \"owner\", \"ty\": \"login\", \"source\": \"instance\"}}, \
-         {{\"name\": \"repo\", \"ty\": \"login\", \"source\": \"instance\"}}, \
-         {{\"name\": \"account-login\", \"ty\": \"login\", \"source\": \"taken\"}}]}}"
-    );
+    let binds = concat!(
+        r#"{"operation": "tickets.preview", "kind": "rest", "method": "GET", "#,
+        r#""path": "/repos/{owner}/{repo}/preview/{account-login}", "origin": "api", "#,
+        r#""keys": [], "pools": ["calls"], "credential": "taken", "#,
+        r#""variables": [{"name": "owner", "ty": "login", "source": "instance"}, "#,
+        r#"{"name": "repo", "ty": "login", "source": "instance"}, "#,
+        r#"{"name": "account-login", "ty": "login", "source": "taken"}]}"#
+    )
+    .to_string();
     let table = cred_table(
         &[binds],
         &[("tickets.preview", "factory", 0, &["tickets.preview"])],
@@ -3215,15 +3216,16 @@ fn a_bound_taken_route_is_passed_over_to_a_credentials_method() {
     );
     reach.exact.push(row);
     let table = cred_table(
-        &[format!(
-            "{{\"operation\": \"identity.standing_permission\", \"kind\": \"rest\", \
-             \"method\": \"GET\", \"path\": \"/repos/{{owner}}/{{repo}}/standing/{{account-login}}\", \
-             \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \
-             \"credential\": \"taken\", \"variables\": [{{\"name\": \"owner\", \"ty\": \
-             \"login\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"login\", \
-             \"source\": \"instance\"}}, {{\"name\": \"account-login\", \"ty\": \"login\", \
-             \"source\": \"taken\"}}]}}"
-        )],
+        &[concat!(
+            r#"{"operation": "identity.standing_permission", "kind": "rest", "#,
+            r#""method": "GET", "path": "/repos/{owner}/{repo}/standing/{account-login}", "#,
+            r#""origin": "api", "keys": [], "pools": ["calls"], "#,
+            r#""credential": "taken", "variables": [{"name": "owner", "ty": "#,
+            r#""login", "source": "instance"}, {"name": "repo", "ty": "login", "#,
+            r#""source": "instance"}, {"name": "account-login", "ty": "login", "#,
+            r#""source": "taken"}]}"#
+        )
+        .to_string()],
         &[(
             "identity.standing",
             "factory",
