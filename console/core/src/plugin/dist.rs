@@ -507,6 +507,18 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
                         at(r)
                     ));
                 }
+                // A route of the factory's credential on an origin the
+                // table gives no credential stands on an exact row of
+                // its own word alone: the token rides that row and
+                // nothing else (tehas-app/tehas-factory#5515). Left to
+                // the root law it would look loadable and send bare, so
+                // the load refuses it here.
+                routes::Credential::Factory if credentialless(&r.origin) => {
+                    return Some(format!(
+                        "{}: a route of the factory credential on an origin the table gives no credential has no exact row of its own",
+                        at(r)
+                    ));
+                }
                 routes::Credential::Factory
                 | routes::Credential::Person
                 | routes::Credential::None => {}
@@ -532,6 +544,47 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
             "{}: a route of no place: neither the entry's document, a row, nor a root names it",
             at(r)
         ));
+    }
+    // A row of the factory's credential on an origin the table gives no
+    // credential is the one way the token rides that origin
+    // (tehas-app/tehas-factory#5515): it is a plain GET of no query key
+    // and no body, and it begins with a fixed part of the path, or with
+    // the project's own owner and name filled by the host, both, in that
+    // order, as its first two places. A row that begins with a value of
+    // the plugin, or with the host-filled owner alone, is refused with
+    // the table.
+    for row in &reach.exact {
+        if row.credential != tehas_ports::Class::Factory || !credentialless(&row.origin) {
+            continue;
+        }
+        let row_at = format!("{} {} {}", row.origin, row.method, row.path);
+        if row.method != "GET" {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential is a GET alone"
+            ));
+        }
+        if !row.keys.is_empty() || row.body.is_some() {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential takes no query key and carries no body"
+            ));
+        }
+        let segs: Vec<&str> = row.path.split('/').skip(1).collect();
+        let host_filled = |i: usize| {
+            segs.get(i).is_some_and(|s| {
+                bound(s).is_some_and(|w| {
+                    row.vars
+                        .get(w)
+                        .is_some_and(|v| v.source == tehas_ports::Source::Instance)
+                })
+            })
+        };
+        let begins = segs.first().is_some_and(|s| bound(s).is_none())
+            || (host_filled(0) && host_filled(1));
+        if !begins {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential begins with a fixed part, or with the project's owner and name filled by the host"
+            ));
+        }
     }
     None
 }

@@ -2887,6 +2887,300 @@ fn cred_row(path: &str, credential: tehas_ports::Class) -> tehas_ports::Exact {
     }
 }
 
+// The token rows of an origin of no credential (tehas-app/tehas-factory
+// #5515): the load keeps the factory's credential on such an origin to
+// its one exact row, and keeps that row a plain GET that begins with a
+// fixed part, or with the project's own words filled by the host.
+
+/// The entry of the token-row laws: the laws' one origin, given no
+/// credential by the entry and none by the table.
+fn none_origins() -> Vec<vetted::Origin> {
+    vec![vetted::Origin {
+        id: "api".to_string(),
+        host: "api.example.com".to_string(),
+        credential: false,
+    }]
+}
+
+/// A table of `routes` on an origin the table gives no credential, its
+/// port methods each `(name, credential, writes, operations)`.
+fn none_table(routes: &[String], methods: &[(&str, &str, u32, &[&str])]) -> String {
+    let methods: Vec<String> = methods
+        .iter()
+        .map(|(m, cred, writes, ops)| {
+            let ops: Vec<String> = ops.iter().map(|o| quoted(o)).collect();
+            format!(
+                "\"{m}\": {{\"credential\": \"{cred}\", \"writes\": {writes}, \"operations\": [{}]}}",
+                ops.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \
+         \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        methods.join(", ")
+    )
+}
+
+/// A row of the credential `credential` of the GET place `path` on the
+/// origin of no credential: `vars` are each `(name, ty, source)`.
+fn none_row(
+    path: &str,
+    credential: tehas_ports::Class,
+    methods: &[&str],
+    vars: &[(&str, &str, &str)],
+) -> tehas_ports::Exact {
+    let mut held = BTreeMap::new();
+    for (name, ty, source) in vars {
+        held.insert(
+            name.to_string(),
+            tehas_ports::Var {
+                ty: (*ty).to_string(),
+                source: match *source {
+                    "instance" => tehas_ports::Source::Instance,
+                    "argument" => tehas_ports::Source::Argument,
+                    _ => tehas_ports::Source::Adapter,
+                },
+                after: None,
+            },
+        );
+    }
+    tehas_ports::Exact {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: path.to_string(),
+        vars: held,
+        keys: BTreeMap::new(),
+        body: None,
+        credential,
+        search: None,
+        methods: methods.iter().map(|m| m.to_string()).collect(),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// The empty table of the laws' origin loaded against `reach`: why it
+/// is refused, or None where the rows stand.
+fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
+    load_at(
+        &none_table(&[], &[]),
+        None,
+        &all_ops(),
+        &none_origins(),
+        reach,
+        Some(REPO),
+    )
+    .err()
+}
+
+/// The route of a port method `operation` of the credential `credential`
+/// at `path`, on the origin of no credential.
+fn none_rest(operation: &str, path: &str, credential: &str) -> String {
+    format!(
+        "{{\"operation\": \"{operation}\", \"kind\": \"rest\", \"method\": \"GET\", \
+         \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \
+         \"credential\": \"{credential}\", \"variables\": [{{\"name\": \"owner\", \"ty\": \
+         \"login\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"login\", \
+         \"source\": \"instance\"}}, {{\"name\": \"no\", \"ty\": \"number\", \"source\": \
+         \"argument\"}}]}}"
+    )
+}
+
+/// A route of the factory credential on the origin of no credential
+/// loads on an exact row of its own word, and without it the load
+/// refuses the table: the root law never carries that credential there.
+#[test]
+fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
+    let path = "/repos/{owner}/{repo}/assets/{no}";
+    let table = none_table(
+        &[none_rest("assets.read", path, "factory")],
+        &[("assets.read", "factory", 0, &["assets.read"])],
+    );
+    // The row of its own word: the table loads.
+    let mut reach = cred_reach();
+    reach.exact.push(none_row(
+        path,
+        tehas_ports::Class::Factory,
+        &["assets.read"],
+        &[
+            ("owner", "login", "instance"),
+            ("repo", "login", "instance"),
+            ("no", "number", "argument"),
+        ],
+    ));
+    load_at(
+        &table,
+        None,
+        &all_ops(),
+        &none_origins(),
+        &reach,
+        Some(REPO),
+    )
+    .unwrap_or_else(|why| panic!("the row of its own word carries the route: {why}"));
+
+    // No row at all at its place: refused.
+    let reach = cred_reach();
+    let why = match load_at(
+        &table,
+        None,
+        &all_ops(),
+        &none_origins(),
+        &reach,
+        Some(REPO),
+    ) {
+        Ok(_) => panic!("the root law must not carry the route"),
+        Err(why) => why,
+    };
+    assert!(
+        why.contains("a route of the factory credential on an origin the table gives no credential has no exact row of its own"),
+        "{why}"
+    );
+
+    // A row of another word at its place is no row of the route: refused
+    // the same, beside its neighbour on the same origin.
+    let mut reach = cred_reach();
+    reach.exact.push(none_row(
+        path,
+        tehas_ports::Class::None,
+        &["assets.read"],
+        &[
+            ("owner", "login", "instance"),
+            ("repo", "login", "instance"),
+            ("no", "number", "argument"),
+        ],
+    ));
+    let why = match load_at(
+        &table,
+        None,
+        &all_ops(),
+        &none_origins(),
+        &reach,
+        Some(REPO),
+    ) {
+        Ok(_) => panic!("a row of the neighbour's word carries no token"),
+        Err(why) => why,
+    };
+    assert!(
+        why.contains("a route of the factory credential on an origin the table gives no credential has no exact row of its own"),
+        "{why}"
+    );
+}
+
+/// A row of the factory credential on an origin the table gives no
+/// credential begins with a fixed part, or with the project's owner and
+/// name filled by the host, both, in that order: a row that begins with
+/// a value of the plugin, or with the host-filled owner alone, is
+/// refused with the table.
+#[test]
+fn a_token_row_begins_fixed_or_with_the_projects_own_words() {
+    let row_of = |path: &str, vars: &[(&str, &str, &str)]| {
+        let mut reach = cred_reach();
+        reach.exact.push(none_row(
+            path,
+            tehas_ports::Class::Factory,
+            &["assets.read"],
+            vars,
+        ));
+        rows_load(&reach)
+    };
+    // A fixed first part stands, and so do the instance's two words in
+    // their order.
+    for (path, vars) in [
+        ("/files/{no}", vec![("no", "number", "argument")]),
+        (
+            "/{owner}/{repo}/assets/{no}",
+            vec![
+                ("owner", "login", "instance"),
+                ("repo", "login", "instance"),
+                ("no", "number", "argument"),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            row_of(path, &vars),
+            None,
+            "{path} begins as the law allows"
+        );
+    }
+    let begins_why = "begins with a fixed part, or with the project's owner and name filled by the host";
+    // A value of the plugin opens the row: refused.
+    let why = row_of(
+        "/{who}/assets/{no}",
+        &[
+            ("who", "login", "argument"),
+            ("no", "number", "argument"),
+        ],
+    )
+    .expect("a row that opens with a value of the plugin is refused");
+    assert!(why.contains(begins_why), "{why}");
+    // And so is a row that opens with the host-filled owner alone.
+    let why = row_of(
+        "/{owner}/assets/{no}",
+        &[("owner", "login", "instance"), ("no", "number", "argument")],
+    )
+    .expect("a row that opens with the host-filled owner alone is refused");
+    assert!(why.contains(begins_why), "{why}");
+}
+
+/// A row of the factory credential on an origin the table gives no
+/// credential is a plain GET: another method, a query key or a body
+/// refuses the table.
+#[test]
+fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
+    // Another method: the row's method alone says it, so the load
+    // reads the row whole beside its own path.
+    let mut reach = cred_reach();
+    let mut post = none_row(
+        "/files/{no}",
+        tehas_ports::Class::Factory,
+        &["assets.read"],
+        &[("no", "number", "argument")],
+    );
+    post.method = "POST".to_string();
+    reach.exact.push(post);
+    let why = rows_load(&reach).expect("the row is refused with the table");
+    assert!(why.contains("is a GET alone"), "{why}");
+
+    let mut reach = cred_reach();
+    let mut keyed = none_row(
+        "/files/{no}",
+        tehas_ports::Class::Factory,
+        &["assets.read"],
+        &[("no", "number", "argument")],
+    );
+    keyed
+        .keys
+        .insert("page".to_string(), "number".to_string());
+    reach.exact.push(keyed);
+    let why = rows_load(&reach).expect("the row is refused with the table");
+    assert!(
+        why.contains("takes no query key and carries no body"),
+        "{why}"
+    );
+
+    let mut reach = cred_reach();
+    let mut bodied = none_row(
+        "/files/{no}",
+        tehas_ports::Class::Factory,
+        &["assets.read"],
+        &[("no", "number", "argument")],
+    );
+    bodied.body = Some(tehas_ports::Shape::Map(BTreeMap::new()));
+    reach.exact.push(bodied);
+    let why = rows_load(&reach).expect("the row is refused with the table");
+    assert!(
+        why.contains("takes no query key and carries no body"),
+        "{why}"
+    );
+}
+
 /// The reach of the credential laws: the provider's, its search rule
 /// holding a scope of its own. The laws' rows bind the instance's word
 /// `repo`, a word the entry's own rule keeps clear of the rows' words;
