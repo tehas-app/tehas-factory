@@ -734,13 +734,13 @@ labels"
 t_case "a setup with the real install.sh owes no follow-up after it, and install.sh --check exits 0"
 fresh
 # A checkout's files: the install copies them and records the follow-ups of
-# each. The image's recipe and the product's gates stand in for Docker.
+# each. The recipe and the gates stand in for Docker, the labels for a site.
 real=$T/real
 mkdir -p "$real" && cp -R "$T_ROOT/install.sh" "$T_ROOT/lib" "$T_ROOT/host" "$T_ROOT/bin" "$T_ROOT/libexec" "$real/"
 t_console_source "$real"
 cp "$T_CONSOLE" "$real/libexec/console"
 printf '#!/usr/bin/env bash\necho build $* >>"$T/calls/steps"\n' >"$real/host/sandbox/build.sh"
-sed -i '1a [ "${1-}" != check-product ] || exit 0' "$real/bin/tehas"
+sed -i '1a case ${1-} in check-product | labels) exit 0 ;; esac' "$real/bin/tehas"
 rm -rf "$T/home/tehas" && t_store_home "$T/home/tehas" && behind_origin
 t_stub_cargo
 t_stub docker
