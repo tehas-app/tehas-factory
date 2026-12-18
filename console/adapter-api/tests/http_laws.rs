@@ -5463,7 +5463,7 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
         .expect("the read of the grant leaves");
     g.wire_mut().script.push_back(Ok(ok(
         format!(
-            "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository_selection\":\"selected\",\"repository\":{{\"full_name\":\"acme/widgets\",\"id\":9}},\"permissions\":{{\"contents\":\"read\",\"metadata\":\"read\"}}}}",
+            "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository_selection\":\"selected\",\"repositories\":[{{\"full_name\":\"acme/widgets\",\"id\":9}}],\"permissions\":{{\"contents\":\"read\",\"metadata\":\"read\"}}}}",
             expires_in_an_hour()
         )
         .as_bytes(),
@@ -5485,7 +5485,7 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
     assert_eq!(seen[1].credential.as_deref(), Some(APP_ASSERTION));
     let body = String::from_utf8_lossy(seen[1].body.as_deref().unwrap_or_default()).into_owned();
     assert!(
-        body.contains("widgets") && body.contains("repository"),
+        body.contains("widgets") && body.contains("repositories"),
         "the body names the instance's repository by the row's own template: {body}"
     );
     g.end();
@@ -5748,7 +5748,7 @@ fn a_second_ask_of_the_mint_token_row_leaves_no_request() {
             (
                 write.clone(),
                 format!(
-                    "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository_selection\":\"selected\",\"repository\":{{\"full_name\":\"acme/widgets\",\"id\":9}},\"permissions\":{{\"contents\":\"read\",\"metadata\":\"read\"}}}}",
+                    "{{\"token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository_selection\":\"selected\",\"repositories\":[{{\"full_name\":\"acme/widgets\",\"id\":9}}],\"permissions\":{{\"contents\":\"read\",\"metadata\":\"read\"}}}}",
                     expires_in_an_hour()
                 )
                 .into_bytes(),
