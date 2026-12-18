@@ -55,6 +55,16 @@ t_serve_end() {
   [ -e "$SERVE_DIR/asked.json" ] || t_bad "serve-fake wrote no asked.json: $(cat "$T/serve.log")"
   [ -e "$SERVE_DIR/writes.json" ] || t_bad "serve-fake wrote no writes.json"
 }
-asked_count() { jq -r --arg op "$1" '[.[] | select(.op == $op)] | length' "$SERVE_DIR/asked.json"; }
-asked_total() { jq -r 'length' "$SERVE_DIR/asked.json"; }
-writes_total() { jq -r 'length' "$SERVE_DIR/writes.json"; }
+# The served account of the case: what the served site was asked, and what
+# any child host of the run was asked beside it (the carried files of
+# install_first_test.sh's planter). One object per line, both accounts.
+asked_lines() {
+  { [ -e "$SERVE_DIR/asked.json" ] && jq -c '.[]' "$SERVE_DIR/asked.json"
+    [ -e "$T/asked-child.json" ] && jq -c '.[]' "$T/asked-child.json"; } 2>/dev/null
+}
+asked_count() { asked_lines | jq -r --arg op "$1" 'select(.op == $op)' | grep -c .; }
+asked_total() { asked_lines | grep -c .; }
+writes_total() {
+  { [ -e "$SERVE_DIR/writes.json" ] && jq -c '.[]' "$SERVE_DIR/writes.json"
+    [ -e "$T/writes-child.json" ] && jq -c '.[]' "$T/writes-child.json"; } 2>/dev/null | grep -c .
+}

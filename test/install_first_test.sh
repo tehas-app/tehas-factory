@@ -14,17 +14,60 @@
 . "$(dirname "$0")/serve_lib.sh" || exit 1
 real_console
 
-# plant_adapter: the operator's road for the install run. Every release
-# install puts tehas-adapter in the home's libexec; the reads then settle
-# on the served site, and with the stub variable empty a stray gh meets
-# the deny shim. The program of this planter is never exec'd by a read:
-# only its standing marks the home as one with an adapter host.
+# plant_adapter <world.json>: the operator's road for the install run.
+# Every release install puts tehas-adapter in the home's libexec; the
+# reads then settle on the served site, and with the stub variable empty
+# a stray gh meets the deny shim. The record of ids starts the program as
+# a child host (console/adapter-api/src/child.rs), so the planter is a
+# real child: on --child it stands a serve-fake of the case's world over
+# the project's folder, says ready with that directory, holds the caller's
+# pipe until the caller ends it, and carries the served account out to
+# the case's files first, because the child's directory goes with it.
 plant_adapter() {
+  local world=$1
   mkdir -p "$th/libexec"
-  printf '#!/bin/sh\nexit 78\n' >"$th/libexec/tehas-adapter"
+  rm -f "$T/asked-child.json" "$T/writes-child.json"
+  cat >"$th/libexec/tehas-adapter" <<EOF
+#!/bin/sh
+PATH=/usr/bin:/bin
+[ "\$1" = --child ] || { echo "plant: not the child start" >&2; exit 64; }
+sock=
+forw=
+prev=
+for a in "\$@"; do
+  [ "\$prev" = --socket ] && sock=\$a
+  [ "\$prev" = --for ] && forw=\$a
+  prev=\$a
+done
+owner=\${forw%%/*}
+name=\${forw#*/}
+if [ -z "\$sock" ] || [ -z "\$owner" ] || [ -z "\$name" ] || [ "\$owner" = "\$forw" ]; then
+  echo "plant: --child asks no socket or --for names no owner/name (\$forw)" >&2
+  exit 64
+fi
+d=\$(mktemp -d "$T/child-XXXXXX")
+mkfifo "\$d/in"
+$T_SERVE_BIN "$world" "\$d/\$forw" <"\$d/in" 2>/dev/null &
+sf=\$!
+exec 3<>"\$d/in"
+echo "ready \$d"
+cat >/dev/null
+exec 3>&-
+wait "\$sf"
+for f in asked writes; do
+  [ -e "\$d/\$forw/\$f.json" ] || continue
+  if [ -e "$T/\$f-child.json" ]; then
+    $JQ -s 'add // []' "$T/\$f-child.json" "\$d/\$forw/\$f.json" \\
+      >"$T/\$f-child.json.new" && mv "$T/\$f-child.json.new" "$T/\$f-child.json"
+  else
+    cp "\$d/\$forw/\$f.json" "$T/\$f-child.json"
+  fi
+done
+EOF
   chmod +x "$th/libexec/tehas-adapter"
   T_ENV+=(TEHAS_TEST_GH_STUB= TEHAS_ADAPTER_SOCK_DIR="$SERVE_DIR")
 }
+JQ=$(command -v jq)
 
 # The control issue of the carry cases, paused: the pause mark as the port
 # names it, the read of the carry judging it as on a host.
@@ -33,7 +76,7 @@ world_pause() { printf '{"tickets":{"1":{"title":"control","text":"","marks":[{"
 t_case "labels that cannot be made leave only the labels owed: the core units are enabled"
 fresh
 instance
-plant_adapter
+plant_adapter "$T/world.json"
 printf '{"faults":[{"op":"ensure_mark","fault":"server"}]}\n' >"$T/world.json"
 t_serve "$T/world.json"
 t_run "$install"
@@ -65,7 +108,7 @@ t_eq "$(t_calls gh)" ""
 t_case "an id that is not the recorded one stops the install with 78 and names both"
 fresh
 instance
-plant_adapter
+plant_adapter "$T/world.json"
 printf '{}\n' >"$T/world.json"
 t_serve "$T/world.json"
 t_run "$install"
@@ -142,7 +185,7 @@ t_eq "$(cat "$planted_fixture/lib/paths.sh")" "$(cat "$planted/lib/paths.sh")"
 t_eq "$([ -e "$planted/COMMIT" ] || [ -e "$planted/VERSION" ] && echo there)" ""
 t_eq "$(cat "$planted_fixture/COMMIT")" "$(git -C "$planted" rev-parse HEAD)"
 t_eq "$(cat "$planted_fixture/VERSION")" "$(git -C "$planted" rev-parse --short=7 HEAD)"
-plant_adapter
+plant_adapter "$T/w-fixture.json"
 printf '{}\n' >"$T/w-fixture.json"
 t_serve "$T/w-fixture.json"
 t_run "$planted_fixture/install.sh"
@@ -167,7 +210,7 @@ t_eq "$(cat "$planted_fixture/VERSION")" "v1.2.0+$(git -C "$planted" rev-parse -
 world_pause "$T/w-pause.json"
 t_case "install carries a live pause of the old control issue to the host flag"
 fresh; instance TEHAS_CONTROL_ISSUE=1
-plant_adapter
+plant_adapter "$T/w-pause.json"
 t_serve "$T/w-pause.json"
 t_run "$install"
 t_eq "$t_rc" 0
@@ -180,7 +223,7 @@ t_eq "$(asked_count tickets:Several)" 1
 t_eq "$(writes_total)" 0
 t_case "a pause that cannot be carried stops install.sh with 69 before a unit starts"
 fresh; instance TEHAS_CONTROL_ISSUE=1
-plant_adapter
+plant_adapter "$T/w-pause.json"
 t_serve "$T/w-pause.json"
 mkdir -p "$th/state/pause.json.new"
 t_run "$install"
