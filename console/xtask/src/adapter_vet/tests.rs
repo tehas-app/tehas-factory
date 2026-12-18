@@ -914,3 +914,89 @@ fn tempdir(tag: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+// The published entry's own reach, read from the checkout's list beside
+// this tool (tehas-app/tehas-factory#5551): the gateway's side of the
+// root, held against the instance and against the words that could open
+// another shape. These laws read the list the release ships, where the
+// ports' own laws keep to made up words.
+
+/// The instance the laws stand a factory on.
+const SHIPPED_REPO: &str = "acme/widgets";
+
+/// The reach of the adapter entry of the checkout's `api/plugins-default`,
+/// the same list the vet itself reads.
+fn shipped_reach() -> tehas_ports::Reach {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("api/plugins-default"))
+        .expect("the checkout's vetted list reads");
+    let defaults = parse_defaults(&bytes).expect("the checkout's vetted list parses");
+    defaults
+        .entries
+        .into_iter()
+        .find(|e| e.plugin == derive::PLUGIN)
+        .expect("the checkout's list names the adapter")
+        .entry
+        .reach
+        .expect("the adapter entry carries its reach")
+}
+
+/// Whether the published root carries a plain factory read of `path`.
+fn published_root_stands(r: &tehas_ports::Reach, path: &str) -> bool {
+    let asked = tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path,
+        query: None,
+    };
+    r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+        .contains(&tehas_ports::Fit::Root)
+}
+
+#[test]
+fn the_published_entry_keeps_every_law() {
+    shipped_reach().check().expect("the published entry");
+}
+
+#[test]
+fn the_published_root_fills_on_the_own_project_alone() {
+    let r = shipped_reach();
+    for path in [
+        "/repos/acme/widgets",
+        "/repos/acme/widgets/",
+        "/repos/acme/widgets/issues",
+        "/repos/acme/widgets/pulls/7",
+        "/repos/acme/widgets/contents/src/repos/x",
+        "/repos/acme/widgets/contents/networks/y",
+        "/repos/acme/widgets/issues/networks",
+    ] {
+        assert!(
+            published_root_stands(&r, path),
+            "the own project stands, a folder may be called repos: {path}"
+        );
+    }
+    for path in [
+        "/repos/evil/widgets",
+        "/repos/evil/widgets/issues",
+        "/repos/acme/others/issues",
+        "/repos/acme/widgets-archive",
+        "/repos/acme/widgets-archive/issues",
+        "/repos/EVIL/others",
+        "/repos/acme/widgets/repos",
+        "/repos/acme/widgets/repos/x",
+        "/repos/acme/widgets/Repos",
+        "/repos/acme/widgets/networks",
+        "/repos/acme/./widgets",
+        "/repos/acme/widgets/../widgets/issues",
+        "/repos//acme/widgets",
+        "/repos/acme//widgets/issues",
+        "/repos/acme/%2e%2e/widgets",
+        "/repos/acme/widgets%2fissues",
+        "/repos/acme/widgets/objects%2Fissues",
+    ] {
+        assert!(
+            !published_root_stands(&r, path),
+            "{path} opens no shape on the own project"
+        );
+    }
+}
