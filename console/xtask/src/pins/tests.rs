@@ -1,16 +1,19 @@
+use super::curl::{read_array, read_url, Page, Pages, PAGE};
 use super::solid::{self, satisfies};
 use super::text::{changelog, choose, env_get, env_set, Held, Moved, Ver};
 use super::tools::{sha256, World};
-use super::{check, run};
+use super::{check, run, AnonCurl};
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake;
 use tehas_ports::{
-    Actor, Caller, CodeHost, CommitId, Got, Outcome, Refusal, Release, Site, Tag, Whole, ALL_MAX,
+    Access, Actor, Bound, Branch, Caller, ChangeFilter, ChangeNo, Cite, CodeHost, CommitId, Login,
+    Outcome, Refusal, Release, RepoPath, Rev, Site, Tag, Unread, Whole, Window, ALL_MAX,
 };
 
 fn v(s: &str) -> Ver {
@@ -174,16 +177,18 @@ impl World for Fake {
             .cloned()
             .ok_or_else(|| format!("cannot get {url}"))
     }
-    fn gh_releases(&self, repo: &str) -> Result<Vec<Release>, String> {
+    fn gh_releases(&self, repo: &str) -> Result<Page<Release>, String> {
         self.host(repo)?
             .releases(ALL_MAX)
             .map(Whole::into_items)
+            .map(Page::of)
             .map_err(|o| o.line().to_string())
     }
-    fn gh_tags(&self, repo: &str) -> Result<Vec<Tag>, String> {
+    fn gh_tags(&self, repo: &str) -> Result<Page<Tag>, String> {
         self.host(repo)?
             .tags(ALL_MAX)
             .map(Whole::into_items)
+            .map(Page::of)
             .map_err(|o| o.line().to_string())
     }
     fn unpack(&self, _: &[u8], member: &str) -> Result<String, String> {
@@ -223,15 +228,38 @@ fn gh_tags(names: &[&str]) -> fake::World {
     names.iter().fold(fake::World::new(), |w, t| w.tag(t, &at))
 }
 
-/// Pins' main argued without a tree: the code host is never asked.
-fn no_host(_: &str) -> Got<Box<dyn CodeHost + Send>> {
-    Err(Outcome::Refused(Refusal::Unsupported))
+/// Readers that refuse everything, for arguments that never reach the
+/// site.
+fn no_pages() -> Pages {
+    (
+        Box::new(|_: &str| Err(Outcome::Refused(Refusal::Unsupported)))
+            as Box<super::curl::AnonReleases>,
+        Box::new(|_: &str| Err(Outcome::Refused(Refusal::Unsupported)))
+            as Box<super::curl::AnonTags>,
+    )
 }
 
-/// An anonymous host over a fake world, of the shape the console wires:
-/// the handle is made per read, from the world, for the anonymous actor.
-fn anon_of(world: fake::World) -> Box<super::AnonHost> {
-    Box::new(move |_| fake::FakeSite::new(&world).code_host(&Actor::Anonymous, Caller::new("pins")))
+/// The consumer's page readers over a fake world, of the shape the
+/// console wires: the handle per read, its answer into the one page.
+fn pages_of(world: fake::World) -> Pages {
+    let world = std::sync::Arc::new(world);
+    let r = {
+        let world = world.clone();
+        Box::new(move |_: &str| {
+            let mut host =
+                fake::FakeSite::new(&world).code_host(&Actor::Anonymous, Caller::new("pins"))?;
+            Ok(Page::of(host.releases(ALL_MAX)?.into_items()))
+        }) as Box<super::curl::AnonReleases>
+    };
+    let t = {
+        let world = world.clone();
+        Box::new(move |_: &str| {
+            let mut host =
+                fake::FakeSite::new(&world).code_host(&Actor::Anonymous, Caller::new("pins"))?;
+            Ok(Page::of(host.tags(ALL_MAX)?.into_items()))
+        }) as Box<super::curl::AnonTags>
+    };
+    (r, t)
 }
 
 /// A `curl` stub the test's world runs by its path: the PATH every other
@@ -311,9 +339,9 @@ fn the_pins_curl_carries_no_credential_and_the_reads_go_on_the_port() {
     // back into Curl::get, the kept arguments would carry a header and
     // this test would fail.
     let stub = StubbedCurl::new("https://pins-stub.invalid/", "pinned body");
-    let host = anon_of(gh_releases(&["v2.1.0"]));
+    let pages = pages_of(gh_releases(&["v2.1.0"]));
     let world = super::Curl {
-        anon: &*host,
+        pages: &pages,
         curl: stub.path(),
     };
     let url = "https://pins-stub.invalid/tool/tool.tgz";
@@ -326,7 +354,11 @@ fn the_pins_curl_carries_no_credential_and_the_reads_go_on_the_port() {
     // back and tools::versions does the pruning, so the read carries it.
     let releases = world.gh_releases("cli/cli").expect("the port answers");
     assert_eq!(
-        releases.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+        releases
+            .items
+            .iter()
+            .map(|r| r.tag.as_str())
+            .collect::<Vec<_>>(),
         ["v99.0.0", "v2.1.0"]
     );
     let kept = stub.lines("pins-stub.invalid");
@@ -353,7 +385,7 @@ fn a_refused_read_is_said_with_the_project_and_the_refusal_words() {
     // The wiring answers Err when it cannot make an anonymous reader at
     // all; the pins say it in our words, naming the project.
     let world = super::Curl {
-        anon: &no_host,
+        pages: &no_pages(),
         curl: "curl",
     };
     assert_eq!(
@@ -372,9 +404,9 @@ fn an_answer_over_the_bound_fails_closed_with_the_bound_words() {
     // the bound's words, for tags and for releases alike.
     let many: Vec<String> = (0..=ALL_MAX.get()).map(|i| format!("1.0.{i}")).collect();
     let names: Vec<&str> = many.iter().map(String::as_str).collect();
-    let host = anon_of(gh_tags(&names));
+    let pages = pages_of(gh_tags(&names));
     let world = super::Curl {
-        anon: &*host,
+        pages: &pages,
         curl: "curl",
     };
     assert_eq!(
@@ -382,39 +414,44 @@ fn an_answer_over_the_bound_fails_closed_with_the_bound_words() {
         "cannot read rust-lang/rustup: the answer is longer than its bound"
     );
     let over = gh_releases(&many.iter().map(String::as_str).collect::<Vec<_>>());
-    let host = anon_of(over);
+    let pages = pages_of(over);
     let world = super::Curl {
-        anon: &*host,
+        pages: &pages,
         curl: "curl",
     };
     assert_eq!(
         world.gh_releases("cli/cli").unwrap_err(),
         "cannot read cli/cli: the answer is longer than its bound"
     );
-    // Up to the bound the whole list is read.
+    // Past the page's own count the consumer takes the page and no more:
+    // the first hundred, in the order read, with the page flagged full.
     let some: Vec<&str> = names[..ALL_MAX.get() as usize].to_vec();
-    let host = anon_of(gh_tags(&some));
+    let pages = pages_of(gh_tags(&some));
     let world = super::Curl {
-        anon: &*host,
+        pages: &pages,
         curl: "curl",
     };
-    assert_eq!(
-        world
-            .gh_tags("rust-lang/rustup")
-            .expect("1000 are read")
-            .len(),
-        1000
-    );
+    let page = world.gh_tags("rust-lang/rustup").expect("the page is read");
+    assert_eq!(page.items.len(), PAGE as usize);
+    assert!(page.full, "a list longer than the page is a full page");
+    assert_eq!(page.items[0].name.as_str(), "1.0.0", "the order read");
 }
 
 /// The pins' words for a read of cli/cli that the anonymous handle
 /// answers with `fault`.
 fn said_of(fault: fake::Fault) -> String {
-    let faulty = fake::Faulty::new(fake::FakeSite::new(&gh_releases(&["v2.1.0"])))
+    let answers = gh_releases(&["v2.1.0"]);
+    let faulty = fake::Faulty::new(fake::FakeSite::new(&answers))
         .on(fake::Op::CodeHost(fake::CodeHostOp::Releases), fault);
-    let anon = move |_: &str| faulty.code_host(&Actor::Anonymous, Caller::new("pins"));
+    let pages: Pages = (
+        Box::new(move |_: &str| {
+            let mut host = faulty.code_host(&Actor::Anonymous, Caller::new("pins"))?;
+            Ok(Page::of(host.releases(ALL_MAX)?.into_items()))
+        }) as Box<super::curl::AnonReleases>,
+        no_pages().1,
+    );
     let world = super::Curl {
-        anon: &anon,
+        pages: &pages,
         curl: "curl",
     };
     world.gh_releases("cli/cli").unwrap_err()
@@ -455,6 +492,770 @@ fn a_read_that_timed_out_is_said_as_a_timeout() {
         said_of(late),
         "cannot read cli/cli: timed out; it may have been sent"
     );
+}
+
+/// A scripted `curl` the real reads run by their path, answering from
+/// fixture text as the World's curl stubs do: each call keeps its
+/// arguments as one line in the log and the four token variables it was
+/// given as one line beside it; the read of a named url answers its body,
+/// any other read fails as `curl -f` fails on a 404, so a stub that grants
+/// nothing cannot pass as an answer. No law touches a network.
+struct ScriptedCurl {
+    /// Keeps the stub's directory alive: the guard removes it when it drops.
+    _dir: TestDir,
+    /// The log line of each call, for the law to read.
+    log: PathBuf,
+    /// The token lines each call kept.
+    env_log: PathBuf,
+    /// The stub, which the wiring runs.
+    curl: PathBuf,
+}
+
+impl ScriptedCurl {
+    /// A stub answering the url `url` with `body` for each pair given; a
+    /// read of any other url fails as `curl -f` fails on a 404.
+    fn new(answers: &[(&str, &str)]) -> ScriptedCurl {
+        let dir = TestDir::short();
+        let log = dir.join("read.log");
+        let env_log = dir.join("read-env.log");
+        let mut cases = String::from("\t:\n");
+        for (url, body) in answers {
+            cases.push_str(&format!(
+                "\tcase $a in {url}*) printf '%s' '{body}'; exit 0 ;;\nesac\n"
+            ));
+        }
+        let script = format!(
+            "#!/bin/sh\n\
+             {{ sep=\"\"; for a in \"$@\"; do printf '%s%s' \"$sep\" \"$a\"; sep=\" \"; done; printf '\\n'; }} >> '{}'\n\
+             printf 'GH_TOKEN=%s GITHUB_TOKEN=%s GH_ENTERPRISE_TOKEN=%s GITHUB_ENTERPRISE_TOKEN=%s\\n' \"${{GH_TOKEN-}}\" \"${{GITHUB_TOKEN-}}\" \"${{GH_ENTERPRISE_TOKEN-}}\" \"${{GITHUB_ENTERPRISE_TOKEN-}}\" >> '{}'\n\
+             for a in \"$@\"; do\n{cases}done\n\
+             printf 'curl: (22) The requested URL returned error: 404\\n' >&2\n\
+             exit 22\n",
+            log.display(),
+            env_log.display(),
+        );
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).expect("the stub bin");
+        // The executable is made by `install` in a child, never opened for
+        // writing by this process, as the curl stubs are.
+        let curl = bin.join("curl");
+        tehas_core::testing::write_exe(&curl, script).expect("the stub");
+        ScriptedCurl {
+            _dir: dir,
+            log,
+            env_log,
+            curl,
+        }
+    }
+
+    /// The stub's path, as the wiring runs it.
+    fn path(&self) -> &str {
+        self.curl.to_str().expect("a UTF-8 stub path")
+    }
+
+    /// The kept lines of calls whose arguments name `needle`.
+    fn calls(&self, needle: &str) -> Vec<String> {
+        let text = fs::read_to_string(&self.log).unwrap_or_default();
+        text.lines()
+            .filter(|l| l.contains(needle))
+            .map(String::from)
+            .collect()
+    }
+
+    /// The token lines the calls kept.
+    fn tokens(&self) -> String {
+        fs::read_to_string(&self.env_log).unwrap_or_default()
+    }
+}
+
+/// The JSON array a releases read of these tags answers: each published
+/// its own minute of 2026-11-01, neither a draft nor a prerelease, with no
+/// files.
+fn releases_json(tags: &[&str]) -> String {
+    let items: Vec<String> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            format!(
+                "{{\"id\":{},\"tag_name\":\"{t}\",\"name\":\"{t}\",\"draft\":false,\
+                 \"prerelease\":false,\"published_at\":\"2026-11-01T{:02}:{:02}:00Z\",\
+                 \"body\":\"\",\"html_url\":\"https://github.com/p/p/releases/tag/{t}\",\
+                 \"assets\":[]}}",
+                i + 1,
+                i / 60,
+                i % 60
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The JSON array a tags read of these names answers, each at its own
+/// commit.
+fn tags_json(names: &[&str]) -> String {
+    let items: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            format!(
+                "{{\"name\":\"{t}\",\"commit\":{{\"sha\":\"{:040x}\"}}}}",
+                i + 1
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The scripted curl's answers of every project the pins name, mirroring
+/// what `sources()` gives the Fake: each tool's project releases, and
+/// rustup's tags, each the one page its read asks.
+fn curl_answers() -> Vec<(String, String)> {
+    vec![
+        (read_url("cli/cli", "releases"), releases_json(&["v2.1.0"])),
+        (
+            read_url("oven-sh/bun", "releases"),
+            releases_json(&["bun-v1.1.0"]),
+        ),
+        (
+            read_url("koalaman/shellcheck", "releases"),
+            releases_json(&["v0.11.0", "v0.12.0"]),
+        ),
+        (
+            read_url("jqlang/jq", "releases"),
+            releases_json(&["jq-1.8.2"]),
+        ),
+        (
+            read_url("rust-lang/rust", "releases"),
+            releases_json(&["1.99.1"]),
+        ),
+        (read_url("rust-lang/rustup", "tags"), tags_json(&["1.29.2"])),
+        (
+            read_url("DeusData/codebase-memory-mcp", "releases"),
+            releases_json(&["v0.12.1"]),
+        ),
+        (
+            read_url("google/osv-scanner", "releases"),
+            releases_json(&["v2.7.0", "v2.7.1"]),
+        ),
+        (
+            read_url("nextest-rs/nextest", "releases"),
+            releases_json(&[
+                "cargo-nextest-0.9.1",
+                "cargo-nextest-0.9.2",
+                "nextest-runner-0.99.0",
+            ]),
+        ),
+    ]
+}
+
+/// The Fake of the npm, nodejs, crates.io and Docker reads whose code
+/// host reads run the real wiring: the plain anonymous curl call of the
+/// wiring's program, said by the Curl world in the pins' words, as main
+/// wires it.
+struct CurlWorld {
+    fake: Fake,
+    curl: AnonCurl,
+}
+
+impl World for CurlWorld {
+    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.fake.get(url)
+    }
+    fn gh_releases(&self, repo: &str) -> Result<Page<Release>, String> {
+        super::Curl {
+            pages: &self.curl.pages(),
+            curl: "curl",
+        }
+        .gh_releases(repo)
+    }
+    fn gh_tags(&self, repo: &str) -> Result<Page<Tag>, String> {
+        super::Curl {
+            pages: &self.curl.pages(),
+            curl: "curl",
+        }
+        .gh_tags(repo)
+    }
+    fn unpack(&self, archive: &[u8], member: &str) -> Result<String, String> {
+        self.fake.unpack(archive, member)
+    }
+    fn npm_cutoff(&self) -> Option<String> {
+        self.fake.npm_cutoff()
+    }
+    fn npm_lock(&self, dir: &Path) -> Result<(), String> {
+        self.fake.npm_lock(dir)
+    }
+    fn vendor_solid(&self, root: &Path) -> Result<(), String> {
+        self.fake.vendor_solid(root)
+    }
+}
+
+/// The answers as `(&str, &str)` pairs, for the stub's constructor.
+fn as_pairs(answers: &[(String, String)]) -> Vec<(&str, &str)> {
+    answers
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_releases_answer_of_two_releases_reads_into_the_ports_shapes_in_the_order_read() {
+    let body = json!([
+        {"id": 7, "tag_name": "v2.1.0", "name": "Two one zero", "draft": false,
+         "prerelease": false, "published_at": "2026-11-01T00:00:00Z", "body": "notes one",
+         "html_url": "https://github.com/cli/cli/releases/tag/v2.1.0",
+         "assets": [{"id": 70, "name": "tool.bin", "size": 12}]},
+        {"id": 8, "tag_name": "v2.2.0-beta.1", "name": null, "draft": false,
+         "prerelease": true, "published_at": null, "body": null,
+         "html_url": "https://github.com/cli/cli/releases/tag/v2.2.0-beta.1",
+         "assets": []},
+    ])
+    .to_string();
+    let stub = ScriptedCurl::new(&[(&read_url("cli/cli", "releases"), &body)]);
+    let mut host = (AnonCurl::at(stub.path()).anon())("cli/cli").expect("a handle");
+    let got = host
+        .releases(ALL_MAX)
+        .expect("the answer reads")
+        .into_items();
+    assert_eq!(
+        got.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+        ["v2.1.0", "v2.2.0-beta.1"],
+        "the order the site answered, not a sorted one"
+    );
+    let first = &got[0];
+    assert_eq!(first.id.as_str(), "7");
+    assert_eq!(first.title, "Two one zero");
+    assert!(!first.draft && !first.prerelease);
+    assert_eq!(
+        first.published,
+        Some(tehas_ports::At::new(
+            tehas_core::time::from_iso("2026-11-01T00:00:00Z").expect("a time")
+        ))
+    );
+    assert_eq!(first.notes, "notes one");
+    assert_eq!(
+        first.link.as_str(),
+        "https://github.com/cli/cli/releases/tag/v2.1.0"
+    );
+    assert_eq!(first.files.len(), 1);
+    assert_eq!(first.files[0].name.as_str(), "tool.bin");
+    assert_eq!(first.files[0].size, 12);
+    let second = &got[1];
+    assert!(second.title.is_empty() && second.notes.is_empty());
+    assert!(second.prerelease);
+    assert_eq!(second.published, None);
+    assert!(second.files.is_empty());
+}
+
+#[test]
+fn a_tags_answer_reads_into_the_ports_shapes_in_the_order_read() {
+    let stub = ScriptedCurl::new(&[(
+        &read_url("rust-lang/rustup", "tags"),
+        tags_json(&["1.29.2", "1.28.0"]).as_str(),
+    )]);
+    let mut host = (AnonCurl::at(stub.path()).anon())("rust-lang/rustup").expect("a handle");
+    let got = host.tags(ALL_MAX).expect("the answer reads").into_items();
+    assert_eq!(
+        got.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["1.29.2", "1.28.0"]
+    );
+    assert_eq!(got[0].commit.as_str(), format!("{:040x}", 1));
+    assert_eq!(got[1].commit.as_str(), format!("{:040x}", 2));
+    // The list names no tag's time and no annotation.
+    assert_eq!(got[0].at, None);
+    assert!(!got[0].annotated);
+}
+
+#[test]
+fn each_project_is_asked_once_per_run_however_many_tools_name_it() {
+    let releases_url = read_url("cli/cli", "releases");
+    let tags_url = read_url("cli/cli", "tags");
+    let stub = ScriptedCurl::new(&[(&releases_url, releases_json(&["v2.1.0"]).as_str())]);
+    let curl = AnonCurl::at(stub.path());
+    let pages = curl.pages();
+    let world = super::Curl {
+        pages: &pages,
+        curl: "curl",
+    };
+    for _ in 0..3 {
+        let got = world.gh_releases("cli/cli").expect("the read answers");
+        assert_eq!(got.items.len(), 1);
+    }
+    assert_eq!(
+        stub.calls(&releases_url).len(),
+        1,
+        "the second and third asking came from the first answer, with no second child"
+    );
+    // The tags of the same project are the run's one tags read, asked
+    // once per run too, however many times it is asked and whatever the
+    // answer was.
+    let no_tags = ScriptedCurl::new(&[]);
+    let curl = AnonCurl::at(no_tags.path());
+    let pages = curl.pages();
+    let world = super::Curl {
+        pages: &pages,
+        curl: "curl",
+    };
+    for _ in 0..2 {
+        assert!(world.gh_tags("cli/cli").is_err(), "the stub grants no tags");
+    }
+    assert_eq!(
+        no_tags.calls(&tags_url).len(),
+        1,
+        "the failed tags read was asked of the site once per run"
+    );
+}
+
+#[test]
+fn a_broken_answer_is_refused_with_a_line_naming_the_project() {
+    // An answer that is no JSON array: refused by the Curl world in the
+    // pins' words, naming the project, and once asked per run however
+    // many times it is asked again.
+    let url = read_url("cli/cli", "releases");
+    let stub = ScriptedCurl::new(&[(&url, "not json at all")]);
+    let curl = AnonCurl::at(stub.path());
+    let pages = curl.pages();
+    let world = super::Curl {
+        pages: &pages,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the answer does not read"
+    );
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the answer does not read"
+    );
+    assert_eq!(
+        stub.calls(&url).len(),
+        1,
+        "the broken first answer served the second asking, with no second child"
+    );
+    let said = read_array(stub.path(), &url).unwrap_err().said;
+    assert_eq!(said, format!("cannot get {url}: the answer does not read"));
+    // An item that misses its tag does not read either.
+    let stub = ScriptedCurl::new(&[(&url, "[{\"id\": 1}]")]);
+    let curl = AnonCurl::at(stub.path());
+    let pages = curl.pages();
+    let world = super::Curl {
+        pages: &pages,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the answer does not read"
+    );
+    // A read the site did not grant fails closed too, said as the
+    // operations library says a curl that came back with a status.
+    let stub = ScriptedCurl::new(&[]);
+    let curl = AnonCurl::at(stub.path());
+    let pages = curl.pages();
+    let world = super::Curl {
+        pages: &pages,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: not found, or not visible to this actor"
+    );
+}
+
+#[test]
+fn a_missing_program_is_a_failure_naming_curl() {
+    // The wiring's program is the curl on the PATH, and a law hands its
+    // scripted fake to that field by its path.
+    assert_eq!(AnonCurl::on_path().curl, "curl");
+    let said = read_array(
+        "/nonexistent/tehas-pins-curl",
+        &read_url("cli/cli", "releases"),
+    )
+    .unwrap_err()
+    .said;
+    assert!(
+        said.starts_with("cannot run /nonexistent/tehas-pins-curl"),
+        "{said}"
+    );
+    // On the ports' road the run fails closed with the neutral words.
+    let curl = AnonCurl::at("/nonexistent/tehas-pins-curl");
+    let pages = curl.pages();
+    let world = super::Curl {
+        pages: &pages,
+        curl: "curl",
+    };
+    assert_eq!(
+        world.gh_releases("cli/cli").unwrap_err(),
+        "cannot read cli/cli: the site could not be reached"
+    );
+}
+
+#[test]
+fn the_unserved_methods_of_the_anon_curl_handle_refuse_with_no_child_started() {
+    // A stub that grants nothing: were any method to start a child, its
+    // call would stand in the log.
+    let stub = ScriptedCurl::new(&[]);
+    let mut host = (AnonCurl::at(stub.path()).anon())("cli/cli").expect("a handle");
+    let refused = Outcome::Refused(Refusal::Unsupported);
+    let commit = CommitId::new("f".repeat(40)).expect("a commit");
+    let tag = tehas_ports::TagName::new("v1.0.0").expect("a tag");
+    assert_eq!(host.facts().unwrap_err(), refused);
+    assert_eq!(
+        host.branch(&Branch::new("main").expect("a branch"))
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        host.file(
+            &RepoPath::new("README.md").expect("a path"),
+            &Rev::Commit(commit.clone()),
+            1024,
+        )
+        .unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        host.changes(&ChangeFilter::default(), ALL_MAX).unwrap_err(),
+        refused
+    );
+    let no = ChangeNo::new(7).expect("a number");
+    assert_eq!(host.change(no, ALL_MAX).unwrap_err(), refused);
+    assert_eq!(host.changed_files(no, ALL_MAX).unwrap_err(), refused);
+    assert_eq!(
+        host.activity(no, Window::Whole(ALL_MAX)).unwrap_err(),
+        refused
+    );
+    assert_eq!(host.checks(&commit, None).unwrap_err(), refused);
+    assert_eq!(
+        host.recent_tags(NonZeroU32::new(5).expect("five"))
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(host.resolve_tag(&tag).unwrap_err(), refused);
+    assert_eq!(
+        host.recent_releases(NonZeroU32::new(5).expect("five"))
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(host.latest_release().unwrap_err(), refused);
+    assert_eq!(host.release(&tag).unwrap_err(), refused);
+    assert_eq!(
+        host.download(
+            &tag,
+            &tehas_ports::FileName::new("x.bin").expect("a file"),
+            1024,
+            &mut std::io::sink()
+        )
+        .unwrap_err(),
+        refused
+    );
+    assert_eq!(
+        host.archive(&commit, 1024, &mut std::io::sink())
+            .unwrap_err(),
+        refused
+    );
+    assert_eq!(host.delta(None, ALL_MAX).unwrap_err(), refused);
+    assert_eq!(host.remote(Access::Fetch).unwrap_err(), refused);
+    // The report and cite duties answer empty, as unserved names do.
+    assert!(host.take_reports().is_empty());
+    assert_eq!(host.cite(&Cite::Account(Login::new("someone"))), "");
+    assert_eq!(host.link(&Cite::Account(Login::new("someone"))), None);
+    assert!(
+        stub.calls("").is_empty(),
+        "a method started a child: {:?}",
+        stub.calls("")
+    );
+}
+
+#[test]
+fn the_curl_child_starts_with_no_token_and_its_argv_carries_no_credential() {
+    // The task program never sets, reads, or forwards a credential for
+    // these reads: even with the account's token variables in the air,
+    // the child is started without them; `-q` stands first, so the
+    // person's curl file is never read; and no argument of the family
+    // asks for a header, an authorization or the netrc.
+    let url = read_url("cli/cli", "releases");
+    let stub = ScriptedCurl::new(&[(&url, releases_json(&["v2.1.0"]).as_str())]);
+    std::env::set_var("GH_TOKEN", "tehas-pins-law-token");
+    std::env::set_var("GITHUB_TOKEN", "tehas-pins-law-token-two");
+    std::env::set_var("GH_ENTERPRISE_TOKEN", "tehas-pins-law-token-three");
+    std::env::set_var("GITHUB_ENTERPRISE_TOKEN", "tehas-pins-law-token-four");
+    let curl = AnonCurl::at(stub.path());
+    let pages = curl.pages();
+    let world = super::Curl {
+        pages: &pages,
+        curl: "curl",
+    };
+    let got = world.gh_releases("cli/cli");
+    std::env::remove_var("GH_TOKEN");
+    std::env::remove_var("GITHUB_TOKEN");
+    std::env::remove_var("GH_ENTERPRISE_TOKEN");
+    std::env::remove_var("GITHUB_ENTERPRISE_TOKEN");
+    assert!(got.is_ok(), "{:?}", got.unwrap_err());
+    let kept = stub.tokens();
+    assert_eq!(
+        kept, "GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN=\n",
+        "a token rode the read"
+    );
+    // The argv is the World's curl family with `-q` first and the read
+    // url, and nothing else: one call, no header, no netrc, no second
+    // page asked of the run.
+    let lines = stub.calls("api.github.com");
+    assert_eq!(
+        lines,
+        [format!(
+            "-q -fsSL --max-time 600 --retry 3 -A tehas-pins -w {} -K - {url}",
+            super::LIMIT_OUT
+        )],
+        "the pins read as it runs"
+    );
+    let line = &lines[0];
+    assert!(
+        line.starts_with("-q "),
+        "the personal curl file could be read: {line}"
+    );
+    let said = line.to_ascii_lowercase();
+    for word in [
+        "-h ",
+        "--header",
+        "authorization",
+        "netrc",
+        "token",
+        "oauth",
+        "paginate",
+    ] {
+        assert!(!said.contains(word), "the read carries {word}: {line}");
+    }
+}
+
+#[test]
+fn the_pins_check_reads_the_pins_through_the_real_wiring() {
+    // Not only through the old fake handle: the check's releases and
+    // tags come over the real AnonCurl, run against the scripted curl,
+    // with the npm, nodejs, crates.io and Docker reads still the Fake's.
+    let answers = curl_answers();
+    let stub = ScriptedCurl::new(&as_pairs(&answers));
+    let dir = tree();
+    let world = CurlWorld {
+        fake: sources(),
+        curl: AnonCurl::at(stub.path()),
+    };
+    let lines = check(&dir, &world).unwrap();
+    for want in [
+        "Node 22.1.0 22.2.0 held 24.0.0",
+        "gh 2.1.0 2.1.0",
+        "shellcheck 0.11.0 0.12.0",
+        "jq 1.8.2 1.8.2",
+        "rustup 1.29.2 1.29.2",
+        "OSV-Scanner 2.7.0 2.7.1",
+        "cargo-nextest 0.9.1 0.9.2",
+    ] {
+        assert!(lines.contains(&want.to_string()), "{want}: {lines:?}");
+    }
+    // The budget kept: a second run of the check over the same wiring
+    // asks the site nothing more, and the first asked each read url once.
+    let lines2 = check(&tree(), &world).unwrap();
+    assert_eq!(lines2, lines);
+    for (url, _) in &answers {
+        assert_eq!(
+            stub.calls(url).len(),
+            1,
+            "{url} was asked more than once per run"
+        );
+    }
+    // No code host read went through the World's curl.
+    assert!(world
+        .fake
+        .asked
+        .borrow()
+        .iter()
+        .all(|u| !u.starts_with("https://api.github")));
+}
+
+#[test]
+fn the_pins_move_reads_the_pins_through_the_real_wiring() {
+    let answers = curl_answers();
+    let stub = ScriptedCurl::new(&as_pairs(&answers));
+    let dir = tree();
+    let world = CurlWorld {
+        fake: Fake {
+            unpacked: vipune_engine(NEW_REV),
+            lock: lock("1.5.0"),
+            ..sources()
+        },
+        curl: AnonCurl::at(stub.path()),
+    };
+    let out = run(&dir, Some("v0.3.0"), &world).unwrap();
+    assert_eq!(
+        out,
+        [
+            "moved Node: 22.1.0 to 22.2.0",
+            "moved shellcheck: 0.11.0 to 0.12.0",
+            "moved Pi: 1.4.0 to 1.5.0",
+            &format!("moved vipune model: {REV} to {NEW_REV}"),
+            "moved vipune: 0.15.0 to 0.20.2",
+            "moved OSV-Scanner: 2.7.0 to 2.7.1",
+            "moved cargo-nextest: 0.9.1 to 0.9.2",
+            "moved tsc: 7.0.2 to 7.0.3",
+            "moved Caddy: 2.11.7 to 2.11.8",
+            "held Node: 22.2.0, 24.0.0 is out",
+            "held Pi: 1.5.0, 2.0.0 is out",
+            "held tsc: 7.0.3, 8.0.0 is out",
+        ]
+    );
+    let env = fs::read_to_string(dir.join("host/versions.env")).unwrap();
+    assert_eq!(env_get(&env, "GH_VERSION").as_deref(), Some("2.1.0"));
+    for (url, _) in &answers {
+        assert_eq!(
+            stub.calls(url).len(),
+            1,
+            "{url} was asked more than once per run"
+        );
+    }
+}
+
+#[test]
+fn check_refuses_in_its_own_words_when_a_read_fails() {
+    // The stub grants nothing: every tool whose source is the code host
+    // says so, in the pins' words, naming the project.
+    let stub = ScriptedCurl::new(&[]);
+    let world = CurlWorld {
+        fake: sources(),
+        curl: AnonCurl::at(stub.path()),
+    };
+    let e = check(&tree(), &world).unwrap_err();
+    assert!(e.starts_with("gh: cannot read cli/cli: "), "{e}");
+}
+
+#[test]
+fn a_full_page_is_answered_bounded_and_never_none() {
+    // The read asks one page of a hundred, never a paginated one. A page
+    // that comes back full cannot say the list ends there: it is a
+    // bounded read, said as the ports say a read cut past its bound,
+    // never vouched whole and never answered as none — asked at its own
+    // count and asked past the page's reach, as the pins ask it, alike.
+    // A page with room left is the whole list, in the order read.
+    let many: Vec<String> = (0..100).map(|i| format!("v1.0.{i}")).collect();
+    let names: Vec<&str> = many.iter().map(String::as_str).collect();
+    let url = read_url("cli/cli", "releases");
+    let stub = ScriptedCurl::new(&[(&url, &releases_json(&names))]);
+    let curl = AnonCurl::at(stub.path());
+    let hundred = Bound::new(100).expect("a hundred");
+    let mut host = (curl.anon())("cli/cli").expect("a handle");
+    assert_eq!(
+        host.releases(hundred).unwrap_err(),
+        Outcome::Unread(Unread::Cut),
+        "a full page was vouched whole at the bound it exhausts"
+    );
+    // The pins' own ask goes past the page's reach, and the full page is
+    // the same bounded read there: the vouch of a whole list stands only
+    // for a page with room left, never as none either.
+    let mut host = (curl.anon())("cli/cli").expect("a handle");
+    assert_eq!(
+        host.releases(ALL_MAX).unwrap_err(),
+        Outcome::Unread(Unread::Cut),
+        "a full page was vouched whole past the bound it was asked at"
+    );
+    // The one page of the run was the only child the budget let out.
+    assert_eq!(stub.calls("api.github.com").len(), 1, "a second child ran");
+    // A page with room left is the whole list, in the order read.
+    let some: Vec<&str> = names[..99].to_vec();
+    let stub = ScriptedCurl::new(&[(&url, &releases_json(&some))]);
+    let mut host = (AnonCurl::at(stub.path()).anon())("cli/cli").expect("a handle");
+    assert_eq!(
+        host.releases(ALL_MAX)
+            .expect("room left on the page is a whole list")
+            .items()
+            .len(),
+        99
+    );
+    // The tags answer the same way, at both asks.
+    let tags_url = read_url("rust-lang/rustup", "tags");
+    let stub = ScriptedCurl::new(&[(&tags_url, tags_json(&names).as_str())]);
+    let curl = AnonCurl::at(stub.path());
+    let mut host = (curl.anon())("rust-lang/rustup").expect("a handle");
+    assert_eq!(
+        host.tags(hundred).unwrap_err(),
+        Outcome::Unread(Unread::Cut),
+        "a full tags page was vouched whole at the bound it exhausts"
+    );
+    let mut host = (curl.anon())("rust-lang/rustup").expect("a handle");
+    assert_eq!(
+        host.tags(ALL_MAX).unwrap_err(),
+        Outcome::Unread(Unread::Cut),
+        "a full tags page was vouched whole past the bound it was asked at"
+    );
+}
+
+/// The answers with cli/cli answering a page of exactly a hundred
+/// releases, the pinned `v2.1.0` among them or a later major alone.
+fn full_page_answers(with_pin: bool) -> Vec<(String, String)> {
+    let mut names: Vec<String> = (0..99).map(|i| format!("v9.0.{i}")).collect();
+    names.push(if with_pin {
+        "v2.1.0".to_string()
+    } else {
+        "v9.0.99".to_string()
+    });
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut answers = curl_answers();
+    answers[0] = (read_url("cli/cli", "releases"), releases_json(&names));
+    answers
+}
+
+/// The check over a cli/cli that answers a full page, pin or none.
+fn check_with_full_page(with_pin: bool) -> Result<Vec<String>, String> {
+    let answers = full_page_answers(with_pin);
+    let stub = ScriptedCurl::new(&as_pairs(&answers));
+    let world = CurlWorld {
+        fake: sources(),
+        curl: AnonCurl::at(stub.path()),
+    };
+    check(&tree(), &world)
+}
+
+#[test]
+fn a_full_page_carrying_the_pin_is_read_and_the_check_says_how_far_it_read() {
+    // The newest pins, not the whole list: the check names the pin and
+    // its line says how far the read went.
+    let lines = check_with_full_page(true).expect("the page carries the pin");
+    let line = lines
+        .iter()
+        .find(|l| l.starts_with("gh "))
+        .expect("the gh line");
+    assert!(line.starts_with("gh 2.1.0 2.1.0"), "{line}");
+    assert!(
+        line.ends_with(" (read 100)"),
+        "the line hides the reach: {line}"
+    );
+}
+
+#[test]
+fn a_full_page_without_the_pin_is_refused_as_older_and_never_as_absent() {
+    // A pin older than the page is a refusal that says so, never the
+    // words of none: the list may continue past what was read.
+    let e = check_with_full_page(false).unwrap_err();
+    assert!(
+        e.starts_with("gh: none of the newest 100 releases of cli/cli"),
+        "{e}"
+    );
+    assert!(e.contains("refused, not said absent"), "{e}");
+    assert!(
+        !e.contains("lists no release"),
+        "a full page said none: {e}"
+    );
+}
+
+#[test]
+fn a_short_page_without_the_pin_may_be_answered_as_none() {
+    // A page with room left is the whole list: a pin it does not carry
+    // is absent, and the check is free to say so.
+    let mut answers = curl_answers();
+    answers[0] = (read_url("cli/cli", "releases"), releases_json(&[]));
+    let stub = ScriptedCurl::new(&as_pairs(&answers));
+    let world = CurlWorld {
+        fake: sources(),
+        curl: AnonCurl::at(stub.path()),
+    };
+    let e = check(&tree(), &world).unwrap_err();
+    assert!(e.contains("lists no release"), "{e}");
 }
 
 fn npm(versions: &[&str]) -> serde_json::Value {
@@ -796,12 +1597,12 @@ fn move_takes_a_release_or_a_prerelease_and_nothing_else() {
     for good in ["v1.0.0", "v1.0.0-beta.1", "v1.0.0-rc.2"] {
         let mut a = args(good);
         a.push("/nonexistent/tehas-pins-root".to_string());
-        assert_ne!(super::main(&a, &no_host), 64, "{good}");
+        assert_ne!(super::main(&a, &no_pages()), 64, "{good}");
     }
     for bad in ["1.0.0", "v1.0", "v1.0.0-beta", "latest"] {
         let mut a = args(bad);
         a.push("/nonexistent/tehas-pins-root".to_string());
-        assert_eq!(super::main(&a, &no_host), 64, "{bad}");
+        assert_eq!(super::main(&a, &no_pages()), 64, "{bad}");
     }
 }
 

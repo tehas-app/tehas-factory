@@ -31,10 +31,6 @@ use tehas_ports::{
     At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, TicketKey, Window, Write, ALL_MAX,
 };
 
-/// What a claim answers when a poll before T4.7 made it whole: its parts
-/// after the mark are done already.
-const CLAIMED_1X: &str = "claimed whole";
-
 /// The name the status reads to know the poll ran it, and the value that means
 /// so. It is one of the names the load of the settings keeps.
 const FROM_POLL: (&str, &str) = ("TEHAS_FROM_POLL", "1");
@@ -651,19 +647,10 @@ impl Writer {
         let refresh_pr = a.get("refresh_pr").and_then(Value::as_u64);
         if let Some(pr) = refresh_pr {
             let word = "tehas:refreshing";
-            let args = vec![
-                "api".into(),
-                "-X".into(),
-                "POST".into(),
-                format!("repos/{}/issues/{pr}/labels", self.repo),
-                "-f".into(),
-                format!("labels[]={word}"),
-            ];
             let mark = tehas_ports::ChangeNo::new(pr).zip((self.mark_of)(word));
-            let wrote = match (self.looked_1x(pr, "change-mark", &args, None), mark) {
-                (Some(wrote), _) => wrote,
-                (None, Some((no, mark))) => self.send(pr, &Write::MarkChange { no, mark }),
-                (None, None) => Wrote::Failed(format!(": {word} is no mark this poll knows")),
+            let wrote = match mark {
+                Some((no, mark)) => self.send(pr, &Write::MarkChange { no, mark }),
+                None => Wrote::Failed(format!(": {word} is no mark this poll knows")),
             };
             let why = match wrote {
                 Wrote::Done(_) => None,
@@ -765,7 +752,7 @@ impl Writer {
         let removed = super::strings(a, "remove");
         let owner = self.host.owner.clone();
         let assign = !owner.is_empty() && refresh_pr.is_none();
-        let wrote = self.claim_mark(n, &removed, assign.then_some(owner.as_str()), log);
+        let wrote = self.claim_mark(n, log);
         match wrote {
             Wrote::Done(_) => {
                 // The claim took the issue: this is the process that
@@ -789,11 +776,8 @@ impl Writer {
         }
         *marked = true;
         self.starts += 1;
-        if let (Wrote::Done(ref out), Some(key)) = (&wrote, super::ticket(n)) {
-            // A claim a poll before T4.7 made whole is done whole.
-            if out != CLAIMED_1X {
-                self.claim_rest(n, &key, &removed, assign, log);
-            }
+        if let Some(key) = super::ticket(n) {
+            self.claim_rest(n, &key, &removed, assign, log);
         }
         // A record starts one cycle, and any start of the issue spends it.
         self.plan_start_drop(n);
@@ -1510,35 +1494,10 @@ impl Writer {
         self.restore(n, recorded, false, log);
     }
 
-    /// The claim's running mark, as a write of the tickets port. A 1.x
-    /// claim this poll's settle read gates it: one done is the whole claim
-    /// done (`CLAIMED_1X`). A mark the site did not answer is read back by
-    /// its settle rule: one that landed is not undone.
-    fn claim_mark(
-        &mut self,
-        n: u64,
-        removed: &[String],
-        owner: Option<&str>,
-        log: &mut Vec<String>,
-    ) -> Wrote {
-        let mut args: Vec<String> = ["issue", "edit", &n.to_string(), "--repo", &self.repo]
-            .map(str::to_string)
-            .to_vec();
-        args.extend(["--add-label".into(), "tehas:running".into()]);
-        for l in removed {
-            args.extend(["--remove-label".into(), l.clone()]);
-        }
-        let mut with = args.clone();
-        if let Some(owner) = owner {
-            with.extend(["--add-assignee".into(), owner.to_string()]);
-        }
-        for args in [with, args] {
-            match self.looked_1x(n, "label-add", &args, None) {
-                Some(Wrote::Done(_)) => return Wrote::Done(CLAIMED_1X.into()),
-                Some(wrote) => return wrote,
-                None => {}
-            }
-        }
+    /// The claim's running mark, as a write of the tickets port. A mark the
+    /// site did not answer is read back by its settle rule: one that landed
+    /// is not undone.
+    fn claim_mark(&mut self, n: u64, log: &mut Vec<String>) -> Wrote {
         let (Some(key), Some(mark)) = (super::ticket(n), (self.mark_of)("tehas:running")) else {
             return Wrote::Failed(String::new());
         };
