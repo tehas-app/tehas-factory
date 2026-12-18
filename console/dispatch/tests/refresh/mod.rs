@@ -85,6 +85,12 @@ pub fn head(world: &Site) -> String {
 pub fn host(name: &str, world: &Site, more: &[&str]) -> Case {
     let (w, served) = served_world(world, name, 2);
     w.env("TEHAS_BOT_LOGIN", "tehas-bot");
+    // The log the console's hand names when it gives a refresh to the
+    // dispatcher: a `tehas-dispatch refresh` run of a law writes there.
+    w.env(
+        "TEHAS_REFRESH_LOG",
+        w.home.join("logs/refresh.log").to_str().unwrap(),
+    );
     let owned = slot_lines(world, &w);
     let mut lines: Vec<&str> = owned.iter().map(String::as_str).collect();
     lines.extend_from_slice(more);
@@ -92,7 +98,12 @@ pub fn host(name: &str, world: &Site, more: &[&str]) -> Case {
     fs::create_dir_all(w.cycles_dir()).unwrap();
     pin_ready(&w);
     caps_full(&w);
-    let head = head(world);
+    // A case may host a site with no pull request at all: the failed
+    // answer asks for one that is not there.
+    let head = world
+        .head("work-50")
+        .map(|h| h.as_str().to_string())
+        .unwrap_or_default();
     Case {
         w,
         served,
@@ -150,6 +161,27 @@ pub fn asked_pr(w: &World, n: u64) {
 
 pub fn refresh_dir(w: &World) -> PathBuf {
     Home::new(&w.home).state(HomeState::Refreshes)
+}
+
+/// `tehasbot refresh --pr 50 [--json]` under the host's own environment,
+/// through the console as on a host: the console loads the instance's
+/// settings and hands the ask to `tehas-dispatch refresh`, the wiring asks
+/// the operator its one preflight, keeps the site, and the command reads its
+/// work item from the served fake. With `json` only standard output is kept,
+/// as the `--json` caller reads it.
+pub fn refresh_pr(c: &Case, json: bool) -> Run {
+    let front = c.w.t().join("front/bin/tehasbot");
+    let words = if json {
+        "refresh --pr 50 --json 2>/dev/null"
+    } else {
+        "refresh --pr 50"
+    };
+    c.w.sh(&format!("'{}' {words}", front.display()))
+}
+
+/// What `--pr 50` wrote to the log.
+pub fn refresh_log(c: &Case) -> String {
+    fs::read_to_string(c.w.home.join("logs/refresh.log")).unwrap_or_default()
 }
 
 /// Whether #7's request is still there: 1 or 0.

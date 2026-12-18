@@ -402,8 +402,9 @@ fn ticket_state_word(state: &TicketState) -> &'static str {
 /// it closes, its labels by name, and the open changes that close it). A
 /// closing issue whose item the board failed, or whose open list came back
 /// holding more than it took, fails the node: a closing list that cannot
-/// be trusted is no answer about conflicts.
-pub(super) fn pull(c: &ChangeDigest, work: &OpenWork, words: &Words) -> Value {
+/// be trusted is no answer about conflicts. `refresh` reads one pull request
+/// with it too, from its own two reads of the site.
+pub(crate) fn pull(c: &ChangeDigest, work: &OpenWork, words: &Words) -> Value {
     let named = |marks: &[Mark]| -> Vec<Value> {
         marks
             .iter()
