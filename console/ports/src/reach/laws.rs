@@ -1213,6 +1213,53 @@ fn two_rows_of_one_path_class_and_method_are_refused() {
 }
 
 #[test]
+fn a_method_at_one_place_under_two_credentials_is_refused() {
+    // The wire finds the row of a call by its method, so one method
+    // rides one row of a place alone, whatever the credentials of the
+    // rows beside it: the read of the marks under the factory's
+    // credential and the same read under the person's may not both
+    // name it, or the call would have to guess its row.
+    let mut r = reach();
+    let mut other = exact_marks();
+    other.credential = Class::Person;
+    r.exact.push(other);
+    let found = r.check().expect_err("one method rides one row alone");
+    assert!(
+        found.contains("depot.marks"),
+        "the refusal names the method: {found}"
+    );
+}
+
+#[test]
+fn the_three_rows_at_users_and_the_two_at_user_stand() {
+    // Rows of one place stand side by side when their methods are
+    // apart: three rows of the users read under the factory, none and
+    // the person's credentials, and the standing read beside the read
+    // of the assignable, the two of one credential and equal
+    // variables. The call answers from the row its method names.
+    let mut r = reach();
+    let mut bot = exact_marks();
+    bot.path = "/v9/yards/{owner}/sheds/{name}/users".to_string();
+    bot.methods = words(&["depot.users"]);
+    let mut group = exact_marks();
+    group.path = bot.path.clone();
+    group.credential = Class::None;
+    group.methods = words(&["depot.users_group"]);
+    let mut seen = exact_marks();
+    seen.path = bot.path.clone();
+    seen.credential = Class::Person;
+    seen.methods = words(&["depot.users_seen"]);
+    let mut standing = exact_marks();
+    standing.path = "/v9/yards/{owner}/sheds/{name}/user".to_string();
+    standing.methods = words(&["depot.standing"]);
+    let mut by_id = exact_marks();
+    by_id.path = standing.path.clone();
+    by_id.methods = words(&["depot.user_by_id"]);
+    r.exact.extend([bot, group, seen, standing, by_id]);
+    assert_eq!(r.check(), Ok(()), "the published places stand whole");
+}
+
+#[test]
 fn a_search_names_our_repository_once() {
     let s = search();
     for good in [

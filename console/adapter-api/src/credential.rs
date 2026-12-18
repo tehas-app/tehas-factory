@@ -150,6 +150,21 @@ impl Method {
         }
     }
 
+    /// The method's one name against the reach's rows and the table's
+    /// operations: with an underscore, as the rows and the design spell
+    /// it. The call enters under this name, so the row of the call is
+    /// found by the method of the call; the frame's word above keeps its
+    /// dashes and no row ever reads it.
+    pub fn row_word(self) -> &'static str {
+        match self {
+            Method::App => "app",
+            Method::IsGroup => "is_group",
+            Method::Mint => "mint",
+            Method::SignedIn => "signed_in",
+            Method::AppMade => "app_made",
+        }
+    }
+
     /// Whether the frame may carry a `for` project for this method at
     /// all: `app` alone, and `mint` under the `files` scope, which is
     /// the scope the settings row's host writes its unit with

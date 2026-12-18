@@ -10,7 +10,7 @@
 
 use super::derive::Derived;
 use tehas_core::plugin::dist;
-use tehas_ports::{Answers, Fit, Reach};
+use tehas_ports::{Answers, Reach};
 
 /// Every refusal of the derived entry, said whole. An empty list means
 /// the entry stands: the reach keeps its laws, the table loads inside it,
@@ -45,18 +45,48 @@ pub fn check(derived: &Derived) -> Vec<String> {
 
 /// An exact row no route of the table uses: a reach that lies idle is
 /// refused, for a row is read by the host at the shape it names and no
-/// route takes it there.
+/// route takes it there. Two laws, one each way. A row the credential
+/// ports answer alone — every method a credentials method — is decided
+/// at the place, on the verb and on the credential the route itself
+/// wears: the published tables name no credentials method in their
+/// methods, so a shared method could never be found there. Every other
+/// row keeps the shared method test whole — never at the first row the
+/// path alone finds, which called a used row of a place with several
+/// rows idle.
 fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
+    let table = adapter.routes();
     for row in &reach.exact {
-        let used = adapter.routes().routes.iter().any(|r| {
+        // The reach's own word for the credential ports (reach.rs): a
+        // port named `credentials.*`.
+        let ports_only =
+            !row.methods.is_empty() && row.methods.iter().all(|m| m.starts_with("credentials."));
+        let used = table.routes.iter().any(|r| {
             r.origin == row.origin
                 && super::diff::method_word(r.method).is_some_and(|m| m == row.method)
-                && r.path.as_deref().is_some_and(|path| {
-                    matches!(
-                        reach.template(&r.origin, &row.method, path),
-                        Ok(Fit::Exact(x)) if std::ptr::eq(x, row)
-                    )
-                })
+                && r.path
+                    .as_deref()
+                    .is_some_and(|path| of_one_place(&row.path, path))
+                && if ports_only {
+                    // Place, verb and credential decide, the credential
+                    // read from the route's own word: the row stands
+                    // where a route of its credential stands.
+                    r.credential() == credential_of(row.credential)
+                } else {
+                    // The row and the route share a method: some name of
+                    // the row whose entry in the table's methods lists
+                    // the route's operation, and that method's
+                    // credential is the credential of the row.
+                    row.methods.iter().any(|m| {
+                        table
+                            .methods
+                            .as_ref()
+                            .and_then(|ms| ms.get(m))
+                            .is_some_and(|p| {
+                                credential_of(row.credential) == p.credential
+                                    && p.operations.iter().any(|o| o == &r.operation)
+                            })
+                    })
+                }
         });
         if !used {
             return Some(format!(
@@ -66,6 +96,42 @@ fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether `route_path` runs at the place of `row_path`: the same
+/// number of segments, each pair equal or both a variable in braces.
+/// Two templates of one place answer each other as whole shapes; the
+/// first row a path binds is one row's answer to a call, not a route's
+/// answer to a row.
+fn of_one_place(row_path: &str, route_path: &str) -> bool {
+    let (row, route) = (segments(row_path), segments(route_path));
+    row.len() == route.len()
+        && row
+            .iter()
+            .zip(route.iter())
+            .all(|(x, y)| x == y || (is_variable(x) && is_variable(y)))
+}
+
+/// The segments of a path, split on its slashes.
+fn segments(path: &str) -> Vec<&str> {
+    path.split('/').collect()
+}
+
+/// Whether a segment is a variable: a word in braces.
+fn is_variable(segment: &str) -> bool {
+    segment.starts_with('{') && segment.ends_with('}') && segment.len() > 2
+}
+
+/// The credential a port method gives its calls, word for word of the
+/// credential the reach's row wears.
+fn credential_of(class: tehas_ports::Class) -> dist::routes::Credential {
+    match class {
+        tehas_ports::Class::Factory => dist::routes::Credential::Factory,
+        tehas_ports::Class::Person => dist::routes::Credential::Person,
+        tehas_ports::Class::None => dist::routes::Credential::None,
+        tehas_ports::Class::App => dist::routes::Credential::App,
+        tehas_ports::Class::Taken => dist::routes::Credential::Taken,
+    }
 }
 
 /// The corpus laws over every document the package carries, with the

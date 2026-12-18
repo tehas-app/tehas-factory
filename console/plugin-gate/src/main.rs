@@ -28,9 +28,9 @@
 //! question from the App's client it holds, and drops the token the call
 //! hands back at the seam; it opens no connection of its own to any
 //! provider. The link of the entry's sign-in page is rendered by core
-//! from the reach the release's entry ships (3.13); until an entry ships
-//! one, no exchange is wired and the sign-in steps answer as with the
-//! exchange cut.
+//! from the reach the release's entry ships (3.13): the release's entry
+//! ships its reach, so the exchange is wired; an entry that names none
+//! keeps the sign-in steps at the answer of the exchange cut.
 //!
 //! A press is not asked of a runner yet: it answers 503 until the runner
 //! implements [`Refresh`].
@@ -128,6 +128,12 @@ fn adapter_ports(
 fn client_value(home: &std::path::Path, name: &str) -> Result<String, String> {
     let dir = home.join(".config/tehas");
     let at = dir.join(name);
+    // A host that comes from 2.1 has the file under the carried old name
+    // alone: the family's carry opens it, its notice said once. Where
+    // neither name stands the new path is opened, so the message of a
+    // missing file names the new name; the new name wins where both
+    // stand. What is opened is what every check below is made over.
+    let at = tehas_core::carry::readable(&at).unwrap_or(at);
     let (shown, folder) = (at.display(), dir.display());
     let tight = |m: &std::fs::Metadata| m.permissions().mode() & 0o077 == 0;
     let cannot = || format!("{shown} cannot be read");
@@ -235,10 +241,11 @@ impl Exchange for Trading {
 
 /// The reach the release's default entry of the adapter holds, read from
 /// this program's own copies of the release's `api/plugins-default` and
-/// `api/adapter/component.pin`. `Ok(None)`: the shipped entry names no
-/// reach or no label, so the exchange wires nothing and the sign-in steps
-/// keep the answer of the cut until the entry ships its page. `Err`: a
-/// release that does not read at all, which the caller stops on.
+/// `api/adapter/component.pin`. `Ok(None)`: the entry names no reach or
+/// no label, so the exchange wires nothing and the sign-in steps keep
+/// the answer of the cut: the law of the unwired gate, for an entry
+/// without a reach. `Err`: a release that does not read at all, which
+/// the caller stops on.
 fn entry_reach() -> Result<Option<Reach>, String> {
     let pin =
         tehas_core::features::AdapterPin::parse(include_str!("../../../api/adapter/component.pin"))
@@ -250,8 +257,8 @@ fn entry_reach() -> Result<Option<Reach>, String> {
         Ok(entry) => Ok(entry.entry.reach.clone()),
         // An entry that singles out no adapter, or holds a reach the
         // rule refuses, is a release that does not read. One that names
-        // no label or no reach is only a release whose page is not cut
-        // yet (tehas-app/tehas-factory#5230's follow-on lands it).
+        // no label or no reach is an entry of no page, a shape this
+        // release no longer ships (tehas-app/tehas-factory#5230).
         Err(why) if why.contains("names no label") || why.contains("names no reach") => Ok(None),
         Err(why) => Err(why),
     }
@@ -462,6 +469,7 @@ mod tests {
     use tehas_adapter_api::sockets::{bind, opened_port, serves, Port, Socket, WORLD_PORTS};
     use tehas_adapter_api::words::Keys;
     use tehas_core::access::{GitHub as _, Permission};
+    use tehas_core::plugin::{CLIENT_ID_FILE, CLIENT_SECRET_FILE};
     use tehas_plugin::gate::Exchange;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
@@ -1228,30 +1236,145 @@ mod tests {
         let asked = String::from_utf8_lossy(&got.lock().unwrap()).to_string();
         assert!(asked.contains("realms"), "the preflight asked it: {asked}");
 
-        // Reachable, and the release's entry ships no page: the ports
-        // stand and no exchange is wired: the sign-in steps keep the
-        // answer of the cut until the entry ships one.
+        // Reachable, and an entry of no reach (the closure holds none):
+        // the ports stand and no exchange is wired: the law of the
+        // unwired gate, for an entry without a reach.
         let w = world();
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let (name, dir) = served.env();
         let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
         let (ports, exchange) = gate_wiring(&found, &home, || None).expect("the operator answers");
-        assert!(exchange.is_none(), "no reach ships no exchange");
+        assert!(exchange.is_none(), "an entry of no reach wires no exchange");
         assert_eq!(ports.public(), Ok(true));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&broken);
     }
 
+    /// The old name the carry table keeps for a file of the App's client.
+    fn old_client(name: &str) -> String {
+        tehas_core::carry::carried_new(name)
+            .expect("the family carries this file's name")
+            .old
+            .to_string()
+    }
+
+    /// A home with the config folder of the host's user alone, and a
+    /// socket directory beside it for the direct exchange.
+    fn client_homes(tag: &str) -> (PathBuf, PathBuf) {
+        let home = temp(tag);
+        let dir = home.join(".config/tehas");
+        std::fs::create_dir_all(&dir).expect("the directory is made");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("tight");
+        let sock = temp(&format!("{tag}-sock"));
+        std::fs::create_dir_all(&sock).expect("the directory is made");
+        (home, sock)
+    }
+
+    /// One file of the App's client, the host's user alone at mode 600.
+    fn put_client(dir: &Path, name: &str, value: &str) {
+        let at = dir.join(name);
+        std::fs::write(&at, format!("{value}\n")).expect("the file is put");
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600)).expect("tight");
+    }
+
     #[test]
-    fn the_shipped_release_reads_and_ships_no_page_yet() {
-        // The release's own files read whole. The shipped entry names no
-        // reach: the exchange wires nothing until the entry carries the
-        // entry's page, and then this reads Ok(Some(_)).
+    fn the_two_old_client_files_alone_make_the_exchange() {
+        // A host that comes from 2.1 has the App's client under the old
+        // names alone and nothing renames them: the page promises every
+        // old name is read until tehas 2.3, so the exchange opens.
+        let (home, sock) = client_homes("old-client-home");
+        let dir = home.join(".config/tehas");
+        put_client(&dir, &old_client(CLIENT_ID_FILE), "Iv1.client");
+        put_client(&dir, &old_client(CLIENT_SECRET_FILE), "s3cret");
+        let direct = lookup(&[(SOCK_DIR, sock.to_str().unwrap())]);
+        let t = make_exchange(&direct, &home, test_reach())
+            .expect("the two old files alone make the exchange");
+        assert_eq!(t.client_id, "Iv1.client");
+        assert_eq!(t.holder.secret.as_ref().map(|s| s.expose()), Some("s3cret"));
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&sock);
+    }
+
+    #[test]
+    fn where_both_client_names_stand_the_new_is_read() {
+        // The new name wins where both stand: the old files hold stale
+        // bytes and the exchange carries only the new ones.
+        let (home, sock) = client_homes("both-client-home");
+        let dir = home.join(".config/tehas");
+        put_client(&dir, &old_client(CLIENT_ID_FILE), "stale");
+        put_client(&dir, CLIENT_ID_FILE, "Iv1.client");
+        put_client(&dir, &old_client(CLIENT_SECRET_FILE), "stale");
+        put_client(&dir, CLIENT_SECRET_FILE, "s3cret");
+        let direct = lookup(&[(SOCK_DIR, sock.to_str().unwrap())]);
+        let t = make_exchange(&direct, &home, test_reach())
+            .expect("both names stand and the new one reads");
+        assert_eq!(t.client_id, "Iv1.client");
+        assert_eq!(t.holder.secret.as_ref().map(|s| s.expose()), Some("s3cret"));
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&sock);
+    }
+
+    #[test]
+    fn an_old_client_file_is_refused_as_a_new_one() {
+        // What is opened is what is held: a wide mode, a planted link and
+        // bytes of no client shape are refused over the old name exactly
+        // as they are over the new one.
+        let (home, _sock) = client_homes("old-refuse-home");
+        let dir = home.join(".config/tehas");
+        let old_id = dir.join(old_client(CLIENT_ID_FILE));
+        let refused = |want: &str| match client_value(&home, CLIENT_ID_FILE) {
+            Ok(_) => panic!("a refused old file answered as the App's client"),
+            Err(why) => assert!(why.contains(want), "{why}"),
+        };
+        put_client(&dir, &old_client(CLIENT_ID_FILE), "Iv1.client");
+        std::fs::set_permissions(&old_id, std::fs::Permissions::from_mode(0o644)).expect("loose");
+        refused("mode 600");
+        std::fs::set_permissions(&old_id, std::fs::Permissions::from_mode(0o600)).expect("tight");
+        std::fs::write(&old_id, "two\nlines\n").expect("the bytes are no line");
+        refused("is not one line");
+        std::fs::remove_file(&old_id).expect("the file is taken away");
+        let target = dir.join("other-line");
+        put_client(&dir, "other-line", "Iv1.client");
+        std::os::unix::fs::symlink(&target, &old_id).expect("a link is planted at the old name");
+        refused("no regular file");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_shipped_release_reads_and_ships_its_page() {
+        // The release's own files read whole, and the shipped entry
+        // ships its reach: from it and a client id the link of the
+        // sign-in page is made as main makes it at its start, through
+        // Trading::link, so a broken page stops here and not on a host.
+        let reach = entry_reach()
+            .expect("the release's files read")
+            .expect("the shipped entry ships its page");
+        let back = tehas_plugin::gate::signin_callback("plugins.example.org", false);
+        let t = Trading {
+            dir: PathBuf::from("/nowhere"),
+            keys: Arc::new(NoLend),
+            holder: Arc::new(Files {
+                id: "Iv1.client".to_string(),
+                secret: None,
+            }),
+            reach,
+            client_id: "Iv1.client".to_string(),
+        };
+        let link = t
+            .link("st1", &back)
+            .expect("the shipped page makes its link");
+        let link = link.as_str();
         assert!(
-            entry_reach().is_ok(),
-            "the release's files read: {:?}",
-            entry_reach().err()
+            link.starts_with("https://github.com/login/oauth/authorize?"),
+            "{link}"
         );
-        assert!(entry_reach().unwrap().is_none(), "no reach ships yet");
+        assert!(link.contains("client_id=Iv1.client"), "{link}");
+        assert!(link.contains("state=st1"), "{link}");
+        assert!(
+            link.contains("redirect_uri=https%3A%2F%2F"),
+            "the gate's own callback rides it escaped: {link}"
+        );
+        // No state is no link, as the law of the test entry holds.
+        assert!(t.link("", &back).is_err());
     }
 }
