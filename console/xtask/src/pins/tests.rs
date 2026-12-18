@@ -1096,35 +1096,34 @@ fn check_refuses_in_its_own_words_when_a_read_fails() {
 #[test]
 fn a_full_page_is_answered_bounded_and_never_none() {
     // The read asks one page of a hundred, never a paginated one. A page
-    // that comes back full cannot say the list ends there: asked at its
-    // own count it is a bounded read, said as the ports say a read cut
-    // past its bound, never vouched whole and never answered as none.
-    // The pins' own ask, past the page's reach, takes the page as the
-    // read's answer, never as none; a page with room left is the whole
-    // list, in the order read.
+    // that comes back full cannot say the list ends there: it is a
+    // bounded read, said as the ports say a read cut past its bound,
+    // never vouched whole and never answered as none — asked at its own
+    // count and asked past the page's reach, as the pins ask it, alike.
+    // A page with room left is the whole list, in the order read.
     let many: Vec<String> = (0..100).map(|i| format!("v1.0.{i}")).collect();
     let names: Vec<&str> = many.iter().map(String::as_str).collect();
     let url = read_url("cli/cli", "releases");
     let stub = ScriptedCurl::new(&[(&url, &releases_json(&names))]);
+    let curl = AnonCurl::at(stub.path());
     let hundred = Bound::new(100).expect("a hundred");
-    let mut host = (AnonCurl::at(stub.path()).anon())("cli/cli").expect("a handle");
+    let mut host = (curl.anon())("cli/cli").expect("a handle");
     assert_eq!(
         host.releases(hundred).unwrap_err(),
         Outcome::Unread(Unread::Cut),
         "a full page was vouched whole at the bound it exhausts"
     );
-    // The pins' ask: the read came and answers with its hundred items,
-    // never as none and never as a missing project.
-    let curl = AnonCurl::at(stub.path());
-    let anon = curl.anon();
-    let world = super::Curl {
-        anon: &*anon,
-        curl: "curl",
-    };
-    let got = world
-        .gh_releases("cli/cli")
-        .expect("the page answers the pins' read");
-    assert_eq!(got.len(), 100);
+    // The pins' own ask goes past the page's reach, and the full page is
+    // the same bounded read there: the vouch of a whole list stands only
+    // for a page with room left, never as none either.
+    let mut host = (curl.anon())("cli/cli").expect("a handle");
+    assert_eq!(
+        host.releases(ALL_MAX).unwrap_err(),
+        Outcome::Unread(Unread::Cut),
+        "a full page was vouched whole past the bound it was asked at"
+    );
+    // The one page of the run was the only child the budget let out.
+    assert_eq!(stub.calls("api.github.com").len(), 1, "a second child ran");
     // A page with room left is the whole list, in the order read.
     let some: Vec<&str> = names[..99].to_vec();
     let stub = ScriptedCurl::new(&[(&url, &releases_json(&some))]);
@@ -1136,14 +1135,21 @@ fn a_full_page_is_answered_bounded_and_never_none() {
             .len(),
         99
     );
-    // The tags answer the same way.
+    // The tags answer the same way, at both asks.
     let tags_url = read_url("rust-lang/rustup", "tags");
     let stub = ScriptedCurl::new(&[(&tags_url, tags_json(&names).as_str())]);
-    let mut host = (AnonCurl::at(stub.path()).anon())("rust-lang/rustup").expect("a handle");
+    let curl = AnonCurl::at(stub.path());
+    let mut host = (curl.anon())("rust-lang/rustup").expect("a handle");
     assert_eq!(
         host.tags(hundred).unwrap_err(),
         Outcome::Unread(Unread::Cut),
         "a full tags page was vouched whole at the bound it exhausts"
+    );
+    let mut host = (curl.anon())("rust-lang/rustup").expect("a handle");
+    assert_eq!(
+        host.tags(ALL_MAX).unwrap_err(),
+        Outcome::Unread(Unread::Cut),
+        "a full tags page was vouched whole past the bound it was asked at"
     );
 }
 

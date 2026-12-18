@@ -13,12 +13,12 @@
 //! in the arguments, so a pins read carries no credential whoever runs the
 //! task.
 //!
-//! Each read asks one page of the site's list, never a paginated one:
-//! what a read can vouch stands at the page's hundred. A full page that
-//! exhausts the asking bound is a bounded read, said as the ports say a
-//! read cut past its bound, never vouched whole and never answered as
-//! none; past the page's reach the read answers with its page, and a page
-//! with room left is the whole list within the bound.
+//! Each read asks one page of the site's list, never a paginated one. A
+//! page that comes back full cannot say the list ends there: it is a
+//! bounded read, said as the ports say a read cut past its bound, never
+//! vouched whole and never answered as none, asked at the page's own
+//! count or past it alike. A page with room left is the whole list within
+//! the bound.
 //!
 //! The budget is kept per run: each named project gets at most one
 //! releases read and one tags read, however many pinned tools name it. A
@@ -285,13 +285,12 @@ fn unsupported() -> Outcome {
 /// The one page as the ports answer a read of a list. The bound rule
 /// stands as the first take kept it: more than the bound is a read cut
 /// past its bound, never whole and never none. The one page adds its
-/// ceiling: a page full of `PAGE` items that exhausts the asking bound
-/// cannot say the list ends there, and is a bounded read said with the
-/// same cut words. A page with room left is the whole list within the
-/// bound; asked past the page's reach, the read answers with its page.
+/// ceiling: a page full of `PAGE` items cannot say the list ends there,
+/// and is a bounded read said with the same cut words, asked at the
+/// page's own count or past it alike. A page with room left is the whole
+/// list within the bound.
 fn page<T>(items: Vec<T>, bound: Bound) -> Got<Whole<T>> {
-    let full = items.len() >= PAGE as usize;
-    if items.len() > bound.get() as usize || (full && items.len() as u32 >= bound.get()) {
+    if items.len() >= PAGE as usize || items.len() > bound.get() as usize {
         return Err(Outcome::Unread(Unread::Cut));
     }
     Ok(Whole::new(items))
@@ -351,8 +350,8 @@ impl CodeHost for Host {
     }
 
     /// The tags of the project, from the one curl read of the run, as the
-    /// page is answered: whole within the bound, a bounded read when a
-    /// full page exhausts it.
+    /// page is answered: whole within the bound, a bounded read when the
+    /// page comes back full.
     fn tags(&mut self, bound: Bound) -> Got<Whole<Tag>> {
         let items = self.curl.tags(&self.repo)?;
         page(items, bound)
@@ -368,7 +367,7 @@ impl CodeHost for Host {
 
     /// The releases of the project, drafts among them, from the one curl
     /// read of the run, as the page is answered: whole within the bound,
-    /// a bounded read when a full page exhausts it.
+    /// a bounded read when the page comes back full.
     fn releases(&mut self, bound: Bound) -> Got<Whole<Release>> {
         let items = self.curl.releases(&self.repo)?;
         page(items, bound)
