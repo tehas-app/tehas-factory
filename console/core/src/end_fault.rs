@@ -269,7 +269,11 @@ impl EndFault {
         if next > self.at + WITHIN || now > self.at + WITHIN {
             return Due::Never("the hour after the failure is over".into());
         }
-        if now >= next { Due::Now } else { Due::At(next) }
+        if now >= next {
+            Due::Now
+        } else {
+            Due::At(next)
+        }
     }
 }
 
@@ -334,7 +338,7 @@ pub fn remove(home: &Path, issue: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn rec(step: &str, err: &str) -> EndFault {
         EndFault::new(7, 2, step, err, 1000)

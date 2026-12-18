@@ -446,7 +446,7 @@ mod tests {
     /// state dir of `d` made so. Permission denied is left out when the
     /// tests can read a file of mode 000 (root).
     fn unreadable_cases() -> Vec<Case> {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{symlink, PermissionsExt};
         let mut cases: Vec<Case> = vec![
             (
                 "a dangling link",
