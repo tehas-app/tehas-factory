@@ -196,9 +196,10 @@ pub struct Root {
     /// stands beside `{owner}`, where it is the repository's name;
     /// alone it can hold no slash, and the check refuses it.
     pub path: String,
-    /// Words no segment of a path standing on this root may be, at any
-    /// depth, case folded: a word that would make the path read as
-    /// another shape.
+    /// Words that would make the path read as another shape. A bound
+    /// segment of a path standing on this root and its first segment
+    /// past the root may not be one, case folded; past the root of a
+    /// path that is not a root, no segment may equal one exactly.
     pub barred: Vec<String>,
 }
 

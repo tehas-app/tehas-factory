@@ -1089,6 +1089,14 @@ fn a_barred_word_or_an_escape_past_the_root_is_refused() {
         "a barred word is no shed's name"
     );
     let asked = Asked {
+        path: "/v9/yards/acme/sheds/v9",
+        ..asked
+    };
+    assert!(
+        reach().filled(REPO, Class::Factory, &asked).is_empty(),
+        "the root's first word is no shed's name either"
+    );
+    let asked = Asked {
         origin: "depot",
         method: "GET",
         path: "/v9/ask;x",

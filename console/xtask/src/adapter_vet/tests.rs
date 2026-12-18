@@ -1160,6 +1160,8 @@ fn the_published_root_refuses_a_query_key_that_names_a_project_or_an_account() {
         "owner=evil",
         "%6fwner=evil",
         "repo=x",
+        "OWNER=evil",
+        "REPO=x",
         "accountName=evil",
         "state=open;owner=evil",
     ] {
