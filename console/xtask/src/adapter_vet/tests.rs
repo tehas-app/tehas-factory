@@ -544,10 +544,8 @@ fn a_component_row_is_still_refused_without_a_shared_method() {
 /// method, each of the credential the spec names; the path's braces
 /// fill themselves, the owner and the name from the instance and
 /// every other word from the argument.
-fn place_check(spec: Value) -> Vec<String> {
-    let path = spec["path"].as_str().expect("a path");
-    let word = spec["word"].as_str().expect("a method word");
-    let op = spec["op"].as_str().expect("an operation");
+fn place_check(path: &str, row: &str, route: &str, method: (&str, &str), op: &str) -> Vec<String> {
+    let (word, worn) = method;
     let (mut vars, mut variables) = (serde_json::Map::new(), Vec::new());
     for seg in path.split('/').filter(|s| s.starts_with('{')) {
         let name = seg.trim_matches(|c| c == '{' || c == '}');
@@ -562,14 +560,14 @@ fn place_check(spec: Value) -> Vec<String> {
     let mut r = reach();
     r["exact"].as_array_mut().unwrap().push(json!({
         "origin": "api", "method": "GET", "path": path, "vars": vars, "keys": {},
-        "body": null, "credential": spec["row"], "methods": [word]
+        "body": null, "credential": row, "methods": [word]
     }));
     let mut table = routes(true);
     table["routes"].as_array_mut().unwrap().push(json!({
         "operation": op, "kind": "rest", "method": "GET", "path": path, "origin": "api",
-        "pools": ["calls"], "credential": spec["route"], "variables": variables
+        "pools": ["calls"], "credential": route, "variables": variables
     }));
-    table["methods"][word] = json!({"credential": spec["mcred"], "writes": 0, "operations": [op]});
+    table["methods"][word] = json!({"credential": worn, "writes": 0, "operations": [op]});
     let m = m_with_reach(&manifest(None), r);
     laws::check(&derived(&files(&m, &table, &operations(KEEP), None)))
 }
@@ -589,10 +587,13 @@ fn a_none_row_over_a_none_route_under_a_factory_method_is_read_used() {
     // The wall of the public images row: a row of no credential under
     // a factory method at a none route gives less than its method and
     // never more than its place, so the row stands used.
-    let refusals = place_check(json!({
-        "path": "/v9/pics/{key}", "row": "none", "route": "none",
-        "mcred": "factory", "word": "pics.fetch", "op": "Pics"
-    }));
+    let refusals = place_check(
+        "/v9/pics/{key}",
+        "none",
+        "none",
+        ("pics.fetch", "factory"),
+        "Pics",
+    );
     assert!(
         refusals.is_empty(),
         "the none row under its method stands used: {refusals:?}"
@@ -604,10 +605,13 @@ fn a_none_row_over_a_route_wearing_factory_is_refused() {
     // Less than its method the row may give, never less than its
     // place: a none row at a factory route is idle, even where a none
     // method lists it. The route stands under a root.
-    let refusals = place_check(json!({
-        "path": "/v9/yards/{owner}/sheds/{name}/quiet/{key}", "row": "none",
-        "route": "factory", "mcred": "none", "word": "quiet.read", "op": "Quiet"
-    }));
+    let refusals = place_check(
+        "/v9/yards/{owner}/sheds/{name}/quiet/{key}",
+        "none",
+        "factory",
+        ("quiet.read", "none"),
+        "Quiet",
+    );
     said_idle(&refusals, "/quiet/");
 }
 
@@ -616,10 +620,13 @@ fn a_factory_row_over_a_none_route_is_refused() {
     // The other way of the same bound: more than its place no row may
     // wear either. A factory row at a none route is idle, even where a
     // factory method lists it. The route stands under a root.
-    let refusals = place_check(json!({
-        "path": "/v9/yards/{owner}/sheds/{name}/glyphs/{key}", "row": "factory",
-        "route": "none", "mcred": "factory", "word": "glyphs.fetch", "op": "Glyphs"
-    }));
+    let refusals = place_check(
+        "/v9/yards/{owner}/sheds/{name}/glyphs/{key}",
+        "factory",
+        "none",
+        ("glyphs.fetch", "factory"),
+        "Glyphs",
+    );
     said_idle(&refusals, "/glyphs/");
 }
 
@@ -627,10 +634,13 @@ fn a_factory_row_over_a_none_route_is_refused() {
 fn a_person_row_under_a_factory_method_is_refused() {
     // The row's credential is its method's or none, never another's:
     // a person row under a factory method is idle at a person route.
-    let refusals = place_check(json!({
-        "path": "/v9/diary/{key}", "row": "person", "route": "person",
-        "mcred": "factory", "word": "diary.read", "op": "Diary"
-    }));
+    let refusals = place_check(
+        "/v9/diary/{key}",
+        "person",
+        "person",
+        ("diary.read", "factory"),
+        "Diary",
+    );
     said_idle(&refusals, "/v9/diary");
 }
 
