@@ -2547,7 +2547,7 @@ mod tests {
             refused(&at("git.example"), &got),
             [format!(
                 "dist/vendor/lib: upstream \"git:git.example/o/r@{}…\" names the host git.example, and the release names none but github.com",
-                &commit[..27]
+                &commit[..28]
             )]
         );
     }
@@ -2588,7 +2588,7 @@ mod tests {
             vet(&at("github.com"), &got, &two).refusals,
             [format!(
                 "dist/vendor/lib: upstream \"git:github.com/o/r@{}…\" names the host github.com, and the release names none but example.org example.net",
-                &commit[..27]
+                &commit[..28]
             )]
         );
     }
