@@ -2128,8 +2128,7 @@ mod tests {
             .map(|read| {
                 read.flatten()
                     .filter(|entry| {
-                        fs::read_link(entry.path())
-                            .is_ok_and(|target| target.starts_with(under))
+                        fs::read_link(entry.path()).is_ok_and(|target| target.starts_with(under))
                     })
                     .count()
             })

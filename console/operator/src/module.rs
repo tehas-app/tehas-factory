@@ -672,14 +672,13 @@ pub fn add_run<P: Log + 'static>(
             // refusal with no compile. The budget is unchanged: the
             // program still took its module place, its call and its
             // memory above.
-            let module =
-                match held_or_compile(&mut store, &engine, &name, bytes, "run.module") {
-                    Ok(module) => module,
-                    Err(why) => {
-                        budget.give_module_back();
-                        return Ok((Err(why),));
-                    }
-                };
+            let module = match held_or_compile(&mut store, &engine, &name, bytes, "run.module") {
+                Ok(module) => module,
+                Err(why) => {
+                    budget.give_module_back();
+                    return Ok((Err(why),));
+                }
+            };
             // The program's own store: a `proc_exit` is a trap, and a
             // trap on the run's store would end the run itself. The
             // program takes the run's remaining fuel and time, and what

@@ -1792,10 +1792,7 @@ mod tests {
         // The round names in the reverse of their hashes' order, so the
         // first remembered has the greatest sha256 of the set.
         let mut rounds: Vec<usize> = (0..FAILED_MAX + 1).collect();
-        rounds.sort_by(|a, b| {
-            sha256_hex(&refused_round(*b))
-                .cmp(&sha256_hex(&refused_round(*a)))
-        });
+        rounds.sort_by(|a, b| sha256_hex(&refused_round(*b)).cmp(&sha256_hex(&refused_round(*a))));
         assert_ne!(
             rounds.first().copied().expect("a first round"),
             0,
