@@ -215,8 +215,12 @@ impl Review {
 
     pub fn text(&self) -> Vec<String> {
         let m = self.reading.manifest.as_ref();
+        // A package built outside tehas is said so in the question
+        // itself, by the plugin's name: the person approves knowing the
+        // rebuild was not asked of it (the decision of 2026-12-16).
+        let external = self.vetted.as_ref().is_some_and(|e| e.external.is_some());
         let mut out = vec![format!(
-            "{} {}@{}{}",
+            "{} {}@{}{}{}",
             self.pin.name,
             self.pin.url,
             self.commit,
@@ -224,6 +228,11 @@ impl Review {
                 " (the pin)"
             } else {
                 " (not the pin)"
+            },
+            if external {
+                ": built outside tehas, not rebuilt"
+            } else {
+                ""
             }
         )];
         if let Some(m) = m {
@@ -987,6 +996,7 @@ mod tests {
             routes_sha256: None,
             vendor: BTreeMap::new(),
             wasm: BTreeMap::new(),
+            external: None,
             origins: None,
             grants: grants.iter().map(|w| w.to_string()).collect(),
             // The world word from `concat`, as the vetted module writes
@@ -1056,6 +1066,57 @@ mod tests {
         let r = review(&mut x, &g, &pin(C), C).unwrap();
         assert!(
             !r.text().iter().any(|l| l.contains("needs your grant")),
+            "{:?}",
+            r.text()
+        );
+    }
+
+    /// A package built outside tehas is said so in the question itself,
+    /// by the plugin's name, with the decision's words: the person who
+    /// grants it knows the rebuild was not asked of it (2026-12-16).
+    #[test]
+    fn the_review_asks_about_an_external_plugin_by_name_with_the_decision_words() {
+        let m = manifest(r#""product""#);
+        let (home, mut x) = good("review-external", &[("tehas-plugin.json", &m)]);
+        let mut entry = vetted_entry(&["view"]);
+        entry.external = Some(vetted::External {
+            wasm: BTreeMap::from([(
+                "board.wasm".to_string(),
+                vetted::ExternalWasm {
+                    sha256: "e".repeat(64),
+                },
+            )]),
+            source: format!("example/tehas-plugin-whiteboard@{C}"),
+        });
+        let get = vars(&[]);
+        let models = ModelFile { json: Value::Null };
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+            vetted: Some(&entry),
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        let text = r.text();
+        assert_eq!(
+            text[0],
+            format!("floorplan {URL}@{C} (the pin): built outside tehas, not rebuilt"),
+            "{text:#?}"
+        );
+        // The entry of an ordinary plugin asks the question it always
+        // asked: the words belong to the external package alone.
+        let rebuilt = vetted_entry(&["view"]);
+        let g = Given {
+            home: &home,
+            vetted: Some(&rebuilt),
+            ..g
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        assert_eq!(
+            r.text()[0],
+            format!("floorplan {URL}@{C} (the pin)"),
             "{:?}",
             r.text()
         );
