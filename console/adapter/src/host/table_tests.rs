@@ -883,6 +883,139 @@ fn the_instance_and_the_calls_arguments_fill_the_variables() {
     );
 }
 
+/// The words rows turn each word of the call into the site's word, by the
+/// row and in the table's order, and a word no row names leaves the route
+/// out of the call, as a value the call does not give does. A variable of
+/// no rows fills verbatim, as it always did; a null needs no row.
+#[test]
+fn the_words_rows_turn_the_call_s_words_into_the_site_s() {
+    let s = |v: &str| v.to_string();
+    let list = |rows: &str| {
+        format!(
+            r#"{{"name": "types", "ty": "list(text(32))", "source": "argument"{}}}"#,
+            rows
+        )
+    };
+    let history_table = |types: &str, cursor: &str| {
+        let route = persisted(
+            "IssueEvents",
+            &[
+                ("owner", "text(255)", "instance"),
+                ("name", "text(255)", "instance"),
+                ("number", "number", "argument"),
+                ("cursor", "text(255)?", "argument"),
+                ("types", "list(text(32))", "argument"),
+            ],
+        )
+        .replace(
+            r#"{"name": "types", "ty": "list(text(32))", "source": "argument"}"#,
+            &list(types),
+        )
+        .replace(
+            r#"{"name": "cursor", "ty": "text(255)?", "source": "argument"}"#,
+            &format!(
+                r#"{{"name": "cursor", "ty": "text(255)?", "source": "argument"{}}}"#,
+                cursor
+            ),
+        );
+        let table = table_file(&[route], &[("tickets.history", &["IssueEvents"])]);
+        let ops = operations_file(&[Op::of("IssueEvents")]);
+        load(&table, Some(&ops), &corpus_reach(), Some(REPO)).expect("the table loads")
+    };
+    // The table's order is the order asked of it, whatever the call's.
+    let rows = r#", "words": [
+        {"kind": "targeted", "word": "MILESTONED_EVENT"},
+        {"kind": "marked", "word": "LABELED_EVENT"},
+        {"kind": "unmarked", "word": "UNLABELED_EVENT"},
+        {"kind": "targeted", "word": "DEMILESTONED_EVENT"},
+        {"kind": "closed", "word": "CLOSED_EVENT"}
+    ]"#;
+    let turned = history_table(rows, "");
+    let types_of = |t: &Table, args: &[(&str, &[&str])]| {
+        let call = t
+            .call("tickets.history", &given(args))
+            .expect("the method is routed");
+        assert_eq!(call.routes.len(), 1, "the route is in the call");
+        call.routes[0]
+            .vars
+            .iter()
+            .find(|(n, _)| n == "types")
+            .map(|(_, v)| v.clone())
+    };
+    let no = ("number", &["7"][..]);
+    assert_eq!(
+        types_of(&turned, &[no, ("types", &["closed", "marked", "targeted"])]),
+        Some(Var::Arguments(
+            Type::Text(32),
+            [
+                "MILESTONED_EVENT",
+                "LABELED_EVENT",
+                "DEMILESTONED_EVENT",
+                "CLOSED_EVENT"
+            ]
+            .map(s)
+            .to_vec()
+        )),
+        "each word turned by its row, the rows in the table's order"
+    );
+    let call = turned
+        .call(
+            "tickets.history",
+            &given(&[no, ("types", &["closed", "priority"])]),
+        )
+        .expect("the method is routed");
+    assert!(
+        call.routes.is_empty(),
+        "a word no row names leaves the route out of the call"
+    );
+    let verbatim = history_table("", "");
+    assert_eq!(
+        types_of(&verbatim, &[no, ("types", &["closed", "targeted"])]),
+        Some(Var::Arguments(
+            Type::Text(32),
+            ["closed", "targeted"].map(s).to_vec()
+        )),
+        "a variable of no rows fills verbatim"
+    );
+    // A word the call fills alone turns too, and its null asks no row.
+    let scalar = history_table(
+        "",
+        r#", "words": [{"kind": "closed", "word": "SINCE_CLOSED"}]"#,
+    );
+    let cursor_of = |t: &Table, args: &[(&str, &[&str])]| {
+        let call = t
+            .call("tickets.history", &given(args))
+            .expect("the method is routed");
+        assert_eq!(call.routes.len(), 1, "the route is in the call");
+        call.routes[0]
+            .vars
+            .iter()
+            .find(|(n, _)| n == "cursor")
+            .map(|(_, v)| v.clone())
+    };
+    let types = ("types", &["marked"][..]);
+    assert_eq!(
+        cursor_of(&scalar, &[no, types, ("cursor", &["closed"])]),
+        Some(Var::Argument(Type::Text(255), Some(s("SINCE_CLOSED")))),
+        "the one word turned by its row"
+    );
+    assert_eq!(
+        cursor_of(&scalar, &[no, types]),
+        Some(Var::Argument(Type::Text(255), None)),
+        "the null needs no row"
+    );
+    let call = scalar
+        .call(
+            "tickets.history",
+            &given(&[no, types, ("cursor", &["reopened"])]),
+        )
+        .expect("the method is routed");
+    assert!(
+        call.routes.is_empty(),
+        "the one word no row names leaves the route out too"
+    );
+}
+
 /// A repository's locator from the port call is the gate's refusal, so a
 /// table that sources one so is refused when it is loaded.
 #[test]
