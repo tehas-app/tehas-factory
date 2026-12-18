@@ -34,6 +34,7 @@ The tenth alpha of the 2.2 line. The ninth published no packages, so this one ca
 - The site answers which items a text names, which project a remote belongs to, the address of a page, whether a text holds a marker, and the address to write a commit author from (tehas-app/tehas-factory#5223)
 - Every credential call goes through the credential port, the sign in of the plugin gate among them (tehas-app/tehas-factory#5179, tehas-app/tehas-factory#5230)
 - The route table of a plugin can name the site's own words for the kinds of history events (tehas-app/tehas-factory#5391)
+- The route table of a plugin can name the values the host fills in for a sign in: `word`, `client`, `code` and `link`. The host loads such a route and never lets the plugin send it (tehas-app/tehas-factory#5070)
 - `cargo xtask adapter-fetch` gives a checkout the pinned plugin files (tehas-app/tehas-factory#5199)
 
 ### Known issues
@@ -47,6 +48,7 @@ The tenth alpha of the 2.2 line. The ninth published no packages, so this one ca
 ### Adopter action
 
 - Upgrade a test host only, and name the version: `tehas update --to v2.2.0-alpha.10`. `latest` never points at a pre-release.
+- If you write a plugin, put these four types only on a variable whose source is `instance`, `taken` or `holder`, on their own, never in a list and never optional. A table that does otherwise is refused whole.
 
 ## v2.2.0-alpha.9 (2026-12-18)
 
