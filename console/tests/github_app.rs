@@ -1,4 +1,4 @@
-//! `tehasbot github-token`, `tehas github check` and `console ids record` end
+//! `tehasbot adapter-token`, `tehas adapter check` and `console ids record` end
 //! to end: the GitHub App's installation token, made from a signed JWT and
 //! kept until 10 minutes are left (console/ops/src/github.rs). openssl and
 //! curl are stubs: no key is read, no network is asked. The rules of the
@@ -71,7 +71,7 @@ esac"#;
 const GH_SIGNED_OUT: &str = r#"[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
 printf "%s\n" "$GH_TOKEN" >>"$T/gh-token""#;
 
-const APP: &[&str] = &["TEHAS_REPO=acme/widget", "TEHAS_GITHUB_APP_ID=5452597"];
+const APP: &[&str] = &["TEHAS_REPO=acme/widget", "TEHAS_ADAPTER_APP_ID=5452597"];
 
 fn host(name: &str) -> World {
     let w = World::new(&format!("github-app-{name}"));
@@ -120,7 +120,7 @@ fn kept(w: &World) -> String {
 }
 
 fn key(w: &World) -> PathBuf {
-    w.t().join("home/.config/tehas/github-app.pem")
+    w.t().join("home/.config/tehas/adapter-app.pem")
 }
 
 /// A kept token, `word`, that runs out `left` seconds from now.
@@ -135,7 +135,7 @@ fn keep(w: &World, left: i64, word: &str) {
 
 fn token_cmd(words: &str) -> String {
     format!(
-        "{} github-token {words}",
+        "{} adapter-token {words}",
         root().join("bin/tehasbot").display()
     )
 }
@@ -198,7 +198,7 @@ fn b64url_decode(word: &str) -> Vec<u8> {
 fn ids_record(w: &World) -> Run {
     let r = root();
     w.sh(&format!(
-        ". '{0}/lib/config.sh' && . '{0}/lib/github-app.sh' && tehas_load && \"$TEHAS_CONSOLE\" ids record",
+        ". '{0}/lib/config.sh' && . '{0}/lib/adapter-app.sh' && tehas_load && \"$TEHAS_CONSOLE\" ids record",
         r.display()
     ))
 }
@@ -214,7 +214,7 @@ fn the_key_is_tehas_github_app_key_from_the_environment_else_the_installed_one()
     reset(&w);
     let elsewhere = w.t().join("elsewhere.pem");
     fs::write(&elsewhere, "another key\n").unwrap();
-    w.set_env(&[&format!("TEHAS_GITHUB_APP_KEY={}", elsewhere.display())]);
+    w.set_env(&[&format!("TEHAS_ADAPTER_APP_KEY={}", elsewhere.display())]);
     token(&w, "");
     w.set_env(&[]);
     has(
@@ -358,9 +358,9 @@ fn check_says_the_expiry_and_the_reach_and_never_prints_the_token() {
 }
 
 #[test]
-fn tehas_github_check_is_the_same_check_under_its_public_name() {
+fn tehas_adapter_check_is_the_same_check_under_its_public_name() {
     let w = host("public");
-    let r = w.tehas("github", &["check"]);
+    let r = w.tehas("adapter", &["check"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "acting as tehas-app-bot[bot]");
     has(&r.out, "it reaches acme/widget");
@@ -370,7 +370,7 @@ fn tehas_github_check_is_the_same_check_under_its_public_name() {
 #[test]
 fn check_of_an_installation_that_does_not_reach_the_repository_is_exit_1() {
     let w = host("other");
-    w.instance(&["TEHAS_REPO=acme/other", "TEHAS_GITHUB_APP_ID=5452597"]);
+    w.instance(&["TEHAS_REPO=acme/other", "TEHAS_ADAPTER_APP_ID=5452597"]);
     let r = token(&w, "--check");
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "does not reach acme/other");

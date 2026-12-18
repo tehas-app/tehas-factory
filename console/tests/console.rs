@@ -516,6 +516,9 @@ fn every_host_command_uses_token_env() {
             // Asks the person's own gh, never the shim, who is signed in, to
             // refuse the app's login before it files anything.
             || rel == "src/prototype.rs"
+            // The carry module of the 2.2 rename holds the map's words as
+            // its table, which is its whole rule.
+            || rel == "core/src/carry.rs"
     };
     let mut found = Vec::new();
     for path in all {
@@ -528,7 +531,7 @@ fn every_host_command_uses_token_env() {
             continue;
         }
         let text = without_tests(&fs::read_to_string(&path).unwrap());
-        for needle in ["TEHAS_GITHUB_APP_ID", "\"api\", \"user\"", "api user"] {
+        for needle in ["TEHAS_ADAPTER_APP_ID", "\"api\", \"user\"", "api user"] {
             if text.contains(needle) {
                 found.push(format!("{rel} names {needle}"));
             }

@@ -834,7 +834,7 @@ fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
     fs::create_dir_all(&bin).unwrap();
     tehas_core::testing::write_exe(
         bin.join("tehasbot"),
-        "#!/bin/sh\n[ \"$*\" = 'github-token --cycle' ] && echo cycle-token-x && exit 0\necho app-token-y\n",
+        "#!/bin/sh\n[ \"$*\" = 'adapter-token --cycle' ] && echo cycle-token-x && exit 0\necho app-token-y\n",
     )
     .unwrap();
     let seen = t.dir.join("docker.seen");

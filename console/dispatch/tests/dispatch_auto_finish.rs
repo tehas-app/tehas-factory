@@ -52,7 +52,7 @@ echo "https://github.com/acme/widget/pull/90""#,
     w.env("TEHAS_FINISH_CMD", "fake-finish");
     fs::create_dir_all(w.cycles_dir()).unwrap();
     let at = tehas_core::time::now() - 60;
-    let r = json!({"issue": 7, "attempt": 1, "step": step, "github": github, "host": host,
+    let r = json!({"issue": 7, "attempt": 1, "step": step, "adapter": github, "host": host,
         "why": why, "at": at, "tries": [], "stopped": "", "said": false});
     fs::write(record(w), format!("{r}\n")).unwrap();
 }

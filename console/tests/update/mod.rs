@@ -36,7 +36,7 @@ pub use tehas_core::testing::DOCKER_BIN;
 
 /// The instance a minimal valid host has (T_MINIMAL).
 pub const MINIMAL: &[&str] = &[
-    "TEHAS_GITHUB_APP_ID=1",
+    "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",

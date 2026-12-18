@@ -704,18 +704,18 @@ them; they are here so the error is recognisable if it comes back.
 Not created by the script. All of them go in `~/.config/tehas/`, mode 600,
 never in git.
 
-**The factory's GitHub identity.** A [GitHub App](/github-app). `tehas setup
+**The factory's GitHub identity.** A [GitHub App](/adapter-app). `tehas setup
 --new-app` makes it in your browser, and `tehas setup --app-id <id>
 --app-key-file <key>` takes one you have. Its key goes in
-`~/.config/tehas/github-app.pem`, mode 600, and its ID in `instance.env` as
-`TEHAS_GITHUB_APP_ID`. tehas makes the app's tokens itself, an hour each, and
+`~/.config/tehas/adapter-app.pem`, mode 600, and its ID in `instance.env` as
+`TEHAS_ADAPTER_APP_ID`. tehas makes the app's tokens itself, an hour each, and
 nothing on the host holds a long-lived GitHub token. A `GH_TOKEN` in
 `~/.config/tehas/env` is refused. The app is used for reading the queue and
 label events, relabelling and commenting, editing the description of a pull
 request to say where its preview is, pushing the cycle's branch and opening
 the pull request.
 
-- Check it with `tehas github check`: it must say the installation
+- Check it with `tehas adapter check`: it must say the installation
   reaches the product repository.
 - The key never enters a cycle's container. A cycle gets a token narrowed to the
   product repository, with Contents and Pull requests write and Issues read,

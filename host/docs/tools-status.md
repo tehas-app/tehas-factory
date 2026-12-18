@@ -39,11 +39,11 @@ pause     flag, written 4 min ago: waiting for the gate
 ```
 
 When the last snapshot kept a part from an earlier read, and while GitHub calls
-failed in the last ten minutes (`checks.github`):
+failed in the last ten minutes (`checks.adapter`):
 
 ```
 queue     stale: queue and completed kept from an earlier read, GitHub did not answer
-github    4 failed calls in the last 10 min, the last 40 s ago: GitHub failed with a server error
+adapter   4 failed calls in the last 10 min, the last 40 s ago: GitHub failed with a server error
 ```
 
 While [refreshes](/operating#refreshes) are held on this host, with requests

@@ -31,7 +31,7 @@ pub const CACHE_DIR: &str = "/home/vscode/.tehas-cache";
 /// workspace, the read-write mount, so on the host's disk.
 pub const TARGET_DIR: &str = "/home/vscode/.tehas-target";
 
-// tehas setup asks the host's git for it too, and lib/github-app.sh gives a
+// tehas setup asks the host's git for it too, and lib/adapter-app.sh gives a
 // login shell's git the same key.
 pub const HELPER_KEY: &str = "credential.https://github.com.helper";
 pub const HELPER: &str = "!gh auth git-credential";
@@ -1792,7 +1792,7 @@ mod tests {
     fn only_a_session_reads_a_callers_token_and_from_its_logins_directory() {
         assert_eq!(
             token_source(Kind::Session, "/h", Token::Caller("alice")),
-            Ok(Some("/h/state/github-logins/alice".to_string()))
+            Ok(Some("/h/state/adapter-logins/alice".to_string()))
         );
         for kind in [Kind::Cycle, Kind::Turn] {
             assert_eq!(
@@ -1806,11 +1806,11 @@ mod tests {
         }
         assert_eq!(
             token_source(Kind::Session, "/h", Token::App),
-            Ok(Some("/h/state/github-session".to_string()))
+            Ok(Some("/h/state/adapter-session".to_string()))
         );
         assert_eq!(
             token_source(Kind::Cycle, "/h", Token::App),
-            Ok(Some("/h/state/github-cycle".to_string()))
+            Ok(Some("/h/state/adapter-cycle".to_string()))
         );
     }
 

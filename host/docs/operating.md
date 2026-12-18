@@ -179,7 +179,7 @@ compute on the issue.
   nobody's. The poll logs each refusal with the
   label's name and both ids. If the file is there and cannot be read, no
   granting label counts until a person repairs it. See
-  [label pins](/github-app#label-pins).
+  [label pins](/adapter-app#label-pins).
 - An allowed account is its login and its GitHub user id, as `install.sh`
   and `tehas update` recorded them. A label from the login with another id,
   after the login changed hands, counts as nobody's; so do an answer and a
@@ -303,7 +303,7 @@ An issue with an open native blocked-by link is not started, whatever label asks
 
 To keep two issues that change the same files apart, hold one of them out of the start order: `tehas order set --only --issues 12,15` lets only #12 and #15 start and holds every other ready issue, #14 among them, so a host that runs the factory leaves #14 out until #12's pull request is merged and then names it again.
 
-The marked comment of `tehas:blocked` keeps working for one release, then the links replace it. An issue with `tehas:blocked` is not started while an issue it names is open, so its slot goes to work that can move. Once every issue it names is closed, it starts. Apply `tehas:blocked` on its own and leave `tehas:ready` off: the dispatcher starts the issue when its blockers close, on your approval, as if you had applied `tehas:ready` then. The label counts from an allowed labeller or [the millwright](#the-millwright), when the latest event of the label applies it, with one difference: on its own it starts work, so it counts only from an allowed labeller, and only while the text is the one it approved, as `tehas:ready` does, and only while the label is the one the factory pinned (see [label pins](/github-app#label-pins)). A `tehas:blocked` the millwright applies holds an issue but does not start one, and so does one the pins refuse. On an issue tehas is already working on, one with `tehas:running`, `tehas:awaiting-merge`, `tehas:question`, `tehas:planning`, `tehas:refreshing`, `tehas:plan` or `tehas:refine`, it starts nothing. The blockers are named in a comment by an allowed labeller or the millwright that holds the marker:
+The marked comment of `tehas:blocked` keeps working for one release, then the links replace it. An issue with `tehas:blocked` is not started while an issue it names is open, so its slot goes to work that can move. Once every issue it names is closed, it starts. Apply `tehas:blocked` on its own and leave `tehas:ready` off: the dispatcher starts the issue when its blockers close, on your approval, as if you had applied `tehas:ready` then. The label counts from an allowed labeller or [the millwright](#the-millwright), when the latest event of the label applies it, with one difference: on its own it starts work, so it counts only from an allowed labeller, and only while the text is the one it approved, as `tehas:ready` does, and only while the label is the one the factory pinned (see [label pins](/adapter-app#label-pins)). A `tehas:blocked` the millwright applies holds an issue but does not start one, and so does one the pins refuse. On an issue tehas is already working on, one with `tehas:running`, `tehas:awaiting-merge`, `tehas:question`, `tehas:planning`, `tehas:refreshing`, `tehas:plan` or `tehas:refine`, it starts nothing. The blockers are named in a comment by an allowed labeller or the millwright that holds the marker:
 
 ```
 Blocked by #12 and #34.
@@ -591,7 +591,7 @@ store as it ends, however it ends. A dry run records nothing.
   runs, such as `tehasbot status` and `console tidy run`, and a call under
   `timeout`, are not counted.
 - **writes**: the lines of the host shim's write log,
-  `~/tehas/state/github-writes.log` (see [GitHub App identity](/github-app)),
+  `~/tehas/state/adapter-writes.log` (see [GitHub App identity](/adapter-app)),
   dated from the second the poll started to its end, by kind: `label`,
   `comment`, `edit` and other. They are the writes of the whole host in that
   time, a cycle's included. What the shim counts as a write is what a call asks
@@ -1332,7 +1332,7 @@ same rule for their reads. A read that still failed is a line that names gh's
 error by words of a fixed list only (`HTTP 502`, `rate limit`, `timed out`),
 the words of a limit before any status, wherever gh printed them. A 5xx, a
 time-out or a reset beats the limit's words, because a write may have been taken.
-It goes on `~/tehas/state/github-failures` as a fixed line in tehas's words
+It goes on `~/tehas/state/adapter-failures` as a fixed line in tehas's words
 for its kind (`GitHub failed with a server error`), the record of the last ten
 minutes that health counts: three or more warn, and `tehas status` prints a
 `github` line. A read that still failed ends the poll where a decision rests on it, as before the retry.
@@ -1472,7 +1472,7 @@ not published.
 
 With `TEHAS_READ_ONLY=on` in `instance.env` the instance reads its product's issues and code and runs cycles as usual, but writes nothing to GitHub: no label, comment, reaction, issue edit, pushed branch or pull request. It is meant for a factory on a developer's laptop that points at a repository a shared factory also serves. Off unless the instance turns it on; an instance that does not set it is unchanged.
 
-One setting decides every write. On the host each `gh` goes through the shim in `~/tehas/shim`, which `env.sh` puts first on `PATH` for a read-only instance whether or not it names a GitHub App, and its console runs no call that writes. It prints `read-only: would gh issue edit acme/widget#7` instead, exits 0 so the command goes on as if the write was made, and keeps the line in `state/read-only.log`. A read goes to GitHub as before. A shim with no console to ask runs nothing at all. The dispatcher's and a cycle's own writes to GitHub do not reach the shim: their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and goes on as if the write was made. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing. The line in `state/github-writes.log` is only for a write that reached GitHub, so none is written.
+One setting decides every write. On the host each `gh` goes through the shim in `~/tehas/shim`, which `env.sh` puts first on `PATH` for a read-only instance whether or not it names a GitHub App, and its console runs no call that writes. It prints `read-only: would gh issue edit acme/widget#7` instead, exits 0 so the command goes on as if the write was made, and keeps the line in `state/read-only.log`. A read goes to GitHub as before. A shim with no console to ask runs nothing at all. The dispatcher's and a cycle's own writes to GitHub do not reach the shim: their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and goes on as if the write was made. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing. The line in `state/adapter-writes.log` is only for a write that reached GitHub, so none is written.
 
 A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. The image's `gh` refuses every call that may write, by the same rule: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, and a few more), and anything else is a write. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. The image's `gh` has this only from the release that brought the setting: rebuild the image with `install.sh` before you turn it on. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by GitHub. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
 
@@ -1730,7 +1730,7 @@ exits 78.
   statuses. Where GitHub cannot answer it whole, or refuses part of it, the
   poll reads them one by one, in up to four reads more: up to five calls.
   An App without `actions: read` pays the five on every poll
-  ([the permission to read the checks](/github-app#the-permission-to-read-the-checks)).
+  ([the permission to read the checks](/adapter-app#the-permission-to-read-the-checks)).
   When it failed, timed out or could not start, the poll starts no cycle, no
   retry and no refresh, and says `holding: main is red at <sha>`, with the
   branch's name and the first 12 characters of the commit. A cycle started
@@ -1912,7 +1912,7 @@ removes what has not been used for `TEHAS_CLEAN_AFTER` hours, 24 by default:
   `~/tehas/logs` older than 7 days, and the analyst logs an earlier version
   left. The long-lived logs stay: `dispatch.log`, `refresh.log`,
   `review-timer.log`, `preview.log`, `clean.log` and
-  `~/tehas/state/github-writes.log`. Each one past 64 MiB is copied to a single
+  `~/tehas/state/adapter-writes.log`. Each one past 64 MiB is copied to a single
   `.1` and emptied.
 - the state store's upkeep: a copy a day (see below), and rows past 90 days
   removed with `store prune --days 90`: cycle endings, settled actions of the
@@ -2157,7 +2157,7 @@ nothing and the dispatcher says so.
 **Who asks.** The factory does not look for conflicts on its own. What
 schedules its refreshes (an industry, an operator, a script) asks for one pull
 request at a time with `tehas refresh --pr N` (see
-[tehas refresh](/tools-github#tehas-refresh)). It reads that pull request
+[tehas refresh](/tools-adapter#tehas-refresh)). It reads that pull request
 now and keeps it when it is the bot's, closes exactly one open issue carrying
 `tehas:awaiting-merge`, or `needs-human-attention` after a handoff that left
 the pull request open, without `tehas:running`, is the only open pull request
@@ -2434,7 +2434,7 @@ most stop every command with 78; the exceptions are noted:
   line the factory's manager writes and the load reads in place of
   `state/github/login` ([adapter-upstream](/contract#adapter-upstream)).
 - `TEHAS_GITHUB_APP_INSTALLATION`: the installation is looked up from
-  `TEHAS_GITHUB_APP_ID`.
+  `TEHAS_ADAPTER_APP_ID`.
 - `TEHAS_REFRESH_CONFLICTS`, `TEHAS_REFRESH_EVERY`: nothing looks for
   conflicts on its own. Have the program that runs the factory ask for a
   refresh with `tehas refresh --pr N`. A value they took before still loads and

@@ -34,7 +34,7 @@ printf 'sk_model_key\n' >"$T/model-key"
 printf 'an app key\n' >"$T/app.pem"
 
 # The shim the install puts first on PATH for the app: it records the call and
-# hands gh a token of its own, as tehasbot github-token would.
+# hands gh a token of its own, as tehasbot adapter-token would.
 mkdir -p "$T/home/tehas/shim"
 printf '#!/usr/bin/env bash\necho "$*" >>"$T/calls/shim"\nGH_TOKEN=ghs_shim exec "$T/bin/gh" "$@"\n' >"$T/home/tehas/shim/gh"
 chmod +x "$T/home/tehas/shim/gh"
@@ -135,10 +135,10 @@ t_eq "$(grep -v -e '^#' -e '^$' "$cfg/instance.env")" 'TEHAS_REPO=acme/widget
 TEHAS_ALLOWED_LABELERS="alice bob"
 PI_ENSEMBLE_SUBAGENT_PROVIDER=main
 PI_ENSEMBLE_SUBAGENT_MODEL=m1
-TEHAS_GITHUB_APP_ID=77'
+TEHAS_ADAPTER_APP_ID=77'
 t_eq "$(jq -cS . "$cfg/models.json")" '{"providers":{"main":{"api":"openai-completions","apiKey":"unused","baseUrl":"http://gb1:8086/v1","models":[{"id":"m1"}]}}}'
-t_eq "$(cat "$cfg/github-app.pem")" "an app key"
-t_eq "$(stat -c %a "$cfg/github-app.pem")" 600
+t_eq "$(cat "$cfg/adapter-app.pem")" "an app key"
+t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
 t_eq "$(stat -c %a "$cfg/instance.env")" 600
 t_eq "$([ -e "$cfg/env" ] && echo written)" ""
 t_eq "$(stat -c %a "$cfg")" 700
@@ -149,7 +149,7 @@ t_eq "$([ -d "$T/home/tehas/repos/widget/.git" ] && echo cloned)" cloned
 t_eq "$(t_calls steps)" "install.sh
 labels
 build --if-moved"
-t_eq "$(t_calls tehasbot)" "github-token --check"
+t_eq "$(t_calls tehasbot)" "adapter-token --check"
 t_contains "$(t_calls systemctl)" "--user enable --now tehas-dispatch.timer tehas-dispatch.path"
 t_contains "$t_out" "the app tehas-app is installed on acme/widget and may write to it"
 t_contains "$t_out" "bin/tehas is not installed, so the product's gates were not run"
@@ -167,11 +167,11 @@ t_lacks "$(cat "$cfg/instance.env")" "TEHAS_GITHUB_APP_INSTALLATION"
 t_lacks "$(cat "$cfg/instance.env")" "TEHAS_BOT_LOGIN"
 
 t_case "a second run changes nothing and makes no issue"
-before=$(cd "$cfg" && sha256sum instance.env models.json github-app.pem; git config -f "$T/home/.gitconfig" -l)
+before=$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)
 stub_all
 run_setup "${args[@]}"
 t_eq "$t_rc" 0
-t_eq "$(cd "$cfg" && sha256sum instance.env models.json github-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
+t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
 t_lacks "$(t_calls gh)" "issue create"
 t_contains "$(t_calls steps)" "build --if-moved"
 
@@ -179,7 +179,7 @@ t_case "the settings and the app already there fill what the command line leaves
 stub_all
 run_setup --endpoint http://gb1:8086/v1
 t_eq "$t_rc" 0
-t_eq "$(cd "$cfg" && sha256sum instance.env models.json github-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
+t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
 
 t_case "an owner GitHub assigns is taken; one it does not is 78 before the clone"
 stub_all
@@ -202,7 +202,7 @@ run_setup --repo acme/widget --labelers "carol" --endpoint http://gb1:8086/v1
 t_eq "$t_rc" 78
 t_contains "$t_out" "TEHAS_ALLOWED_LABELERS"
 t_contains "$t_out" "--force"
-t_eq "$(cd "$cfg" && sha256sum instance.env models.json github-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
+t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
 t_eq "$(t_calls gh)$(t_calls curl)" ""
 run_setup --repo acme/widget --labelers "carol" --endpoint http://gb1:8086/v1 --force --no-build
 t_eq "$t_rc" 0
@@ -471,29 +471,29 @@ chmod +x "$plat/install.sh"
 t_case "another app key is refused with 78 until --force, which replaces the key and drops the old token"
 printf 'another key\n' >"$T/app2.pem"
 stub_all
-mkdir -p "$T/home/tehas/state/github" "$T/home/tehas/state/github-access" "$T/home/tehas/state/github-release"
-echo ghs_old | tee "$T/home/tehas/state/github-access/token" "$T/home/tehas/state/github-release/token" >"$T/home/tehas/state/github/token"
+mkdir -p "$T/home/tehas/state/github" "$T/home/tehas/state/adapter-access" "$T/home/tehas/state/adapter-release"
+echo ghs_old | tee "$T/home/tehas/state/adapter-access/token" "$T/home/tehas/state/adapter-release/token" >"$T/home/tehas/state/github/token"
 run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build
 t_eq "$t_rc" 78
-t_contains "$t_out" "github-app.pem"
-t_eq "$(cat "$cfg/github-app.pem")" "an app key"
+t_contains "$t_out" "adapter-app.pem"
+t_eq "$(cat "$cfg/adapter-app.pem")" "an app key"
 t_eq "$(t_calls gh)$(t_calls curl)" ""
 run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build --force
 t_eq "$t_rc" 0
-t_eq "$(cat "$cfg/github-app.pem")" "another key"
-t_eq "$(stat -c %a "$cfg/github-app.pem")" 600
+t_eq "$(cat "$cfg/adapter-app.pem")" "another key"
+t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
 t_eq "$(ls "$T"/home/tehas/state/github{,-access,-release}/token 2>/dev/null)" ""
 
 t_case "another app ID is refused with 78 until --force, which forgets what was kept for the old app"
 stub_all
-printf 'acme 11\n' | tee "$T/home/tehas/state/github-release/installation" >"$T/home/tehas/state/github/installation"
+printf 'acme 11\n' | tee "$T/home/tehas/state/adapter-release/installation" >"$T/home/tehas/state/github/installation"
 printf 'old-app[bot]\n' >"$T/home/tehas/state/github/login"
 run_setup "${app_args[@]}" --app-id 78 --app-key-file "$T/app2.pem" --no-build
 t_eq "$t_rc" 78
-t_contains "$t_out" "TEHAS_GITHUB_APP_ID"
+t_contains "$t_out" "TEHAS_ADAPTER_APP_ID"
 run_setup "${app_args[@]}" --app-id 78 --app-key-file "$T/app2.pem" --no-build --force
 t_eq "$t_rc" 0
-t_eq "$(grep '^TEHAS_GITHUB_APP_ID=' "$cfg/instance.env")" "TEHAS_GITHUB_APP_ID=78"
+t_eq "$(grep '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" "TEHAS_ADAPTER_APP_ID=78"
 t_eq "$(cat "$T/home/tehas/state/github/login")" "tehas-app[bot]"
 t_eq "$(ls "$T"/home/tehas/state/github{,-release}/installation 2>/dev/null)" ""
 
@@ -555,17 +555,17 @@ T_ENV=("APP_ANSWER=$manifest_app")
 run_setup_given abc123 "${new_args[@]}"
 T_ENV=()
 t_eq "$t_rc" 0
-t_eq "$(head -n 1 "$cfg/github-app.pem")" "-----BEGIN RSA PRIVATE KEY-----"
-t_eq "$(stat -c %a "$cfg/github-app.pem")" 600
-t_eq "$(grep '^TEHAS_GITHUB_APP_ID=' "$cfg/instance.env")" "TEHAS_GITHUB_APP_ID=9"
-t_eq "$(grep -c '^TEHAS_GITHUB_APP_ID=' "$cfg/instance.env")" 1
+t_eq "$(head -n 1 "$cfg/adapter-app.pem")" "-----BEGIN RSA PRIVATE KEY-----"
+t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
+t_eq "$(grep '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" "TEHAS_ADAPTER_APP_ID=9"
+t_eq "$(grep -c '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" 1
 t_eq "$(cat "$T/home/tehas/state/github/login")" "widget-factory[bot]"
 t_eq "$(git config -f "$T/home/.gitconfig" user.email)" "9191+widget-factory[bot]@users.noreply.github.com"
-t_contains "$t_out" "made the GitHub App widget-factory: TEHAS_GITHUB_APP_ID=9 written to"
+t_contains "$t_out" "made the GitHub App widget-factory: TEHAS_ADAPTER_APP_ID=9 written to"
 t_contains "$t_out" "Install the app on acme: https://github.com/apps/widget-factory/installations/new"
 t_contains "$t_out" "new-app.html on this host is the same page. Copy it to the machine your browser runs on"
 t_eq "$([ -e "$cfg/new-app.html" ] && echo kept)" ""
-t_eq "$(t_calls tehasbot)" "github-token --check"
+t_eq "$(t_calls tehasbot)" "adapter-token --check"
 
 t_case "the link posts the manifest to the organisation's new-app form, and names the app after the repository"
 page=$(linked_page)
@@ -591,26 +591,26 @@ T_ENV=("APP_ANSWER=$manifest_app")
 run_setup "${new_args[@]}"
 T_ENV=()
 t_eq "$t_rc" 0
-t_contains "$t_out" "instance.env names the app 9 and its key is at $cfg/github-app.pem: it is checked, no new app is made"
+t_contains "$t_out" "instance.env names the app 9 and its key is at $cfg/adapter-app.pem: it is checked, no new app is made"
 t_eq "$(t_calls conversion)" ""
 t_lacks "$t_out" "data:text/html"
 
 t_case "a key with no app ID in instance.env refuses --new-app and points to --app-id"
 fresh
 mkdir -p "$cfg"
-printf 'a key\n' >"$cfg/github-app.pem"
+printf 'a key\n' >"$cfg/adapter-app.pem"
 run_setup "${new_args[@]}"
 t_eq "$t_rc" 78
-t_contains "$t_out" "give --app-id <id> --app-key-file $cfg/github-app.pem; --new-app does not make a second app"
+t_contains "$t_out" "give --app-id <id> --app-key-file $cfg/adapter-app.pem; --new-app does not make a second app"
 t_eq "$(t_calls curl)" ""
 
 t_case "an app ID whose key is gone refuses --new-app"
 fresh
 mkdir -p "$cfg"
-printf 'TEHAS_GITHUB_APP_ID=9\n' >"$cfg/instance.env"
+printf 'TEHAS_ADAPTER_APP_ID=9\n' >"$cfg/instance.env"
 run_setup "${new_args[@]}"
 t_eq "$t_rc" 78
-t_contains "$t_out" "instance.env names the app 9, and its key is not at $cfg/github-app.pem"
+t_contains "$t_out" "instance.env names the app 9, and its key is not at $cfg/adapter-app.pem"
 t_eq "$(t_calls curl)" ""
 
 t_case "an address with another state, or none, is refused and no app is made"
@@ -620,7 +620,7 @@ for pasted in "https://github.com/acme?code=abc123&state=0123456789abcdef0123456
   t_eq "$t_rc" 78
   t_contains "$t_out" "no app was made, run tehas setup --new-app again"
   t_eq "$(t_calls conversion)" ""
-  t_eq "$([ -e "$cfg/github-app.pem" ] && echo written)" ""
+  t_eq "$([ -e "$cfg/adapter-app.pem" ] && echo written)" ""
 done
 
 t_case "a code GitHub does not take is exit 1, says a code works once, and writes no key or ID"
@@ -631,8 +631,8 @@ T_ENV=()
 t_eq "$t_rc" 1
 t_contains "$t_out" "a code lasts one hour and works once"
 t_eq "$(t_calls conversion | grep -c conversions)" 1
-t_eq "$([ -e "$cfg/github-app.pem" ] && echo written)" ""
-t_lacks "$(cat "$cfg/instance.env" 2>/dev/null)" "TEHAS_GITHUB_APP_ID"
+t_eq "$([ -e "$cfg/adapter-app.pem" ] && echo written)" ""
+t_lacks "$(cat "$cfg/instance.env" 2>/dev/null)" "TEHAS_ADAPTER_APP_ID"
 
 t_case "a user's app posts to the user's form, with the name given"
 fresh
@@ -661,10 +661,10 @@ t_lacks "$t_out" "on this host is the same page"
 t_case "a link where the key would go stops --new-app before a code is asked for"
 fresh
 mkdir -p "$cfg"
-ln -s "$T/nowhere.pem" "$cfg/github-app.pem"
+ln -s "$T/nowhere.pem" "$cfg/adapter-app.pem"
 run_setup_given abc123 "${new_args[@]}"
 t_eq "$t_rc" 78
-t_contains "$t_out" "the new app's key cannot go to $cfg/github-app.pem"
+t_contains "$t_out" "the new app's key cannot go to $cfg/adapter-app.pem"
 t_lacks "$t_out" "data:text/html"
 t_eq "$(t_calls conversion)" ""
 t_eq "$([ -e "$T/nowhere.pem" ] && echo written)" ""

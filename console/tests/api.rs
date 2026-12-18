@@ -494,7 +494,7 @@ fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    poll_record(&w, at, &w.t().join("github-writes.log"), "0");
+    poll_record(&w, at, &w.t().join("adapter-writes.log"), "0");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     let o = &r.out;
@@ -520,7 +520,7 @@ fn json_the_writes_of_the_last_poll_by_kind() {
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    let log = w.t().join("github-writes.log");
+    let log = w.t().join("adapter-writes.log");
     let lines: String = ["label create", "issue comment", "pr edit"]
         .iter()
         .map(|what| write_line(at, what))
@@ -787,7 +787,7 @@ fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_writes_log_and_one_w
     sample_is("nolog", &r.out);
     installed(&w, "v0.8.0+cb6912a");
     millwright(&w);
-    let log = w.t().join("github-writes.log");
+    let log = w.t().join("adapter-writes.log");
     fs::write(&log, write_line(at, "label create")).unwrap();
     poll_record(&w, at, &log, "1");
     let r = api(&w, &["--json"]);

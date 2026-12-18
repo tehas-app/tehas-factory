@@ -411,7 +411,7 @@ fn samples() -> Vec<Verb> {
             started: s("1700000000.5"),
             cpu_ms: s("12"),
             gh: s("3"),
-            writes_log: s("/tmp/github-writes.jsonl"),
+            writes_log: s("/tmp/adapter-writes.jsonl"),
             starts: s("1"),
         },
         Verb::SweepLocks { dry_run: true },

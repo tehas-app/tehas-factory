@@ -176,7 +176,7 @@ is taken, one that starts with `ghu_`: it acts for the person as the App does,
 and it expires. The command keeps it only while a session of the login runs,
 that is while one holds its lock; else it exits 3 and keeps nothing. It checks
 with one question to GitHub (`GET /user`) that the token is the login's, and
-keeps it in `~/tehas/state/github-logins/<login>/token`, mode 600, written
+keeps it in `~/tehas/state/adapter-logins/<login>/token`, mode 600, written
 beside it and renamed over it in one step, in the directory of mode 700 the
 session made. The login is folded to lower case and names the directory;
 nothing the caller gives names a path. Exit 0 kept; 3 no session of the login
@@ -198,14 +198,14 @@ there. It refuses with 64 when no token is given in time or GitHub does not
 take it as the login's, and with 1 when GitHub cannot be asked; the login's
 directory goes with the refusal. Its container is given the login's
 directory read-only at `/run/tehas/github`, in place of
-`~/tehas/state/github-session`, where the image's `gh` and git's credential
+`~/tehas/state/adapter-session`, where the image's `gh` and git's credential
 helper (`gh auth git-credential`) read the file each time. It is given no
 `GH_TOKEN`: the token is in no environment and on no command line. Nothing
 else changes: the same mounts, limits and variables, and the commits carry
 `--author` or the bot's name.
 
 One session acts as a login at a time: it holds
-`~/tehas/state/github-logins/<login>.lock` for its life, and a second stops
+`~/tehas/state/adapter-logins/<login>.lock` for its life, and a second stops
 with 78. When the session ends, the login's token is removed with the clone,
 under the lock every write of the login's token takes, `<login>.write.lock`;
 a write asks only under it whether the session still runs, before it reads
@@ -213,7 +213,7 @@ the token and again before it keeps it, so no write puts the token back
 after the end and no writer takes another's question for a session. A link
 at the name of the session's lock is refused (78). A session killed before its end leaves the
 directory until the next session's start or `tehasbot clean` removes it.
-`tehas state pack` never packs `~/tehas/state/github-logins`.
+`tehas state pack` never packs `~/tehas/state/adapter-logins`.
 
 ### From another account
 

@@ -42,7 +42,7 @@ esac"#,
 fn labels_base(name: &str) -> World {
     let w = World::new(&format!("labels-{name}"));
     install_gh_shim(&w.home).unwrap();
-    w.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_REPO=acme/widget"]);
+    w.instance(&["TEHAS_ADAPTER_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     w.gh_stub(&labels_gh());
     w
 }
@@ -236,7 +236,7 @@ fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
 #[test]
 fn without_the_repository_nothing_is_called() {
     let (w, _) = host("no-repo");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    w.instance(&["TEHAS_ADAPTER_APP_ID=1"]);
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "TEHAS_REPO is not set");
@@ -246,7 +246,7 @@ fn without_the_repository_nothing_is_called() {
 #[test]
 fn an_argument_is_a_usage_error_before_the_settings_are_read() {
     let (w, _) = host("usage");
-    w.instance(&["TEHAS_GITHUB_APP_ID=1"]);
+    w.instance(&["TEHAS_ADAPTER_APP_ID=1"]);
     let r = labels(&w, &["--force"]);
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "usage: tehas labels");

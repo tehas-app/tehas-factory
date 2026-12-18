@@ -16,6 +16,7 @@
 //! A handoff comment that failed is recorded, but the poll finishes nothing for
 //! it: the pull request is open or there is no change to deliver.
 
+use crate::carry::Row;
 use crate::cycle_notes::Note;
 use crate::home::Home;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -53,6 +54,15 @@ const WHY_MAX: usize = 200;
 /// The steps of a cycle's end that talk to GitHub.
 pub const STEPS: [&str; 3] = ["push", "pr", "handoff"];
 
+/// The record's key for whose fault the failed step was. 2.2 renamed it under
+/// the carry law, as the public names were; the old word reads with notice.
+const FAULT_KEY: Row = Row {
+    old: "github",
+    new: "adapter",
+    kind: "state",
+    note: "the end fault record's word for whose fault the failed step was",
+};
+
 /// The record of one cycle's failed end, as its file holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndFault {
@@ -60,7 +70,8 @@ pub struct EndFault {
     pub attempt: u64,
     /// One of `STEPS`.
     pub step: String,
-    /// Whether the failure was GitHub's.
+    /// Whether the failure was GitHub's, printed under [`FAULT_KEY`]'s word.
+    #[serde(rename = "adapter")]
     pub github: bool,
     /// Whether the host saw the step fail, by a call of its own, rather than
     /// only the cycle's result saying so.
@@ -170,9 +181,23 @@ impl EndFault {
 
     /// A record from the file's text; None for anything else. `host`, `why`
     /// and `stopped` of another type, or missing, read as false and empty, as
-    /// a record written before them does.
+    /// a record written before them does. One printed before 2.2 holds whose
+    /// fault it was under [`FAULT_KEY`]'s old word: it reads with the row's
+    /// notice, the new word winning when both stand.
     pub fn from_json(text: &str) -> Option<EndFault> {
-        let r: EndFault = serde_json::from_str(text).ok()?;
+        let r = match serde_json::from_str::<EndFault>(text) {
+            Ok(r) => r,
+            Err(_) => {
+                // The parse ignores the old word: it fails without the new.
+                let mut v: serde_json::Value = serde_json::from_str(text).ok()?;
+                let fields = v.as_object_mut()?;
+                let old = fields.remove(FAULT_KEY.old)?;
+                fields.insert(FAULT_KEY.new.into(), old);
+                let r: EndFault = serde_json::from_value(v).ok()?;
+                eprintln!("{}", FAULT_KEY.notice());
+                r
+            }
+        };
         (STEPS.contains(&r.step.as_str()) && r.issue > 0 && r.attempt > 0).then(|| EndFault {
             why: one_line(&r.why),
             stopped: one_line(&r.stopped),
@@ -433,6 +458,27 @@ mod tests {
         v["host"] = json!("yes");
         let odd = EndFault::from_json(&v.to_string()).unwrap();
         assert_eq!((odd.why.as_str(), odd.host), ("", false));
+    }
+
+    #[test]
+    fn the_record_prints_the_adapter_key_and_the_old_key_still_answers() {
+        let r = seen("push", "connection reset");
+        let t = r.to_json();
+        assert!(t.contains("\"adapter\":true"), "{t}");
+        assert!(!t.contains("github"), "{t}");
+        // The word a record printed before 2.2 holds still answers, with a
+        // notice naming both words and the window.
+        let old = t.replace("\"adapter\":", "\"github\":");
+        assert_eq!(EndFault::from_json(&old), Some(r.clone()));
+        let n = FAULT_KEY.notice();
+        assert!(n.starts_with("github is deprecated in tehas 2.2"), "{n}");
+        assert!(n.contains("renamed adapter"), "{n}");
+        assert!(n.ends_with("until tehas 2.3, so rename the line"), "{n}");
+        // Both words: the new one wins. Neither: no record.
+        let both = t.replacen("{", "{\"github\":false,", 1);
+        assert!(EndFault::from_json(&both).unwrap().github, "{both}");
+        let gone = t.replace("\"adapter\":true,", "");
+        assert_eq!(EndFault::from_json(&gone), None);
     }
 
     #[test]

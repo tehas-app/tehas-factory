@@ -541,7 +541,7 @@ What a cycle's container is given, as `tehas work` gives it:
 | `~/.pi/agent/mcp.json` | `/home/vscode/.pi/agent/mcp.json`, read-only |
 | `<workspace>.state/models.json` | `/home/vscode/.pi/agent/models.json`, read-only |
 | `~/.pi/agent/settings.json` | `/home/vscode/.pi/agent/settings.json`, read-only |
-| `~/tehas/state/github-cycle` | `/run/tehas/github`, read-only |
+| `~/tehas/state/adapter-cycle` | `/run/tehas/github`, read-only |
 | `<workspace>.state/relay` | `/run/tehas/relay` |
 | `<workspace>.images`, only when the cycle is given files: with `TEHAS_WORK_IMAGES=1` always, holding the issue's images, a retry's comments and the files a plugin filed for the issue, and with `TEHAS_WORK_IMAGES=0` only for a retry's comments. Each time with its `manifest.json` | The workspace's path inside with `.images` added, read-only, named in `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` |
 
@@ -1315,7 +1315,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: adopters, the end-to-end suite.
   Adopter action: a script that matched gh's words in that line matches the
   fixed lines.
-- **`tehas setup`, `tehasbot github-token` and `console pins` name a failed
+- **`tehas setup`, `tehasbot adapter-token` and `console pins` name a failed
   call in tehas's words.** #3140. An error line of each names what failed
   in its own words, then the kind of failure as one fixed line of the
   ports' outcomes: `not found, or not visible to this actor`, `the
@@ -1486,7 +1486,7 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   and asked again at once. A reset time or `retry-after` GitHub gives is kept, but
   never past an hour from the answer; one at or before the answer (a
   skewed clock, a negative `retry-after`) holds the minute. tehas's own
-  curl calls (`tehas setup`, `tehasbot github-token`, `console pins`) read a
+  curl calls (`tehas setup`, `tehasbot adapter-token`, `console pins`) read a
   403 with the budget spent or a `retry-after` as a limit too, by the same
   headers. They hold no budget: they stop and say it once.
   Readers: adopters (the GitHub budget), the consumer that runs many
@@ -2004,10 +2004,10 @@ above.
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
   feature and are frozen with it in `api/surface-2.1.txt`.
-- `tehasbot github-token --access`, the gate's token, belongs to the
+- `tehasbot adapter-token --access`, the gate's token, belongs to the
   feature and is not contract until a release turns the feature on. It names one
   repository and only what its caller needs: `TEHAS_REPO` with Metadata read,
-  kept in `state/github-access`.
+  kept in `state/adapter-access`.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 
@@ -2157,7 +2157,7 @@ The mint port exists and the factory's own calls use it: with an
 upstream named, the token of a cycle, a planning turn or a session, the
 token of the host's gh and git through the shim, and the ones `console
 ids record` and the `tehas setup` project pin read with are all minted
-through the upstream. The other asks of `tehasbot github-token`,
+through the upstream. The other asks of `tehasbot adapter-token`,
 `--check`, `--access`, `--release` and `--login`, stop there with 78:
 the App is asked nothing on the upstream path. Where no adapter host
 answers at the setup, the setup defers the project pin and the ids
@@ -2215,7 +2215,7 @@ its adapters make and the token mint the factory asks for; with
   naming the upstream and the missing setting. With no upstream named,
   either of the two without the other stops every command with exit 78,
   naming both.
-- With an upstream named the load needs no `TEHAS_GITHUB_APP_ID`: the tokens
+- With an upstream named the load needs no `TEHAS_ADAPTER_APP_ID`: the tokens
   named above are minted through the upstream, asked of the adapter host
   through the mint port. With no upstream named it is still needed, and
   nothing else about the App path changes on the upstream one. An upstream
@@ -2784,12 +2784,12 @@ The update's plugins step asks each signing repository the release names for the
 | 64 | An unknown argument |
 | 78 | The settings, `TEHAS_MCP` or the lists of keys are malformed |
 
-### tehas github check and tehas github writes
+### tehas adapter check
 
 | Status | When |
 | --- | --- |
-| 0 | The check passed, or the writes were printed |
-| 1 | No token could be had, it does not reach `TEHAS_REPO`, no home is set, or the adapter cannot run now; and `tehas github writes` from the release that takes the built in GitHub code out of the core |
+| 0 | The check passed |
+| 1 | No token could be had, it does not reach `TEHAS_REPO`, or the adapter cannot run now; and `tehas github writes` and `tehasbot github-writes`, whose command left with the built in GitHub code: they answer exit 1 with the plain reason that the operator adapter makes the writes |
 | 64 | An argument it does not know |
 | 78 | Settings that are missing, malformed or name no app |
 

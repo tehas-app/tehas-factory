@@ -107,7 +107,7 @@ first, the install in order, and where to stop and ask your human.
 - [Start]({{ $base }}/start.md): what to tell an agent, and the order of the install for an agent
 - [A new project]({{ $base }}/new-project.md): the contract, the host, the install
 - [Bootstrap a host]({{ $base }}/bootstrap.md): preparing the machine before the install
-- [A GitHub App for a factory]({{ $base }}/github-app.md): the identity the factory acts as on GitHub, made and installed
+- [A GitHub App for a factory]({{ $base }}/adapter-app.md): the identity the factory acts as on GitHub, made and installed
 - [Features]({{ $base }}/features.md): what exists and how far each part is proven
 - [The host]({{ $base }}/host.md): layout on the machine and the sandbox contract test
 - [The front end]({{ $base }}/frontend.md): how the dashboard and the manual are built, the island contract, the kit and the byte budgets

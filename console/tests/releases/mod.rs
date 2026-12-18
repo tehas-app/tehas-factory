@@ -19,8 +19,8 @@ pub fn app_world(h: &Host) {
         + 86400;
     for (dir, token) in [
         ("github", "app"),
-        ("github-cycle", "cycle"),
-        ("github-session", "session"),
+        ("adapter-cycle", "cycle"),
+        ("adapter-session", "session"),
     ] {
         fs::create_dir_all(state.join(dir)).unwrap();
         fs::write(state.join(dir).join("token"), format!("ghs_{token}\n")).unwrap();

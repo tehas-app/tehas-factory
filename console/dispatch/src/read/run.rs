@@ -498,7 +498,7 @@ pub struct Calls {
     /// The GitHub App's token, taken once at the poll's first gh call and kept
     /// here. Every gh process of the poll gets it as `TEHAS_GH_TOKEN`, which
     /// host/shim/gh hands to gh as `GH_TOKEN` instead of asking
-    /// `tehasbot github-token` for one of its own. The poll holds it in memory
+    /// `tehasbot adapter-token` for one of its own. The poll holds it in memory
     /// only: it is never logged, written, or put in the poll's record.
     pub gh_token: Option<String>,
     /// What the retry of this poll's reads costs and leaves behind: the budget of
@@ -585,7 +585,7 @@ fn no_gh(word: &str) -> GhFail {
 const BATCH_BOUND: u64 = tehas_core::file::READ_BOUND;
 
 /// The token of the host's GitHub App, asked for once by the poll that first
-/// needs it: `$TEHAS_HOME/bin/tehasbot github-token` with the poll's own environment,
+/// needs it: `$TEHAS_HOME/bin/tehasbot adapter-token` with the poll's own environment,
 /// as the bash runs it, printing the token and nothing else. When the program
 /// could not be run or answered nothing, this gives nothing and the poll's gh
 /// calls go on as they did before, each asking for a token of its own.
@@ -594,14 +594,14 @@ pub fn read_gh_token(home: &Path, bound: Duration) -> Option<String> {
 }
 
 /// The App's narrowed token a cycle pushes with, as `tehas work` asks for it:
-/// `tehasbot github-token --cycle`.
+/// `tehasbot adapter-token --cycle`.
 pub fn read_cycle_token(home: &Path, bound: Duration) -> Option<String> {
     app_token(home, &["--cycle"], bound)
 }
 
 fn app_token(home: &Path, words: &[&str], bound: Duration) -> Option<String> {
     let program = home.join("bin/tehasbot").to_string_lossy().into_owned();
-    let mut args = vec!["github-token".to_string()];
+    let mut args = vec!["adapter-token".to_string()];
     args.extend(words.iter().map(|w| w.to_string()));
     let r = run(&program, &args, bound);
     let token = r.out.lines().next().unwrap_or("").trim();
@@ -1053,9 +1053,9 @@ pub(super) mod tests {
             .unwrap_or_else(|e| panic!("the token home's bin is made: {e}"));
         let token = dir.join("bin/tehasbot");
         // The program of a case that fails at making one says its reason on the
-        // error stream and ends non-zero, as `tehasbot github-token` does.
+        // error stream and ends non-zero, as `tehasbot adapter-token` does.
         let body = if counter {
-            "#!/bin/sh\n[ \"$*\" = github-token ] || exit 64\ncount=\"$0.count\"\n\
+            "#!/bin/sh\n[ \"$*\" = adapter-token ] || exit 64\ncount=\"$0.count\"\n\
              n=$(cat \"$count\" 2>/dev/null || echo 0)\n\
              n=$((n + 1)); echo \"$n\" >\"$count\"\nprintf 'ghs_%s\\n' \"$n\"\n"
         } else {

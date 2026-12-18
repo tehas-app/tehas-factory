@@ -10,11 +10,12 @@ description: "The command the units run, and one cycle for one issue with its re
 What the units run. Nothing here is needed in daily use; it is the place to
 look when a timer or service has to be run once by hand.
 
-Three of its old commands have public names on `tehas`, and stay here as
+Two of its old commands have public names on `tehas`, and stay here as
 aliases through 1.x: `tehasbot refresh` is
-[tehas refresh](/tools-github#tehas-refresh), `tehasbot github-token --check`
-is [tehas github check](/tools-github#tehas-github-check), and `tehasbot
-github-writes` is [tehas github writes](/tools-github#tehas-github-writes).
+[tehas refresh](/tools-adapter#tehas-refresh), and `tehasbot github-token --check`
+is [tehas adapter check](/tools-adapter#tehas-adapter-check). `tehasbot
+github-writes` is refused with exit 1: its command left with the built in
+GitHub code ([the commands page](/tools-adapter#tehas-adapter-writes)).
 
 ```
 tehasbot dispatch             # one poll; what tehas-dispatch.timer runs
@@ -25,12 +26,14 @@ tehasbot preview              # keep the previews; what tehas-preview.timer runs
 tehasbot preview --sweep      # the second check; what tehas-preview-sweep.timer runs
 tehasbot refresh --pr N       # tehas refresh --pr N, by its old name
 tehasbot clean                # remove what the host can make again; what tehas-clean.timer runs
-tehasbot github-token         # the GitHub App's token for the product repository only; what the gh shim runs
-tehasbot github-token --cycle [--check]  # the cycle's token: the product repository only
-tehasbot github-token --session [--check]  # the same body, for a planning turn or a manual session
-tehasbot github-token --access [--check]  # the plugin gate's token: the product repository's metadata, read only
-tehasbot github-token --release [--check]  # the update's token: the contents of TEHAS_RELEASE_REPO, read only
-tehasbot github-writes        # tehas github writes, by its old name
+tehasbot adapter-token         # the GitHub App's token for the product repository only; what the gh shim runs
+tehasbot adapter-token --cycle [--check]  # the cycle's token: the product repository only
+tehasbot adapter-token --session [--check]  # the same body, for a planning turn or a manual session
+tehasbot adapter-token --access [--check]  # the plugin gate's token: the product repository's metadata, read only
+tehasbot adapter-token --release [--check]  # the update's token: the contents of TEHAS_RELEASE_REPO, read only
+tehasbot github-token --check  # tehas adapter check, under the name 1.0 had, read with a notice
+tehasbot github-writes         # refused with exit 1: the operator adapter makes the writes
+tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day
 tehasbot mcp serve            # the read-only MCP server; what tehas-mcp.service runs
 tehasbot mcp fetch            # fetch its shared checkout; what tehas-mcp-fetch@.service runs
 tehasbot plugin-gate          # the gate of the plugins' views; what tehas-plugin-gate.service runs

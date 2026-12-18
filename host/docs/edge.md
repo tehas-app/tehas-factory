@@ -352,7 +352,7 @@ needs no access: on a public repository anyone can open one between two
 branches that are already there. Such a pull request is not built and takes
 no place from the others.
 
-A factory that acts as a GitHub App (`TEHAS_GITHUB_APP_ID`) opens its cycles'
+A factory that acts as a GitHub App (`TEHAS_ADAPTER_APP_ID`) opens its cycles'
 pull requests as `<slug>[bot]`, which GitHub's `author_association` calls
 `NONE`. That login is the one in `state/github/login`, which the lookup of the
 App's installation writes, and only that App can push a branch here and open

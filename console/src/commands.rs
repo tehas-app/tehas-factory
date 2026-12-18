@@ -30,7 +30,7 @@
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
-//!   console tehasbot github-token [--cycle | --session | --access | --release] [--check]
+//!   console tehasbot adapter-token [--cycle | --session | --access | --release] [--check]
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
 //! rest run under `console run` (src/run.rs), which first asks [`check`] with the
@@ -234,6 +234,9 @@ pub fn tehas(given: &[String]) -> u8 {
         "mcp" => mcp::main(rest),
         "wake" => wake::main(rest),
         "epics" => epics::command(rest),
+        // The dead writes verb keeps its frozen answer under the old group:
+        // the plain words, 1 (api/frozen-2.x.txt).
+        "github" if rest.first().map(String::as_str) == Some("writes") => refuses_writes(),
         _ => {
             eprintln!("console tehas: no such command: {command}");
             64
@@ -243,15 +246,29 @@ pub fn tehas(given: &[String]) -> u8 {
 
 const GITHUB: &str = include_str!("usage/github.txt");
 
+/// The plain words the dead writes verb answers with, as the frozen list
+/// promises: the command went with the built in code host, and the
+/// operator's adapter makes the writes (api/frozen-2.x.txt, exit 1).
+const WRITES_REFUSAL: &str = "the factory no longer keeps a list of the writes of a gh shim: the operator adapter makes them";
+
+fn refuses_writes() -> u8 {
+    eprintln!("tehas: {WRITES_REFUSAL}");
+    exit::FAILED
+}
+
 pub fn tehasbot(given: &[String]) -> u8 {
     match given.first().map(String::as_str) {
         Some("health") => health::loaded(),
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
+        Some("adapter-token") => github::main(&given[1..]),
+        // The 2.1 word answers as the new verb does; the route said its notice (front.rs).
         Some("github-token") => github::main(&given[1..]),
+        // The dead writes verb keeps its frozen answer: the plain words, 1.
+        Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session | --access | --release] [--check]"
+                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --access | --release] [--check]"
             );
             64
         }
@@ -384,6 +401,7 @@ pub fn check(given: &[String]) -> u8 {
         },
         ["tehasbot", "clean"] => clean_words(rest),
         ["tehasbot", "dispatch"] => dispatch_words(rest),
+        ["tehasbot", "adapter-token"] => github::words(rest).map(|_| ()),
         ["tehasbot", "github-token"] => github::words(rest).map(|_| ()),
         ["tehasbot", "preview"] => preview_words(rest),
         _ => Ok(()),
@@ -444,7 +462,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "epics" => include_str!("usage/epics.txt"),
         "export" => include_str!("usage/export.txt"),
         "freeze" => freeze::FREEZE_USAGE,
-        "github" => GITHUB,
+        "github" | "adapter" => GITHUB,
         "history" => include_str!("usage/history.txt"),
         "host-message" => include_str!("usage/host-message.txt"),
         "index" => include_str!("usage/index.txt"),
@@ -1046,10 +1064,12 @@ mod tests {
         );
         assert_eq!(check(&words(&["tehas", "state", "bogus"])), 0);
         assert_eq!(check(&words(&["tehasbot", "health"])), 0);
-        assert_eq!(check(&words(&["tehasbot", "github-token", "--check"])), 0);
+        assert_eq!(check(&words(&["tehasbot", "adapter-token", "--check"])), 0);
+        assert_eq!(check(&words(&["tehasbot", "adapter-token", "--print"])), 64);
         assert_eq!(check(&words(&["tehasbot", "github-token", "--print"])), 64);
+        assert_eq!(check(&words(&["tehasbot", "github-token", "--check"])), 0);
         assert_eq!(
-            check(&words(&["tehasbot", "github-token", "--cycle", "--check"])),
+            check(&words(&["tehasbot", "adapter-token", "--cycle", "--check"])),
             0
         );
         assert_eq!(check(&[]), 0);
@@ -1143,7 +1163,7 @@ mod tests {
             );
         }
         assert!(required(&words(&["tehasbot", "health"])).is_empty());
-        assert!(required(&words(&["tehasbot", "github-token"])).is_empty());
+        assert!(required(&words(&["tehasbot", "adapter-token"])).is_empty());
         for repo in [
             &["tehas", "check-product"][..],
             &["tehas", "init-product"],

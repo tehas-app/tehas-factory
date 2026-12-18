@@ -156,7 +156,7 @@ for want in tehas-v2.1.9/bin/tehas tehas-v2.1.9/bin/tehasbot \
   tehas-v2.1.9/host/docs/tools-status.md \
   tehas-v2.1.9/host/docs/tools-tehasbot.md \
   tehas-v2.1.9/host/docs/tools-health.md \
-  tehas-v2.1.9/host/docs/tools-github.md \
+  tehas-v2.1.9/host/docs/tools-adapter.md \
   tehas-v2.1.9/host/docs/tools-clean.md \
   tehas-v2.1.9/host/docs/tools-update.md \
   tehas-v2.1.9/host/docs/tools-releases.md \

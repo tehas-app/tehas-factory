@@ -60,8 +60,13 @@
 # The dock's element relays a view's calls and sends it its context:
 # approved on 2026-12-10 in the pull request, the script from 112258 to
 # 129437, plugin-view.js growing from 25049 to 42234 bytes.
-page dashboard 129437 31427
-page manual 0 23627
+# The adapter route rename lengthened the nav links these pages print:
+# granted by name on 2026-12-18 in the pull request, the markup and style
+# from 31427 to 31429.
+page dashboard 129437 31429
+# The same lengthening reaches the manual: granted by name on 2026-12-18
+# in the pull request, the markup and style from 23627 to 23629.
+page manual 0 23629
 island factory/tehas-factory-console 4156
 island factory/parts 847
 island factory/tehas-factory-issues 3725

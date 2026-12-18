@@ -14,7 +14,7 @@ const CPU_MS: i64 = 1500;
 /// A poll of `gh` calls and 1.5 s of CPU, and its write log when `log` is given.
 fn files(home: &Path, gh: i64, log: Option<&str>) -> Record {
     let state = Home::new(home).state_dir();
-    let writes_log = state.join("github-writes.log");
+    let writes_log = state.join("adapter-writes.log");
     if let Some(l) = log {
         fs::write(&writes_log, l).unwrap();
     }
@@ -84,7 +84,7 @@ fn record_verb(home: &Path, at: i64, started: &str, starts: &str) -> Value {
             "--gh",
             "2",
             "--writes-log",
-            &path("github-writes.log"),
+            &path("adapter-writes.log"),
             "--starts",
             starts,
         ],
@@ -251,7 +251,7 @@ fn a_poll_records_wall_cpu_calls_and_writes() {
     let v = record(&home, NOW, &r, real - 24_400, real, None);
     assert_eq!(v["wall_ms"], 24_400);
     assert_eq!(v["cpu_ms"], 1500);
-    assert_eq!(v["gh"], 12);
+    assert_eq!(v["adapter"], 12);
     // The line of 101 is after the end, and one before 075 is not given.
     assert_eq!(v["writes"], 2);
     let s = ok_at(&home, NOW, &["poll-show"]);
@@ -269,7 +269,8 @@ fn no_write_log_is_no_writes_on_record() {
     let home = home("poll-nolog");
     let r = files(&home, 0, None);
     let v = record(&home, NOW, &r, 1_000, 3_000, None);
-    assert_eq!((v["gh"].as_i64(), v["writes"].is_null()), (Some(0), true));
+    assert_eq!(v["adapter"].as_i64(), Some(0));
+    assert!(v["writes"].is_null());
     let s = ok_at(&home, NOW, &["poll-show"]);
     assert_eq!(
         s["line"],

@@ -548,8 +548,14 @@ impl End<'_> {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
         let cpu = cpu_ms(&stat, clock_ticks()).to_string();
         let gh = self.gh.to_string();
-        let writes = Home::new(self.home)
-            .state(State::GithubWrites)
+        // The writes log the cost record counts: the file the setting names,
+        // else the home's state file, its 2.1 name answering under the notice.
+        let fresh = std::env::var_os("TEHAS_ADAPTER_WRITES_LOG")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Home::new(self.home).state(State::GithubWrites));
+        let writes = tehas_core::carry::readable(&fresh)
+            .unwrap_or(fresh)
             .to_string_lossy()
             .into_owned();
         if let Err(f) = w.calls.store(&Verb::PollRecord {
@@ -592,7 +598,7 @@ const TOKEN_BOUND: Duration = Duration::from_secs(30);
 
 impl PollToken {
     /// The token of the host's GitHub App: the one already taken, or the first
-    /// run of `$TEHAS_HOME/bin/tehasbot github-token`, which answers the token and
+    /// run of `$TEHAS_HOME/bin/tehasbot adapter-token`, which answers the token and
     /// nothing else. A run that
     /// could not be had leaves nothing taken, so the poll's gh calls go on as
     /// they did before and each pays for a token of its own. The token is held
@@ -777,7 +783,7 @@ pub fn run_poll(
     // The poll's GitHub token, kept in memory from before its first call: the
     // first gh of the poll asks the host's token program once, and every gh
     // process after it is given the token as TEHAS_GH_TOKEN, so the shim of a
-    // call runs no `tehasbot github-token` of its own: its reads, its writes, and
+    // call runs no `tehasbot adapter-token` of its own: its reads, its writes, and
     // the commands it starts at its end - tidy, the status and health, all
     // through status_of - carry it in their environment too. With no app named
     // nothing is asked and nothing is given, and a token that could not be had

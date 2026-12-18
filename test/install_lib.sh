@@ -106,7 +106,7 @@ files="./.bashrc
 ./tehas/edge/router.compose.yaml
 ./tehas/env.sh
 ./tehas/lib/config.sh
-./tehas/lib/github-app.sh
+./tehas/lib/adapter-app.sh
 ./tehas/lib/issue-brief.md
 ./tehas/lib/labels.tsv
 ./tehas/lib/paths.sh

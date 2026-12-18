@@ -2114,7 +2114,11 @@ mod tests {
         // Every ruled name under a feature's setting is the setting or one
         // of the settings of a feature. A family's row may belong to another
         // feature: TEHAS_PLUGIN_ORIGINS_<NAME> reads the plugins' names but
-        // belongs to adapter-egress, which builds the read for it.
+        // belongs to adapter-egress, which builds the read for it. The 2.2
+        // rename put the App's id and the renew cadence under the adapter's
+        // prefix: a carried row's new name counts as listed, for the map
+        // named it, the loaders read it beside its old name, and the old
+        // names are read with a deprecation notice until 2.3 (carry.rs).
         for s in crate::settings::rules::TABLE {
             if FEATURES
                 .iter()
@@ -2123,7 +2127,8 @@ mod tests {
                 assert!(
                     FEATURES
                         .iter()
-                        .any(|f| f.setting == s.name || f.settings.contains(&s.name)),
+                        .any(|f| f.setting == s.name || f.settings.contains(&s.name))
+                        || crate::carry::rows().iter().any(|r| r.new == s.name),
                     "{} is not listed",
                     s.name
                 );

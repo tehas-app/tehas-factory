@@ -475,7 +475,7 @@ release ships the feature.
   ```
 
   Remove the file afterwards. Step by step:
-  [The client, for the plugins' sign-in](/github-app#the-client-for-the-plugins-sign-in).
+  [The client, for the plugins' sign-in](/adapter-app#the-client-for-the-plugins-sign-in).
 
 **The edge.**
 
@@ -796,7 +796,7 @@ among them, refuses the file and blesses nobody.
   `tehas update` and their exit statuses.
 - [The settings table](/tools#instance-settings): every `TEHAS_PLUGIN*` rule.
 - [tehasbot](/tools-tehasbot): the units' commands.
-- [A GitHub App](/github-app): its permissions and the sign-in's client.
+- [A GitHub App](/adapter-app): its permissions and the sign-in's client.
 - [The edge](/edge#plugins-views): the plugins' names and the gate's address.
 - [What the feature leaves visible](/contract#plugins) while it is building.
 - [Features](/features): how far plugins are built and proven.

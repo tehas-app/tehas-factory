@@ -294,7 +294,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("TEHAS_CONTROL_ISSUE", "1"),
     ("TEHAS_CYCLE_RETRY_WAIT", "0"),
     ("TEHAS_DRIVER", "classic"),
-    ("TEHAS_GITHUB_APP_ID", "1"),
+    ("TEHAS_ADAPTER_APP_ID", "1"),
     ("TEHAS_LEAN", "0"),
     ("TEHAS_MAX_CYCLES", "127"),
     ("TEHAS_MILLWRIGHT_LOGIN", "tehas-bot[bot]"),
@@ -463,8 +463,8 @@ impl World {
         let until = tehas_core::time::now() + 86400;
         for (dir, token) in [
             ("github", "app"),
-            ("github-cycle", "cycle"),
-            ("github-session", "session"),
+            ("adapter-cycle", "cycle"),
+            ("adapter-session", "session"),
         ] {
             let d = Home::new(&w.home).state_dir().join(dir);
             fs::create_dir_all(&d).unwrap();
@@ -477,7 +477,7 @@ impl World {
         )
         .unwrap();
         w.instance(&[
-            "TEHAS_GITHUB_APP_ID=1",
+            "TEHAS_ADAPTER_APP_ID=1",
             "TEHAS_REPO=acme/widget",
             "TEHAS_CONTROL_ISSUE=1",
             "TEHAS_ALLOWED_LABELERS=alice",
