@@ -301,8 +301,8 @@
         "variables": [
           {
             "name": "name",
-            "ty": "text(255)",
-            "source": "argument"
+            "ty": "label",
+            "source": "adapter"
           }
         ]
       }
@@ -384,7 +384,7 @@
           {
             "name": "id",
             "ty": "number",
-            "source": "argument"
+            "source": "adapter"
           }
         ]
       }
@@ -1226,12 +1226,12 @@
           {
             "name": "a",
             "ty": "label",
-            "source": "argument"
+            "source": "adapter"
           },
           {
             "name": "name",
-            "ty": "text(255)",
-            "source": "argument"
+            "ty": "label",
+            "source": "adapter"
           }
         ]
       }
