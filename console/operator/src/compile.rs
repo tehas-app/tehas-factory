@@ -139,12 +139,14 @@ const LATE_MAX: usize = 32;
 
 /// The most failed compiles this cache may remember, keyed by the
 /// sha256 of the component bytes, with the words of the refusal. A
-/// component `Component::new` refuses will refuse again: without the
-/// memory the next ask of those bytes compiles them again, every poll,
-/// and two such plugins can keep every other plugin waiting on busy
-/// places. The bound is [`LATE_MAX`]'s shape: the memory holds one
-/// word per refused component, and a bound on what the operator
-/// remembers when core keeps asking of the same bytes.
+/// component `Component::new` refuses for what its own bytes hold will
+/// refuse again: without the memory the next ask of those bytes
+/// compiles them again, every poll, and two such plugins can keep
+/// every other plugin waiting on busy places. Only such refusals stand
+/// here ([`belongs_to_the_bytes`]). The bound is [`LATE_MAX`]'s shape:
+/// the memory holds one word per refused component, and a bound on
+/// what the operator remembers when core keeps asking of the same
+/// bytes; a full one loses the entry remembered first.
 const FAILED_MAX: usize = 32;
 
 /// The most bytes of the refusal this cache keeps for one failed
@@ -178,12 +180,18 @@ pub(crate) struct Cache {
     /// the number the laws read to see a failed component compiled
     /// once and its asks since then compiled nothing.
     tried: AtomicUsize,
-    /// Compiles `Component::new` refused: component sha256 → the words
-    /// the ask answers with. The next ask of those bytes answers the
-    /// same failure at once, takes no place and compiles nothing.
-    /// Busy answers, timeouts and a cache that could not store are no
-    /// failures: only a compile that ran and was refused stands here.
-    failed: Mutex<BTreeMap<String, String>>,
+    /// Compiles `Component::new` refused, where the refusal belonged
+    /// to the bytes: component sha256 → the words the ask answers with
+    /// and the number that says when they were remembered. The next
+    /// ask of those bytes answers the same failure at once, takes no
+    /// place and compiles nothing. Busy answers, timeouts, a cache
+    /// that could not store and a shortage of the host are no
+    /// failures: only a compile that ran and was refused by its own
+    /// bytes stands here.
+    failed: Mutex<BTreeMap<String, (String, u64)>>,
+    /// The count `note_failed` marks its entries with, so a full
+    /// memory can lose the first remembered and not the first hash.
+    failed_seq: AtomicU64,
     /// Entries a compile stored after its ask was answered, not yet
     /// reported: component sha256 → the entry. The next ask of those
     /// bytes reports its entry with the door's word, as the compile
@@ -225,6 +233,7 @@ impl Cache {
             compiling: Mutex::new(Compiling::default()),
             tried: AtomicUsize::new(0),
             failed: Mutex::new(BTreeMap::new()),
+            failed_seq: AtomicU64::new(0),
             late: Mutex::new(BTreeMap::new()),
         }
     }
@@ -278,7 +287,7 @@ impl Cache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .map(String::len)
+            .map(|(words, _)| words.len())
             .sum()
     }
 
@@ -318,33 +327,49 @@ impl Cache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&sha256_hex(bytes))
-            .cloned()
+            .map(|(words, _)| words.clone())
     }
 
     /// Remember that `Component::new` refused these bytes, with the
-    /// words the ask answers with. When the memory is full the entry
-    /// whose sha256 sorts first goes, the way a full late list loses
-    /// its oldest word: what an evicted refusal costs is one more
-    /// compile of those bytes, which must still win a place under the
-    /// caps and answers the same failure, so no hand can drive the
-    /// fault back cheaply by crowding the memory out.
+    /// words the ask answers with. Only a refusal that belongs to the
+    /// bytes stands here (the caller judges with
+    /// [`belongs_to_the_bytes`]), and only the caller's road reaches
+    /// this: Busy, a timeout and a cache that could not store are no
+    /// failures. When the memory is full the entry remembered first
+    /// goes, whatever its sha256: a map keyed by sha256 pops its first
+    /// entry as its smallest hash, and the bytes with that hash would
+    /// lose their word every time while stale ones stood. What an
+    /// evicted refusal costs is one more compile of those bytes, which
+    /// must still win a place under the caps and answers the same
+    /// failure, so no hand can drive the fault back cheaply by
+    /// crowding the memory out.
     fn note_failed(&self, bytes: &[u8], why: &str) {
         let key = sha256_hex(bytes);
+        let at = self.failed_seq.fetch_add(1, Ordering::Relaxed);
         let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         if failed.len() >= FAILED_MAX && !failed.contains_key(&key) {
-            failed.pop_first();
+            let oldest = failed
+                .iter()
+                .min_by_key(|(_, (_, then))| *then)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                failed.remove(&oldest);
+            }
         }
         let mut cut = why.len().min(FAILED_WORDS_MAX);
         while !why.is_char_boundary(cut) {
             cut -= 1;
         }
-        failed.insert(key, why[..cut].to_string());
+        failed.insert(key, (why[..cut].to_string(), at));
     }
 
     /// Remember the entry of a compile that stored after its ask was
     /// answered, for the next ask of those bytes to report. The list
     /// is the operator's own memory of its own entries: a full one
-    /// loses the newest word, never a record core holds.
+    /// loses the entry whose sha256 sorts first, never a record core
+    /// holds. (The order of a sha256 means nothing; what goes is no
+    /// one's word of price, and every entry here is the operator's
+    /// own note of a file it still keeps.)
     pub(crate) fn note_late(&self, bytes: &[u8], entry: &door::CacheEntry) {
         let key = sha256_hex(bytes);
         let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
@@ -396,8 +421,11 @@ impl Cache {
     /// a compile standing, or the whole set of compiles is full (H2):
     /// the ask is answered as one whose place is taken, and the poll
     /// asks again next time. A compile of these bytes that
-    /// `Component::new` refused before answers [`Compile::Failed`] with
-    /// the same words at once, taking no place and compiling nothing.
+    /// `Component::new` refused before, for what the bytes themselves
+    /// hold, answers [`Compile::Failed`] with the same words at once,
+    /// taking no place and compiling nothing; a failure of a host
+    /// shortage or of no named kind is not remembered, and its bytes
+    /// compile again.
     /// `plugin` is the ask's plugin name, the key of the one-compile
     /// per plugin cap; it holds nothing but a name.
     pub(crate) fn component(
@@ -446,11 +474,12 @@ impl Cache {
             // or an orphan, and is never deserialized.
             self.drop(&name);
         }
-        // A compile of these bytes that `Component::new` refused before
-        // answers the same failure at once: no place is taken, nothing
-        // is compiled, and no Cranelift working set is ever laid out
-        // for bytes that refuse. The word stands in this process only:
-        // a new operator starts empty, and a new pin carries new bytes.
+        // A compile of these bytes that `Component::new` refused
+        // before, for what the bytes themselves hold, answers the
+        // same failure at once: no place is taken, nothing is
+        // compiled, and no Cranelift working set is ever laid out for
+        // bytes that refuse. The word stands in this process only: a
+        // new operator starts empty, and a new pin carries new bytes.
         if let Some(why) = self.failed_word(bytes) {
             return Err(Compile::Failed(why));
         }
@@ -473,7 +502,13 @@ impl Cache {
             // still stands: a compile that failed after its ask timed
             // out is remembered too, and the next ask of these bytes
             // is answered from the word without a place or a compile.
-            self.note_failed(bytes, &why);
+            // Only a refusal of the bytes stands: a shortage of the
+            // host passes, and the next ask must compile again; a
+            // refusal of no named kind is unclear, and unclear goes
+            // unremembered too.
+            if belongs_to_the_bytes(&e) {
+                self.note_failed(bytes, &why);
+            }
             Compile::Failed(why)
         })?;
         self.compiled.fetch_add(1, Ordering::Relaxed);
@@ -732,6 +767,26 @@ impl Cache {
     }
 }
 
+/// Whether a compile's refusal belongs to the bytes: worth remembering,
+/// because the same bytes will refuse again. The one reader of the
+/// bytes says what a bytes' own failure says: wasmparser's reader and
+/// validator, whose `BinaryReaderError` stands in the chain when the
+/// bytes do not parse or do not validate. (This operator's wasmtime
+/// carries no text format, so every refusal of these bytes is read by
+/// that reader.) A shortage reports itself otherwise — a failed `mmap`
+/// or thread spawn as a `std::io::Error`, an `mmap` of the runtime's
+/// rustix calls as a `rustix::io::Errno`, a failed allocation as
+/// wasmtime's typed `OutOfMemory` — and none of those belongs to the
+/// bytes: the host that was short grows back, and a healthy plugin
+/// must compile then. A refusal of no named kind is unclear, and the
+/// safe side of unclear is not to remember: the next ask compiles
+/// again, under the caps, which costs time and never a gate held shut
+/// on a guess.
+pub(crate) fn belongs_to_the_bytes(why: &wasmtime::Error) -> bool {
+    why.chain()
+        .any(|e| e.downcast_ref::<wasmparser::BinaryReaderError>().is_some())
+}
+
 /// Why a compile did not answer with a component: its place in the
 /// caps was taken, or the compile itself refused the bytes. The first
 /// is an ordinary moment the gate answers busy; the second is the
@@ -833,6 +888,28 @@ mod tests {
     /// The bytes of a small component, made from its text.
     fn component(text: &str) -> Vec<u8> {
         wat::parse_str(text).expect("a component")
+    }
+
+    /// Bytes `Component::new` refuses in the reader's own words: the
+    /// component header and a body cut short, so wasmparser's reader
+    /// answers with its `BinaryReaderError` in every build. Text
+    /// bytes are no law's fixture: they are refused by the text
+    /// reader where it stands, and that reader is no part of the
+    /// operator anyone ships.
+    fn refused_bytes(tag: u8) -> Vec<u8> {
+        let mut v = b"\0asm\x0d\0\x01\0".to_vec();
+        v.extend_from_slice(&[tag, 0x40, tag]);
+        v
+    }
+
+    /// The refused bytes of one round, distinct per round: the laws
+    /// that fill the failure memory need one refused component each,
+    /// not one text claim each.
+    fn refused_round(round: usize) -> Vec<u8> {
+        let mut v = b"\0asm\x0d\0\x01\0".to_vec();
+        v.extend_from_slice(&round.to_le_bytes());
+        v.push(0x40);
+        v
     }
 
     fn entry_names(dir: &Path) -> Vec<String> {
@@ -1528,7 +1605,7 @@ mod tests {
         let operator = Operator::new(1).expect("an operator");
         let engine = operator.engine();
         let cache = Cache::new(engine, keep.path());
-        let bytes = b"not a component at all".to_vec();
+        let bytes = refused_bytes(7);
         let first = cache.component(engine, "law", &bytes, &[], None);
         assert!(
             matches!(first, Err(Compile::Failed(_))),
@@ -1565,11 +1642,11 @@ mod tests {
     }
 
     /// The failure memory is bounded by count, the way the late list
-    /// is, and by the bytes it keeps of the words: a full one loses the
-    /// entry whose sha256 sorts first, and a word past the bound is cut
-    /// at a character boundary. What an evicted refusal costs is one
-    /// more compile under the caps and the same words, never the fault
-    /// back cheaply.
+    /// is, and by the bytes it keeps of the words: a full one loses
+    /// the entry remembered first (the law above holds that rule to
+    /// its order), and a word past the bound is cut at a character
+    /// boundary. What an evicted refusal costs is one more compile
+    /// under the caps and the same words, never the fault back cheaply.
     #[test]
     fn the_failure_memory_holds_to_its_count_and_its_words() {
         let keep = tempfile::tempdir().expect("the operator's place");
@@ -1577,7 +1654,7 @@ mod tests {
         let engine = operator.engine();
         let cache = Cache::new(engine, keep.path());
         for round in 0..FAILED_MAX + 8 {
-            let bytes = format!("garbage of round {round}").into_bytes();
+            let bytes = refused_round(round);
             assert!(
                 matches!(
                     cache.component(engine, "law", &bytes, &[], None),
@@ -1592,7 +1669,7 @@ mod tests {
             "the failure memory stood past its bound"
         );
         // The last bytes stand: answered from the memory, no compile.
-        let last = format!("garbage of round {}", FAILED_MAX + 7).into_bytes();
+        let last = refused_round(FAILED_MAX + 7);
         let before = cache.tried();
         assert!(matches!(
             cache.component(engine, "law", &last, &[], None),
@@ -1624,7 +1701,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .values()
-                .map(String::len)
+                .map(|(words, _)| words.len())
                 .sum::<usize>(),
             "the held count reads otherwise"
         );
@@ -1688,6 +1765,130 @@ mod tests {
         });
         assert_eq!(cache.compiling(), 0, "a place stood past its compile");
         assert_eq!(cache.tried(), 2, "the busy ask of one plugin compiled");
+    }
+
+    /// A full failure memory loses the entry remembered first, the
+    /// oldest word, whatever the order of the sha256s: a map keyed by
+    /// sha256 who pops its first entry pops the smallest hash, which
+    /// would take the same component down every time and leave the
+    /// words that are actually stale standing. The bytes here are
+    /// named in the reverse of their sha256 order, so the two rules
+    /// part: on the smallest-sha rule the first-remembered entry would
+    /// stand and a late one would go.
+    #[test]
+    fn the_failure_memory_loses_the_oldest_entry_when_full() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        // The round names in the reverse of their hashes' order, so the
+        // first remembered has the greatest sha256 of the set.
+        let mut rounds: Vec<usize> = (0..FAILED_MAX + 1).collect();
+        rounds.sort_by(|a, b| {
+            sha256_hex(&refused_round(*b))
+                .cmp(&sha256_hex(&refused_round(*a)))
+        });
+        assert_ne!(
+            rounds.first().copied().expect("a first round"),
+            0,
+            "the rounds do not stand in the reverse of their hashes' order"
+        );
+        for round in &rounds {
+            let bytes = refused_round(*round);
+            assert!(
+                matches!(
+                    cache.component(engine, "law", &bytes, &[], None),
+                    Err(Compile::Failed(_))
+                ),
+                "round {round} did not fail the compile"
+            );
+        }
+        assert_eq!(
+            cache.failed_len(),
+            FAILED_MAX,
+            "the failure memory stood past its bound"
+        );
+        // The first remembered went; every later one stands,
+        // whatever their sha256.
+        let first = refused_round(rounds[0]);
+        assert!(
+            cache.failed_word(&first).is_none(),
+            "a full failure memory did not lose the first remembered"
+        );
+        for round in &rounds[1..] {
+            let bytes = refused_round(*round);
+            assert!(
+                cache.failed_word(&bytes).is_some(),
+                "round {round} went before the oldest"
+            );
+        }
+    }
+
+    /// The failure memory holds only refusals that belong to the
+    /// bytes: a real component the compile refuses is remembered, a
+    /// shortage is not, and a failure of no named kind is not either.
+    /// A remembered shortage would hold a healthy plugin's gate shut
+    /// long after the host grew the memory, threads or descriptors
+    /// back; a remembered mystery can say the same. The real road is
+    /// driven whole: the refused component answers the next ask from
+    /// the memory with no second compile, and the made errors answer
+    /// the judgement over the error alone.
+    #[test]
+    fn only_a_refusal_of_the_bytes_is_remembered() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        // A real component the compile refuses, in the reader's own
+        // words: bytes that are no component, and a component cut
+        // short. Both stand as wasmparser's `BinaryReaderError` in the
+        // chain, in every build.
+        let bytes = refused_bytes(7);
+        let why = Component::new(engine, &bytes).expect_err("bytes of no component");
+        assert!(
+            belongs_to_the_bytes(&why),
+            "a refused component's words are not of the bytes: {why}"
+        );
+        let cut = b"\0asm\x0d\0\x01\0garbagegarbage".to_vec();
+        let why = Component::new(engine, &cut).expect_err("a cut component");
+        assert!(
+            belongs_to_the_bytes(&why),
+            "a cut component's words are not of the bytes: {why}"
+        );
+        // The shortages, each kind as wasmtime reports it: a failed
+        // mmap or thread spawn stands as a `std::io::Error` of the
+        // chain, an `mmap` of the runtime's rustix calls as a
+        // `rustix::io::Errno`, and a failed allocation of the typed
+        // out-of-memory error. None belongs to the bytes.
+        for why in [
+            wasmtime::Error::new(std::io::Error::from_raw_os_error(12)),
+            wasmtime::Error::new(std::io::Error::from_raw_os_error(24)),
+            wasmtime::Error::new(std::io::Error::other("no thread")),
+            wasmtime::Error::new(rustix::io::Errno::NOMEM),
+            wasmtime::Error::new(rustix::io::Errno::MFILE),
+            wasmtime::Error::new(wasmtime::OutOfMemory::new(1 << 30)),
+            // A failure of no named kind at all: unclear, so unkept.
+            wasmtime::format_err!("the compiler gave up"),
+        ] {
+            assert!(
+                !belongs_to_the_bytes(&why),
+                "a shortage or a mystery is of the bytes: {why}"
+            );
+        }
+        // The real road: refused bytes are remembered, and the next
+        // ask of them answers from the memory with no second compile.
+        let cache = Cache::new(engine, keep.path());
+        assert!(matches!(
+            cache.component(engine, "law", &bytes, &[], None),
+            Err(Compile::Failed(_))
+        ));
+        assert_eq!(cache.failed_len(), 1, "the refusal was not remembered");
+        drop(cache.component(engine, "law", &bytes, &[], None));
+        assert_eq!(
+            cache.failed_len(),
+            1,
+            "the answered ask wrote the memory again"
+        );
+        assert_eq!(cache.tried(), 1, "refused bytes compiled again");
     }
 
     /// Whole seconds are enough to set an mtime apart; the helper is
