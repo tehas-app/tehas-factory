@@ -35,7 +35,7 @@ use tehas_ports as p;
 
 use crate::caller::{end_of, ANSWER_WAIT, CALL_WAIT};
 use crate::frame::{self, Body, Frame, Item, Kind};
-use crate::lend::{handle_of, links_of, Desk, RENEW};
+use crate::lend::{handle_of, links_of, person_of, serves_person, Desk, RENEW};
 use crate::operator;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -884,6 +884,10 @@ struct Peer<'a> {
     /// call's upstream request.
     stamp: Option<Stamp>,
     open: HashMap<u64, Open>,
+    /// The handles this connection opened as a person: a frame may carry
+    /// a person's credential on one of these alone, so the socket can
+    /// refuse a borrowed credential before anything runs.
+    persons: BTreeSet<u64>,
     /// The handle the call in flight runs on, and its port: it stands
     /// out of `open` for the length of the call, so that a stream's line
     /// can reach the peer, and a drop of it read mid call must still be
@@ -951,6 +955,22 @@ impl Peer<'_> {
     /// not read refuses the call before anything runs.
     fn lent(&mut self, call: u64, body: &Body) -> (Answer, Option<Cause>) {
         let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+        // A call carries one credential: the factory's token, or a
+        // person's, never both. A person's is judged whole here, before
+        // the desk holds it and before the call is answered.
+        let person = match (body.get("token"), body.get("person")) {
+            (Some(_), Some(_)) => return (Err(invalid()), None),
+            (None, Some(item)) => match person_of(&item) {
+                Some(person) => Some(person),
+                None => return (Err(invalid()), None),
+            },
+            _ => None,
+        };
+        if person.is_some() {
+            if let Err(outcome) = self.person_law(body) {
+                return (Err(outcome), None);
+            }
+        }
         let carried = match body.get("token") {
             None => Ok(None),
             Some(item) => handle_of(&item).map(Some).ok_or_else(invalid),
@@ -966,11 +986,50 @@ impl Peer<'_> {
             Err(outcome) => return (Err(outcome), None),
         };
         self.stamp = Some(stamp.clone());
-        self.desk.open(call, lent, links, bot, stamp);
+        self.desk.open(
+            call,
+            lent,
+            links,
+            bot,
+            stamp,
+            person.map(|(_, token, _)| token),
+        );
         self.stream_broke = false;
         let answer = self.answer(body, call);
         let cause = self.desk.close();
         (answer, cause)
+    }
+
+    /// A frame that carries a person's credential is judged whole before
+    /// anything of the call runs: it comes on the console socket alone,
+    /// and it asks one of the ten methods a person serves, or the open of
+    /// a handle on a port of that list. An open names no handle yet; a
+    /// call names one this connection opened as a person, and no other:
+    /// a handle that is not one is not what was agreed. Another socket,
+    /// another method: forbidden.
+    fn person_law(&self, body: &Body) -> Result<(), p::Outcome> {
+        let invalid = || p::Outcome::Refused(p::Refusal::Invalid);
+        let port = body
+            .text("port")
+            .and_then(Port::parse)
+            .ok_or_else(invalid)?;
+        let method = body.text("method").unwrap_or_default();
+        if self.socket != Socket::Console {
+            return Err(p::Outcome::Forbidden);
+        }
+        if !serves_person(port.name(), method) {
+            return Err(p::Outcome::Forbidden);
+        }
+        if method != crate::lend::PERSON_OPEN {
+            let handle = body
+                .int("handle")
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(invalid)?;
+            if !self.persons.contains(&handle) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
     }
 
     /// The next frame a stream waits on for its credit, within one
@@ -1018,6 +1077,7 @@ impl Peer<'_> {
     fn let_go(&mut self, body: &Body) {
         if let Some(handle) = self.held(body) {
             self.open.remove(&handle);
+            self.persons.remove(&handle);
         }
     }
 
@@ -1025,6 +1085,7 @@ impl Peer<'_> {
     fn settle(&mut self) {
         for handle in std::mem::take(&mut self.later) {
             self.open.remove(&handle);
+            self.persons.remove(&handle);
         }
     }
 
@@ -1283,6 +1344,9 @@ impl Peer<'_> {
         };
         let handle = self.next;
         self.next += 1;
+        if matches!(by, p::Actor::Person(_)) {
+            self.persons.insert(handle);
+        }
         self.open.insert(handle, open);
         Ok((Item::Int(handle as i64), Vec::new()))
     }
@@ -1334,6 +1398,7 @@ pub fn answer_credentials(
         close_after: false,
         stamp: None,
         open: HashMap::new(),
+        persons: BTreeSet::new(),
         in_call: None,
         next: 0,
         later: BTreeSet::new(),
@@ -1739,6 +1804,7 @@ mod tests {
             minter: None,
             stamp: None,
             open: HashMap::new(),
+            persons: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: Default::default(),
@@ -1833,6 +1899,7 @@ mod tests {
             minter: None,
             stamp: None,
             open: HashMap::new(),
+            persons: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: Default::default(),
@@ -2327,6 +2394,7 @@ mod tests {
             close_after: false,
             stamp: None,
             open: HashMap::new(),
+            persons: BTreeSet::new(),
             in_call: None,
             next: 1,
             later: BTreeSet::new(),
@@ -2383,6 +2451,211 @@ mod tests {
         assert!(
             stub.seen.lock().unwrap().is_empty(),
             "the refused calls asked nothing of the host"
+        );
+    }
+
+    /// The world of the person laws: one person the calls may open a
+    /// handle as, beside the plain world.
+    fn person_world() -> World {
+        World::same_item().person("law-person", "law-person")
+    }
+
+    /// One connection's peer on `socket`, and the number of a handle it
+    /// opened as the person `law-person` on `port`: opened through the
+    /// peer's own open, as every handle of a connection is.
+    fn person_peer<'a>(
+        site: &'a dyn p::Site,
+        desk: &'a Desk,
+        socket: Socket,
+        port: Port,
+    ) -> (Peer<'a>, u64) {
+        let mut peer = Peer {
+            desk,
+            socket,
+            site,
+            minter: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: BTreeSet::new(),
+            stream_broke: false,
+        };
+        let by = crate::typed::encode(&p::Actor::Person(p::PersonKey::new("law-person")))
+            .expect("the actor crosses");
+        let body = Body::map(vec![
+            ("by".to_string(), by),
+            ("caller".to_string(), Item::Text("test.serve".to_string())),
+        ]);
+        let number = match peer.open(port, &body, None) {
+            Ok((Item::Int(n), _)) if n >= 0 => n as u64,
+            other => panic!("the open answered {other:?}"),
+        };
+        (peer, number)
+    }
+
+    /// The person member a frame carries, as the caller's side writes it.
+    fn person_member(secret: &str) -> Item {
+        Item::Map(vec![
+            ("id".to_string(), Item::Int(0)),
+            ("secret".to_string(), Item::Text(secret.to_string())),
+            ("until".to_string(), Item::Int(now_secs() + 3600)),
+            ("who".to_string(), Item::Text("7".to_string())),
+        ])
+    }
+
+    /// One call frame carrying `members` beside its port, method and
+    /// handle.
+    fn call_body(port: &str, method: &str, handle: u64, mut members: Vec<(String, Item)>) -> Body {
+        let mut body = vec![
+            ("port".to_string(), Item::Text(port.to_string())),
+            ("method".to_string(), Item::Text(method.to_string())),
+            ("handle".to_string(), Item::Int(handle as i64)),
+        ];
+        body.append(&mut members);
+        Body::map(body)
+    }
+
+    #[test]
+    fn a_frame_carrying_both_credentials_is_refused_before_anything_runs() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, Port::Identity);
+        let before = site.meter().len();
+        let mut members = vec![("person".to_string(), person_member("both-person"))];
+        let token = Item::Map(vec![
+            ("id".to_string(), Item::Int(0)),
+            ("secret".to_string(), Item::Text("both-factory".to_string())),
+            ("until".to_string(), Item::Int(now_secs() + 3600)),
+        ]);
+        members.push(("token".to_string(), token));
+        let body = call_body("identity", "me", handle, members);
+        let (answer, _) = peer.lent(1, &body);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Refused(p::Refusal::Invalid)),
+            "a call carries one credential, never two"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn a_persons_credential_on_a_factory_handle_is_refused() {
+        let world = World::same_item();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        // A handle opened as the factory: the person's credential has no
+        // handle of theirs to ride.
+        let mut peer = gate_peer(&site, &desk, None);
+        peer.socket = Socket::Console;
+        let by = crate::typed::encode(&p::Actor::Ours(p::Scope::Full)).expect("the actor crosses");
+        let body = Body::map(vec![
+            ("by".to_string(), by),
+            ("caller".to_string(), Item::Text("test.serve".to_string())),
+        ]);
+        let handle = match peer.open(Port::Tickets, &body, None) {
+            Ok((Item::Int(n), _)) if n >= 0 => n as u64,
+            other => panic!("the open answered {other:?}"),
+        };
+        let before = site.meter().len();
+        let frame = call_body(
+            "tickets",
+            "what-is",
+            handle,
+            vec![("person".to_string(), person_member("borrowed-person"))],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Refused(p::Refusal::Invalid)),
+            "a person's credential belongs to a handle opened as that person alone"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn a_persons_credential_off_the_console_socket_is_forbidden() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        // The very same frame on the cycle's socket: the method is on the
+        // list, and the socket is not the console's.
+        let (mut peer, handle) = person_peer(&site, &desk, Socket::Cycle, Port::Identity);
+        let before = site.meter().len();
+        let frame = call_body(
+            "identity",
+            "me",
+            handle,
+            vec![("person".to_string(), person_member("wrong-socket"))],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "a person's calls are served on the console socket alone"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn a_method_off_the_ten_is_forbidden_before_anything_is_sent() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, Port::Tickets);
+        let before = site.meter().len();
+        let frame = call_body(
+            "tickets",
+            "changes",
+            handle,
+            vec![("person".to_string(), person_member("off-list"))],
+        );
+        let (answer, _) = peer.lent(1, &frame);
+        assert_eq!(
+            answer.map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "the ten are served and nothing else"
+        );
+        assert_eq!(site.meter().len(), before, "the call was never made");
+    }
+
+    #[test]
+    fn the_ten_are_answered_under_a_persons_credential() {
+        let world = person_world();
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let before = site.meter().len();
+        for (n, (port, method)) in crate::lend::PERSON_METHODS.iter().enumerate() {
+            let parsed = Port::parse(port).expect("a port of the list");
+            let (mut peer, handle) = person_peer(&site, &desk, Socket::Console, parsed);
+            let frame = call_body(
+                port,
+                method,
+                handle,
+                vec![(
+                    "person".to_string(),
+                    person_member(&format!("law-person-{n}")),
+                )],
+            );
+            let (answer, _) = peer.lent(n as u64 + 1, &frame);
+            assert!(
+                !matches!(answer, Err(p::Outcome::Forbidden)),
+                "{port}.{method} is one of the ten: {answer:?}"
+            );
+            assert!(
+                desk.person().is_none(),
+                "{port}.{method}: the person's token went with the call's end"
+            );
+        }
+        assert!(
+            site.meter().len() > before,
+            "the ten reached the site their call names"
         );
     }
 
