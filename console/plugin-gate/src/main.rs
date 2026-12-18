@@ -207,9 +207,8 @@ mod tests {
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
     use tehas_core::access::{GitHub as _, Permission};
-    use tehas_plugin::gate::Signins;
     use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::{AccountKind, Actor, Caller, Outcome, Refusal, Scope, SignInCode, Standing};
+    use tehas_ports::{AccountKind, Actor, Caller, Scope, Standing};
 
     /// The test variable naming the adapter, so that it is on.
     const NAMED: (&str, &str) = (tehas_core::features::TEST_VAR, "adapter");
@@ -463,26 +462,5 @@ mod tests {
         assert!(why.contains(Socket::PluginGate.name()), "{why}");
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn the_socket_refuses_the_exchange() {
-        let w = world();
-        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
-        let (name, dir) = served.env();
-        let found = lookup(&adapter_pairs(&[(name, dir.to_str().unwrap())]));
-
-        // The adapter's own handle refuses the code exchange: the
-        // session's secret is core's (10.1, 10.2), never the host's. The
-        // gate trades no code of its own, so this refusal is the answer.
-        let mut remote = adapter_ports(&found, &temp("pin"))
-            .expect("the operator answers")
-            .handle()
-            .expect("the adapter opens an identity handle");
-        let Err(why) = remote.signed_in(&SignInCode::new("c0de")) else {
-            panic!("the socket answered a code exchange");
-        };
-        assert!(matches!(why, Outcome::Refused(Refusal::Unsupported)));
-        assert_eq!(w.sent(), 0, "the refusal crosses no wire");
     }
 }

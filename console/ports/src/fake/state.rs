@@ -7,10 +7,10 @@ use std::sync::{Mutex, MutexGuard};
 use crate::{
     Account, AccountKind, Actor, At, Attachment, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
-    Edit, EventId, GrantId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker,
-    Mergeable, PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath,
-    Review, Scope, SignInCode, StableId, Standing, Tag, TagName, Target, TargetId, TicketEvent,
-    TicketKey, Token, WebLink,
+    Edit, EventId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker, Mergeable,
+    PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
+    SignInCode, StableId, Standing, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token,
+    WebLink,
 };
 
 use super::world::Status;
@@ -260,7 +260,6 @@ pub(crate) struct State {
     /// `CodeHost::checks` keeps the newest run of each name, whatever its
     /// App: true for a site that collapses runs across Apps.
     pub checks_collapse_apps: bool,
-    pub grant: GrantId,
     pub grant_projects: Vec<ProjectName>,
     pub wrote: Vec<Wrote>,
     /// The actor of each request a `FakeSite` sent, oldest first.
@@ -501,7 +500,6 @@ impl State {
             count_any_on: true,
             count_any_unavailable: false,
             checks_collapse_apps: false,
-            grant: GrantId::new("grant-1"),
             grant_projects: Vec::new(),
             wrote: Vec::new(),
             sent: Vec::new(),

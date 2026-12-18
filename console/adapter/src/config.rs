@@ -95,6 +95,12 @@ pub struct Config {
     /// The upstream every request leaves through, as its settings name it;
     /// None on the direct path.
     pub upstream: Option<crate::egress::config::Upstream>,
+    /// Whether this host is the one the instance's settings row names:
+    /// the setting `TEHAS_ADAPTER_FOR`, which the unit of the settings
+    /// row's host writes with the single word `files`. The settings
+    /// row's host alone takes a `for` project on a credential call, on
+    /// `app` and on a `files` mint alone (tehas-app/tehas-factory#5179).
+    pub settings_row: bool,
 }
 
 /// The user of the uid `uid`, as `/etc/passwd` text gives it: the name
@@ -215,7 +221,20 @@ pub fn load(
         .map(|r| r.trim().to_string())
         .filter(|r| !r.is_empty());
     let upstream = crate::egress::config::load(lookup)?;
+    // The settings row's host is told by its unit alone, with the one
+    // word `files`: any other value stops the host before it binds, and
+    // a host not told is not the settings row's.
+    let settings_row = match lookup("TEHAS_ADAPTER_FOR") {
+        None => false,
+        Some(word) if word.trim() == "files" => true,
+        Some(word) => {
+            return Err(format!(
+                "TEHAS_ADAPTER_FOR {word} is no setting of this host"
+            ));
+        }
+    };
     Ok(Config {
+        settings_row,
         id,
         sock_dir,
         component,
@@ -283,6 +302,7 @@ pub fn child(args: &ChildArgs, own_uid: u32) -> Result<Config, String> {
         group_text: String::new(),
         repo,
         upstream: None,
+        settings_row: false,
     })
 }
 

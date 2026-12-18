@@ -112,7 +112,6 @@ interface outcome, grows
   outcome.sha256 = string
   outcome.last-attempt-marker record
   outcome.park-marker record
-  outcome.sign-in-state = string
   outcome.size record
   outcome.stable-id = string
   outcome.standing enum
@@ -1192,7 +1191,6 @@ interface site, closed
   site.rev = outcome.rev
   site.review-comment = outcome.review-comment
   site.revision = outcome.revision
-  site.sign-in-state = outcome.sign-in-state
   site.standing = outcome.standing
   site.step = outcome.step
   site.step-part = outcome.step-part
@@ -1259,7 +1257,6 @@ interface site, closed
   site.identity.standing: method(self: borrow<site.identity>, who: site.account-id) -> result<site.standing, site.outcome>
   site.identity.account-by-login: method(self: borrow<site.identity>, login: site.login) -> result<site.account, site.outcome>
   site.identity.assignable: method(self: borrow<site.identity>, who: site.account-id) -> result<bool, site.outcome>
-  site.identity.sign-in-link: method(self: borrow<site.identity>, state: site.sign-in-state) -> result<site.web-link, site.outcome>
   site.tickets.open: static(by: site.actor, caller: site.caller) -> result<own<site.tickets>, site.outcome>
   site.tickets.take-reports: method(self: borrow<site.tickets>) -> list<site.report>
   site.tickets.cite: method(self: borrow<site.tickets>, what: site.cite) -> string

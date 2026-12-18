@@ -630,6 +630,13 @@ pub enum Credential {
     Person,
     /// None.
     None,
+    /// The App's own credential: the row signs with the holder's
+    /// assertion, asked over the caller's connection inside a
+    /// credential call alone (tehas-app/tehas-factory#5179).
+    App,
+    /// A credential taken from an earlier answer of the same call: the
+    /// row is reached only after the row that took it.
+    Taken,
 }
 
 /// One port call, as the route table maps it.
