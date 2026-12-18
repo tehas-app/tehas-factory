@@ -803,6 +803,28 @@ fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
     assert_eq!(run.commit, d.entries[0].entry.commit);
 }
 
+/// The shipped `api/plugins-default` names, for the adapter it runs,
+/// the label a person sees: one to twenty four characters, no control or
+/// hidden character, none of the markup characters. Nothing calls the
+/// reader of the label on the path that picks the entry yet; this law is
+/// what makes the compiled entry answer to it.
+#[test]
+fn the_shipped_default_entry_names_a_label_the_reader_accepts() {
+    let d = parse_defaults(api("plugins-default").to_string().as_bytes())
+        .expect("the shipped default entries parse");
+    let label = d.entries[0]
+        .entry
+        .label
+        .as_deref()
+        .expect("the shipped entry names its label");
+    assert!(
+        is_label(label),
+        "the shipped entry's label is refused: it must be one to twenty \
+         four characters, no control or hidden character, none of the \
+         markup characters"
+    );
+}
+
 fn entry_json_adapter(commit: &str) -> String {
     let mut s = entry_json(commit, &[], &adapter_world());
     s = s.replace("\"blessed\":false", "\"blessed\":true");
