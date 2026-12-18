@@ -282,14 +282,11 @@ fn give_gh_the_token(
 
 /// A token the record could not give its gh, or its child.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Missed {
+struct Missed {
     code: u8,
     /// False only when no adapter host was there to ask.
     reached: bool,
-    /// The words the refusal deserves, read by the callers that turn a
-    /// missed token into their own refusal line (the record and the
-    /// assignee check both).
-    pub(crate) why: String,
+    why: String,
 }
 
 /// How a record ended: its status, or no token minted through the
@@ -376,7 +373,7 @@ impl Lender for ChildToken {
 /// none, given to the environment as `give_gh_the_app` gives it. The
 /// error is the ending the refusal deserves, of the same shape the gh
 /// road's `Missed` takes.
-pub(crate) fn give_the_child_the_token(
+fn give_the_child_the_token(
     upstream: bool,
     mint: &mut dyn FnMut() -> Result<String, u8>,
     app: &mut dyn FnMut() -> Result<(), u8>,

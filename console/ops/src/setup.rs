@@ -1843,6 +1843,15 @@ fn unassignable_owner_over(
         }
     };
     if !labels_ride_the_child(&look, adapter) {
+        // A socket directory set to no text is a wrong setting, not a
+        // missing host: the load says so, and the refusal names it.
+        if vars.is_set("TEHAS_ADAPTER_SOCK_DIR")
+            && vars.text("TEHAS_ADAPTER_SOCK_DIR").trim().is_empty()
+        {
+            return Some(format!(
+                "TEHAS_ASSIGNEE cannot be checked: TEHAS_ADAPTER_SOCK_DIR is set but empty: name the adapter host's socket directory there, or take TEHAS_ASSIGNEE out until the adapter host stands (see {dir}/instance.env)"
+            ));
+        }
         return Some(format!(
             "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance; install tehas from a release package, or take TEHAS_ASSIGNEE out until the adapter host stands (see {dir}/instance.env)"
         ));
@@ -5178,6 +5187,32 @@ mod tests {
         assert!(
             line.contains("instance.env"),
             "the refusal names where to set it up: {line}"
+        );
+    }
+
+    /// A socket directory set to no text in the load is a wrong setting,
+    /// not a missing host: the refusal says so and names the setting by
+    /// its own name, opening no child and starting no gh of the person's.
+    #[test]
+    fn an_empty_adapter_socket_dir_is_named_by_the_assignee_refusal() {
+        let d = scratch("assignee-empty-sock");
+        let (mut vars, adapter) = child_tree(&d);
+        vars.set("TEHAS_ASSIGNEE", "alice");
+        vars.set("TEHAS_ADAPTER_SOCK_DIR", "");
+        vars.set("TEHAS_INSTANCE_DIR", d.path().display().to_string());
+        let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
+            panic!("no child is opened where the setting is wrong")
+        })
+        .expect("the ask that cannot run refuses");
+        assert!(
+            line.starts_with(
+                "TEHAS_ASSIGNEE cannot be checked: TEHAS_ADAPTER_SOCK_DIR is set but empty"
+            ),
+            "the refusal names the setting that is wrong: {line}"
+        );
+        assert!(
+            line.contains("instance.env"),
+            "the refusal names where to look: {line}"
         );
     }
 

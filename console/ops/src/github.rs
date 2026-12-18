@@ -1884,8 +1884,12 @@ impl ChildMiss {
 /// The one token road for a run that holds its instance's settings in
 /// what it loaded: the token its child host lends its calls with, judged
 /// from `lookup` alone — no name of the App, no person's token and no
-/// socket directory is read from the process environment, and nothing is
-/// written to it there. This is the road [`token_env_with`] was for, made
+/// socket directory is read from the process environment, and nothing of
+/// a token is written to it there. A fresh mint of the App's own token on
+/// the direct road may still adopt the App's login into it: where
+/// `TEHAS_BOT_LOGIN` stands unset or empty, the new token writes the
+/// login there, as the mint of a new token does everywhere else. This is
+/// the road [`token_env_with`] was for, made
 /// whole: a setup run decides its path from the load, takes the person's
 /// `GH_TOKEN` out of its own environment, and never exports the App's
 /// names there at all (#4421, tehas-app/tehas-factory#5560,
