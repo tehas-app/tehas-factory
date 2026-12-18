@@ -733,16 +733,13 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
             return say("a word row's kind is a happened kind of api/adapter/adapter.wit");
         }
         for v in &r.variables {
-            // Rows turn the words of the call: a variable the component
-            // or the instance fills, or one the component carries for
-            // the write, is turned by no table. The two credential
-            // sources are refused by their own read, so the list here
-            // holds every source word.
+            // Rows turn the words of the call: only a variable the call
+            // fills, of source argument or intent, stands with rows.
+            // The list names the sources the call fills, negated, so a
+            // source word added to the enumeration later is refused by
+            // default.
             if !v.words.is_empty()
-                && matches!(
-                    v.source,
-                    Source::Instance | Source::Adapter | Source::Carried
-                )
+                && !matches!(v.source, Source::Argument | Source::Intent)
             {
                 return Err(format!(
                     "{}: words rows stand on a variable the call fills",
@@ -1498,35 +1495,27 @@ mod tests {
     fn words_rows_stand_where_the_call_fills_the_variable() {
         let rows = |t: &Value, at: &str, source: &str| {
             let mut t = t.clone();
-            if source != "argument" {
-                t.pointer_mut(at).unwrap()["source"] = json!(source);
-            }
+            t.pointer_mut(at).unwrap()["source"] = json!(source);
             t.pointer_mut(at).unwrap()["words"] =
                 json!([{"kind": "closed", "word": "CLOSED_EVENT"}]);
             refused(t.to_string().as_bytes())
         };
         let sample = api("adapter-routes.sample.json");
         let held = Some("issues.get: words rows stand on a variable the call fills");
-        assert_eq!(
-            rows(&sample, "/routes/0/variables/0", "instance").as_deref(),
-            held,
-            "instance"
-        );
-        assert_eq!(
-            rows(&sample, "/routes/0/variables/0", "adapter").as_deref(),
-            held,
-            "adapter"
-        );
-        assert_eq!(
-            rows(&sample, "/routes/0/variables/0", "carried").as_deref(),
-            held,
-            "carried"
-        );
-        assert_eq!(
-            rows(&sample, "/routes/0/variables/0", "intent"),
-            None,
-            "intent"
-        );
+        for source in ["instance", "adapter", "carried", "taken", "holder"] {
+            assert_eq!(
+                rows(&sample, "/routes/0/variables/0", source).as_deref(),
+                held,
+                "{source}"
+            );
+        }
+        for source in ["argument", "intent"] {
+            assert_eq!(
+                rows(&sample, "/routes/0/variables/0", source),
+                None,
+                "{source}"
+            );
+        }
         let mut t = sample.clone();
         t["routes"][2]["variables"][0]["words"] = json!([
             {"kind": "targeted", "word": "MILESTONED_EVENT"},

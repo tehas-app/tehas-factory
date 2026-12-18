@@ -102,6 +102,8 @@ use crate::http::grant;
 
 mod words;
 
+pub use words::spelled_kind_words;
+
 /// What a call that trapped answers. The adapter may have sent its
 /// request before it trapped, so a write is never taken as not sent.
 pub const TRAPPED: Outcome = Outcome::Unavailable {
