@@ -192,9 +192,9 @@ t_lacks "$(t_calls docker)" "build --build-arg"
 
 t_case "a lean answer that names no restart anywhere still builds"
 reset
-# lean 1.0.x has no restart yet: an answer whose every verb is without the flag
-# is a base to build on, not a gap.
-jq 'del(.verbs["work-classic"].flags[] | select(. == "--restart"))' "$caps" >"$fx/caps.json"
+# tehas passes the runner no restart: an answer whose every verb is without the
+# flag is a base to build on, not a gap.
+jq 'del(.verbs[].flags[] | select(. == "--restart"))' "$caps" >"$fx/caps.json"
 t_run "$build"
 t_eq "$t_rc" 0
 t_lacks "$t_out" "does not support"
