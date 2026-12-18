@@ -319,9 +319,10 @@ for which in tehas tehasbot; do
     # it as the line wrote it, and a law that called that a fault would
     # forbid the truth about the old names.
     if ! grep -qxF "$word" "$T/verbs-$which"; then
-      awk -F'\t' -v w="$which $word" \
+      renamed=$(awk -F'\t' -v w="$which $word" \
         '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)")' \
-        "$T_ROOT/api/renames-1.0.tsv" | grep -q . ||
+        "$T_ROOT/api/renames-1.0.tsv")
+      [ -n "$renamed" ] ||
         echo "$hit is no verb of $which"
     fi
   done
