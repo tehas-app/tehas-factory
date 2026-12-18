@@ -469,8 +469,8 @@ mod tests {
         let h = hosts(GOOD);
         let commit = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(
-            h.file_url("github.com", "tehas-app", "tehas", commit, "lib/pad.js").as_deref(),
-            Some("https://raw.githubusercontent.com/tehas-app/tehas/0123456789abcdef0123456789abcdef01234567/lib/pad.js")
+            h.file_url("github.com", "tehas-app", "tehas-factory", commit, "lib/pad.js").as_deref(),
+            Some("https://raw.githubusercontent.com/tehas-app/tehas-factory/0123456789abcdef0123456789abcdef01234567/lib/pad.js")
         );
     }
 
@@ -571,9 +571,9 @@ mod tests {
             Some("https://raw.githubusercontent.com/tehas-app/tehas-factory/0123456789abcdef0123456789abcdef01234567/a.js")
         );
         assert_eq!(
-            h.project_of("https://github.com/tehas-app/tehas.git")
+            h.project_of("https://github.com/tehas-app/tehas-factory.git")
                 .as_deref(),
-            Some("tehas-app/tehas")
+            Some("tehas-app/tehas-factory")
         );
     }
 }
