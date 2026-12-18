@@ -2304,10 +2304,11 @@ fn a_disposable_session_whose_command_is_hung_up_on_or_terminated_is_still_remov
         );
         let r = d.dev(&[name, "--disposable"]);
         assert_eq!(r.rc, 0, "{sig}: {}", r.out);
-        // The run, and the stop of the container named for it.
+        // The run, and the stop of the container named for it. The question
+        // to the image came before both and is the first call.
         assert_eq!(d.containers(), 2, "{sig}");
         assert_eq!(
-            read(d.t().join("calls/docker.args.2")).trim(),
+            read(d.t().join("calls/docker.args.3")).trim(),
             format!("rm\n-f\ntehas-dev-{name}"),
             "{sig}"
         );
