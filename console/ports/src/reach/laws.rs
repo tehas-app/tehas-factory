@@ -1741,6 +1741,111 @@ fn a_barred_word_or_the_roots_first_literal_stands_past_the_first_segment() {
 }
 
 #[test]
+fn the_bytes_a_path_and_a_query_may_carry_are_judged_whole() {
+    // The same decoded word serves the rows, the document and the root.
+    // The request itself may carry the wires visible alphabet and no
+    // space and no backslash; an escape may bring the bytes a name of a
+    // file holds, a space, an accent, an emoji, but no control byte, no
+    // backslash, no second encoding, no semicolon and no slash. The
+    // query is told apart at its ampersands first, so an escape can
+    // never forge a key out of a value.
+    let r = reach();
+    for path in [
+        "/v9/yards/acme/sheds/my%20file",
+        "/v9/yards/acme/sheds/caf%C3%A9",
+        "/v9/yards/acme/sheds/%F0%9F%98%80",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "a name the release holds stands: {path}"
+        );
+    }
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/yards/acme/sheds/widgets",
+        query: Some("label=bug%3Ahigh"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "a label with a colon in the query stands"
+    );
+    // An escape in a value never opens a second key: the row of marks
+    // keeps filling on its one state key.
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/yards/acme/sheds/widgets/marks",
+        query: Some("state=open%26repo%3Dx"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked)
+            .iter()
+            .any(|f| matches!(f, Fit::Exact(_))),
+        "an escape in a value forges no key"
+    );
+    for path in [
+        "/v9/yards/acme/sheds/widgets\\x",
+        "/v9/yards/acme/sheds/widgets%5cx",
+        "/v9/yards/acme/sheds/widgets;x",
+        "/v9/yards/acme/sheds/widgets%3bx",
+        "/v9/yards/acme/sheds/widgets%252fx",
+        "/v9/yards/acme/sheds/widgets%09x",
+        "/v9/yards/acme/sheds/widgets%00x",
+        "/v9/yards/acme/sheds/widgets%2fx",
+        "/v9/yards/acme/sheds/widgets x",
+        "/v9/yards/acme/sheds/widgets\u{1}x",
+        "/v9/yards/acme/sheds/widgeté",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).is_empty(),
+            "{path} stands on nothing, row, document and root alike"
+        );
+    }
+    // The same refusals fall on a row, not on the root alone.
+    for path in [
+        "/v9/yards/acme/sheds/widgets%5c/marks",
+        "/v9/yards/acme/sheds/widgets%09/marks",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: Some("state=open"),
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked)
+                .iter()
+                .all(|f| !matches!(f, Fit::Exact(_))),
+            "no row reads a byte no path holds: {path}"
+        );
+    }
+    // And on the document.
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/ask%3bx",
+        query: None,
+    };
+    assert!(
+        !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Persisted),
+        "the document reads no semicolon either"
+    );
+}
+
+#[test]
 fn a_name_key_beside_the_repository_root_is_the_labels() {
     // The depot's root with the published pair: the repository segment
     // beside the owner is the name, so the key rule reads it as it reads

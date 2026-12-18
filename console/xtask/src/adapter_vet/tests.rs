@@ -1000,3 +1000,51 @@ fn the_published_root_fills_on_the_own_project_alone() {
         );
     }
 }
+
+/// The bytes a name of a release may hold, read over the published
+/// entry: the wire words the request itself carries, the ones only an
+/// escape may bring, and the query that is told apart at its ampersands
+/// first.
+#[test]
+fn the_published_entry_reads_the_names_a_release_can_hold() {
+    let r = shipped_reach();
+    for path in [
+        "/repos/acme/widgets/contents/my%20file",
+        "/repos/acme/widgets/contents/caf%C3%A9.md",
+        "/repos/acme/widgets/contents/%F0%9F%98%80.md",
+    ] {
+        assert!(
+            published_root_stands(&r, path),
+            "a name the release holds stands: {path}"
+        );
+    }
+    let asked = tehas_ports::Asked {
+        origin: "api",
+        method: "GET",
+        path: "/repos/acme/widgets",
+        query: Some("label=bug%3Ahigh"),
+    };
+    assert!(
+        r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+            .contains(&tehas_ports::Fit::Root),
+        "a label with a colon in the query stands"
+    );
+    for path in [
+        "/repos/acme/widgets/contents/a\\b",
+        "/repos/acme/widgets/contents/a%5cb",
+        "/repos/acme/widgets/contents/a;b",
+        "/repos/acme/widgets/contents/a%3bb",
+        "/repos/acme/widgets/contents/a%252fb",
+        "/repos/acme/widgets/contents/a%09b",
+        "/repos/acme/widgets/contents/a%00b",
+        "/repos/acme/widgets/contents/a%2fb",
+        "/repos/acme/widgets/contents/a b",
+        "/repos/acme/widgets/contents/a\u{1}b",
+        "/repos/acme/widgets/contents/café.md",
+    ] {
+        assert!(
+            !published_root_stands(&r, path),
+            "{path} stands on nothing"
+        );
+    }
+}
