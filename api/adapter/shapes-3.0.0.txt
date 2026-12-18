@@ -151,7 +151,7 @@ interface outcome, grows
   outcome.marker-edit record
   outcome.new-blueprint record
   outcome.new-ticket record
-  outcome.part record
+  outcome.site-page variant
   outcome.step record
   outcome.ticket-state variant
   outcome.took-blueprint-hit record
@@ -178,6 +178,8 @@ interface outcome, grows
   outcome.filed record
   outcome.happened-closed record
   outcome.happened variant
+  outcome.named record
+  outcome.part record
   outcome.posted-blueprint-no record
   outcome.posted-change-no record
   outcome.posted-comment-id record
@@ -598,6 +600,7 @@ outcome.change-event record, closed
 outcome.mark-held record, closed
   outcome.mark-held.mark: outcome.mark
   outcome.mark-held.id: outcome.mark-id
+  outcome.mark-held.created: option<outcome.at>
 outcome.step-part variant, closed
   outcome.step-part.note
   outcome.step-part.unmark(outcome.mark)
@@ -747,9 +750,10 @@ outcome.new-ticket record, closed
   outcome.new-ticket.priority: outcome.priority
   outcome.new-ticket.target: option<outcome.target-id>
   outcome.new-ticket.parent: option<outcome.ticket-key>
-outcome.part record, closed
-  outcome.part.key: outcome.ref-ticket-key
-  outcome.part.open: bool
+outcome.site-page variant, closed
+  outcome.site-page.project
+  outcome.site-page.tickets(outcome.filter)
+  outcome.site-page.unknown
 outcome.step record, closed
   outcome.step.note: option<string>
   outcome.step.markers: list<outcome.marker>
@@ -899,6 +903,18 @@ outcome.happened variant, closed
   outcome.happened.closed(outcome.happened-closed)
   outcome.happened.reopened
   outcome.happened.unknown
+outcome.named record, closed
+  outcome.named.project: outcome.project-name
+  outcome.named.here: bool
+  outcome.named.item: outcome.item
+  outcome.named.link: outcome.web-link
+  outcome.named.at: u32
+  outcome.named.len: u32
+outcome.part record, closed
+  outcome.part.key: outcome.ref-ticket-key
+  outcome.part.open: bool
+  outcome.part.title: option<string>
+  outcome.part.link: option<outcome.web-link>
 outcome.posted-blueprint-no record, closed
   outcome.posted-blueprint-no.id: outcome.blueprint-no
   outcome.posted-blueprint-no.link: outcome.web-link
@@ -963,6 +979,7 @@ outcome.ticket-change record, closed
   outcome.ticket-change.digest: outcome.ticket-digest
   outcome.ticket-change.text: string
   outcome.ticket-change.closed: option<outcome.at>
+  outcome.ticket-change.parts: list<outcome.part>
 outcome.ticket-delta record, closed
   outcome.ticket-delta.tickets: list<outcome.ticket-change>
   outcome.ticket-delta.notes: list<tuple<outcome.ticket-key, outcome.comment>>
@@ -1058,7 +1075,7 @@ interface blobs, grows
   blobs.outcome = outcome.outcome
   blobs.sum = outcome.sum
   blobs.read: func(file: blobs.sum, at: u32, len: u32) -> result<list<u8>, blobs.outcome>
-interface credential, grows
+interface credential, closed
   credential.login = outcome.login
   credential.outcome = outcome.outcome
   credential.app-facts record
@@ -1171,6 +1188,7 @@ interface site, closed
   site.marker-kind = outcome.marker-kind
   site.merge-how = outcome.merge-how
   site.meter-row = outcome.meter-row
+  site.named = outcome.named
   site.new-blueprint = outcome.new-blueprint
   site.new-change = outcome.new-change
   site.new-ticket = outcome.new-ticket
@@ -1181,6 +1199,7 @@ interface site, closed
   site.posted-change-no = outcome.posted-change-no
   site.posted-comment-id = outcome.posted-comment-id
   site.posted-ticket-key = outcome.posted-ticket-key
+  site.project-name = outcome.project-name
   site.proposal = outcome.proposal
   site.proposal-part = outcome.proposal-part
   site.proposed = outcome.proposed
@@ -1191,6 +1210,7 @@ interface site, closed
   site.rev = outcome.rev
   site.review-comment = outcome.review-comment
   site.revision = outcome.revision
+  site.site-page = outcome.site-page
   site.standing = outcome.standing
   site.step = outcome.step
   site.step-part = outcome.step-part
@@ -1251,6 +1271,11 @@ interface site, closed
   site.meter: func() -> list<site.meter-row>
   site.mark-name: func(mark: site.mark) -> string
   site.marker-text: func(marker: site.marker) -> string
+  site.names-in: func(text: string) -> list<site.named>
+  site.project-of: func(remote: site.git-remote) -> option<site.project-name>
+  site.page: func(page: site.site-page) -> option<site.web-link>
+  site.holds-marker: func(text: string) -> bool
+  site.commit-email: func(who: site.account) -> option<string>
   site.identity.open: static(by: site.actor, caller: site.caller) -> result<own<site.identity>, site.outcome>
   site.identity.take-reports: method(self: borrow<site.identity>) -> list<site.report>
   site.identity.me: method(self: borrow<site.identity>) -> result<site.account, site.outcome>
@@ -1382,3 +1407,4 @@ world adapter imports, grows
   blobs
 world adapter exports, closed
   site
+  credential

@@ -25,7 +25,7 @@ use tehas_ports::{self as p, Actor, At, Bound, Caller, Scope};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId, WorldItem};
 
 pub const C: Caller = Caller::new("test.runtime");
 
@@ -753,13 +753,45 @@ fn naming_export(site_name: &str, params: &str) -> String {
     )
 }
 
+/// The credential interface `world` exports, each function a trap: these
+/// laws ask no component for a credential, but a component of the world
+/// carries the interface whole. Nothing where the world does not name it.
+fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
+    let mut funcs = String::new();
+    for item in resolve.worlds[world].exports.values() {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        if resolve.interfaces[*id].name.as_deref() != Some("credential") {
+            continue;
+        }
+        let name = resolve.id_of(*id).expect("the credential's name");
+        for f in resolve.interfaces[*id].functions.values() {
+            let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
+            assert_eq!(
+                (sig.params.as_slice(), sig.results.as_slice()),
+                (&[][..], &[WasmType::Pointer][..]),
+                "{} takes nothing and answers by one address",
+                f.name
+            );
+            writeln!(
+                funcs,
+                "(func (export \"{name}#{}\") (result i32) unreachable)",
+                f.name
+            )
+            .unwrap();
+        }
+    }
+    funcs
+}
+
 /// The core module of the fixture: one export per function the site
 /// interface holds, its types the world's own, and a bump allocator for
 /// the answers. `realms` and the site's plain answers are zeroed memory,
 /// which reads as the empty list or string; the resource makers answer an
 /// own handle; the exports of the law's subject run as `kind` asks; every
 /// other method traps.
-fn module(resolve: &Resolve, kind: &Kind) -> String {
+fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
     let site = resolve
         .interfaces
         .iter()
@@ -1272,6 +1304,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         // the one thing a component may always carry.
         writeln!(funcs, "{}", naming_export(site_name, "i32 i32 i32 i32")).unwrap();
     }
+    funcs.push_str(&credential_traps(resolve, world));
     format!(
         "(module\n\
          {imports}\n\
@@ -1315,7 +1348,13 @@ pub fn component(kind: Kind) -> Vec<u8> {
 /// naming's words yet, this is [`component`] whole.
 pub fn component_built_before(kind: Kind) -> Vec<u8> {
     let old = temp();
-    for file in ["adapter.wit", "blobs.wit", "http.wit", "log.wit"] {
+    for file in [
+        "adapter.wit",
+        "blobs.wit",
+        "credential.wit",
+        "http.wit",
+        "log.wit",
+    ] {
         let text = fs::read_to_string(dir("../../api/adapter").join(file))
             .unwrap_or_else(|why| panic!("{file} does not read: {why}"));
         let text = match file {
@@ -1417,7 +1456,7 @@ fn leb(mut n: u32) -> Vec<u8> {
 /// The core module of `kind` wrapped into a component of `world`, as a
 /// component's own build does.
 fn encode(resolve: &Resolve, world: WorldId, kind: Kind) -> Vec<u8> {
-    let wat = module(resolve, &kind);
+    let wat = module(resolve, world, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,

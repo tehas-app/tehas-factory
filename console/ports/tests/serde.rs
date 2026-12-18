@@ -2107,3 +2107,63 @@ fn a_merged_change_with_no_merge_commit_reads_back() {
     round(with);
     round(without);
 }
+
+#[test]
+fn the_named_answers_and_the_new_fields_read_back() {
+    round(Named::new(
+        ProjectName::new("acme/b"),
+        false,
+        Item::Change(ChangeNo::new(9).unwrap()),
+        WebLink::new("https://example.test/acme/b/c/9").unwrap(),
+        6,
+        13,
+    ));
+    round(SitePage::Project);
+    round(SitePage::Tickets(Filter {
+        open: Some(true),
+        carrying: vec![Mark::Epic],
+        ..Default::default()
+    }));
+    round(SitePage::Unknown);
+    // A page of a kind this copy does not know reads as its Unknown.
+    let board: SitePage = from_node(map(vec![("type", text("board"))])).unwrap();
+    assert_eq!(board, SitePage::Unknown);
+    // Old records: the fields this copy added read as none.
+    let held: MarkHeld = from_node(map(vec![
+        ("mark", to_node(&Mark::Epic).unwrap()),
+        ("id", to_node(&MarkId::new("m1")).unwrap()),
+    ]))
+    .unwrap();
+    assert_eq!(held.created, None);
+    let part: Part = from_node(map(vec![
+        ("key", to_node(&Ref::Here(tkey(2))).unwrap()),
+        ("open", Node::Bool(true)),
+    ]))
+    .unwrap();
+    assert_eq!(part.title, None);
+    assert_eq!(part.link, None);
+    let change: TicketChange = from_node(map(vec![
+        ("digest", to_node(&digest()).unwrap()),
+        ("text", text("its text")),
+        ("closed", Node::Null),
+    ]))
+    .unwrap();
+    assert!(change.parts.is_empty());
+    // With the fields, they read back as written.
+    let mut part = Part::new(Ref::Here(tkey(2)), true);
+    part.title = Some("a part".into());
+    part.link = Some(link());
+    round(part);
+    let mut held = MarkHeld::new(Mark::Epic, MarkId::new("m1"));
+    held.created = Some(At::new(1_700_000_000));
+    round(held);
+    let mut change = TicketChange::new(digest());
+    change.parts = vec![Part::new(
+        Ref::Elsewhere {
+            project: ProjectName::new("other/project"),
+            item: ItemName::new("other/project 12"),
+        },
+        true,
+    )];
+    round(change);
+}

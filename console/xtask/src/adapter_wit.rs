@@ -100,6 +100,11 @@ pub const PORTS: World = World {
         "meter",
         "mark_name",
         "marker_text",
+        "names_in",
+        "project_of",
+        "page",
+        "holds_marker",
+        "commit_email",
     ],
     // No secret crosses into the engine (10.2): core mints the tokens and
     // keeps a person's sign-in, and the credential port answers those
@@ -1011,8 +1016,11 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
          interface outcome {{\n{types}}}\n\n\
          {site}\n\
          /// An adapter plugin's world: it exports the site and imports only\n\
-         /// what the host gives it.\n\
-         world adapter {{\n{imports}  export site;\n}}\n",
+         /// what the host gives it. The credential interface is the factory's\n\
+         /// copy beside this file; the plugin exports it from the first build\n\
+         /// and refuses every call of it, never answering a credential call\n\
+         /// itself (tehas-factory#3325 fills what it will serve).\n\
+         world adapter {{\n{imports}  export site;\n  export credential;\n}}\n",
         package()
     ))
 }
