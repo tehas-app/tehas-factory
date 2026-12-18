@@ -1652,15 +1652,26 @@ fn names_item(
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// The served world of a case that names none: `acme/widget` on the clock
-/// of now, with the accounts of `LOGINS` and the factory's own account as
+/// The seed clock of the harness: one fresh now, captured once per test
+/// binary, so that two worlds seeded by one case carry the same stamps
+/// across the edge of a real second. The clock still reads a fresh now
+/// when the binary starts; the pin only stops the tick between two
+/// seedings of the same case (tehas-app/tehas-factory#5208, the manager's
+/// ruling of 2026-12-18).
+pub fn seed_now() -> i64 {
+    use std::sync::OnceLock;
+    static PIN: OnceLock<i64> = OnceLock::new();
+    *PIN.get_or_init(tehas_core::time::now)
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+/// The served world of a case that names none: `acme/widget` on the seed
+/// clock, with the accounts of `LOGINS` and the factory's own account as
 /// the bot.
 pub fn served_world() -> FakeWorld {
     let w = FakeWorld::new()
         .named("acme/widget")
-        .on_clock(tehas_ports::fake::Clock::new(At::new(
-            tehas_core::time::now(),
-        )));
+        .on_clock(tehas_ports::fake::Clock::new(At::new(seed_now())));
     for login in LOGINS {
         let login = login.trim_end_matches("[bot]");
         let kind = if login == "tehas-bot" {

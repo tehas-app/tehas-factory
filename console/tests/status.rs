@@ -112,7 +112,7 @@ fn seed_closed(w: &FakeWorld, nodes: &[String]) {
                 .as_str()
                 .and_then(from_iso)
                 .map(At::new)
-                .unwrap_or_else(|| At::new(now()))
+                .unwrap_or_else(|| At::new(seed_now()))
         };
         w.set_now(at("createdAt"));
         w.clone().ticket(n, move |t| {
@@ -129,7 +129,7 @@ fn seed_closed(w: &FakeWorld, nodes: &[String]) {
             None => t.closed(CloseReason::Done),
         });
     }
-    w.set_now(At::new(now()));
+    w.set_now(At::new(seed_now()));
 }
 
 /// The shipped marks the served world took, read off the fixture world of
@@ -703,7 +703,7 @@ fn completed_count_is_every_closed_issue_labelled_tehas_shipped_though_the_list_
                 )
         });
     }
-    world.set_now(At::new(now()));
+    world.set_now(At::new(seed_now()));
     let st = w.serve_keeping_gh(world);
     ok(&w.status());
     assert_eq!(sr(&w, ".completed | length"), "50");
