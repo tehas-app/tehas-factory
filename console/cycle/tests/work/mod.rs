@@ -280,6 +280,9 @@ if [ "$1" = image ]; then
 fi
 printf "%s\n" "$@" >"$T/calls/docker.args.$$"
 printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
+# The same line beside the call it belongs to, so a law can ask what one
+# named client carried (tehas-app/tehas-factory#5087).
+printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env.$$"
 # The start's question to the image about its credential helper: recorded,
 # and $T/helper.absent makes the image answer that it lacks the file
 # (tehas-app/tehas-factory#5087).

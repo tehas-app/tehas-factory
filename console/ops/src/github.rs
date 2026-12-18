@@ -928,9 +928,6 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
     if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
         return Some(token);
     }
-    if !app.readable() {
-        return None;
-    }
     let lock = fs::create_dir_all(dir).and_then(|()| {
         OpenOptions::new()
             .append(true)
@@ -969,6 +966,14 @@ fn token(app: &App, dir: &Path, lookup: &Path, narrowing: &Narrowing) -> Option<
                 return None;
             }
         }
+    }
+    // The App's key is needed only from here: the kept folder above and
+    // the completion of the folder of before the name file answer with
+    // the host's own knowledge, no ask of the network going out, so a
+    // folder with a good token answers though the key cannot be read
+    // (tehas-app/tehas-factory#5087).
+    if !app.readable() {
+        return None;
     }
     let had_one = lookup.join("installation").exists();
     let installation = app.installation(repo, lookup)?;
@@ -2854,13 +2859,54 @@ mod tests {
             complete_name(d.path(), 0, None).unwrap().as_deref(),
             Some("ghs_old")
         );
-        // A token past its time is minted anew, not completed.
+        // A token past its time is minted anew, not completed. The hour
+        // the folder must last is asked past the token's hour, so the
+        // case is a token that really is past its time.
         fs::write(d.join("token.expires"), "1\n").unwrap();
         fs::remove_file(d.join("user")).unwrap();
         assert_eq!(
-            complete_name(d.path(), 0, None).unwrap(),
+            complete_name(d.path(), 2, None).unwrap(),
             None,
             "a token past its time answers for nothing"
+        );
+    }
+
+    /// A folder of before the name file with a good token answers though
+    /// the App's key cannot be read: the name is known on the host, so it
+    /// goes in beside the kept token under the lock and the token answers
+    /// with it, the whole path running and no ask of the network going out
+    /// (tehas-app/tehas-factory#5087).
+    #[test]
+    fn a_folder_with_a_good_token_answers_though_the_apps_key_cannot_be_read() {
+        let d = dir("complete-no-key");
+        let app = app_of(&d);
+        fs::remove_file(&app.key).unwrap();
+        let old_home = env::var_os("TEHAS_HOME");
+        env::set_var("TEHAS_HOME", d.path());
+        let tokens = d.join("tokens");
+        fs::create_dir_all(&tokens).unwrap();
+        fs::write(tokens.join("token"), "ghs_kept\n").unwrap();
+        fs::write(tokens.join("token.expires"), "2000000000\n").unwrap();
+        let f = fake(&[]);
+        let got = against(&f, || token(&app, &tokens, d.path(), &writer()));
+        match old_home {
+            Some(v) => env::set_var("TEHAS_HOME", v),
+            None => env::remove_var("TEHAS_HOME"),
+        }
+        assert_eq!(
+            got.as_deref(),
+            Some("ghs_kept"),
+            "a good token answers though the key cannot be read"
+        );
+        assert_eq!(
+            fs::read_to_string(tokens.join("user")).unwrap(),
+            format!("{GIT_ACCESS_TOKEN}\n"),
+            "the name stands beside the kept token, the token itself unmoved"
+        );
+        assert_eq!(
+            f.count("GET /repos/acme/widget/installation"),
+            0,
+            "the answer asks the network nothing"
         );
     }
 
@@ -2929,8 +2975,12 @@ mod tests {
         // A kit naming a word that cannot stand as a name names no word:
         // empty, with a colon, with a control character, each is refused
         // before it is written anywhere. Each kit stands under its own
-        // hash, so the refusal is the name rule's, not the hash's: the
-        // same path answers with the word when it can stand.
+        // hash, so the refusal is the byte rule and the name rule's, not
+        // the hash's: the same path answers with the word when it can
+        // stand. The word that stands is one the kit's own byte rule
+        // carries (console/core/src/plugin/kit.rs, plain bytes only); the
+        // name rule alone is wider still, as the bracketed name below
+        // shows.
         for word in ["", "a:b", "a\nb", "a\u{7}b"] {
             let of_word = kit(Some(word));
             let mut entry_of = entry.clone();
@@ -2941,15 +2991,15 @@ mod tests {
                 "the kit word {word:?} is refused, and the hash is right"
             );
         }
-        let stands = kit(Some("tehas-bot[bot]"));
+        let stands = kit(Some("tehas-bot"));
         let mut entry_ok = entry.clone();
         entry_ok["entries"][0]["entry"]["kit_sha256"] = serde_json::json!(sha256_hex(&stands));
         assert_eq!(
             kit_user_of(&serde_json::to_vec(&entry_ok).unwrap(), pin, &stands).as_deref(),
-            Some("tehas-bot[bot]"),
+            Some("tehas-bot"),
             "the hash is right: the refusals above are the name rule's"
         );
-        assert!(nameable("tehas-bot[bot]"), "an ordinary name stands");
+        assert!(nameable("tehas-bot[bot]"), "the name rule is wider than the kit's byte rule: a bracketed name stands there, though the kit would never carry it");
         assert!(nameable(GIT_ACCESS_TOKEN));
         // The entry naming no kit names no kit word: the name is then the
         // one word the host's own credential helper of the update proof

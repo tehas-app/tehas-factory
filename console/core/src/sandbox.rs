@@ -747,8 +747,9 @@ pub fn helper_present(image: &str) -> Vec<String> {
 /// that signs with it begins. An image of an older release carries no
 /// [`CREDENTIAL_HELPER`]: the push check's git then prints not found and
 /// `could not read Username`, a start takes that for a refused push and
-/// writes `state/push-fault.json`, and nothing starts again until a hand
-/// removes it (tehas-app/tehas-factory#5087). Ok is the image's own
+/// writes `state/push-fault.json`, which then holds starts off for its ten
+/// minutes and frees one to be tried again when it ages out
+/// (tehas-app/tehas-factory#5087). Ok is the image's own
 /// answer, the word of `test -x`: true when the file stands, false when
 /// it does not. Err is the host failing to ask at all, its own words and
 /// not the image's absence: every start that cannot reach its docker has

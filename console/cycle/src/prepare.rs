@@ -983,7 +983,8 @@ fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path
     // An image of alpha.11 or of 2.1 lacks the file, its git then prints
     // not found and could not read Username, and a start that mistook
     // that for a refusal would write a push fault that holds every later
-    // start off until a hand removes it, as
+    // start off for its ten minutes and frees one to be tried again when
+    // it ages out, as
     // [`tehas_core::sandbox::image_holds_helper`] tells
     // (tehas-app/tehas-factory#5087). Without the file the start stops
     // with 78, says the image is older than the host, names the command

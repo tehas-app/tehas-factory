@@ -892,6 +892,46 @@ fn a_container_that_stayed_under_the_pids_limit_leaves_no_count_and_one_left_by_
     assert!(!w.forks_file.exists());
 }
 
+/// The two docker clients of the cycle that sign or mount, the push check
+/// and the container start, are given none of the host's own token: the
+/// world stands a token in the host environment, the cycle runs whole, and
+/// each named client's own recorded line answers none (the plan and the
+/// dev session have this law; the cycle kept its record unread until now,
+/// tehas-app/tehas-factory#5087).
+#[test]
+fn the_push_check_and_the_container_start_of_a_cycle_carry_not_the_hosts_token() {
+    let w = World::new("clients-no-token");
+    w.fresh();
+    w.under_cycle();
+    w.fs("image.inspect", format!("{} {COMMIT40}\n", image_id()));
+    w.container("says handoff");
+    w.env("GH_TOKEN", "hosts-own");
+    let r = w.work7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let mut checked = 0;
+    for e in fs::read_dir(w.path("calls")).unwrap().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = n.strip_prefix("docker.args.") else {
+            continue;
+        };
+        if !pid.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let args = fs::read_to_string(e.path()).unwrap();
+        if args.contains(" push --dry-run ") || args.contains("work-classic") {
+            let env = fs::read_to_string(w.path(&format!("calls/docker.env.{pid}"))).unwrap();
+            assert_eq!(
+                env.trim_end(),
+                "GH_TOKEN=none",
+                "the client of {} was given the host token",
+                args.trim_end()
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 2, "the push check and the container start ran");
+}
+
 #[test]
 fn a_cid_file_and_a_count_left_by_a_cycle_that_was_killed_outright_are_not_this_cycles() {
     let w = World::new("host-cid-left");
