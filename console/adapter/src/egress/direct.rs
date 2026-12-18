@@ -947,6 +947,137 @@ mod tests {
         }
     }
 
+    /// The law over the shipped entry itself: the release's own
+    /// defaults, read from the shipped bytes, not from the laws'
+    /// fixture entry. On each of the four factory rows of the shipped
+    /// entry, on the host its own origin names, the request the
+    /// dialing takes carries the token; on each of its three download
+    /// hosts the token never stands on any request: the call carrying
+    /// one dies before the socket, and the bare request of the same
+    /// row wears no `Authorization`. Rows and hosts are read from the
+    /// shipped bytes and guarded by count alone, so the law falls when
+    /// the shipped entry drifts and never rests on a row the release
+    /// does not ship.
+    #[test]
+    fn the_shipped_entry_sends_the_token_on_its_rows_and_bare_on_the_downloads() {
+        const DEFAULTS: &[u8] = include_bytes!("../../../../api/plugins-default");
+        let all: serde_json::Value =
+            serde_json::from_slice(DEFAULTS).expect("the shipped defaults are JSON");
+        let entry = &all["entries"][0]["entry"];
+        let commit = entry["commit"]
+            .as_str()
+            .expect("the shipped entry names its commit");
+        let wire =
+            Direct::from_release("github", commit, DEFAULTS).expect("the shipped entry is taken");
+        let origins = entry["origins"].as_array().expect("the shipped origins");
+        let host_of = |origin: &str| -> String {
+            origins
+                .iter()
+                .find(|o| o["id"].as_str() == Some(origin))
+                .and_then(|o| o["host"].as_str())
+                .expect("the shipped entry names the origin of every row")
+                .to_string()
+        };
+        let exact = entry["reach"]["exact"]
+            .as_array()
+            .expect("the shipped exact rows");
+        let rows_holding = |word: &str, fetch_only: bool| -> Vec<(String, String)> {
+            let mut rows = exact
+                .iter()
+                .filter(|r| {
+                    r["credential"].as_str() == Some(word)
+                        && (!fetch_only
+                            || r["methods"].as_array().is_some_and(|m| {
+                                m.iter().any(|x| x.as_str() == Some("blueprints.fetch"))
+                            }))
+                })
+                .map(|r| {
+                    (
+                        host_of(r["origin"].as_str().expect("a row origin")),
+                        r["path"].as_str().expect("a row path").to_string(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let web_host = host_of("web");
+        assert_eq!(web_host, "github.com", "the web origin is the site");
+        let factory_rows: Vec<(String, String)> = rows_holding("factory", false)
+            .into_iter()
+            .filter(|(host, _)| *host == web_host)
+            .collect();
+        assert_eq!(
+            factory_rows.len(),
+            4,
+            "the shipped entry holds four factory rows on the site host"
+        );
+        let downloads = rows_holding("none", true);
+        assert_eq!(
+            downloads.len(),
+            3,
+            "the shipped entry holds three download rows"
+        );
+        let fill = |template: &str| -> String {
+            template
+                .replace("{owner}", "acme")
+                .replace("{name}", "widget")
+                .replace("{uid}", "uid7")
+                .replace("{no}", "7")
+                .replace("{at}", "abc")
+                .replace("{file}", "ship.txt")
+                .replace("{id}", "abc")
+        };
+        let none: Vec<(String, Vec<IpAddr>)> = Vec::new();
+        let t = token();
+        for (host, template) in &factory_rows {
+            let url = Url::parse(&format!("https://{host}{}", fill(template)))
+                .expect("the shipped row fills to a url");
+            let riding = outgoing("GET", &url, Some(&t), Credential::Factory, spent(), &none);
+            assert!(
+                wire.row_asks(&riding, host),
+                "the shipped row takes the token for the factory's call"
+            );
+            let request = head(&riding, host).expect("the shipped row's request builds");
+            let auth = request
+                .headers()
+                .get(hyper::header::AUTHORIZATION)
+                .expect("the token rides the shipped row");
+            assert_eq!(auth.to_str().expect("bearer text"), "Bearer a-token");
+            assert!(
+                auth.is_sensitive(),
+                "the riding token leaves marked sensitive"
+            );
+        }
+        for (host, template) in &downloads {
+            let url = format!("https://{host}{}", fill(template));
+            assert_eq!(
+                call_as(
+                    &wire,
+                    "GET",
+                    &url,
+                    Some(&token()),
+                    Credential::Factory,
+                    spent(),
+                    &[(host.as_str(), dialed_at())]
+                )
+                .err(),
+                Some(Fault::Unavailable(Sent::No)),
+                "the token never leaves for the download host of {template}"
+            );
+            let parsed = Url::parse(&url).expect("the download row fills to a url");
+            let bare = outgoing("GET", &parsed, None, Credential::None, spent(), &none);
+            let request = head(&bare, host).expect("the bare download request builds");
+            assert!(
+                request
+                    .headers()
+                    .get(hyper::header::AUTHORIZATION)
+                    .is_none(),
+                "no Authorization on the bare shape of the download row {template}"
+            );
+        }
+    }
+
     /// A factory token on a path that is no row is refused before any
     /// socket opens, with nothing sent: another literal where a
     /// literal stands, one segment past a row, one segment short, and
