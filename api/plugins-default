@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "f6d1ca2e0b10d32ed33794c526541953f8c3b812",
-        "version": "2.0.0-alpha.9",
-        "dist_sha256": "fa4649ff12434957e8d5cd9ac192e362de4e48fc52b7bc6b390fd4b7d52ed8ee",
-        "manifest_sha256": "9ee42db22355b9a4e3e7e93f689588996c573531a22f4a03d491faf012c9952e",
-        "routes_sha256": "7dfa0a79b2b80d8b52209f88cb89d23e3a1469d904c0300dc8db87ea24d9ba2c",
+        "commit": "bdf5a6703d95348c43bec9fbd51fc0bb15750dd1",
+        "version": "2.0.0-alpha.10",
+        "dist_sha256": "7fe99ed4f4b605a1678214680261fa42271e50644246dbee06aa90169d1c91fe",
+        "manifest_sha256": "d0a7eb90caae8537671ad857a4d7c511a74d08d8ceda07a00fb7333282a2dcad",
+        "routes_sha256": "339be1c7cc41e3408f4ac66e408a1cac6e2fc129a9cb1686eee19e7a116f6033",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "b49f097058e3e209c53a954f1fc98ac3067e1aad743a2c3d346c331ba08b5f51",
+            "sha256": "d84bd9b6daa67f96f08eb2a23a16c2cf80d7664acdb835d2d40388af9309e25d",
             "rebuilt": true
           }
         },
@@ -839,7 +839,9 @@
         "git_root": "https://github.com/",
         "container_hosts": [
           "github.com",
-          "api.github.com"
+          "api.github.com",
+          "codeload.github.com",
+          "objects.githubusercontent.com"
         ],
         "kit_sha256": null,
         "kit_names": null,
