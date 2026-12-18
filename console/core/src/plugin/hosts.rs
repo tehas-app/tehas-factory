@@ -231,7 +231,12 @@ impl Hosts {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
             && file.split('/').all(|p| !matches!(p, "" | "." | ".."));
-        let parts_ok = crate::settings::rules::is_repo(&format!("{owner}/{repo}"))
+        // A lone dot and a double dot are no owner and no name: refused
+        // here, before the row is filled with them, though is_repo alone
+        // lets them through (tehas-app/tehas-factory#5087).
+        let parts_ok = !matches!(owner, "." | "..")
+            && !matches!(repo, "." | "..")
+            && crate::settings::rules::is_repo(&format!("{owner}/{repo}"))
             && commit.len() == 40
             && commit
                 .bytes()
@@ -516,6 +521,16 @@ mod tests {
             None
         );
         assert_eq!(h.file_url("github.com", "o", "", commit, "x.js"), None);
+    }
+
+    #[test]
+    fn a_dot_or_a_double_dot_as_owner_or_name_is_refused_before_the_fill() {
+        let h = hosts(GOOD);
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(h.file_url("github.com", ".", "r", commit, "x.js"), None);
+        assert_eq!(h.file_url("github.com", "..", "r", commit, "x.js"), None);
+        assert_eq!(h.file_url("github.com", "o", ".", commit, "x.js"), None);
+        assert_eq!(h.file_url("github.com", "o", "..", commit, "x.js"), None);
     }
 
     #[test]
