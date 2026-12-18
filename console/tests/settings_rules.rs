@@ -224,11 +224,7 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
         let done = valid("TEHAS_ADAPTER", value);
         assert_eq!(done.rc, 1, "TEHAS_ADAPTER={value}");
         assert!(done.out.starts_with("expected no value"), "{}", done.out);
-        assert!(
-            done.out.contains(&name),
-            "names the value: {}",
-            done.out
-        );
+        assert!(done.out.contains(&name), "names the value: {}", done.out);
     }
     has(&section, "any `plugin:` form");
     let pin = "plugin:github@0123456789abcdef0123456789abcdef01234567";
