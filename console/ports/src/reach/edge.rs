@@ -471,10 +471,6 @@ impl Exact {
         if !no_name_twice(&answer) {
             return Err(Unproved::Shape);
         }
-        let entries = match &answer {
-            Word::Object(entries) => entries,
-            _ => return Err(Unproved::Shape),
-        };
         if t.sent(self) {
             return Err(Unproved::Shape);
         }
@@ -496,9 +492,20 @@ impl Exact {
             return Ok(shown(&answer));
         }
         let Some(answer_def) = &self.answer else {
-            // A row with nothing to take shows its answer whole.
+            // A row with nothing to take shows its answer whole, a
+            // list or an object alike: what the row reads of the
+            // answer is nothing, so no shape is asked of it. The
+            // shipped row of the installed list stands here, answered
+            // by a list as GitHub answers it (tehas-app/tehas-factory#5533).
             record(t, true, None);
             return Ok(shown(&answer));
+        };
+        // Only a row that takes words asks its answer for an object:
+        // the walk of its words below reads members, and a list names
+        // none of them.
+        let entries = match &answer {
+            Word::Object(entries) => entries,
+            _ => return Err(Unproved::Shape),
         };
         let mut held = true;
         for (member, want) in &answer_def.equal {
@@ -2384,7 +2391,11 @@ mod tests {
                     },
                 )
                 .expect("a list answer of a row with nothing to take is an answer");
-            assert_eq!(shown, body.as_bytes(), "the answer rides to the component whole");
+            assert_eq!(
+                shown,
+                body.as_bytes(),
+                "the answer rides to the component whole"
+            );
             assert_eq!(
                 t.proof("GET", LISTINGS),
                 Some(RowProof {
