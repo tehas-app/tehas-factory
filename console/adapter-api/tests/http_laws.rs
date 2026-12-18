@@ -4449,10 +4449,7 @@ fn entry_reach() -> tehas_ports::Reach {
                 vec![("owner", "word", Instance), ("name", "word", Instance)],
                 None,
                 vec!["credentials.mint"],
-                vec![
-                    ("grant", vec!["id"]),
-                    ("granted", vec!["permissions"]),
-                ],
+                vec![("grant", vec!["id"]), ("granted", vec!["permissions"])],
             ),
             exact_row(
                 "POST",
@@ -4460,12 +4457,9 @@ fn entry_reach() -> tehas_ports::Reach {
                 tehas_ports::Class::App,
                 vec![("grant", "number", Taken), ("name", "text(100)", Instance)],
                 Some(Shape::Map(
-                    [(
-                        "repository".to_string(),
-                        Shape::Text("{name}".to_string()),
-                    )]
-                    .into_iter()
-                    .collect(),
+                    [("repository".to_string(), Shape::Text("{name}".to_string()))]
+                        .into_iter()
+                        .collect(),
                 )),
                 vec!["credentials.mint"],
                 vec![
@@ -4487,7 +4481,10 @@ fn entry_reach() -> tehas_ports::Reach {
                         .collect(),
                 )),
                 vec!["credentials.signed_in"],
-                vec![("token", vec!["access_token"]), ("until", vec!["expires_at"])],
+                vec![
+                    ("token", vec!["access_token"]),
+                    ("until", vec!["expires_at"]),
+                ],
             ),
             exact_row(
                 "GET",
@@ -4715,9 +4712,13 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
         .push_back(Ok(ok(br#"{"id":7,"permissions":{"contents":"write"}}"#)));
     g.request(get("/repos/{owner}/{name}/installation", &[]))
         .expect("the read of the grant leaves");
+    // The answer carries every word the row takes, as GitHub answers the
+    // mint and as the made row's law above scripts it: the figure, the
+    // end, the repository with its name and figure, and the permissions
+    // beside. A row proves each word it takes or the call is unread.
     g.wire_mut().script.push_back(Ok(ok(
         format!(
-            "{{\"access_token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\"}}",
+            "{{\"access_token\":\"m1nt-t0k3n\",\"expires_at\":\"{}\",\"repository\":{{\"full_name\":\"acme/widgets\",\"id\":9}},\"permissions\":{{\"metadata\":\"read\"}}}}",
             expires_in_an_hour()
         )
         .as_bytes(),
@@ -4728,14 +4729,12 @@ fn the_mint_entry_call_sends_the_requests_of_its_rows() {
     let seen = &g.wire().seen;
     assert_eq!(seen.len(), 2, "the mint sends its read and then its write");
     assert_eq!(
-        seen[0].url,
-        "https://api.example.com/repos/acme/widgets/installation",
+        seen[0].url, "https://api.example.com/repos/acme/widgets/installation",
         "the instance's words fill the grant's place whole"
     );
     assert_eq!(seen[0].credential.as_deref(), Some(APP_ASSERTION));
     assert_eq!(
-        seen[1].url,
-        "https://api.example.com/app/installations/7/access_tokens",
+        seen[1].url, "https://api.example.com/app/installations/7/access_tokens",
         "the figure the read took stands where the write's row named it"
     );
     assert_eq!(seen[1].credential.as_deref(), Some(APP_ASSERTION));
@@ -4767,23 +4766,29 @@ fn the_sign_in_entry_call_sends_the_requests_of_its_rows() {
     )
     .expect("the sign-in of the entry begins");
     g.arm_credential(cred_values());
-    g.wire_mut().script.push_back(Ok(ok(
-        format!(
-            "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
-            expires_in_an_hour()
-        )
-        .as_bytes(),
-    )));
+    g.wire_mut().script.push_back(Ok(ok(format!(
+        "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
+        expires_in_an_hour()
+    )
+    .as_bytes())));
     let mut exchange = get("/login/oauth/access_token", &[]);
     exchange.method = s("POST");
     g.request(exchange).expect("the exchange leaves");
     g.wire_mut()
         .script
         .push_back(Ok(ok(br#"{"login":"tehas-person","id":77}"#)));
-    g.request(get("/user", &[])).expect("the person read leaves");
+    g.request(get("/user", &[]))
+        .expect("the person read leaves");
     let seen = &g.wire().seen;
-    assert_eq!(seen.len(), 2, "the exchange and then the read of the person");
-    assert_eq!(seen[0].url, "https://api.example.com/login/oauth/access_token");
+    assert_eq!(
+        seen.len(),
+        2,
+        "the exchange and then the read of the person"
+    );
+    assert_eq!(
+        seen[0].url,
+        "https://api.example.com/login/oauth/access_token"
+    );
     assert_eq!(
         seen[0].credential, None,
         "the exchange asks no credential: it is the one that buys it"
@@ -4812,7 +4817,11 @@ fn the_app_made_entry_call_sends_the_request_of_its_row() {
     g.begin_entry(
         cred_call_under(
             "credentials.app_made",
-            vec![entry_route("POST", "/app-manifests/{code}/conversions", None)],
+            vec![entry_route(
+                "POST",
+                "/app-manifests/{code}/conversions",
+                None,
+            )],
         ),
         soon(),
     )
@@ -4830,13 +4839,18 @@ fn the_app_made_entry_call_sends_the_request_of_its_row() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].method, "POST");
     assert!(
-        seen[0].url.starts_with("https://api.example.com/app-manifests/")
+        seen[0]
+            .url
+            .starts_with("https://api.example.com/app-manifests/")
             && seen[0].url.ends_with("/conversions")
             && seen[0].url.contains(CODE),
         "the code rides the place the row named: {}",
         seen[0].url
     );
-    assert_eq!(seen[0].credential, None, "the conversion asks no credential");
+    assert_eq!(
+        seen[0].credential, None,
+        "the conversion asks no credential"
+    );
     let line = format!("{} {}", seen[0].url, seen[0].method);
     assert!(
         !line.contains("cl13nt-s3cr3t") && !line.contains("cli-9f8e7d"),
