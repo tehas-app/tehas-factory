@@ -31,15 +31,16 @@ fn and_summary(w: &World) -> Run {
 /// The age a line carries, read as a number: the line must open with
 /// `fixed` and its next word must be the age, told in `per` second steps.
 /// The number stands between the planted age and that age plus the seconds
-/// `start` has counted, for a host slow between the planting and the
-/// reading lets the clock pass and the figure grows.
+/// `start` has counted and one more, for a host slow between the planting
+/// and the reading lets the clock pass and the figure grows, while the
+/// count itself stands on whole seconds.
 fn age_said(out: &str, fixed: &str, planted: u64, per: u64, start: Instant) {
     let said = out
         .split(fixed)
         .nth(1)
         .and_then(|rest| rest.split([' ', ')']).next())
         .and_then(|word| word.parse::<u64>().ok());
-    let spent = start.elapsed().as_secs();
+    let spent = start.elapsed().as_secs() + 1;
     let (low, high) = (planted / per, (planted + spent) / per);
     assert!(
         said.is_some_and(|n| n >= low && n <= high),
