@@ -519,6 +519,15 @@ impl Exact {
             // what the row would have taken was never proved.
             return Ok(shown(&answer));
         }
+        // Whether the token the row takes is simply not in the answer:
+        // read of the row as a whole, before the walk of the several
+        // words runs, since the closed list of a row reaches its words
+        // in the order of its names and the token need not be the first
+        // that falls (tehas-app/tehas-factory#5533).
+        let no_token = answer_def
+            .take
+            .get("token")
+            .is_some_and(|path| walk(entries, path).is_err());
         let mut got: Vec<(String, Val)> = Vec::new();
         for (word, path) in &answer_def.take {
             let value = match walk(entries, path) {
@@ -530,7 +539,7 @@ impl Exact {
                     // an answer the row cannot read. It ends the call
                     // as a refusal, the way the design has a refused
                     // code end (tehas-app/tehas-factory#5533).
-                    if word == "token"
+                    if no_token
                         && entries
                             .iter()
                             .any(|(k, v)| k == "error" && matches!(v, Word::Text(_)))
