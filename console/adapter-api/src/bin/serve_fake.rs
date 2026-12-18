@@ -102,7 +102,8 @@ fn build(given: &Given) -> Result<World, String> {
     for (n, ticket) in &given.tickets {
         let (title, text) = (ticket.title.clone(), ticket.text.clone());
         let reason = match ticket.closed.as_deref() {
-            None | Some("done") => None,
+            None => None,
+            Some("done") => Some(()),
             Some(other) => return Err(format!("no such close reason: {other}")),
         };
         world = world.ticket(*n, move |spec| {
