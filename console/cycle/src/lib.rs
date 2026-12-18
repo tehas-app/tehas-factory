@@ -47,6 +47,7 @@ pub mod ran_with;
 pub mod relay;
 pub mod renew;
 pub mod report;
+pub mod resolve;
 pub mod runner;
 pub mod sandbox;
 pub mod scratch;
