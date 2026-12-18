@@ -753,6 +753,48 @@ fn order_holds(search: &Search, key: &str, v: &str) -> bool {
         .is_some_and(|o| o.get(key).is_some_and(|w| w.iter().any(|x| x == v)))
 }
 
+/// Whether the variables of a route and of the entry's row are the
+/// same: the same names, each of the same source, and, where the route
+/// types a variable, the kind word the row wears is that type's own
+/// word, the pairing the gate's kind law keeps
+/// (`the_gate_and_the_fill_take_the_same_values_by_kind`). The vetted
+/// arm reads the two templates as equal; this asks the braces that
+/// fill them, and closes a door nobody uses
+/// (tehas-app/tehas-factory#5515).
+fn route_vars_are_the_rows(route: &Route, row: &tehas_ports::Exact) -> bool {
+    let source = |v: &Var| match v {
+        Var::Instance(_) => tehas_ports::Source::Instance,
+        Var::Intent(_) => tehas_ports::Source::Intent,
+        Var::Adapter(_) | Var::Adapters(_) => tehas_ports::Source::Adapter,
+        Var::Argument(..) | Var::Arguments(..) => tehas_ports::Source::Argument,
+    };
+    let kind = |v: &Var| {
+        let ty = match v {
+            Var::Adapter(t) | Var::Adapters(t) | Var::Argument(t, _) | Var::Arguments(t, _) => *t,
+            Var::Instance(_) | Var::Intent(_) => return None,
+        };
+        Some(match ty {
+            Type::Number => "number".to_string(),
+            Type::BigId => "bigid".to_string(),
+            Type::Sha => "sha".to_string(),
+            Type::Ref => "ref".to_string(),
+            Type::Tag => "tag".to_string(),
+            Type::Label => "label".to_string(),
+            Type::Login => "login".to_string(),
+            Type::Datetime => "datetime".to_string(),
+            Type::Bool => "bool".to_string(),
+            Type::Cursor => "cursor".to_string(),
+            Type::Text(n) => format!("text({n})"),
+        })
+    };
+    route.vars.len() == row.vars.len()
+        && route.vars.iter().all(|(name, v)| {
+            row.vars
+                .get(name)
+                .is_some_and(|rv| rv.source == source(v) && kind(v).map_or(true, |k| k == rv.ty))
+        })
+}
+
 /// Why a request on `route`, at its filled `path` with `query`, would
 /// carry a document or a search past the search rule: `Route` for the
 /// GraphQL endpoint on a route of no persisted operation; `Query` for a
@@ -1337,6 +1379,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                             && r.body.is_none()
                             && r.credential == tehas_ports::Class::Factory
                             && r.methods.iter().any(|m| m == &f.call.method)
+                            && hit.routes.iter().all(|i| {
+                                route_vars_are_the_rows(&f.call.routes[*i], r)
+                            })
                     })
                 });
             // The exact row of the credential call in flight, named by

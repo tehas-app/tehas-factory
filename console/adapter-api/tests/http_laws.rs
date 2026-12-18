@@ -4220,6 +4220,10 @@ fn v_row(
     methods: &[&str],
     board: bool,
 ) -> tehas_ports::Exact {
+    // The kind words are the words of the route's own types: the arm
+    // asks the row's variables to be the route's, kind and source
+    // (tehas-app/tehas-factory#5515), so the standing row of these
+    // laws must read as the table reads.
     let var = |ty: &str| tehas_ports::Var {
         ty: ty.to_string(),
         source: tehas_ports::Source::Adapter,
@@ -4228,9 +4232,9 @@ fn v_row(
     let mut vars: std::collections::BTreeMap<String, tehas_ports::Var> =
         std::collections::BTreeMap::new();
     if board {
-        vars.insert(s("board"), var("login"));
+        vars.insert(s("board"), var("label"));
     }
-    vars.insert(s("id"), var("number"));
+    vars.insert(s("id"), var("bigid"));
     tehas_ports::Exact {
         origin: s(PAGES),
         method: s("GET"),
@@ -4529,6 +4533,96 @@ fn a_row_speaks_for_its_own_path_and_every_neighbour_goes_bare() {
         "every other request of the origin rides bare"
     );
     assert_eq!(g.keys_asked(), 1, "one mint, for the row's hop alone");
+}
+
+/// The row speaks for its variables as well as its template: a row
+/// that stands on the route's path with a variable of another kind is
+/// no row of the route, and its origin rides bare with no mint spent.
+#[test]
+fn a_row_of_another_kind_than_the_route_ride_bare() {
+    let mut reach = vetted_reach();
+    reach.exact[0].vars.insert(
+        s("board"),
+        tehas_ports::Var {
+            ty: s("sha"),
+            source: tehas_ports::Source::Adapter,
+            after: None,
+        },
+    );
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vetted_grant_origins(),
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            reach,
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew),
+    );
+    g.begin(v_call(vec![thread_route(PAGES, vec![])]), soon(), None)
+        .expect("the call begins");
+    g.request(thread(PAGES)).expect("the request goes");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].credential, None,
+        "the row's board is no board of the route"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint for a row that is not the route's"
+    );
+}
+
+/// The source of a variable speaks too: a row whose variable the host
+/// fills from an intent the route does not name is no row of the
+/// route, and the origin rides bare.
+#[test]
+fn a_row_of_another_source_than_the_route_ride_bare() {
+    let mut reach = vetted_reach();
+    reach.exact[0].vars.insert(
+        s("board"),
+        tehas_ports::Var {
+            ty: s("label"),
+            source: tehas_ports::Source::Intent,
+            after: None,
+        },
+    );
+    let mut g = Gate::new(
+        "adapter",
+        "tehas-tehas",
+        None,
+        Grant::with_reach(
+            vetted_grant_origins(),
+            &["X-Api-Version"],
+            &["X-Request-Id"],
+            reach,
+        )
+        .expect("the grant is made"),
+        Limits::default(),
+        FakeWire::default(),
+        FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew),
+    );
+    g.begin(v_call(vec![thread_route(PAGES, vec![])]), soon(), None)
+        .expect("the call begins");
+    g.request(thread(PAGES)).expect("the request goes");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].credential, None,
+        "the row's board is filled by another hand than the route's"
+    );
+    assert_eq!(
+        g.keys_asked(),
+        0,
+        "no mint for a row that is not the route's"
+    );
 }
 
 #[test]
