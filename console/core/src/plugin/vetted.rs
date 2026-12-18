@@ -3704,13 +3704,20 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
         return Err(format!("the issuer is not {SIGNER_ISSUER}: {}", row.issuer));
     }
     // One https address of one host, ending with a slash, the same host
-    // rule as api/plugins-hosts (tehas-app/tehas-factory#5087).
+    // rule as api/plugins-hosts: a plain domain whose last label begins
+    // with a letter, so 127.0.0.1 stands no signer
+    // (tehas-app/tehas-factory#5087, the manager's msg 9586).
     let host = row
         .address
         .strip_prefix("https:")
         .and_then(|a| a.strip_prefix("//"))
         .and_then(|a| a.strip_suffix('/'));
-    if !host.is_some_and(crate::settings::rules::is_domain) {
+    let last_label_begins_with_a_letter = host.is_some_and(|h| {
+        h.rsplit('.')
+            .next()
+            .is_some_and(|l| l.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()))
+    });
+    if !host.is_some_and(crate::settings::rules::is_domain) || !last_label_begins_with_a_letter {
         return Err(format!(
             "the address is not one https address of one host ending with a slash: {}",
             row.address

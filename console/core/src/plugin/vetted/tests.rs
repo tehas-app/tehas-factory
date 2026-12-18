@@ -2371,6 +2371,78 @@ fn a_certificate_under_another_address_matches_no_entry() {
     assert!(match_identity(&true_host, &[cut_short]).is_err());
 }
 
+/// The released list of today verifies with the shipped file, byte for
+/// byte as before (the manager's msg 9178): the file parses and answers
+/// exactly the identity the hand-built rows hold, and the certificate
+/// that verifies today verifies with it.
+#[test]
+fn the_released_list_verifies_with_the_shipped_file_byte_for_byte() {
+    let shipped = parse_signers(api("plugins-signers").to_string().as_bytes())
+        .expect("the shipped file parses");
+    assert_eq!(
+        shipped,
+        vec![allowed()],
+        "the shipped file answers the released identity"
+    );
+    assert!(
+        match_identity(&signer(), &shipped).is_ok(),
+        "the released list of today verifies with the shipped file"
+    );
+}
+
+/// The SHIPPED file fits its schema and gives the address (the manager's
+/// msg 9586): no rule of schema or reader leaves the release's own file
+/// outside.
+#[test]
+fn the_shipped_signers_file_fits_its_schema_and_gives_the_address() {
+    let shipped = api("plugins-signers");
+    assert!(
+        fits(&shipped, &api("plugins-signers.schema.json")),
+        "the shipped file fits its schema"
+    );
+    let rows = parse_signers(shipped.to_string().as_bytes()).expect("the shipped file parses");
+    assert_eq!(
+        rows[0].address, SIGNER_ADDRESS,
+        "the shipped row gives the address"
+    );
+}
+
+/// Two rows with their addresses swapped match nothing: the certificate
+/// stands on one host and its repository on another's rows, where each
+/// row's own address bares only its own certificate
+/// (tehas-app/tehas-factory#5087, the manager's msg 9586).
+#[test]
+fn two_rows_with_their_addresses_swapped_match_nothing() {
+    let other = AllowedIdentity {
+        address: "https://git.example/".to_string(),
+        repository: "someone/else".to_string(),
+        workflow: "someone/else/.github/workflows/vet.yml@refs/heads/main".to_string(),
+        repository_id: "99".to_string(),
+        ..allowed()
+    };
+    let certificate = SigningIdentity {
+        repository: format!("https://github.com/{PRODUCER}"),
+        workflow: format!("https://github.com/{WORKFLOW}"),
+        ..signer()
+    };
+    assert!(
+        match_identity(&certificate, &[allowed(), other.clone()]).is_ok(),
+        "the certificate matches its own row"
+    );
+    let first_swap = AllowedIdentity {
+        address: other.address.clone(),
+        ..allowed()
+    };
+    let second_swap = AllowedIdentity {
+        address: SIGNER_ADDRESS.to_string(),
+        ..other.clone()
+    };
+    assert!(
+        match_identity(&certificate, &[first_swap, second_swap]).is_err(),
+        "rows with their addresses swapped match no certificate"
+    );
+}
+
 // ---- the release's default entries ----
 
 #[test]
@@ -3203,6 +3275,7 @@ fn the_signers_schema_names_the_readers_fields() {
         "http://github.com/",
         "https://GitHub.com/",
         "https://github.com/x/",
+        "https://127.0.0.1/",
     ] {
         assert!(!fits(&json!(address), &signer["address"]), "{address}");
     }
