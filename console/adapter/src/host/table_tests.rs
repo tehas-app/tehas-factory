@@ -3830,3 +3830,123 @@ fn the_gate_refuses_an_unfit_tag_value_before_the_request() {
     }
     gate.end();
 }
+
+/// The one download row a law makes up: origin `api` of no credential,
+/// its method, path, accept and expect size as the law names them (a
+/// `None` leaves the word out of the row, a `Some("")` stands it empty),
+/// beside the one variable `asset` the component gives. The row carries
+/// `operation` alone.
+pub(super) fn sink_row(
+    operation: &str,
+    method: Option<&str>,
+    path: Option<&str>,
+    accept: Option<&str>,
+    size: Option<&str>,
+) -> String {
+    let mut fields = vec![
+        format!("\"operation\": {}", quoted(operation)),
+        "\"kind\": \"sink\"".to_string(),
+        "\"origin\": \"api\"".to_string(),
+        "\"pools\": [\"calls\"]".to_string(),
+        "\"credential\": \"none\"".to_string(),
+    ];
+    let vars = "{\"name\": \"asset\", \"ty\": \"bigid\", \"source\": \"adapter\"}".to_string();
+    if let Some(m) = method {
+        fields.push(format!("\"method\": {}", quoted(m)));
+    }
+    if let Some(p) = path {
+        fields.push(format!("\"path\": {}", quoted(p)));
+    }
+    if let Some(a) = accept {
+        fields.push(format!("\"accept\": {}", quoted(a)));
+    }
+    if let Some(s) = size {
+        fields.push(format!("\"expect_size\": {}", quoted(s)));
+    }
+    fields.push(vars);
+    format!("{{{}}}", fields.join(", "))
+}
+
+/// A download row names its four words whole or the table is refused at
+/// the load (10.2, tehas-app/tehas-factory#5557): the GET that asks, the
+/// path it asks on, the media it accepts and the size it expects. None
+/// of them is passed over in silence, for silence is what hid every
+/// download from every law: the row of another method, the row of no
+/// path, the row of no accept or an empty one, and the row whose size is
+/// no plain figure above zero each refuse the load with their missing
+/// word named.
+#[test]
+fn a_download_row_of_a_missing_word_refuses_the_table() {
+    let accept = "application/octet-stream";
+    let at = "/files/blob.bin/{asset}";
+    let good = sink_row(
+        "BoardBlob",
+        Some("GET"),
+        Some(at),
+        Some(accept),
+        Some("4096"),
+    );
+    let table = table_file(&[good], &[("code-host.download", &["BoardBlob"])]);
+    load(&table, None, &corpus_reach(), Some(REPO)).expect("the row of all four words loads");
+    let cases: Vec<(String, &str)> = vec![
+        (
+            sink_row(
+                "BoardBlob",
+                Some("POST"),
+                Some(at),
+                Some(accept),
+                Some("4096"),
+            ),
+            "asks with GET",
+        ),
+        (
+            sink_row("BoardBlob", Some("GET"), None, Some(accept), Some("4096")),
+            "names its method and its path",
+        ),
+        (
+            sink_row("BoardBlob", Some("GET"), Some(at), None, Some("4096")),
+            "names the media it accepts",
+        ),
+        (
+            sink_row("BoardBlob", Some("GET"), Some(at), Some(""), Some("4096")),
+            "names the media it accepts",
+        ),
+        (
+            sink_row("BoardBlob", Some("GET"), Some(at), Some(accept), None),
+            "names the size it expects",
+        ),
+        (
+            sink_row("BoardBlob", Some("GET"), Some(at), Some(accept), Some("")),
+            "names the size it expects",
+        ),
+        (
+            sink_row("BoardBlob", Some("GET"), Some(at), Some(accept), Some("0")),
+            "names the size it expects",
+        ),
+        (
+            sink_row(
+                "BoardBlob",
+                Some("GET"),
+                Some(at),
+                Some(accept),
+                Some("4096a"),
+            ),
+            "names the size it expects",
+        ),
+    ];
+    for (route, why) in cases {
+        // The row of another method stands under a port mcp does not
+        // serve, so the refusal it meets is the download arm's and not
+        // the reading port's own.
+        let methods = if why == "asks with GET" {
+            [("storefront.download", ["BoardBlob"].as_slice())]
+        } else {
+            [("code-host.download", ["BoardBlob"].as_slice())]
+        };
+        let table = table_file(&[route], &methods);
+        match load(&table, None, &corpus_reach(), Some(REPO)) {
+            Ok(_) => panic!("the row loaded, though it {why} in nothing"),
+            Err(got) => assert!(got.contains(why), "{why}: {got}"),
+        }
+    }
+}

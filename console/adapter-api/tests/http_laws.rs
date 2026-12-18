@@ -793,6 +793,88 @@ fn a_segment_value_outside_its_rules_is_refused() {
     assert!(g.wire().seen.is_empty());
 }
 
+/// The archive row of these laws: a download of the store's origin with
+/// the instance's own words in its path, the tag the component gives, of
+/// no credential (the shape of the published archive rows).
+fn archive_route() -> Route {
+    Route {
+        origin: s("objects"),
+        method: s("GET"),
+        path: s("/{owner}/{name}/archive/{tag}"),
+        vars: vec![
+            (s("owner"), Var::Instance(s("acme"))),
+            (s("name"), Var::Instance(s("widgets"))),
+            (s("tag"), Var::Adapter(Type::Label)),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+/// The instance's words in a download row are the host's alone (10.3,
+/// 10.4, tehas-app/tehas-factory#5557): an argument standing another
+/// project's owner and name, or even one word of the right owner's own
+/// name, is refused at the fill, before the first byte of the call. The
+/// wire stays empty and no key is asked. The row of no such argument
+/// goes out filled with the instance's own words.
+#[test]
+fn a_download_of_another_project_is_refused_before_anything_goes_out() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::None, vec![archive_route()], 0),
+        soon(),
+        None,
+    )
+    .expect("the download call begins");
+    let bare = || {
+        let mut r = get("/{owner}/{name}/archive/{tag}", &[("tag", "v1")]);
+        r.origin = s("objects");
+        r
+    };
+    let mut other = bare();
+    other.args.push((s("owner"), s("stranger")));
+    other.args.push((s("name"), s("gadget")));
+    assert_eq!(
+        refused(g.request(other)),
+        Rule::Path,
+        "another project's owner and name never begin a download"
+    );
+    let mut right_owner = bare();
+    right_owner.args.push((s("owner"), s("acme")));
+    assert_eq!(
+        refused(g.request(right_owner)),
+        Rule::Path,
+        "even the right owner's word is the host's to give"
+    );
+    let mut right_name = bare();
+    right_name.args.push((s("name"), s("widgets")));
+    assert_eq!(
+        refused(g.request(right_name)),
+        Rule::Path,
+        "even the right name's word is the host's to give"
+    );
+    assert!(g.wire().seen.is_empty(), "no request went out");
+    assert_eq!(g.keys_asked(), 0, "no key was asked");
+    // The row itself is real: with the instance's words standing unfilled,
+    // the very same download goes out on the store's host.
+    let mut have = Vec::new();
+    g.request_sink(bare(), 1 << 20, &mut have)
+        .expect("the row of the instance's own words goes out");
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1, "one request went out");
+    assert_eq!(
+        seen[0].url, "https://objects.example.net/acme/widgets/archive/v1",
+        "the instance's own words fill the row"
+    );
+    assert_eq!(
+        seen[0].credential, None,
+        "a row of no credential carries none"
+    );
+}
+
 #[test]
 fn the_query_is_the_routes_and_the_host_encodes_it() {
     let mut g = gate();
