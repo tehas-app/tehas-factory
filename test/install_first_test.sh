@@ -51,6 +51,9 @@ fi
 d=\$(mktemp -d "$T/child-XXXXXX")
 s="\$d/\$owner/\$name"  # the caller reads the child's sockets under the project's two steps
 mkdir -p "\$s"
+# The child host binds only where no group or other may write, as its own
+# directory stands 0700: the planter holds the folders it makes to the same.
+chmod 700 "\$d/\$owner" "\$s"
 mkfifo "\$d/in"
 $T_SERVE_BIN "$world" "\$s" <"\$d/in" 2>/dev/null &
 sf=\$!
@@ -75,8 +78,10 @@ EOF
 JQ=$(command -v jq)
 
 # The control issue of the carry cases, paused: the pause mark as the port
-# names it, the read of the carry judging it as on a host.
-world_pause() { printf '{"tickets":{"1":{"title":"control","text":"","marks":[{"type":"Act","value":"Pause"}]}},"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$1"; }
+# names it, the read of the carry judging it as on a host. The label making
+# of the first install faults beside it, as in the labels case: the law of
+# these two is the carry's own traffic, and a refused making writes nothing.
+world_pause() { printf '{"faults":[{"op":"ensure_mark","fault":"server"}],"tickets":{"1":{"title":"control","text":"","marks":[{"type":"Act","value":"Pause"}]}},"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$1"; }
 
 t_case "labels that cannot be made leave only the labels owed: the core units are enabled"
 fresh
@@ -103,9 +108,10 @@ rm -f "$T"/calls/*
 t_run "$install"
 t_contains "$(cat "$th/state/update-pending")" "labels"
 t_serve_end
-# The labels read the board before and after the making they asked for;
-# the site's failure wrote nothing through the port, and no gh ran.
-t_eq "$(asked_count tickets:Marks)" 2
+# The labels read the board before and after each making they asked for: the
+# first install's, and the rerun's after the records were cleared; the site's
+# failure wrote nothing through the port, and no gh ran.
+t_eq "$(asked_count tickets:Marks)" 4
 [ "$(asked_count tickets:EnsureMark)" -gt 0 ] || t_bad "the labels asked for no making: $(cat "$SERVE_DIR/asked.json")"
 t_eq "$(writes_total)" 0
 t_eq "$(t_calls gh)" ""
