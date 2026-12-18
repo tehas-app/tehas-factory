@@ -785,9 +785,11 @@ fn a_foreign_owner_and_name_is_refused_on_the_shipped_rows_direct_and_behind_a_g
         d.enter(Some((row.method.as_str(), &args)), At::new(now_secs() + 30));
         let mut into: Vec<u8> = Vec::new();
         let out = Sinks::request_sink(&mut d, ask_foreign(), row.size, &mut into);
-        assert!(
-            out.is_err(),
-            "the foreign pair is refused on the direct road: {} {out:?}",
+        assert_eq!(
+            out.as_ref().map(|_| ()),
+            Err(&wh::Error::Refused(wh::Rule::Path)),
+            "the foreign pair is refused on the direct road, at the path the \
+             host alone fills: {} {out:?}",
             row.operation
         );
         assert!(
@@ -831,9 +833,11 @@ fn a_foreign_owner_and_name_is_refused_on_the_shipped_rows_direct_and_behind_a_g
             .expect("the call begins");
         let mut into: Vec<u8> = Vec::new();
         let out = gate.request_sink(ask_foreign(), row.size, &mut into);
-        assert!(
-            out.is_err(),
-            "the foreign pair is refused behind the gateway: {} {out:?}",
+        assert_eq!(
+            out.as_ref().map(|_| ()),
+            Err(&wh::Error::Refused(wh::Rule::Path)),
+            "the foreign pair is refused behind the gateway, at the path the \
+             host alone fills: {} {out:?}",
             row.operation
         );
         assert!(
