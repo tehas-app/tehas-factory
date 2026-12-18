@@ -4272,7 +4272,14 @@ fn vetted_reach() -> tehas_ports::Reach {
                 false,
             ),
         ],
-        chosen: vec![],
+        // The edit of the authored thread is a chosen write: the one
+        // place of these laws whose path the adapter's word fills, and
+        // the reach names it as such.
+        chosen: vec![tehas_ports::Chosen {
+            method: s("PATCH"),
+            path: s("/boards/threads/{id}"),
+            carried: None,
+        }],
         persisted: None,
         search: None,
         authored: Some(tehas_ports::Authored {
@@ -4405,6 +4412,30 @@ fn thread_patch_route() -> Route {
         write: true,
         idempotent: false,
         persisted: None,
+    }
+}
+
+/// The GET of the authored one-place path: the read the author rule
+/// reads its answer by, and the row of the arm that carries the token.
+fn thread_get_route() -> Route {
+    Route {
+        path: s("/boards/threads/{id}"),
+        vars: vec![(s("id"), Var::Adapter(Type::BigId))],
+        ..thread_route(PAGES, vec![])
+    }
+}
+
+/// A GET of the authored one-place thread path on `origin`, the id `9`:
+/// the read whose answer names the author.
+fn thread_one(origin: &str) -> Outbound {
+    Outbound {
+        origin: s(origin),
+        method: s("GET"),
+        path: s("/boards/threads/{id}"),
+        args: vec![(s("id"), s("9"))],
+        query: vec![],
+        headers: vec![],
+        body: None,
     }
 }
 
@@ -4607,7 +4638,7 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
             Call {
                 method: s("blueprint-writes.edit_comment"),
                 credential: Credential::Factory,
-                routes: vec![thread_route(PAGES, vec![]), thread_patch_route()],
+                routes: vec![thread_get_route(), thread_patch_route()],
                 writes: 1,
             },
             soon(),
@@ -4623,8 +4654,8 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
     let edit_ask = || Outbound {
         origin: s(PAGES),
         method: s("PATCH"),
-        path: s("/boards/{board}/threads/{id}"),
-        args: vec![(s("board"), s("other")), (s("id"), s(thread_id()))],
+        path: s("/boards/threads/{id}"),
+        args: vec![(s("id"), s(thread_id()))],
         query: vec![],
         headers: vec![(s("Content-Type"), s("application/json"))],
         body: Some(b"{}".to_vec()),
@@ -4633,7 +4664,7 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
     // other credentialed hops count, and the write of the authored
     // thread goes.
     let mut g = run(tehas_ports::Class::Factory);
-    g.request(thread(PAGES)).expect("the row's read goes under the token");
+    g.request(thread_one(PAGES)).expect("the row's read goes under the token");
     assert_eq!(g.wire().seen[0].credential.as_deref(), Some(FACTORY));
     g.request(edit_ask())
         .expect("the credentialed read counts among the credentialed hops");
@@ -4646,7 +4677,7 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
     // author line finds no credentialed hop, and the write is refused
     // with nothing but the read sent.
     let mut g = run(tehas_ports::Class::None);
-    g.request(thread(PAGES)).expect("the bare read goes");
+    g.request(thread_one(PAGES)).expect("the bare read goes");
     assert_eq!(g.wire().seen[0].credential, None);
     assert_eq!(refused(g.request(edit_ask())), Rule::Route);
     assert_eq!(g.wire().seen.len(), 1, "only the read left the host");
