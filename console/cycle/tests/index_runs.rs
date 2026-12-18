@@ -386,8 +386,6 @@ fn refuses_with_78_without_the_slice_before_any_docker_run() {
 #[test]
 fn a_cgroupfs_driver_cgroup_v1_and_a_silent_docker_are_refused_the_same_way() {
     let (h, kept) = without("driver");
-    // The silent docker must meet the bound itself: one second of its own.
-    h.set_env(&["TEHAS_SLICE_WAIT=1"]);
     for answer in ["cgroupfs 2", "systemd 1", ""] {
         h.reset();
         h.slice_good();
