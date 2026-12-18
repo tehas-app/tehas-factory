@@ -4277,7 +4277,7 @@ fn a_rebuilt_record_keeps_the_releases_its_caller_holds() {
 fn a_signer_workflow_is_vet_yml_on_main_only() {
     let file = |workflow: &str| {
         format!(
-            "{{\"api\":1,\"signers\":[{{\"issuer\":\"{ISSUER}\",\"repository\":{{\"name\":\"{PRODUCER}\",\"id\":\"{SIGNER_ID}\"}},\
+            "{{\"api\":1,\"signers\":[{{\"issuer\":\"{ISSUER}\",\"address\":\"{SIGNER_ADDRESS}\",\"repository\":{{\"name\":\"{PRODUCER}\",\"id\":\"{SIGNER_ID}\"}},\
              \"workflow\":\"{workflow}\",\"source_ref\":\"refs/heads/main\",\"triggers\":[\"push\"]}}]}}"
         )
     };
