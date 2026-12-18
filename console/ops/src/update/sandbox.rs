@@ -37,6 +37,7 @@ const IMAGE_PINS: &[&str] = &[
     "CTX7_",
     "PARALLEL_CLI_",
     "NODE_",
+    "GH_",
     "BUN_",
     "VIPUNE_",
     "OO_",
@@ -231,6 +232,7 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
     fn the_base_image_pins_are_read_by_the_image() {
         for (from, to) in [
             ("NODE_SHA256=aa", "NODE_SHA256=ab"),
+            ("GH_VERSION=2.1.0", "GH_VERSION=2.2.0"),
             ("BUN_VERSION=1.4.4", "BUN_VERSION=1.4.5"),
             ("RUSTUP_SHA256=aa", "RUSTUP_SHA256=ab"),
             ("PI_LOCK_SHA256=aa", "PI_LOCK_SHA256=ab"),
@@ -247,14 +249,6 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
     fn a_line_that_only_contains_a_prefix_is_not_read() {
         let host = format!("{CHECKOUT}#SHELLCHECK_VERSION=0.10.0\nXJQ_VERSION=1\n");
         assert!(!owed(Some(&host), CHECKOUT));
-    }
-
-    #[test]
-    fn the_github_pins_alone_owe_nothing() {
-        // The GH_ lines are the base build's; the kit is what this verdict reads.
-        let checkout = format!("{CHECKOUT}GH_VERSION=2.1.0\n");
-        let host = format!("{CHECKOUT}GH_VERSION=2.2.0\n");
-        assert!(!owed(Some(&host), &checkout));
     }
 
     #[test]

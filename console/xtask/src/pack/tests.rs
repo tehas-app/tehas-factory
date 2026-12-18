@@ -1469,12 +1469,16 @@ impl Tree {
         t.file("kit/bin/forge", &program);
         let text = fs::read_to_string(t.path("tree/api/plugins-default")).unwrap();
         let kit_sha = sha(json.as_bytes());
-        let held =
-            format!("\"kit_sha256\":\"{kit_sha}\",\"kit_names\":[\"forge\"],\"routes_sha256\":");
-        t.file(
-            "tree/api/plugins-default",
-            &text.replace("\"routes_sha256\":", &held),
-        );
+        // The entry may say both fields already, empty: they are set, so
+        // neither stands twice.
+        let mut held: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for e in held["entries"].as_array_mut().unwrap() {
+            if e["entry"]["routes_sha256"].is_string() {
+                e["entry"]["kit_sha256"] = serde_json::json!(kit_sha);
+                e["entry"]["kit_names"] = serde_json::json!(["forge"]);
+            }
+        }
+        t.file("tree/api/plugins-default", &held.to_string());
         t
     }
 

@@ -913,11 +913,17 @@ mod tests {
     #[test]
     fn the_kit_hash_is_said_from_the_release_entry_and_a_broken_one_refused() {
         let hash = "a".repeat(64);
-        let named = crate::plugin::RELEASE_DEFAULTS.replacen(
-            "\"container_hosts\"",
-            &format!("\"kit_sha256\":\"{hash}\",\"kit_names\":[\"forge\"],\"container_hosts\""),
-            1,
-        );
+        // Both fields are set, not added: the shipped entry may say them,
+        // empty.
+        let mut held: serde_json::Value =
+            serde_json::from_str(crate::plugin::RELEASE_DEFAULTS).unwrap();
+        for e in held["entries"].as_array_mut().unwrap() {
+            if e["entry"]["container_hosts"].is_array() {
+                e["entry"]["kit_sha256"] = serde_json::json!(hash);
+                e["entry"]["kit_names"] = serde_json::json!(["forge"]);
+            }
+        }
+        let named = held.to_string();
         assert_eq!(
             kit_hash_of(&named, crate::plugin::RELEASE_PIN).unwrap(),
             hash

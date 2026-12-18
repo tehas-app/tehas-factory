@@ -314,7 +314,7 @@ USER vscode
 # gh answers from the image itself unless a kit brought that very name: it
 # took the image's own out, and its tool of that name stands in the kit folder.
 RUN for tool in bash cargo curl fd file find gh git jq node npm pi python3 rg shellcheck tsc tehas-ask codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
-      case $tool in gh) [ -e /opt/tehas/kit/gh ] && continue ;; esac
+      case $tool in gh) [ -e /opt/tehas/kit/gh ] && continue ;; esac; \
       command -v "$tool" >/dev/null 2>&1 || { echo "sandbox: $tool is not in this image" >&2; exit 1; }; \
     done \
  && python3 -c 'import PIL' \
