@@ -334,10 +334,10 @@ fn five_rows(group: bool) -> Vec<tehas_ports::Exact> {
     if group {
         rows.push(cred_row(
             "GET",
-            "/users/{name}",
+            "/users/{group}",
             tehas_ports::Class::None,
             &["credentials.is_group"],
-            &[("name", cred_var("login", tehas_ports::Source::Argument))],
+            &[("group", cred_var("login", tehas_ports::Source::Argument))],
             None,
             None,
             None,
@@ -673,4 +673,48 @@ fn a_component_template_with_a_hyphen_in_a_part_is_refused() {
     );
     load(&table("issue_id"), None, &corpus_reach(), Some(REPO))
         .expect("the same row with a name of the narrow rules loads");
+}
+
+/// The shipped entry speaks no argument word the fill does not know:
+/// the argument arm of the fill holds a closed list, code, back and
+/// group, and a row of the shipped entry that spoke another word would
+/// sit unfilled on the published entry forever, refused only when a
+/// call walked it. The law reads the shipped file whole and holds
+/// every argument word of its rows to that list, so the next word
+/// shows itself at the load of this test, and it holds that the group
+/// word stands there, for the group question reads the name through
+/// it (tehas-app/tehas-factory#5533).
+#[test]
+fn the_shipped_entry_speaks_only_words_the_fill_knows() {
+    let text = std::fs::read_to_string("../../api/plugins-default")
+        .expect("the shipped entry stands beside the laws");
+    let root: serde_json::Value =
+        serde_json::from_str(&text).expect("the shipped entry reads");
+    let known = ["code", "back", "group"];
+    let mut spoken: Vec<String> = Vec::new();
+    for entry in root["entries"]
+        .as_array()
+        .expect("the list of entries of the shipped file")
+    {
+        for row in entry["entry"]["reach"]["exact"]
+            .as_array()
+            .expect("every entry carries its rows")
+        {
+            if let Some(vars) = row["vars"].as_object() {
+                for (word, var) in vars {
+                    if var["source"].as_str() == Some("argument") {
+                        assert!(
+                            known.contains(&word.as_str()),
+                            "the shipped entry speaks the argument word {word}, which the fill does not know"
+                        );
+                        spoken.push(word.clone());
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        spoken.iter().any(|w| w == "group"),
+        "the group question of the shipped entry speaks the word the fill reads the name of: {spoken:?}"
+    );
 }

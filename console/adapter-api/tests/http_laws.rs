@@ -4362,10 +4362,11 @@ fn no_record_no_told_line_and_no_outcome_carries_a_credential_byte() {
 /// conversion. Each row names its one call in `methods`, and the laws
 /// beside this walk each call through the entry's own opening
 /// ([`Gate::begin_entry`]) to the wire, where the request that leaves
-/// is held to the row. The group question's variable wears the name
-/// the host's argument arm reads, as the published row must: the arm
-/// fills name, code and back alone, so a row that named its variable
-/// another word could never send.
+/// is held to the row. The group question's variable wears the group
+/// word, as the published row does: the argument arm of the fill holds
+/// a closed list of the words it knows, code, back and group, and the
+/// group reads the word the call gives as its name, so a row that
+/// named its variable another word could never send.
 fn entry_reach() -> tehas_ports::Reach {
     use std::collections::BTreeMap;
     use tehas_ports::reach::{Answer, Member, Shape};
@@ -4493,9 +4494,9 @@ fn entry_reach() -> tehas_ports::Reach {
             ),
             exact_row(
                 "GET",
-                "/users/{name}",
+                "/users/{group}",
                 tehas_ports::Class::None,
-                vec![("name", "login", Argument)],
+                vec![("group", "login", Argument)],
                 None,
                 vec!["credentials.is_group"],
                 vec![],
@@ -4591,7 +4592,7 @@ fn the_group_question_entry_call_sends_the_request_of_its_row() {
     g.begin_entry(
         cred_call_under(
             "credentials.is_group",
-            vec![entry_route("GET", "/users/{name}", None)],
+            vec![entry_route("GET", "/users/{group}", None)],
         ),
         soon(),
     )
@@ -4599,7 +4600,7 @@ fn the_group_question_entry_call_sends_the_request_of_its_row() {
     let mut values = cred_values();
     values.name = Some("octo-cat".to_string());
     g.arm_credential(values);
-    g.request(get("/users/{name}", &[]))
+    g.request(get("/users/{group}", &[]))
         .expect("the group question leaves");
     let seen = &g.wire().seen;
     assert_eq!(seen.len(), 1);
