@@ -1765,3 +1765,171 @@ fn the_labels_step_names_the_hosts_command_and_is_owed_when_it_is_not_there() {
     assert_eq!(h.calls("tehas"), "");
     assert_eq!(h.owed_steps(), "labels");
 }
+
+// The release line: a host installed from a release, updated over the
+// served site. The releases and their files answer on the ports' fake
+// world, as the deleted releases suite held them at home.
+
+/// The machine's release architecture: releases are published for x86_64
+/// only, so another machine says the word and passes, as the deleted suite
+/// did for a host with no release to download.
+fn release_arch() -> Option<&'static str> {
+    let out = Command::new("uname").arg("-m").output().ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "x86_64" | "amd64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
+/// MINIMAL, the release line, the release repository read, and `extra`:
+/// the instance of a host that updates from releases. The update loads the
+/// settings over the process environment, so a release read sees what the
+/// instance names and nothing the run's own environment added.
+fn instance_from_release(h: &mut Host, extra: &[&str]) {
+    let mut lines = MINIMAL.to_vec();
+    lines.push("TEHAS_UPDATE_FROM=release");
+    lines.push("TEHAS_RELEASE_REPO=acme/widget");
+    lines.extend(extra);
+    h.instance_with(&lines);
+}
+
+/// A home running the release `tag`: its tree beside the others, current
+/// pointing at it, and the history the switch to it left.
+fn host_at_release(h: &Host, tag: &str) {
+    let versions = h.home.join("versions");
+    fs::create_dir_all(versions.join(tag)).unwrap();
+    fs::write(versions.join(tag).join("VERSION"), format!("{tag}\n")).unwrap();
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(
+        Home::new(&h.home).state(State::ReleaseHistory),
+        format!("{tag}\n"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(format!("versions/{tag}"), h.home.join("current")).unwrap();
+}
+
+/// What current names.
+fn current_of(h: &Host) -> String {
+    s(&fs::read_link(h.home.join("current")).unwrap())
+}
+
+/// The versions kept on the host, sorted.
+fn versions_of(h: &Host) -> String {
+    let mut kept: Vec<String> = fs::read_dir(h.home.join("versions"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    kept.join("\n")
+}
+
+/// The release tree of `tag` as the tarball carries it: its VERSION, the
+/// settings rules its lib/config.sh runs, and the install.sh that records
+/// its call in the run's records.
+fn release_tree(dir: &Path, tag: &str) {
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("VERSION"), format!("{tag}\n")).unwrap();
+    fs::write(
+        dir.join("lib/config.sh"),
+        "tehas_load() { :; }\ntehas_require_instance_settings() { true; }\n",
+    )
+    .unwrap();
+    let install = format!(
+        "#!/usr/bin/env bash\nprintf \"install %s\\n\" \"{tag} ${{*:-}}\" >>\"$T/calls/install\"\n"
+    );
+    write_exe(dir.join("install.sh"), install).unwrap();
+}
+
+/// The tarball of the release `tag` for `arch`, packed with the host's own
+/// tar as a release is packed, with its name and its bytes.
+fn pack_release(h: &Host, tag: &str, arch: &str) -> (String, Vec<u8>) {
+    let pack = h.join("pack");
+    let _ = fs::remove_dir_all(&pack);
+    release_tree(&pack.join(format!("tehas-{tag}")), tag);
+    let tarball = format!("tehas-{tag}-linux-{arch}.tar.gz");
+    let file = h.join("rel").join(&tarball);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let out = Command::new("tar")
+        .arg("-czf")
+        .arg(&file)
+        .arg("-C")
+        .arg(&pack)
+        .arg(format!("tehas-{tag}"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "tar: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (tarball, fs::read(&file).unwrap())
+}
+
+/// The world the release reads answer on: v2.1.0 as the newest release
+/// beside the v2.0.0 the host runs, the newest carrying its tarball, the
+/// sha256 naming the tarball and its minisig, as the deleted releases
+/// fixture packed them.
+fn release_world(tarball: &str, bytes: &[u8]) -> tehas_ports::fake::World {
+    let sums = format!("{}  {tarball}\n", tehas_core::sum::sha256_hex(bytes));
+    tehas_ports::fake::World::new()
+        .named("acme/widget")
+        .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
+            tehas_core::time::now(),
+        )))
+        .release("v2.0.0", &[])
+        .release(
+            "v2.1.0",
+            &[
+                (tarball, bytes),
+                (&format!("{tarball}.sha256"), sums.as_bytes()),
+                (
+                    &format!("{tarball}.minisig"),
+                    b"untrusted comment: the signature of the release key\n" as &[u8],
+                ),
+            ],
+        )
+}
+
+#[test]
+fn a_follow_line_the_targets_image_cannot_run_stops_the_update_before_anything_changes() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = Host::new("follow-line");
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &["PI_RUKAS_FOLLOW=release:0.16"]);
+    host_at_release(&h, "v2.0.0");
+    let (tarball, bytes) = pack_release(&h, "v2.1.0", arch);
+    h.stub("minisign", "");
+    h.stub(SYSTEMCTL_BIN, "");
+    // IMAGE_LAYER is the tehas.layer label of an image that is there; the
+    // uid tag names sha256:before.
+    h.stub(
+        DOCKER_BIN,
+        r#"case "$1 $2" in "image inspect")
+  [ "${IMAGE_RC:-1}" != 0 ] || case "$*" in
+    *tehas.layer*) printf "%s\n" "${IMAGE_LAYER:-}" ;;
+    *.Id*) echo sha256:before ;;
+  esac
+  exit "${IMAGE_RC:-1}" ;; esac"#,
+    );
+    let _site = h.serve_site(&release_world(&tarball, &bytes));
+    // The instance follows a line of its own whose newest release has no
+    // work-classic: the target's sandbox image could not run its programs.
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "rukas: ");
+    has(&r.out, "sets PI_RUKAS_FOLLOW=release:0.16");
+    has(&r.out, "set PI_RUKAS_FOLLOW=release:0.17 in");
+    has(&r.out, "nothing was switched");
+    assert_eq!(current_of(&h), "versions/v2.0.0");
+    assert_eq!(h.calls("install"), "");
+    assert_eq!(versions_of(&h), "v2.0.0");
+    // The same instance on a line the image runs switches.
+    instance_from_release(&mut h, &["PI_RUKAS_FOLLOW=release:0.17"]);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.1.0");
+    has(&h.calls("install"), "install v2.1.0");
+}

@@ -2086,8 +2086,9 @@ release while the selector is unset or empty.
 
 The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
 role: unset or empty selects the adapter the release names as its
-default. This release takes no other value: any value,
-`on`, `off`, `1` and `0` among them, and any `plugin:` form, stops every
+default, and `off` and `0`, the words the 2.0 manual wrote for that
+default, load as unset. This release takes no other value: any other
+value, `on` and `1` among them, and any `plugin:` form, stops every
 command with exit 78 and names `TEHAS_ADAPTER` with the reason, before any
 call or write. Values are only added within 2.x: a value refused today may
 be accepted by a later 2.x release, and a value once accepted never changes

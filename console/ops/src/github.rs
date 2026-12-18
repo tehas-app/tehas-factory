@@ -324,7 +324,7 @@ impl App {
         ];
         let answer = curl(&jwt, &flags, &url);
         if answer.is_none() {
-            eprintln!("tehas: GitHub did not give the app a token for installation {installation}");
+            eprintln!("{}", mint_refused(installation, narrowing));
         }
         answer
     }
@@ -485,6 +485,18 @@ fn not_found(repo: &str, slug: Option<&str>, why: &Outcome) -> String {
             why.line()
         )
     }
+}
+
+/// What is said when GitHub gives no token for `installation`. The token
+/// names the repository of the narrowing's setting, so a repository renamed
+/// on GitHub can be why: the poll that would name the new name never runs
+/// without a token, and the line names the setting and the rename itself.
+fn mint_refused(installation: &str, narrowing: &Narrowing) -> String {
+    let repo = narrowing.repo();
+    let setting = narrowing.setting();
+    format!(
+        "tehas: GitHub did not give the app a token for installation {installation} on {repo}; if {repo} was renamed on GitHub, set {setting} to its new name"
+    )
 }
 
 /// What is said when the app has no installation on `repo`.
@@ -721,6 +733,10 @@ pub struct Narrowing {
     repo: String,
     ask: Narrow,
     read_only: bool,
+    /// The ask is the release read's own: it names the release repository
+    /// and its refusal names that setting, whatever permission the read
+    /// asks. A Files ask of any other caller names TEHAS_REPO.
+    release: bool,
 }
 
 impl Narrowing {
@@ -739,6 +755,16 @@ impl Narrowing {
     /// The repository, `<owner>/<name>`: its installation is the one minted on.
     pub fn repo(&self) -> &str {
         &self.repo
+    }
+
+    /// The setting that names the repository: the release read's own, or
+    /// TEHAS_REPO for every other caller.
+    fn setting(&self) -> &'static str {
+        if self.release {
+            "TEHAS_RELEASE_REPO"
+        } else {
+            "TEHAS_REPO"
+        }
     }
 
     /// The JSON body of the mint: the repository's name alone in
@@ -794,7 +820,16 @@ fn narrowing(repo: &str, ask: Narrow, read_only: bool) -> Option<Narrowing> {
         repo: repo.to_string(),
         ask,
         read_only,
+        release: false,
     })
+}
+
+/// Mark `n` as the release read's own: its refusal names the release
+/// repository's setting, not TEHAS_REPO. Only the release read's asking
+/// sites call this; the permission it carries says nothing of the caller.
+fn as_release(mut n: Narrowing) -> Narrowing {
+    n.release = true;
+    n
 }
 
 /// A token with at least 10 minutes left, or None with one line on standard
@@ -1742,7 +1777,7 @@ fn chosen(
             release,
             TokenDir::Release,
             TokenDir::Release,
-            Narrowing::of(release, tehas_ports::Scope::Files, false),
+            Narrowing::of(release, tehas_ports::Scope::Files, false).map(as_release),
         )
     } else if ask.access {
         (
@@ -2024,7 +2059,7 @@ fn release_narrowing(setting: &str) -> Option<Narrowing> {
     if setting.is_empty() || setting.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
         return None;
     }
-    Narrowing::of(setting, tehas_ports::Scope::Files, false)
+    Narrowing::of(setting, tehas_ports::Scope::Files, false).map(as_release)
 }
 
 /// Give the gh children of this process the app's credential when the
@@ -3056,6 +3091,26 @@ mod tests {
             fs::read_to_string(d.join("installation")).unwrap(),
             "other 88\n"
         );
+    }
+
+    #[test]
+    fn a_refused_mint_names_the_setting_and_a_rename_as_a_cause() {
+        let said = mint_refused("174742089", &writer());
+        assert_eq!(
+            said,
+            "tehas: GitHub did not give the app a token for installation 174742089 on acme/widget; if acme/widget was renamed on GitHub, set TEHAS_REPO to its new name"
+        );
+        let cycle = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, true).unwrap();
+        assert!(mint_refused("1", &cycle).contains("set TEHAS_REPO to its new name"));
+        let release = release_narrowing("acme/releases").unwrap();
+        assert!(
+            !Narrowing::of("acme/widget", tehas_ports::Scope::Files, false)
+                .unwrap()
+                .release,
+            "a Files ask of another caller is not the release read"
+        );
+        assert!(mint_refused("1", &release)
+            .contains("if acme/releases was renamed on GitHub, set TEHAS_RELEASE_REPO"));
     }
 
     #[test]

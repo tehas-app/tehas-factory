@@ -1830,24 +1830,23 @@ fn clone_the_product(vars: &Vars) -> Result<(), Fail> {
     Ok(())
 }
 
-fn is_sandbox(line: &str) -> bool {
-    steps::step_id(line.split(' ').next().unwrap_or("")) == "sandbox"
-}
-
 /// Whether the record of steps owed holds the sandbox build, as install.sh
 /// leaves it when the instance's sandbox.Dockerfile or the platform's recipe
 /// changed. An unreadable record owes nothing here; tehas update reports it.
 fn sandbox_owed(home: &Path) -> bool {
-    steps::read_record(home).is_ok_and(|lines| lines.iter().any(|l| is_sandbox(l)))
+    steps::read_record(home).is_ok_and(|lines| lines.iter().any(|l| steps::is_id(l, "sandbox")))
 }
 
-/// Take the build off the record once it ran, so tehas update does not run
-/// it again. The other lines stay as they were.
-fn sandbox_done(home: &Path) {
-    if let Ok(lines) = steps::read_record(home) {
-        let rest: Vec<String> = lines.into_iter().filter(|l| !is_sandbox(l)).collect();
-        let _ = steps::write_record(home, &rest);
-    }
+/// Take a step of this id off the record once the run did its work, so
+/// tehas update does not run it again. The other lines stay as they were.
+fn done_with(home: &str, id: &str) {
+    let _ = steps::take_off(Path::new(home), |l| steps::is_id(l, id));
+}
+
+/// The follow-ups of these ids the install recorded, run as tehas update
+/// runs them, so the run leaves owed only what it did not do.
+fn run_the_owed(home: &str, ids: &[&str]) -> Result<(), Fail> {
+    crate::update::finish::run_owed(Path::new(home), ids).map_err(Die)
 }
 
 fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
@@ -1861,9 +1860,7 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
         build.arg("--if-moved");
     }
     step("the sandbox build", &mut build)?;
-    if owed {
-        sandbox_done(Path::new(home));
-    }
+    done_with(home, "sandbox");
     let check = libexec.join("../bin/tehas");
     if runnable(&check) {
         step(
@@ -2271,6 +2268,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
         tell("no install.sh beside this command; run the platform's install.sh yourself");
     }
     make_the_labels(upstream, vars, &home, &libexec.join("tehas-adapter"))?;
+    done_with(&home, "labels");
     if done.build {
         the_sandbox(vars, libexec, &home)?;
     }
@@ -2280,6 +2278,9 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
         "systemctl --user daemon-reload",
         program(vars, "systemctl").args(["--user", "daemon-reload"]),
     )?;
+    // A unit the copies changed and that already runs restarts before the
+    // enable, which leaves a running unit as it was.
+    run_the_owed(&home, &["units"])?;
     step(
         "enabling the dispatcher",
         program(vars, "systemctl").args([
@@ -2297,6 +2298,9 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
             program(vars, "systemctl").args(["--user", "restart", poll_timer::TIMER]),
         )?;
     }
+    // A container that runs is renewed on its changed files first; the up
+    // below then starts the docs server where it does not run yet.
+    run_the_owed(&home, &["docs", "edge"])?;
     let docs = format!("{home}/edge/docs.compose.yaml");
     if fs::File::open(&docs).is_ok() {
         step(

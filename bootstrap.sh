@@ -1264,12 +1264,12 @@ plugin_plan() { # <user>
   upstream_sources
 }
 
-# Runs the system manager on units of the instance plug_id, for three asks
-# only: is-enabled --quiet, enable --now and try-restart, each on one or more
-# of the instance's own units and nothing else.
+# Runs the system manager on units of the instance plug_id, for four asks
+# only: is-enabled --quiet, enable --now, disable --now and try-restart,
+# each on one or more of the instance's own units and nothing else.
 plugin_units_do() {
   local words=1 unit name
-  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "disable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
   # The id has the shape every instance id has, so no glob or empty id makes
   # a unit name that matches units of other instances.
   [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
@@ -1409,8 +1409,14 @@ plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.service")
   [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
+  # The fetch-only timer of 10.8 fetches the signed list from the upstream:
+  # with none named there is nothing for it to fetch, so it stands out and
+  # the run that names an upstream is what brings it (no step by a person).
+  if [ -n "$plug_up" ]; then
+    units+=("tehas-af-$id.timer")
+  fi
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
   for unit in "${units[@]}"; do
@@ -1436,6 +1442,13 @@ plugin_apply() { # <user>
     plugin_dropins_write "$user"
   else
     plugin_dropins_clear "$user" "$plug_home" "$id"
+    # The fetch-only timer follows the upstream as the drop ins do: a run
+    # that names none takes out a timer an earlier run left standing, so
+    # none wakes every 15 minutes on a host with nothing to fetch.
+    if plugin_units_do is-enabled --quiet "tehas-af-$id.timer"; then
+      plugin_units_do disable --now "tehas-af-$id.timer" ||
+        die "could not take the fetch-only timer of the instance $id out"
+    fi
   fi
   if [ "$plug_no_ad" = 1 ]; then
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"

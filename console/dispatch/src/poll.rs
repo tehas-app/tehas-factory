@@ -1067,10 +1067,14 @@ fn body(
     // would run the new programs on the old image and park the issue it was
     // started for: the poll reads `state/update-pending` once, and while it
     // names sandbox no cycle starts, so the starts wait for the next poll
-    // (tehas-app/tehas-factory#5115).
+    // (tehas-app/tehas-factory#5115). The step stays named after a build
+    // that failed or one a person ran by hand, until `tehas update
+    // --pending` ends well: the line names that command, and each issue held
+    // so carries it as its reason in state/starts.json (#5125).
     let sandbox_owed = std::fs::read_to_string(Home::new(home).state(State::UpdatePending))
         .is_ok_and(|b| b.lines().any(|l| l.trim() == "sandbox"));
     let mut said_sandbox = false;
+    let mut owed_held: Vec<u64> = Vec::new();
     // The decision's plan: its lines, its actions and the two steps the bash
     // takes where they fall. A poll an action ends logs nothing after it, as
     // the bash exits there.
@@ -1118,12 +1122,17 @@ fn body(
             .map(|i| actions[i].clone())
             .collect();
         // And a run of starts drops out whole while the update owes its
-        // sandbox image: one line each poll says why.
+        // sandbox image: one line each poll says why and what to run.
         let keep = if starts(a) && sandbox_owed && !keep.is_empty() {
             if !said_sandbox {
                 said_sandbox = true;
-                say("wait: an update still owes the sandbox image: the starts wait for the next poll");
+                say(SANDBOX_OWED_LINE);
             }
+            owed_held.extend(
+                (a..end)
+                    .filter(|i| gate.keeps(*i))
+                    .filter_map(|i| d.actions[i].issue()),
+            );
             Vec::new()
         } else {
             keep
@@ -1149,6 +1158,7 @@ fn body(
         }
     }
     demand_again(home, w, &d);
+    sandbox_owed_reasons(&mut d.starts, &owed_held);
     if d.exit == 0 && d.tidy && !dry {
         write_starts(home, &d);
     }
@@ -1622,6 +1632,24 @@ fn demand_again(home: &Path, w: &Writer, d: &crate::Decision) {
     let Some(demand) = &d.demand else { return };
     if let Some(v) = crate::decide::demand_after(demand, &d.demand_planning, &w.plans_ended) {
         write_demand(&Home::new(home).live(Live::Demand), &v);
+    }
+}
+
+/// The line of a poll whose starts wait for the sandbox image an update
+/// still owes.
+const SANDBOX_OWED_LINE: &str = "wait: an update still owes the sandbox image: no cycle starts until tehas update --pending has ended well";
+
+/// The issues the poll chose and held for the owed sandbox image, in the
+/// record as held with that reason: they did not start.
+fn sandbox_owed_reasons(record: &mut tehas_core::starts::Record, held: &[u64]) {
+    use tehas_core::starts::{code, Reason};
+    for (n, reason) in &mut record.issues {
+        if reason.is_none() && held.contains(n) {
+            *reason = Some(Reason::new(
+                code::UPDATE_PENDING,
+                "an update still owes the sandbox image: it starts once tehas update --pending has ended well",
+            ));
+        }
     }
 }
 

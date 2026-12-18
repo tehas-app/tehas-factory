@@ -8,9 +8,12 @@
 
 #[path = "update/mod.rs"]
 mod common;
+#[path = "releases/old.rs"]
+mod old_host;
 mod releases;
 
 use common::{has, root, Host, MINIMAL};
+use old_host::{lines, old_home, settings_hold};
 use releases::*;
 use std::collections::HashMap;
 use std::fs;

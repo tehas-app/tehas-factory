@@ -567,6 +567,7 @@ logged that no code names, with its line in `text`.
 | `closed`, `not-issue` | Is closed, or is a pull request |
 | `unreadable` | Something the rule needs could not be read this poll, or GitHub has not said it yet |
 | `no-approval` | Is open and nobody made it ready (an end of a chain in [`tehas blockers`](#tehas-blockers)) |
+| `update-pending` | Was chosen, but an update still owes the sandbox image: it starts once `tehas update --pending` has ended well |
 | `other` | Any other hold the poll logged |
 
 ## tehas blockers

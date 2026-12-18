@@ -142,16 +142,19 @@ const MAX_ELAPSED: u64 = 7 * 86400 * 1000;
 pub const NDJSON_VERSION: u64 = 1;
 
 /// The idempotency key of a progress line: a resumed cycle writes its earlier
-/// events again, and a line whose key was seen gives no second entry.
+/// events again, and a line whose key was seen gives no second entry. The
+/// key of a pi-rukas 1.0 event is inside its log wrapper, so the line is
+/// unwrapped by the shared rule first.
 pub fn progress_key(line: &str) -> Option<String> {
-    let r: Value = serde_json::from_str(line).ok()?;
+    let r: Value = serde_json::from_str(&tehas_core::runstream::unwrap(line)).ok()?;
     r["key"].as_str().map(str::to_string)
 }
 
 /// A line of the runner's NDJSON progress, its texts masked by the file's
-/// key state.
+/// key state. A pi-rukas 1.0 event arrives inside a log line, so the line
+/// is unwrapped by the shared rule first.
 pub fn progress_line(keys: &mut KeyState, line: &str) -> Option<Entry> {
-    let r: Value = serde_json::from_str(line).ok()?;
+    let r: Value = serde_json::from_str(&tehas_core::runstream::unwrap(line)).ok()?;
     if r["v"].as_u64() != Some(NDJSON_VERSION) || r["unstable"] == true {
         return None;
     }
@@ -1068,6 +1071,72 @@ mod tests {
         );
         assert_eq!(progress_key(r#"{"v":1,"kind":"log"}"#), None);
         assert_eq!(progress_key("not json"), None);
+    }
+
+    // The stream pi-rukas 1.0 writes, where each event sits inside a log
+    // line. The console reads the event, not the wrapper.
+    fn stream_1_0() -> Vec<String> {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test/fixtures/run-1.0-stream.txt"
+        ))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+
+    #[test]
+    fn a_step_line_wrapped_by_pi_rukas_1_0_renders() {
+        let fresh = stream_1_0();
+        let said =
+            |line: &str| progress_line(&mut KeyState::new(), line).map(|e| (e.who, e.text, e.at));
+        // The first line starts explore; its event's time is the second of
+        // the day it was written at, 22:57:48.
+        assert_eq!(
+            said(&fresh[0]),
+            Some((
+                "driver".to_string(),
+                "--- explore started (round 1)".to_string(),
+                Some(22 * 3600 + 57 * 60 + 48)
+            ))
+        );
+        assert_eq!(
+            said(&fresh[2]),
+            Some((
+                "driver".to_string(),
+                "--- handoff started (round 1)".to_string(),
+                Some(22 * 3600 + 57 * 60 + 58)
+            ))
+        );
+        // The cap names its cap and its next step, as an unwrapped one does.
+        assert_eq!(
+            said(&fresh[1]).map(|(who, text, _)| (who, text)),
+            Some((
+                "driver".to_string(),
+                "cap explore-bodies-empty, next handoff".to_string()
+            ))
+        );
+        // The key of a wrapped line is the event's own, so a resumed cycle
+        // that writes it again gives no second entry.
+        assert_eq!(
+            progress_key(&fresh[0]).as_deref(),
+            Some("1:0:1796857068942")
+        );
+    }
+
+    #[test]
+    fn a_wrapped_plain_log_is_a_notice_and_not_escaped_json() {
+        let fresh = stream_1_0();
+        // The last line is the driver's own text, wrapped like the events.
+        let entry = progress_line(&mut KeyState::new(), &fresh[4]).unwrap();
+        assert_eq!(entry.who, "driver");
+        assert!(
+            entry.text.starts_with("[pi-rukas] pi-binary-resolve"),
+            "{}",
+            entry.text
+        );
+        assert!(!entry.text.contains("\\\""), "{}", entry.text);
     }
 
     fn message(m: Value) -> String {

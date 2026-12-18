@@ -354,15 +354,24 @@ t_lacks "$(t_calls steps)" "build"
 t_lacks "$(t_calls steps)" "check-product"
 rm -f "$plat/bin/tehas"
 
-t_case "a sandbox step install.sh left owed rebuilds the image outright and is taken off the record"
+t_case "the follow-ups install.sh left owed are run and taken off the record; --no-build leaves the image's"
 fresh
-# As install.sh records it when the instance's sandbox.Dockerfile changed.
-printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\nmkdir -p "$T/home/tehas/state"\nprintf "units tehas-dispatch.timer\\nsandbox\\n" >"$T/home/tehas/state/update-pending"\n' >"$plat/install.sh"
+# As install.sh records them when a unit file, the instance's sandbox.Dockerfile
+# and the labels changed. The timer runs, so its step restarts it.
+printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\nmkdir -p "$T/home/tehas/state"\nprintf "units tehas-dispatch.timer\\nsandbox\\nlabels\\n" >"$T/home/tehas/state/update-pending"\n' >"$plat/install.sh"
+t_stub systemctl '[ "$2" != is-active ] || echo active'
 run_setup "${args[@]}"
 t_eq "$t_rc" 0
 t_eq "$(t_calls steps | tail -n 1)" "build"
 t_lacks "$(t_calls steps)" "build --if-moved"
-t_eq "$(cat "$T/home/tehas/state/update-pending")" "units tehas-dispatch.timer"
+t_contains "$(t_calls systemctl)" "--user restart tehas-dispatch.timer"
+t_eq "$([ -e "$T/home/tehas/state/update-pending" ] && echo there)" ""
+fresh
+t_stub systemctl '[ "$2" != is-active ] || echo inactive'
+run_setup "${args[@]}" --no-build
+t_eq "$t_rc" 0
+t_lacks "$(t_calls systemctl)" "restart"
+t_eq "$(cat "$T/home/tehas/state/update-pending")" "sandbox"
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n' >"$plat/install.sh"
 rm -f "$T/home/tehas/state/update-pending"
 
@@ -721,5 +730,31 @@ t_eq "$t_rc" 0
 t_lacks "$t_out" "no console at"
 t_eq "$(t_calls steps)" "install.sh hook=none
 labels"
+
+t_case "a setup with the real install.sh owes no follow-up after it, and install.sh --check exits 0"
+fresh
+# A checkout's files: the install copies them and records the follow-ups of
+# each. The recipe and the gates stand in for Docker, the labels for a site.
+real=$T/real
+mkdir -p "$real" && cp -R "$T_ROOT/install.sh" "$T_ROOT/lib" "$T_ROOT/host" "$T_ROOT/bin" "$T_ROOT/libexec" "$real/"
+t_console_source "$real"
+cp "$T_CONSOLE" "$real/libexec/console"
+printf '#!/usr/bin/env bash\necho build $* >>"$T/calls/steps"\n' >"$real/host/sandbox/build.sh"
+sed -i '1a case ${1-} in check-product | labels) exit 0 ;; esac' "$real/bin/tehas"
+rm -rf "$T/home/tehas" && t_store_home "$T/home/tehas" && behind_origin
+t_stub_cargo
+t_stub docker
+# gh as bootstrap.sh installs it, behind the installed shim.
+t_stub gh 'case "$*" in "api users/"*"[bot] --jq .id") echo 9191 ;; esac'
+mkdir -p "$T/home/tehas/bin" && ln -s "$T/bin/gh" "$T/home/tehas/bin/gh"
+t_stub systemctl '[ "$2" != is-active ] || echo inactive'
+T_ENV=(BOOTSTRAP_ETC="$T/etc" BOOTSTRAP_BIN="$T/usr-local-bin" T_IN_TEST=1 CONSOLE_BIN="$T_CONSOLE")
+t_run "$real/libexec/setup $(printf '%q ' "${args[@]}") </dev/null"
+t_eq "$t_rc" 0
+t_eq "$([ -e "$T/home/tehas/state/update-pending" ] && echo there)" ""
+t_run "$real/install.sh --check"
+t_eq "$t_rc" 0
+t_lacks "$t_out" "Follow-ups"
+T_ENV=()
 
 t_done

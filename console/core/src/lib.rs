@@ -70,6 +70,7 @@ pub mod release;
 #[cfg(feature = "mask")]
 pub mod retry;
 pub mod rukas;
+pub mod runstream;
 pub mod sandbox;
 pub mod secret;
 pub mod settings;

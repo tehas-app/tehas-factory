@@ -79,7 +79,7 @@ mod checkout;
 pub mod entry;
 mod files;
 pub(crate) mod findings;
-mod finish;
+pub(crate) mod finish;
 pub(crate) mod host;
 #[cfg(test)]
 mod kit;
