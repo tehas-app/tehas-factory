@@ -144,6 +144,11 @@ struct InFlight {
     /// whole call reads `Unread(Inconsistent)` to its caller, and the
     /// component has been refused the answer.
     unread: bool,
+    /// The code host refused the credential call at its own edge: a
+    /// 200 of the exchange that answers an error word and no token.
+    /// The call reads `Forbidden` to its caller, not unread
+    /// (tehas-app/tehas-factory#5533).
+    refused: bool,
 }
 
 /// The credential call in flight: the values of one project's call,
@@ -956,6 +961,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             edit: None,
             credential: None,
             unread: false,
+            refused: false,
         });
         Ok(())
     }
@@ -993,6 +999,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// answered.
     pub fn credential_unread(&self) -> bool {
         self.call.as_ref().is_some_and(|f| f.unread)
+    }
+
+    /// Whether the code host refused the credential call at its own
+    /// edge: a 200 of the exchange that answered an error word and no
+    /// token. The call reads Forbidden to its caller, not unread
+    /// (tehas-app/tehas-factory#5533).
+    pub fn credential_refused(&self) -> bool {
+        self.call.as_ref().is_some_and(|f| f.refused)
     }
 
     /// What the credential call in flight has taken out of its answers,
@@ -1711,6 +1725,19 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 };
                 match taken {
                     Some(Ok(shown)) => incoming.body = shown,
+                    Some(Err(tehas_ports::reach::edge::Unproved::Refused)) => {
+                        // The code host answered the exchange with an
+                        // error word and no token: the sign-in is
+                        // refused at the site, and the call ends as a
+                        // refusal. The component is refused this
+                        // answer as with any other fault of it; only
+                        // the end differs (tehas-app/tehas-factory#5533).
+                        if let Some(f) = self.call.as_mut() {
+                            f.refused = true;
+                        }
+                        self.refuse_last(Rule::Body);
+                        return Err(Error::RefusedAfterSend(Rule::Body));
+                    }
                     _ => {
                         if let Some(f) = self.call.as_mut() {
                             f.unread = true;
@@ -2276,6 +2303,7 @@ mod tests {
             maybe: BTreeSet::new(),
             credential: None,
             unread: false,
+            refused: false,
             stamp: Stamp::default(),
             edit: None,
         }

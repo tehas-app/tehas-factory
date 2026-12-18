@@ -189,6 +189,25 @@ impl Taken {
     fn set(&mut self, name: &str, val: Val) {
         self.vals.insert(name.to_string(), val);
     }
+
+    /// Whether the call may take `name` with this value at all: the
+    /// word is free, or it already stands taken with exactly this
+    /// value. One word taken twice in one call may stand as the very
+    /// word it took, never as another one: the rows of a call agree or
+    /// the call is refused, for a write over a taken word lets the
+    /// later answer of a second row replace what the first proved
+    /// (tehas-app/tehas-factory#5533).
+    fn agrees(&self, name: &str, val: &Val) -> bool {
+        match self.vals.get(name) {
+            None => true,
+            Some(Val::Text(have)) => matches!(val, Val::Text(want) if have == want),
+            Some(Val::Number(have)) => matches!(val, Val::Number(want) if have == want),
+            Some(Val::Secret(have)) => {
+                matches!(val, Val::Secret(want) if have.expose() == want.expose())
+            }
+            Some(Val::Map(have)) => matches!(val, Val::Map(want) if have == want),
+        }
+    }
 }
 
 impl fmt::Debug for Taken {
@@ -263,6 +282,11 @@ pub enum Unproved {
     Expired,
     /// A secret of the answer is not a secret's shape.
     Secret,
+    /// The code host refused the call at its own edge: a 200 that
+    /// answers an `error` word where the row's token should stand is
+    /// the site saying no to the sign-in, not an answer the row cannot
+    /// read. The call ends as a refusal, never as an unread (tehas-app/tehas-factory#5533).
+    Refused,
 }
 
 /// The scope as the entry words it, or None for one this copy does not
@@ -497,9 +521,38 @@ impl Exact {
         }
         let mut got: Vec<(String, Val)> = Vec::new();
         for (word, path) in &answer_def.take {
-            let value = walk(entries, path)?;
+            let value = match walk(entries, path) {
+                Ok(value) => value,
+                Err(why) => {
+                    // The code host's own refusal of a sign-in: a 200
+                    // of the exchange that answers an `error` word and
+                    // no token is the site saying no to the code, not
+                    // an answer the row cannot read. It ends the call
+                    // as a refusal, the way the design has a refused
+                    // code end (tehas-app/tehas-factory#5533).
+                    if word == "token"
+                        && entries
+                            .iter()
+                            .any(|(k, v)| k == "error" && matches!(v, Word::Text(_)))
+                    {
+                        return Err(Unproved::Refused);
+                    }
+                    return Err(why);
+                }
+            };
             let val = self.prove(word, value, v, proof.sent, now)?;
             got.push((word.clone(), val));
+        }
+        // The row takes nothing yet that the call has not agreed to:
+        // a word the call already took must stand taken with this very
+        // value, or the row contradicts the call and takes nothing at
+        // all. Nothing is written before the whole row is agreed, so a
+        // refusal leaves the table as the earlier rows proved it
+        // (tehas-app/tehas-factory#5533).
+        for (word, val) in &got {
+            if !t.agrees(word, val) {
+                return Err(Unproved::Shape);
+            }
         }
         for (word, val) in got {
             t.set(&word, val);
@@ -1379,6 +1432,84 @@ mod tests {
             again.unwrap_err(),
             Unproved::Shape,
             "a row sent is never taken again"
+        );
+    }
+
+    #[test]
+    fn a_word_taken_twice_in_one_call_is_the_very_word_or_the_call_refuses() {
+        // Two rows of one call take the one word `token` out of their
+        // own answers. The same word may stand taken as the very word
+        // the call took; another value under it is refused whole, and
+        // the refusal writes nothing over what the earlier row proved
+        // (tehas-app/tehas-factory#5533).
+        let r = reach();
+        let v = values();
+        let row = |path: &str| {
+            let mut row = token_row();
+            row.path = path.to_string();
+            row.answer = Some(super::super::Answer {
+                take: takes(&[("token", &["token"])]),
+                equal: BTreeMap::new(),
+                standings: BTreeMap::new(),
+                show: None,
+            });
+            row
+        };
+        let body = |token: &str| {
+            json::write(&obj(vec![("token", Word::Text(token.to_string()))]))
+        };
+        // The same word, the very value: the call stands.
+        let mut t = Taken::default();
+        row("/app/installations/{grant}/first_tokens")
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &body("ghs_SAMEword1"),
+                    sent: &[],
+                },
+            )
+            .expect("the first row takes its word");
+        row("/app/installations/{grant}/second_tokens")
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &body("ghs_SAMEword1"),
+                    sent: &[],
+                },
+            )
+            .expect("the same word taken twice stands as the very word");
+        // Another value under the same word: refused, and the taken
+        // word of the first row stands whole.
+        let err = row("/app/installations/{grant}/third_tokens")
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &body("ghs_OTHERword"),
+                    sent: &[],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            Unproved::Shape,
+            "a word the call took is never written over by another value"
+        );
+        assert_eq!(
+            t.secret("token").map(|s| s.expose()),
+            Some("ghs_SAMEword1"),
+            "the refusal leaves the word the first row took standing whole"
         );
     }
 

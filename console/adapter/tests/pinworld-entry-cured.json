@@ -205,14 +205,6 @@
        ],
        "answer": {
         "take": {
-         "account-id": [
-          "account",
-          "id"
-         ],
-         "account-login": [
-          "account",
-          "login"
-         ],
          "grant": [
           "id"
          ],
@@ -424,12 +416,6 @@
        ],
        "answer": {
         "take": {
-         "account-id": [
-          "id"
-         ],
-         "account-login": [
-          "slug"
-         ],
          "login": [
           "slug"
          ]
@@ -439,9 +425,9 @@
       {
        "origin": "api",
        "method": "GET",
-       "path": "/users/{account-login}",
+       "path": "/users/{login}",
        "vars": {
-        "account-login": {
+        "login": {
          "ty": "login",
          "source": "taken",
          "after": "[bot]"
@@ -894,8 +880,10 @@
  "_rig": {
   "what": "a marked copy of the shipped entry, standing under the rows the design and the code host give",
   "cured": [
+   "/app",
    "/app/installations/{grant}/access_tokens",
-   "/repos/{owner}/{name}/installation"
+   "/repos/{owner}/{name}/installation",
+   "/users/{account-login}"
   ],
   "falls": "the day the pin moves to an entry that carries these rows; the copy and the law that reads it go with it"
  }

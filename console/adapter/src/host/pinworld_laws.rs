@@ -22,6 +22,7 @@ use tehas_adapter_api::frame::{self, Body, Frame, Item, Kind};
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::Socket;
+use tehas_adapter_api::words::Stamp;
 use tehas_ports::{self as p, At, Outcome, Secret, Token};
 
 use super::{CredentialDesk, Held, Runtime, limits};
@@ -35,7 +36,7 @@ const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/plugins-de
 
 /// The staged release, where the pin-world check put it: None where the
 /// check did not run and every law of the component stands aside.
-fn staged() -> Option<std::path::PathBuf> {
+pub(super) fn staged() -> Option<std::path::PathBuf> {
     std::env::var("TEHAS_PINWORLD_DIR").ok().map(Into::into)
 }
 
@@ -53,7 +54,7 @@ fn calendar(secs: i64) -> String {
 
 /// The rig's reach: the marked copy's own rows, read as the ports read
 /// an entry's reach.
-fn cured_reach() -> tehas_ports::Reach {
+pub(super) fn cured_reach() -> tehas_ports::Reach {
     let bytes = std::fs::read(CURED).expect("the marked copy stands in the crate");
     let all: serde_json::Value = serde_json::from_slice(&bytes).expect("the copy reads");
     assert!(
@@ -171,49 +172,66 @@ fn serve_holder(theirs: UnixStream, assertion: &str, client_id: &str, client_sec
 
 /// What a law scripts: each answer of the code host, by the whole
 /// shape of the request its row sends. None stands for the code host
-/// knowing nothing there.
-struct Script {
-    installation: Option<String>,
-    token: String,
-    app: String,
-    bot: String,
+/// knowing nothing there. The rig and its script are open to the host's
+/// own law modules beside this one, so the laws of the plan walk the
+/// very rig, over the shipped rows, and ask answers of it.
+pub(super) struct Script {
+    pub(super) installation: Option<String>,
+    pub(super) token: String,
+    pub(super) app: String,
+    pub(super) bot: String,
     /// The installations list whole, as the code host answers it.
-    installations: String,
-    exchange: Option<String>,
-    person: String,
-    conversions: String,
+    pub(super) installations: String,
+    pub(super) exchange: Option<String>,
+    pub(super) person: String,
+    pub(super) conversions: String,
     /// The whole body of `GET /users/{group}`, the group answer.
-    group: Option<String>,
+    pub(super) group: Option<String>,
 }
 
 /// The words the concrete paths hold: the instance's repository, the
 /// installation figure the first row took, and the code of the calls
 /// that carry one.
-const REPO: &str = "tehas-app/tehas-factory";
-const BOT: &str = "tehas-factory[bot]";
-const ORG: &str = "tehas-org";
-const GRANT: &str = "12345";
-const CODE: &str = "c0de-1234";
+pub(super) const REPO: &str = "tehas-app/tehas-factory";
+pub(super) const BOT: &str = "tehas-factory[bot]";
+pub(super) const ORG: &str = "tehas-org";
+pub(super) const GRANT: &str = "12345";
+pub(super) const CODE: &str = "c0de-1234";
 
 impl Script {
     /// The standing script: everything the code host holds, answered
     /// as GitHub answers it — the installation of this repository, with
     /// every repository of it (the setup's own choice), and a token of
     /// the selection the request named.
-    fn whole() -> Self {
+    pub(super) fn whole() -> Self {
+        Self::whole_at(REPO)
+    }
+
+    /// The standing script for an instance speaking another
+    /// repository's name.
+    pub(super) fn whole_at(repo: &str) -> Self {
         Script {
             installation: Some(format!(
                 r#"{{"id":{GRANT},"account":{{"id":7,"login":"acme","type":"Organization"}},
                  "permissions":{{"contents":"write","issues":"write","metadata":"read","pull_requests":"write"}},
                  "repository_selection":"all"}}"#
             )),
+            // The permissions answer is the scope the mint law asks —
+            // `files` — plus the beside `metadata` the row grants: a
+            // wider list than what was asked proves nothing, and the
+            // mint must mint well in this rig before any law breaks
+            // one word of it.
             token: format!(
-                r#"{{"token":"ghs_m1nt-t0k3n","expires_at":"{}","permissions":{{"contents":"read","metadata":"read","issues":"read","pull_requests":"read"}},
+                r#"{{"token":"ghs_m1nt-t0k3n","expires_at":"{}","permissions":{{"contents":"read","metadata":"read"}},
                  "repository_selection":"selected",
-                 "repositories":[{{"id":9001,"full_name":"{REPO}"}}]}}"#,
+                 "repositories":[{{"id":9001,"full_name":"{repo}"}}]}}"#,
                 calendar(now_secs() + 3_600)
             ),
-            app: r#"{"id":99,"slug":"tehas-factory","node_id":"A_1"}"#.to_string(),
+            // The App's own answer carries its permissions beside the
+            // figure and the slug: the component reads the facts it
+            // answers out of this body, and one without permissions
+            // leaves the grants nothing to be read from.
+            app: r#"{"id":99,"slug":"tehas-factory","node_id":"A_1","permissions":{"contents":"write","issues":"write","metadata":"read","pull_requests":"write"}}"#.to_string(),
             bot: format!(r#"{{"id":100,"login":"{BOT}","type":"Bot"}}"#),
             installations: "[]".to_string(),
             exchange: Some(
@@ -229,7 +247,12 @@ impl Script {
 
     /// The shapes and their answers, every path concrete as the rows
     /// render it from the instance and the words the calls carry.
-    fn table(&self) -> BTreeMap<String, (u16, String)> {
+    pub(super) fn table(&self) -> BTreeMap<String, (u16, String)> {
+        self.table_at(REPO)
+    }
+
+    /// The table for an instance speaking `repo`.
+    pub(super) fn table_at(&self, repo: &str) -> BTreeMap<String, (u16, String)> {
         let mut out: BTreeMap<String, (u16, String)> = BTreeMap::new();
         let mut put = |shape: String, body: Option<&String>| {
             let (status, body) = match body {
@@ -238,22 +261,22 @@ impl Script {
             };
             out.insert(shape, (status, body));
         };
-        put(format!("GET /repos/{REPO}/installation"), self.installation.as_ref());
+        put(format!("GET /repos/{repo}/installation"), self.installation.as_ref());
         put(
             format!("POST /app/installations/{GRANT}/access_tokens"),
             Some(&self.token),
         );
-        put("/app".to_string(), Some(&self.app));
+        put("GET /app".to_string(), Some(&self.app));
         put(format!("GET /users/{BOT}"), Some(&self.bot));
         put(
-            "/app/installations".to_string(),
+            "GET /app/installations".to_string(),
             Some(&self.installations),
         );
         put(
-            "/login/oauth/access_token".to_string(),
+            "POST /login/oauth/access_token".to_string(),
             self.exchange.as_ref(),
         );
-        put("/user".to_string(), Some(&self.person));
+        put("GET /user".to_string(), Some(&self.person));
         put(
             format!("POST /app-manifests/{CODE}/conversions"),
             Some(&self.conversions),
@@ -268,14 +291,25 @@ impl Script {
 /// as the code host answers. The caller's end of the desk's line answers
 /// the holder's two questions; the law ends by dropping the desk, which
 /// closes the line and lets the caller go.
-fn rig(dir: &std::path::Path, script: Script) -> Rig {
+pub(super) fn rig(dir: &std::path::Path, script: Script) -> Rig {
+    rig_at(dir, script, cured_reach(), REPO)
+}
+
+/// The same rig over the reach `rows` and the instance named `repo`:
+/// the laws that vary the shape of one row, or the name of the
+/// instance's repository, walk it with their own table of rows.
+pub(super) fn rig_at(
+    dir: &std::path::Path,
+    script: Script,
+    reach: tehas_ports::Reach,
+    repo: &str,
+) -> Rig {
     let wasm = dir.join("adapter.wasm");
-    let reach = cured_reach();
     let rt = Runtime::open_held(
         &wasm,
         "i",
         &[],
-        Some(REPO),
+        Some(repo),
         Held::Rig {
             reach: Box::new(reach),
         },
@@ -288,10 +322,16 @@ fn rig(dir: &std::path::Path, script: Script) -> Rig {
     );
     assert!(rt.table.is_some(), "the rig's table loaded");
     let seen: Arc<Mutex<Handed>> = Arc::new(Mutex::new(Vec::new()));
-    let answers = script.table();
+    let answers = script.table_at(repo);
     let seen_of_wire = seen.clone();
     let desk = Desk::new(limits().renew);
-    let theirs = desk.rig_open(1, None).expect("the line is paired");
+    // The rig pairs its own line and opens its call with the very
+    // public parts the host uses to start a connection and a call:
+    // nothing of the desk is test-gated, and the law runs over the
+    // same pass a socket's call runs.
+    let (ours, theirs) = UnixStream::pair().expect("the line is paired");
+    desk.attach(ours);
+    desk.open(1, None, None, None, Stamp::default(), None);
     let caller = std::thread::spawn(|| serve_holder(theirs, "rig-assertion-jwt", "Iv1.abc123", "s3cr3t-v4lu3"));
     let d = CredentialDesk::new_with_wire(Arc::new(rt), false, move || {
         Box::new(Github::new(answers.clone(), seen_of_wire.clone()))
@@ -306,16 +346,16 @@ fn rig(dir: &std::path::Path, script: Script) -> Rig {
 
 /// One law's rig: the desk, the caller's desk of the same line, what
 /// the wire was handed, and the holder's caller to end.
-struct Rig {
-    d: CredentialDesk,
-    desk: Desk,
+pub(super) struct Rig {
+    pub(super) d: CredentialDesk,
+    pub(super) desk: Desk,
     seen: Arc<Mutex<Handed>>,
     caller: std::thread::JoinHandle<()>,
 }
 
 impl Rig {
     /// One call, ended as the caller ends it, and the line closed.
-    fn call(
+    pub(super) fn call(
         &self,
         method: Method,
         scope: Option<p::Scope>,
@@ -334,7 +374,7 @@ impl Rig {
     }
 
     /// The requests the calls sent, in order.
-    fn handed(&self) -> Handed {
+    pub(super) fn handed(&self) -> Handed {
         self.seen.lock().expect("one lock").clone()
     }
 }
@@ -454,17 +494,33 @@ fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
     let _ = rig.caller.join();
 }
 
-/// The equal that does not hold takes nothing: an answer of another
-/// selection than the row proves ends the mint unread, whatever the
-/// component answered — the refusal stands while the answer was whole.
+/// The equal that does not hold takes nothing. The rig first mints
+/// well — the very script, every member whole, the end read back as
+/// the caller reads it — and only then is the one word the equal
+/// proves changed, `repository_selection` answering another selection
+/// than the row names. The mint that ended whole must end unread on
+/// that one word alone: a law that only sees the unread could not
+/// tell the equal from any other fault of the mint, and this one can
+/// (tehas-app/tehas-factory#5533).
 #[test]
 fn an_equal_that_refuses_ends_the_mint_unread() {
     let Some(dir) = staged() else { return };
+    // First: the same rig mints well, whole.
+    let well = rig(&dir, Script::whole());
+    let got = well
+        .call(Method::Mint, Some(p::Scope::Files), None, None, None)
+        .expect("the rig mints well before any word of it is broken");
+    let minted = cred::of_mint(&got).expect("the caller reads the mint back");
+    assert_eq!(minted.token.secret.expose(), "ghs_m1nt-t0k3n");
+    drop(well.d);
+    drop(well.desk);
+    let _ = well.caller.join();
+    // Then: one word, the selection the equal proves, answers another.
     let rig = rig(
         &dir,
         Script {
             token: format!(
-                r#"{{"token":"ghs_m1nt-t0k3n","expires_at":"{}","permissions":{{"contents":"read","metadata":"read","issues":"read","pull_requests":"read"}},
+                r#"{{"token":"ghs_m1nt-t0k3n","expires_at":"{}","permissions":{{"contents":"read","metadata":"read"}},
                  "repository_selection":"all",
                  "repositories":[{{"id":9001,"full_name":"{REPO}"}}]}}"#,
                 calendar(now_secs() + 3_600)
@@ -572,10 +628,17 @@ fn no_installation_ends_the_app_installed_nowhere() {
     let _ = rig.caller.join();
 }
 
-/// The copy names its own rows: exactly the installation row and the
-/// token row stand cured against the shipped file, and no other word
-/// of the entry moved. This law falls the day the pin moves, and the
-/// copy goes with it (tehas-app/tehas-factory#5533).
+/// The copy names its own rows: exactly the installation row, the token
+/// row, the App's own row and the bot's row stand cured against the
+/// shipped file, and no other word of the entry moved. The cures are
+/// the ones the design gives: the installation row takes its grant and
+/// granted alone, the token row answers out of the list the code host
+/// knows, the App's row takes only its login, and the bot's row — the
+/// one reader of the account words — reads the login the App's row took
+/// under the bot's suffix. A cure may rename a row's variable where
+/// the literal places of the path stand equal; nothing else may move.
+/// This law falls the day the pin moves, and the copy goes with it
+/// (tehas-app/tehas-factory#5533).
 #[test]
 fn the_marked_copy_names_the_rows_it_cured() {
     let shipped: serde_json::Value = serde_json::from_slice(&std::fs::read(SHIPPED).expect("the shipped entry reads"))
@@ -603,12 +666,28 @@ fn the_marked_copy_names_the_rows_it_cured() {
         after.len(),
         "the copy stands over the same rows, cured: no row was added or dropped"
     );
+    // A cure may rename a variable of a path, so the place is held by
+    // its literal parts: cut every `{name}` placeholder out and the
+    // road the row walks must stand equal.
+    let literals = |p: &str| -> String {
+        let mut out = String::new();
+        let mut in_var = false;
+        for c in p.chars() {
+            match c {
+                '{' => in_var = true,
+                '}' => in_var = false,
+                _ if !in_var => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    };
     let mut cured = Vec::new();
     for (a, b) in before.iter().zip(&after) {
         assert_eq!(
-            (a.0.as_str(), a.1.as_str()),
-            (b.0.as_str(), b.1.as_str()),
-            "a row's verb or place moved, which no cure may do"
+            (a.0.as_str(), literals(&a.1).as_str()),
+            (b.0.as_str(), literals(&b.1).as_str()),
+            "a row's verb or literal place moved, which no cure may do"
         );
         if a.2 != b.2 {
             cured.push(format!("{} {}", a.0, a.1));
@@ -619,15 +698,18 @@ fn the_marked_copy_names_the_rows_it_cured() {
         vec![
             "GET /repos/{owner}/{name}/installation".to_string(),
             "POST /app/installations/{grant}/access_tokens".to_string(),
+            "GET /app".to_string(),
+            "GET /users/{account-login}".to_string(),
         ],
-        "the copy cures the installation row alone of its equal, and the token row alone \
-         into the list the code host knows; no other row moved"
+        "the copy cures the installation row to its grant and granted, the token row into \
+         the list the code host knows, the App's row to its login alone, and the bot's row \
+         to read the login the App took; no other row moved"
     );
     let mark = copy.get("_rig").expect("the copy is marked");
     assert!(
         mark["cured"]
             .as_array()
-            .is_some_and(|a| a.len() == 2),
-        "the mark names the two rows: {mark}"
+            .is_some_and(|a| a.len() == 4),
+        "the mark names the four rows: {mark}"
     );
 }

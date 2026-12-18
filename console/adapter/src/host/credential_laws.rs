@@ -11,11 +11,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 
-use tehas_adapter_api::credential::{Args, CredentialHost, Method};
+use tehas_adapter_api::credential::{self as cred, Args, CredentialHost, Method};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::Socket;
-use tehas_ports::{At, Outcome, Passing, Sent};
+use tehas_ports::{At, Outcome, Passing, Scope, Secret, Sent};
+
+use super::pinworld_laws::{cured_reach, rig, rig_at, staged, Script, CODE, ORG, REPO};
 
 use super::sent_tests::common::{component, temp, Kind};
 use super::table_tests::{
@@ -418,29 +420,52 @@ fn five_desk_at(rows: Vec<tehas_ports::Exact>, repo: &str) -> CredentialDesk {
     CredentialDesk::new(Arc::new(rt), None, false)
 }
 
-/// The end a call must reach to have run: the component of the laws
-/// traps its credential export, so a call the guard let through and the
-/// entry planned ends on the unread answer of the row it never read
-/// back. A refusal above all is a call that began nothing.
-fn ran(d: &CredentialDesk, method: Method) {
-    assert_eq!(
-        ask(d, Socket::Cycle, method),
-        Err(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
-        "{} is planned from the entry's rows and runs to the component",
-        method.word()
-    );
-}
-
-/// The five calls go under the rows of the vetted entry alone: with no
-/// route of any table naming them, each one begins from the exact rows
-/// whose methods name it and runs to the component. None dies refused
-/// for want of a table route (tehas-app/tehas-factory#5533).
+/// The five calls go under the rows of the vetted entry alone, over the
+/// rig: no route of the release's table names them, the plan is the
+/// entry's rows, and each call runs to the component and ends at its
+/// answer — the App's facts, the group bool, the mint's token, the
+/// person behind the exchange, the made App's figure. An unread end
+/// fails this law: the export the calls reach must be found, read and
+/// answered, never asked of nothing (tehas-app/tehas-factory#5533).
 #[test]
 fn the_five_calls_go_under_the_rows_of_the_vetted_entry() {
-    let d = five_desk(true);
-    for method in FIVE {
-        ran(&d, method);
-    }
+    let Some(dir) = staged() else { return };
+    let rig = rig(&dir, Script::whole());
+    let got = rig
+        .call(Method::App, None, None, None, None)
+        .expect("the App ends at its facts, not unread");
+    cred::of_app(&got).expect("the App's end is facts");
+    let got = rig
+        .call(Method::IsGroup, None, Some(ORG.to_string()), None, None)
+        .expect("the group question ends at the component's bool, not unread");
+    assert_eq!(got, Item::Bool(true), "the organisation answers true");
+    let got = rig
+        .call(Method::Mint, Some(Scope::Files), None, None, None)
+        .expect("the mint ends at its token, not unread");
+    cred::of_mint(&got).expect("the mint's end is the minted token");
+    let got = rig
+        .call(
+            Method::SignedIn,
+            None,
+            None,
+            Some(Secret::new(CODE.to_string())),
+            Some("https://tehas.app/back".to_string()),
+        )
+        .expect("the sign-in ends at the person, not unread");
+    cred::of_signed_in(&got).expect("the sign-in's end is the person");
+    let got = rig
+        .call(
+            Method::AppMade,
+            None,
+            None,
+            Some(Secret::new(CODE.to_string())),
+            None,
+        )
+        .expect("the made App ends at its figure, not unread");
+    cred::of_app_made(&got).expect("the made App's end is the made record");
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
 }
 
 /// The installation row of the entry names its repository either of the
@@ -453,11 +478,13 @@ fn the_five_calls_go_under_the_rows_of_the_vetted_entry() {
 /// (tehas-app/tehas-factory#5533).
 #[test]
 fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
-    let mut rows = five_rows(true);
-    let installation = rows
+    let Some(dir) = staged() else { return };
+    let mut reach = cured_reach();
+    let installation = reach
+        .exact
         .iter_mut()
         .find(|r| r.path == "/repos/{owner}/{name}/installation")
-        .expect("the installation row of the five stands");
+        .expect("the installation row of the entry stands");
     installation
         .vars
         .get_mut("owner")
@@ -468,8 +495,20 @@ fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
         .get_mut("name")
         .expect("the row names its name")
         .ty = "tag".to_string();
-    let d = five_desk_at(rows, "8am/my.app");
-    ran(&d, Method::Mint);
+    let repo = "8am/my.app";
+    let rig = rig_at(&dir, Script::whole_at(repo), reach, repo);
+    let got = rig
+        .call(Method::Mint, Some(Scope::Files), None, None, None)
+        .expect("under the second shape the instance's name fills the row's place as the tag's own bytes, its owner as the login's");
+    let minted = cred::of_mint(&got).expect("the mint's end is the minted token");
+    assert_eq!(
+        minted.project.as_str(),
+        repo,
+        "the project proved out of the answer is the instance's own, dot and all"
+    );
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
 }
 
 /// One call goes under its own row and no row answers for another: the
@@ -478,18 +517,46 @@ fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
 /// (tehas-app/tehas-factory#5533).
 #[test]
 fn an_entry_that_lacks_the_row_of_one_call_refuses_that_call_alone() {
-    let d = five_desk(false);
+    let Some(dir) = staged() else { return };
+    let mut reach = cured_reach();
+    reach.exact.retain(|r| r.path != "/users/{group}");
+    let rig = rig_at(&dir, Script::whole(), reach, REPO);
     assert_eq!(
-        ask(&d, Socket::Cycle, Method::IsGroup),
+        rig.call(Method::IsGroup, None, Some(ORG.to_string()), None, None),
         Err(Outcome::Refused(tehas_ports::Refusal::Unsupported)),
         "no row of the entry names the group question, so it is refused at the entry"
     );
-    for method in FIVE {
-        if method == Method::IsGroup {
-            continue;
-        }
-        ran(&d, method);
-    }
+    let got = rig
+        .call(Method::App, None, None, None, None)
+        .expect("the App still goes: one row's absence refuses its own call alone");
+    cred::of_app(&got).expect("the App's end is facts");
+    let got = rig
+        .call(Method::Mint, Some(Scope::Files), None, None, None)
+        .expect("the mint still goes");
+    cred::of_mint(&got).expect("the mint's end is the minted token");
+    let got = rig
+        .call(
+            Method::SignedIn,
+            None,
+            None,
+            Some(Secret::new(CODE.to_string())),
+            Some("https://tehas.app/back".to_string()),
+        )
+        .expect("the sign-in still goes");
+    cred::of_signed_in(&got).expect("the sign-in's end is the person");
+    let got = rig
+        .call(
+            Method::AppMade,
+            None,
+            None,
+            Some(Secret::new(CODE.to_string())),
+            None,
+        )
+        .expect("the made App still goes");
+    cred::of_app_made(&got).expect("the made App's end is the made record");
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
 }
 
 /// A component that asks by a credentials word begins no route, whatever
