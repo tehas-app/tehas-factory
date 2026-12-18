@@ -310,6 +310,30 @@ pub(super) fn installation_row() -> Exact {
     }
 }
 
+/// The App's installed list, as the shipped entry words it: no answer
+/// part at all, so the row takes nothing, and the code host answers it
+/// with a list, not an object (tehas-app/tehas-factory#5533).
+pub(super) fn listings_row() -> Exact {
+    Exact {
+        origin: "depot".to_string(),
+        method: "GET".to_string(),
+        path: "/v9/installations".to_string(),
+        vars: BTreeMap::new(),
+        keys: text(&[]),
+        body: None,
+        credential: Class::App,
+        search: None,
+        methods: words(&["credentials.app"]),
+        at: None,
+        answer: None,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
 /// The row that mints: it takes the token and proves it against the
 /// list that was sent.
 pub(super) fn token_row() -> Exact {

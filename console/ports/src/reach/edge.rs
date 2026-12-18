@@ -1065,8 +1065,8 @@ mod tests {
     //! component says taken until the hop has read it.
 
     use super::super::laws::{
-        conversion_row, exchange_row, installation_row, mint_grants, person_row, reach, shape_map,
-        takes, text, token_row, var, word_member, words,
+        conversion_row, exchange_row, installation_row, listings_row, mint_grants, person_row,
+        reach, shape_map, takes, text, token_row, var, word_member, words,
     };
     use super::*;
 
@@ -2357,6 +2357,78 @@ mod tests {
     }
 
     const INSTALLATION: &str = "/v9/yards/{owner}/sheds/{name}/installation";
+    const LISTINGS: &str = "/v9/installations";
+
+    #[test]
+    fn the_row_that_takes_nothing_shows_a_list_answer_whole() {
+        // The App's installed list of the shipped entry carries no
+        // answer part, and the code host answers it with a list, not
+        // an object. What the row reads of the answer is nothing, so
+        // a list is no fault of its shape: the row records itself
+        // answered and the answer rides to the component whole,
+        // empty or of its items (tehas-app/tehas-factory#5533).
+        let r = reach();
+        let v = values();
+        for body in ["[]", r#"[{"id":12345,"account":{"id":7,"login":"acme"}}]"#] {
+            let mut t = Taken::default();
+            let shown = listings_row()
+                .take(
+                    &r,
+                    &v,
+                    &mut t,
+                    now(),
+                    &Proof {
+                        status: 200,
+                        body: body.as_bytes(),
+                        sent: &[],
+                    },
+                )
+                .expect("a list answer of a row with nothing to take is an answer");
+            assert_eq!(shown, body.as_bytes(), "the answer rides to the component whole");
+            assert_eq!(
+                t.proof("GET", LISTINGS),
+                Some(RowProof {
+                    answered: true,
+                    equal: None
+                }),
+                "the row records itself answered"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_that_takes_words_refuses_a_list_answer() {
+        // The object ask stands where the row reads members: the
+        // installation row takes words out of the answer, so a list
+        // proves nothing of them and faults whole, the proof left
+        // unrecorded the way a body of no object leaves it
+        // (tehas-app/tehas-factory#5533).
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        assert_eq!(
+            installation_row()
+                .take(
+                    &r,
+                    &v,
+                    &mut t,
+                    now(),
+                    &Proof {
+                        status: 200,
+                        body: br#"[{"id":12345}]"#,
+                        sent: &[],
+                    },
+                )
+                .unwrap_err(),
+            Unproved::Shape,
+            "a row that takes words asks an object, and a list is none"
+        );
+        assert_eq!(
+            t.proof("GET", INSTALLATION),
+            None,
+            "the fault of the shape is not an answer told"
+        );
+    }
 
     #[test]
     fn the_row_proof_tells_an_equal_that_refused_from_the_other_faults() {

@@ -410,6 +410,42 @@ fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
     let _ = rig.caller.join();
 }
 
+/// The installed list of the App, answered as GitHub answers it: a
+/// list of one installation, not an object. The shipped row holds no
+/// answer part, so the list ends the call no unread: the row records
+/// itself answered, shows the list whole, and the App ends with the
+/// component's facts (tehas-app/tehas-factory#5533). The empty list
+/// stands in the standing script and rides the law above.
+#[test]
+fn the_installed_list_answer_ends_the_app_not_unread() {
+    let Some(dir) = staged() else { return };
+    let mut script = Script::whole();
+    script.installations = format!(
+        r#"[{{"id":{GRANT},"account":{{"id":7,"login":"{ORG}","type":"Organization"}},"repository_selection":"all"}}]"#
+    );
+    let rig = rig(&dir, script);
+    let got = rig.call(Method::App, None, None, None, None);
+    if let Err(Outcome::Unread(why)) = &got {
+        panic!("a list answer of the row that takes nothing is no unread of {why:?}");
+    }
+    let got = got.expect("the app ends over a list answer");
+    let facts = cred::of_app(&got).expect("the caller reads the facts back");
+    assert_eq!(
+        facts.account.login.as_str(),
+        BOT,
+        "the account the host reads for itself rides the list answer too"
+    );
+    let seen = rig.handed();
+    assert!(
+        seen.iter()
+            .any(|(m, u, _)| m == "GET" && u.ends_with("/app/installations")),
+        "the installed list row went out: {seen:?}"
+    );
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
 /// The group question ends as the component answers it: true for an
 /// organisation, false for a person, not there where the code host
 /// knows no such account. The host proves nothing of its own there.
