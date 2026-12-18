@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::poll::End;
-use crate::read::run::{gh_process, Calls, RetryPolicy};
+use crate::read::run::Calls;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex, Weak};
@@ -14,20 +14,14 @@ use tehas_core::plan::REFUSED;
 use tehas_core::testdir::TestDir;
 
 /// A stub answers each call, writes `<name> <args>` to calls.log, and exits
-/// 1 when a line of fail-<name> is in its args. When
-/// want-token-<name> names a file, the stub says one word on that file of the
-/// world if it ran with a token; the word is the only thing it writes, so a
-/// test can count the processes that were given one without any part of a
-/// token reaching a file, a log or an argument. want-from-poll-<name> is the
-/// same for `TEHAS_FROM_POLL`, the name the poll gives the status alone.
+/// 1 when a line of fail-<name> is in its args. want-from-poll-<name> is
+/// the file the stub says its word on for `TEHAS_FROM_POLL`, the name the
+/// poll gives the status alone.
 const STUB: &str = r#"#!/bin/bash
 d=$(dirname "$0")
 name=$(basename "$0")
 input=""
 printf '%s %s%s\n' "$name" "$*" "${input:+ <<< $input}" >>"$d/calls.log"
-if [ -f "$d/want-token-$name" ] && [ -n "${TEHAS_GH_TOKEN:-}" ]; then
-  printf 'token\n' >>"$d/$(cat "$d/want-token-$name")"
-fi
 if [ -f "$d/want-from-poll-$name" ]; then
   [ "${TEHAS_FROM_POLL:-absent}" = 1 ] && printf 'from-poll\n' >>"$d/$(cat "$d/want-from-poll-$name")"
   printf '%s\n' "${TEHAS_FROM_POLL:-absent}" >>"$d/$(cat "$d/want-from-poll-$name").seen"
@@ -421,20 +415,13 @@ pub(super) fn world() -> World {
     let w = Writer {
         repo: "example-owner/example-product".into(),
         home: dir.join("home"),
-        gh: s("gh"),
         docker: s("docker"),
         calls: Calls {
             home: None,
             bound: Duration::from_secs(10),
             store_bound: Duration::from_secs(10),
-            gh: Some(s("gh")),
             store: s("store"),
-            gh_count: 0,
-            gh_token: None,
-            retry: RetryPolicy::default(),
-            run_gh: gh_process,
         },
-        gh_on_host: true,
         poll_at: 1000,
         row_not_begun: false,
         before: 990,
@@ -480,9 +467,6 @@ pub(super) fn world() -> World {
             launch_poll: Duration::from_millis(500),
             read_only: false,
             container_mb: 8 * 1024,
-            push_probe_cmd: None,
-            push_probe_wait: Duration::from_secs(5),
-            aliases: String::new(),
         },
         ended: None,
         spend: None,
@@ -491,6 +475,7 @@ pub(super) fn world() -> World {
         port_calls: Default::default(),
         unposted: 0,
         starts: 0,
+        one_start: None,
         fetched: false,
         looked: Default::default(),
         say_now: None,
@@ -556,24 +541,6 @@ impl World {
     }
 
     /// Make <program>'s stub record a line in <file> of the world when it ran
-    /// with `TEHAS_GH_TOKEN` set. One line per process that saw a token.
-    fn asks_for_token(&self, program: &str, file: &str) {
-        fs::write(
-            self.dir.join(format!("want-token-{program}")),
-            format!("{file}\n"),
-        )
-        .unwrap();
-    }
-
-    /// The three host commands of a poll - tidy, the status and health - each
-    /// recording its word in <file> when it was given a token.
-    fn expects_a_token_on_its_host_commands(&self, file: &str) {
-        for program in ["tidy", "status", "health"] {
-            self.asks_for_token(program, file);
-        }
-    }
-
-    /// Make <program>'s stub record a line in <file> of the world when it ran
     /// with `TEHAS_FROM_POLL` set to exactly `1`, and in `<file>.seen` the
     /// value it ran with (`absent` for none), so a case can say both that the
     /// status was told and that nothing else was.
@@ -593,8 +560,8 @@ impl World {
         }
     }
 
-    /// The words the stubs said for the token, one line per process that was
-    /// given one.
+    /// The words the stubs said for the name they were asked about, one line
+    /// per process that said one.
     fn token_said(&self, file: &str) -> Vec<String> {
         self.lines_of(file)
     }
@@ -642,337 +609,59 @@ fn push_fault_of(t: &World) -> Option<Value> {
     serde_json::from_str(text.trim_end()).ok()
 }
 
-/// A stand-in for the probe, with the body given.
-fn probe(t: &mut World, name: &str, body: &str) {
-    let exe = t.dir.join(name);
-    tehas_core::testing::write_exe(&exe, body).unwrap();
-    t.w.host.push_probe_cmd = Some(exe.to_string_lossy().into_owned());
-}
-
+/// A fault of a long-ago hour: past the ten minutes the poll holds on.
 const OLD: &str = "2026-10-30T23:40:00Z";
 
+/// The poll freed one start of this writer: it goes, says why it goes
+/// alone, and the rest of the run stays held by the record, which the poll
+/// touched nowhere. The law that frees it is the passing check's: a start's
+/// check that passes removes the file (`cycle`'s `record_fault` with an
+/// empty line, at its push check's pass), and its refusal writes it fresh.
 #[test]
-fn a_probe_that_passes_takes_the_fault_off_and_lets_the_poll_start() {
+fn the_released_start_goes_alone_says_so_and_leaves_the_record_standing() {
     let mut t = world();
-    probe(&mut t, "probe-ok", "#!/bin/sh\nexit 0\n");
     push_fault_file(&t, OLD);
-    let (lines, holds) = t.w.push_probe(false);
-    assert_eq!(
-        lines,
-        vec!["push probe: the sandbox can push: the fault is off"]
-    );
-    assert!(holds, "the record is the rules' to read");
-    assert!(push_fault_of(&t).is_none(), "a passing probe takes it off");
-    let a = t.apply(json!([start_of(7, "approved")]));
-    assert_eq!(a.exit, None);
+    t.w.one_start = Some(OLD.into());
+    let a = t.apply(json!([start_of(7, "approved"), start_of(8, "approved")]));
+    assert_eq!(a.exit, None, "{:?}", a.log);
+    let calls = t.calls();
+    assert!(calls.iter().any(|c| c.starts_with("start 7")), "{calls:?}");
     assert!(
-        t.calls().iter().any(|c| c.starts_with("start 7")),
+        !calls.iter().any(|c| c.starts_with("start 8")),
+        "the second start stays held by the standing record: {calls:?}"
+    );
+    assert!(
+        a.log.iter().any(|l| l
+            == &format!(
+            "starting #{n} alone: the sandbox could not push at {OLD}, and this start asks again",
+            n = 7
+        )),
         "{:?}",
-        t.calls()
+        a.log
     );
+    let kept = push_fault_of(&t).expect("the poll touches no file: the record stands");
+    assert_eq!(kept["at"], OLD);
 }
 
+/// The released one was refused before it began: it used up itself and
+/// nothing more. No second start goes this poll, and the record still
+/// stands to hold the next one until it ages out again.
 #[test]
-fn a_probe_that_is_refused_writes_the_fault_fresh() {
-    let mut t = world();
-    probe(
-        &mut t,
-        "probe-bad",
-        "#!/bin/sh\nprintf '%s\\n' 'remote: Permission to acme/widget denied to tehas-bot' >&2\nexit 1\n",
-    );
-    push_fault_file(&t, OLD);
-    let (lines, holds) = t.w.push_probe(false);
-    assert_eq!(
-        lines,
-        vec!["push probe: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot"]
-    );
-    assert!(holds, "the renewed record holds the starts");
-    let f = push_fault_of(&t).expect("the fault stands");
-    assert_eq!(
-        f["line"],
-        "remote: Permission to acme/widget denied to tehas-bot"
-    );
-    assert_ne!(f["at"], OLD, "the fault is written fresh");
-    assert!(
-        !t.w.home.join("logs/dispatch-preflight.log").exists(),
-        "the probe's log is removed once read"
-    );
-}
-
-#[test]
-fn a_dry_run_asks_nothing_and_keeps_the_hold() {
-    let mut t = world();
-    probe(&mut t, "probe-ok", "#!/bin/sh\ntouch \"$0.ran\"\nexit 0\n");
-    push_fault_file(&t, OLD);
-    let (lines, holds) = t.w.push_probe(true);
-    assert!(lines.is_empty() && holds);
-    assert_eq!(push_fault_of(&t).unwrap()["at"], OLD);
-    assert!(!t.dir.join("probe-ok.ran").exists(), "nothing was run");
-}
-
-/// A probe the host could not run is no answer of the sandbox: nothing is
-/// written, and the poll starts as it did before there was a probe, so the
-/// start's own check decides. Holding instead would hold forever on a host
-/// fault the probe cannot see past.
-#[test]
-fn a_probe_the_host_could_not_run_records_nothing_and_holds_nothing() {
-    type Set = Box<dyn Fn(&mut World)>;
-    let mut cases: Vec<(&str, Set, &str)> = vec![
-        (
-            "no log",
-            Box::new(|t: &mut World| {
-                probe(t, "probe-ok", "#!/bin/sh\nexit 0\n");
-                fs::write(t.w.home.join("logs"), "").unwrap();
-            }),
-            "no place to write the check's log",
-        ),
-        (
-            "no image",
-            Box::new(|t: &mut World| t.w.host.image = String::new()),
-            "no sandbox image to ask",
-        ),
-        (
-            "small ceiling",
-            Box::new(|t: &mut World| t.w.host.container_mb = 6),
-            "tehas.slice gives a container less than the 10m it needs",
-        ),
-        (
-            "no copy of the checkout",
-            Box::new(|_: &mut World| {}),
-            "the checkout could not be copied for the check",
-        ),
-    ];
-    for (name, body) in [
-        (
-            "no client",
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"timeout: failed to run command '{}': No such file or directory\" >&2\nexit 127\n",
-                tehas_core::testing::DOCKER_BIN
-            ),
-        ),
-        (
-            "no image pulled",
-            "#!/bin/sh\nprintf '%s\\n' 'docker: Error response from daemon: No such image:' >&2\nexit 125\n"
-                .to_string(),
-        ),
-        (
-            "no daemon",
-            "#!/bin/sh\nprintf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2\nexit 1\n"
-                .to_string(),
-        ),
-    ] {
-        cases.push((
-            name,
-            Box::new(move |t: &mut World| probe(t, "probe-host", &body)),
-            "",
-        ));
-    }
-    for (name, set, why) in cases {
-        let mut t = world();
-        push_fault_file(&t, OLD);
-        set(&mut t);
-        let (lines, holds) = t.w.push_probe(false);
-        assert_eq!(lines.len(), 1, "{name}: {lines:?}");
-        assert!(
-            lines[0].starts_with("WARN: the sandbox could not be asked whether it can push: ")
-                && lines[0].contains(why)
-                && lines[0].ends_with(": no fault recorded"),
-            "{name}: {lines:?}"
-        );
-        assert!(!holds, "{name}: no answer, no hold");
-        assert_eq!(
-            push_fault_of(&t).unwrap()["at"],
-            OLD,
-            "{name}: the fault keeps its time"
-        );
-    }
-}
-
-/// A product checkout with `origin/main`, as the poll's fetch leaves it, made
-/// with the host's own git: the probe copies it as a cycle's start does.
-fn checkout_with_origin(t: &World) {
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let ok = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git {args:?}");
-    };
-    let upstream = t.dir.join("upstream");
-    fs::create_dir_all(&upstream).unwrap();
-    git(&upstream, &["init", "-q", "-b", "main"]);
-    git(
-        &upstream,
-        &["commit", "-q", "--allow-empty", "-m", "product"],
-    );
-    let checkout = std::path::PathBuf::from(&t.w.host.checkout);
-    fs::create_dir_all(&checkout).unwrap();
-    git(&checkout, &["init", "-q", "-b", "main"]);
-    git(
-        &checkout,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/example-owner/example-product.git",
-        ],
-    );
-    let up = upstream.to_string_lossy().into_owned();
-    git(
-        &checkout,
-        &[
-            "fetch",
-            "-q",
-            &up,
-            "+refs/heads/main:refs/remotes/origin/main",
-        ],
-    );
-    // What a cycle's push check is never given: the host checkout's own hooks
-    // and the files beside its history.
-    fs::write(checkout.join(".git/hooks/pre-push"), "#!/bin/sh\nexit 0\n").unwrap();
-    fs::write(checkout.join("untracked.txt"), "host only\n").unwrap();
-}
-
-/// On a host the probe is the cycle's own push check: docker run of the image
-/// with git as its entrypoint, the cycle's git configuration naming the
-/// installed credential helper with the one origin, and the cycle's credential
-/// folder mounted read-only at the adapter place: no token by name and no
-/// token value as an argument, from the client or anywhere. Like the cycle's,
-/// it runs in a fresh copy of the checkout that carries only the remote, never
-/// in the host's checkout, and with the host's own image, never one pulled
-/// inside the poll.
-#[test]
-fn a_probe_on_a_host_runs_the_cycles_push_check_on_the_cycle_credentials() {
+fn a_first_start_refused_before_it_begins_uses_up_itself_and_no_more() {
     let mut t = world();
     push_fault_file(&t, OLD);
-    checkout_with_origin(&t);
-    let seen = t.dir.join("docker.seen");
-    let tree_seen = t.dir.join("tree.seen");
-    let docker = t.dir.join("docker-probe");
-    tehas_core::testing::write_exe(
-        &docker,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"GH_TOKEN=$GH_TOKEN\" \"$@\" > '{}'\nprev=''\nfor a; do [ \"$prev\" = -w ] && ls -A \"$a\" > '{}' && git -C \"$a\" remote get-url origin >> '{}'; prev=$a; done\nexit 0\n",
-            seen.display(),
-            tree_seen.display(),
-            tree_seen.display()
-        ),
-    )
-    .unwrap();
-    t.w.docker = docker.to_string_lossy().into_owned();
-    let (lines, holds) = t.w.push_probe(false);
-    assert_eq!(
-        lines,
-        vec!["push probe: the sandbox can push: the fault is off"]
-    );
-    assert!(holds);
-    assert!(push_fault_of(&t).is_none());
-    let seen = fs::read_to_string(&seen).unwrap();
-    let words: Vec<&str> = seen.lines().collect();
-    // The docker client carries no token, under the name or any other.
-    assert_eq!(words[0], "GH_TOKEN=", "{seen}");
+    t.w.one_start = Some(OLD.into());
+    t.fail("start", "7");
+    let a = t.apply(json!([start_of(7, "approved"), start_of(8, "approved")]));
+    let calls = t.calls();
+    assert!(calls.iter().any(|c| c.starts_with("start 7")), "{calls:?}");
     assert!(
-        !words
-            .iter()
-            .any(|w| w.contains("token-x") || w.contains("app-token-y")),
-        "{seen}"
+        !calls.iter().any(|c| c.starts_with("start 8")),
+        "the refused one used up itself and nothing more: {calls:?}"
     );
-    let checkout = &t.w.host.checkout;
-    assert!(
-        !words.iter().any(|w| w.contains(checkout.as_str())),
-        "the host's checkout is given to no container: {seen}"
-    );
-    // Every word, in order, as a cycle's push check has them, the poll's own
-    // docker aside.
-    let tree = Home::new(&t.w.home).state(State::PushProbe);
-    let tree = tree.to_string_lossy();
-    let user = tehas_core::sandbox::user();
-    let credentials = Home::new(&t.w.home)
-        .token_dir(tehas_core::home::TokenDir::Cycle)
-        .to_string_lossy()
-        .into_owned();
-    let got: Vec<String> = words[1..]
-        .iter()
-        .map(|w| {
-            w.replace(tree.as_ref(), "@TREE@")
-                .replace(&user, "@USER@")
-                .replace(&credentials, "@CRED@")
-        })
-        .collect();
-    let want = [
-        "run",
-        "--pull=never",
-        "--rm",
-        "--cap-drop",
-        "ALL",
-        "--cap-add",
-        "CHOWN",
-        "--cap-add",
-        "FOWNER",
-        "--security-opt",
-        "no-new-privileges:true",
-        "--tmpfs",
-        "/tmp:rw,exec,nosuid,nodev,size=4096m,mode=1777",
-        "--user",
-        "@USER@",
-        "-e",
-        "HOME=/home/vscode",
-        "-e",
-        "PI_ENSEMBLE_SANDBOX_MODE=1",
-        "-e",
-        "PI_ENSEMBLE_WORKSPACE_ROOT=@TREE@",
-        "-e",
-        "CBM_CACHE_DIR=/home/vscode/.tehas-cache",
-        "-e",
-        "GIT_CONFIG_COUNT=4",
-        "-e",
-        "GIT_CONFIG_KEY_0=credential.https://github.com.helper",
-        "-e",
-        "GIT_CONFIG_VALUE_0=",
-        "-e",
-        "GIT_CONFIG_KEY_1=credential.https://github.com.helper",
-        "-e",
-        "GIT_CONFIG_VALUE_1=/usr/local/bin/tehas-git-credential https://github.com",
-        "-e",
-        "GIT_CONFIG_KEY_2=user.name",
-        "-e",
-        "GIT_CONFIG_VALUE_2=",
-        "-e",
-        "GIT_CONFIG_KEY_3=user.email",
-        "-e",
-        "GIT_CONFIG_VALUE_3=",
-        "-e",
-        "GIT_TERMINAL_PROMPT=0",
-        "-w",
-        "@TREE@",
-        "-v",
-        "@TREE@:@TREE@",
-        "-v",
-        "@CRED@:/run/tehas/adapter:ro",
-        "--entrypoint",
-        "git",
-        "tehas-sandbox:test",
-        "push",
-        "--dry-run",
-        "origin",
-        "HEAD:refs/heads/tehas-preflight",
-    ];
-    assert_eq!(got, want, "{seen}");
-    // The copy carries the remote and the commit, none of the host's files or
-    // hooks, and is gone once the probe has its answer.
-    let in_tree = fs::read_to_string(&tree_seen).unwrap();
-    assert_eq!(
-        in_tree, ".git\nhttps://github.com/example-owner/example-product.git\n",
-        "{in_tree}"
-    );
-    assert!(
-        !Home::new(&t.w.home).state(State::PushProbe).exists(),
-        "the copy is removed"
-    );
+    assert_eq!(a.exit, Some(1), "{:?}", a.log);
+    let kept = push_fault_of(&t).expect("a refused start records nothing anew here");
+    assert_eq!(kept["at"], OLD);
 }
 
 // The words of the tests' label change, named once each; the running
@@ -1208,72 +897,19 @@ fn a_projects_own_word_of_an_ask_reaches_the_ticket_as_its_mark() {
     );
 }
 
-/// The token both token tests give the poll, and the file their stubs say
-/// their word on.
-const TOKEN: &str = "ghs_poll";
+/// The file the from-poll stubs say their word on.
 const GIVEN: &str = "given";
 
 #[test]
-fn the_poll_gives_its_host_commands_its_token() {
-    // tidy, the status and health are host commands the poll runs through
-    // status_of: each of them gets the poll's token as TEHAS_GH_TOKEN, the same
-    // value the poll's own gh calls get, so the shim of a gh they run asks for
-    // none. The stubs say one word when they saw a token; the poll's taking of
-    // it is the case of the same name in read/run.rs, so here the poll starts
-    // out holding one.
-    let mut t = world();
-    t.expects_a_token_on_its_host_commands(GIVEN);
-    t.w.calls.gh_token = Some(TOKEN.into());
-    let mut printed = Vec::new();
-    runs_host_commands(&mut t.w, true, &mut printed);
-    assert_eq!(t.token_said(GIVEN), vec!["token"; 3]);
-    // The three lines are the three commands' own words, so neither of them
-    // stands in for another: the token reaches no output of any of them.
-    assert_eq!(
-        printed,
-        vec!["the tidy line", "the status line", "the health line"]
-    );
-    // The issue's rule: the token is in no log line and no argument.
-    assert!(!t.calls().iter().any(|c| c.contains(TOKEN)));
-    // The end's own arguments: a dry poll's tidy is asked for a dry run, the
-    // way End sends it and no other way. The name is a path, so the call is
-    // named by the word after its last slash.
-    let tidy = t.w.host.tidy_cmd.rsplit('/').next().unwrap().to_string();
-    assert!(t
-        .calls()
-        .iter()
-        .any(|c| c.starts_with(&format!("{tidy} tidy run --dry-run"))));
-}
-
-#[test]
-fn host_commands_get_none_without_a_token() {
-    // With no app named, or no token the poll could take, nothing is given. The
-    // gh side of the rule is `a_token_that_could_not_be_had_leaves_the_calls_as_they_were`
-    // in read/run.rs.
-    let mut t = world();
-    t.expects_a_token_on_its_host_commands(GIVEN);
-    assert_eq!(t.w.calls.gh_token, None);
-    let mut printed = Vec::new();
-    runs_host_commands(&mut t.w, true, &mut printed);
-    assert_eq!(t.token_said(GIVEN), Vec::<String>::new());
-    assert_eq!(
-        printed,
-        vec!["the tidy line", "the status line", "the health line"]
-    );
-}
-
-#[test]
 fn the_status_is_told_the_poll_ran_it_and_the_others_are_not() {
-    // The bug of #1169: the status took "the poll gave me its token" for "the
-    // poll ran me", so on a host with a machine-user token, or after a token
-    // read that failed, it ran health and the poll ran it again. The name of
-    // the poll is its own and says nothing about a token, so this world holds
-    // none: the status still learns it, and tidy and health do not - health
-    // especially, since it is the command the poll runs next and the one that
-    // must refresh the file itself.
+    // The bug of #1169: the status took the one name the poll gives it for a
+    // sign that any host command of the poll had run it, so it ran health and
+    // the poll ran it again. The name is the status's alone: the status still
+    // learns it, and tidy and health do not - health especially, since it is
+    // the command the poll runs next and the one that must refresh the file
+    // itself.
     let mut t = world();
     t.expects_from_poll_on_its_host_commands(GIVEN);
-    assert_eq!(t.w.calls.gh_token, None);
     let mut printed = Vec::new();
     runs_host_commands(&mut t.w, true, &mut printed);
     assert_eq!(t.token_said(GIVEN), vec!["from-poll"]);
@@ -1287,6 +923,14 @@ fn the_status_is_told_the_poll_ran_it_and_the_others_are_not() {
         printed,
         vec!["the tidy line", "the status line", "the health line"]
     );
+    // The end's own arguments: a dry poll's tidy is asked for a dry run, the
+    // way End sends it and no other way. The name is a path, so the call is
+    // named by the word after its last slash.
+    let tidy = t.w.host.tidy_cmd.rsplit('/').next().unwrap().to_string();
+    assert!(t
+        .calls()
+        .iter()
+        .any(|c| c.starts_with(&format!("{tidy} tidy run --dry-run"))));
 }
 
 #[test]

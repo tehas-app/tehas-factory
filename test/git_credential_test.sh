@@ -88,7 +88,7 @@ t_eq "$(cat "$T/out")" ""
 t_run "'$cred' '$origin' erase <'$T/ask' >'$T/out' 2>'$T/err'"
 t_eq "$t_rc" 0
 t_eq "$(cat "$T/out")" ""
-t_eq "$(ls -A "$dir" | tr '\n' ' ')" "token user "
+t_eq "$(find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')" "token user "
 
 t_case "a missing token answers nothing; an empty one too"
 cred_reset
@@ -198,7 +198,7 @@ srv_open() { # <authfile> [certificate key]
   : >"$T/port"
   python3 -I "$T/server.py" "$@" >"$T/port" 2>/dev/null &
   srv=$!
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     [ -s "$T/port" ] && break
     sleep 0.2
   done

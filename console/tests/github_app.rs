@@ -415,6 +415,10 @@ fn two_commands_at_once_make_one_token() {
 #[test]
 fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
     let w = host("ids");
+    // The record of ids still asks gh for the login ids where no adapter
+    // program stands (console/ops/src/ids.rs): this answering stub stands
+    // until tehas-app/tehas-factory#5522 moves that record onto the served
+    // site, and it leaves with the head that cures the record.
     w.gh_stub(GH_SIGNED_OUT);
     let mut lines = APP.to_vec();
     lines.push("TEHAS_ALLOWED_LABELERS=alice");
@@ -459,7 +463,11 @@ fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
 #[test]
 fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothing() {
     let w = host("ids-nokey");
-    w.gh_stub(GH_SIGNED_OUT);
+    // The law is that the command is asked nothing: the denied recorder of
+    // the PATH stands for it, records any run and fails it, and the host's
+    // end checks the record of denied runs, so the empty log the case reads
+    // below is the proof, with no answer to the command standing anywhere.
+    let _ = fs::remove_file(w.t().join("bin/gh"));
     let mut lines = APP.to_vec();
     lines.push("TEHAS_ALLOWED_LABELERS=alice");
     fs::remove_file(key(&w)).unwrap();

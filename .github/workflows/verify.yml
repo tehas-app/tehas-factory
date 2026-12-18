@@ -259,6 +259,10 @@ jobs:
                 choo-choore-* | epic-express-*)
                   scripts/verify.sh
                   ;;
+                train/*)
+                  # A train holds many heads: one early red must not hide the rest.
+                  TEHAS_VERIFY_STOP=0 scripts/verify.sh --changed
+                  ;;
                 *)
                   scripts/verify.sh --changed
                   ;;

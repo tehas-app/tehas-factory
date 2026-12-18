@@ -1,24 +1,26 @@
-//! Each argument of a persisted read that the GitHub adapter's own replay
-//! fills reaches its route words (tehas-app/tehas-factory#4569), held to
-//! that replay: for each graphql exchange of
-//! the plugin's `tests/replay/exchanges.json`, the port call the plugin's
-//! replay names for it, made through the real shim on the table the host
-//! loads from the plugin's `routes.json` and `operations.json`, makes the
-//! gate send exactly the exchange's body. A value the route grammar does
-//! not take, and an argument that narrows what no word carries, hold the
-//! call with a named reason and send nothing. The plugin's own table, as
-//! it is, loads on the laws' entry, routes nothing, and begins no
-//! request.
+//! What the table laws and the plugin's laws kept when the first
+//! provider's recordings and the replay laws on them left the factory:
+//! the JSON read of `json`, which the table laws ask on every fixture of
+//! theirs, and the three readings the plugin's laws, run under neutral
+//! names by the pin job, ask on the component's own table. Beside them
+//! stand the laws of the gate the HOST makes, which no law in the plugin
+//! can hold: a value the route grammar does not take holds the call and
+//! sends nothing, a held call names its reason, and the plugin's own
+//! table loads on these laws' entry and routes nothing. Those three read
+//! the route table and the persisted operations, kept under the recorded
+//! fixtures beside the pin job's copy, and the carried words written down
+//! from the corpus that left with the rest; no exchange stands here, and
+//! each of the four shared readings is a pure reading of text it is
+//! handed.
 
 use std::fmt::Debug;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::str::FromStr;
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_ports::{
-    AccountId, At, Author, BlueprintNo, Board, BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeNo,
-    ChangeStates, CodeHost, Depth, Filter, HappenedKind, KeyText, Mark, MarkName, Site, TargetId,
-    TicketKey, Tickets, Window,
+    At, Author, BlueprintNo, Board, Branch, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
+    CodeHost, Filter, HappenedKind, KeyText, Mark, Site, TicketKey, Tickets, Window,
 };
 
 use super::loaded_tests::{data, Seen};
@@ -26,26 +28,11 @@ use super::sent_tests::common::{bound, full, shim, Kind, C, GRAPHQL};
 use super::table_tests::{all_ops, carrier, laws_doc, laws_word, load_at, provider};
 use super::Table;
 
-/// The plugin's files, copied byte for byte (the fixture's README).
-const EXCHANGES: &str = include_str!("../../tests/fixtures/github-replay/exchanges.json");
-const ROUTES: &str = include_str!("../../tests/fixtures/github-replay/routes.json");
-const OPERATIONS: &str = include_str!("../../tests/fixtures/github-replay/operations.json");
-
-/// The sha256 of each copied file, as the fixture's README records it.
-const COPIED: [(&str, &str); 3] = [
-    (
-        EXCHANGES,
-        "65b3a6ab28f4b423305a8d61d6e65173aa23113bab877f7f3c1059725f8393e6",
-    ),
-    (
-        ROUTES,
-        "01ea19f44a2041c41a7e900876feb12b57378ae5d3f1f82bc276a44e9416748a",
-    ),
-    (
-        OPERATIONS,
-        "f64d76ef36022d3e1b22d3507825d4552d8348ba424ec01748eac2f54605f3c4",
-    ),
-];
+/// The route table and the persisted operations of the first provider, as
+/// the pin job's copy keeps them under the recorded fixtures.
+const ROUTES: &str = include_str!("../../tests/fixtures/recorded/github-replay/routes.json");
+const OPERATIONS: &str =
+    include_str!("../../tests/fixtures/recorded/github-replay/operations.json");
 
 /// The port methods of the replayed reads, each with the operations the
 /// plugin serves it by (its `ServedRead` list), and after them the methods
@@ -111,12 +98,12 @@ pub(super) fn provider_origins(text: &str) -> Vec<tehas_core::plugin::vetted::Or
         .collect()
 }
 
-/// The origins of the replay's own `routes.json`.
+/// The origins of the recorded route table.
 fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
     provider_origins(ROUTES)
 }
 
-/// The reach of the replay laws' entry: the provider's rows of the
+/// The reach of the plugin's laws' entry: the provider's rows of the
 /// credential its identity reads ask and the search word the plugin's
 /// pages take from the adapter, whose chosen list also names the label
 /// write the plugin's own table carries, so the component may give a
@@ -168,23 +155,86 @@ pub(super) fn fix_component_words(text: &str) -> String {
     all.to_string()
 }
 
-/// The replay's `routes.json` as the load laws read it: the component
+/// What each operation carries: every variable name the provider's
+/// recorded exchanges of it filled in their call or sent in their body,
+/// written down here for the operations these laws ask, as the corpus
+/// itself left with the rest of the recordings. An operation named by no
+/// row carries nothing.
+fn replay_carried() -> std::collections::BTreeMap<String, Vec<String>> {
+    let written: [(&str, &[&str]); 10] = [
+        ("BoardPulls", &["states", "owner", "name", "cursor", "head"]),
+        (
+            "BoardPullsFiles",
+            &["states", "owner", "name", "cursor", "head"],
+        ),
+        ("Branch", &["ref", "owner", "name"]),
+        (
+            "IssueEvents",
+            &["number", "types", "owner", "name", "cursor"],
+        ),
+        ("IssueFirst", &["number", "owner", "name", "cursor"]),
+        (
+            "IssueList",
+            &["owner", "name", "cursor", "states", "labels", "milestone"],
+        ),
+        ("IssueTypes", &["owner", "name", "cursor"]),
+        (
+            "PullsList",
+            &[
+                "states",
+                "order",
+                "direction",
+                "owner",
+                "name",
+                "head",
+                "after",
+                "labels",
+            ],
+        ),
+        (
+            "PullsListViewer",
+            &[
+                "states",
+                "order",
+                "direction",
+                "owner",
+                "name",
+                "head",
+                "after",
+                "labels",
+            ],
+        ),
+        ("Tags", &["owner", "name", "after"]),
+    ];
+    written
+        .into_iter()
+        .map(|(op, names)| {
+            (
+                op.to_string(),
+                names.iter().map(|n| n.to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The recorded route table as the load laws read it: the component
 /// words fixed, the plugin's own `methods` object left out, and every
 /// persisted variable the replay never carries taken from the port call.
 /// The load reads a table's methods from the vetted entry alone, and the
 /// registry's rows of this file answer no entry of these laws: their
 /// standing is the plugin's own, held at the acceptance of its entry, not
-/// a word the replay asks. And a variable no exchange of this replay
-/// fills or sends is one the component never gives these laws: the call
-/// gives it, the search word `q` among them (the plugin composes it from
-/// the call's typed filter, the search reads' laws). A route that gives
-/// no variables says so by standing with none, which the reader takes as
-/// the empty list. No laws' word lets the component give a text into a
-/// rest route's path segment (a text holds `/`), so the contents path is
-/// read as the type of a name, which is a segment's: no exchange of this
-/// replay is sent through that route. The copy keeps every byte of all of
-/// them beside the routes; the table loads with the laws' own map, which
-/// `table` sets, and with none for the plugin-table law.
+/// a word the replay asks. And a variable the carried words name no
+/// recording of as filling or sending is one the component never gives
+/// these laws: the call gives it, the search word `q` among them (the
+/// plugin composes it from the call's typed filter, the search reads'
+/// laws). A route that gives no variables says so by standing with none,
+/// which the reader takes as the empty list. No laws' word lets the
+/// component give a text into a rest route's path segment (a text holds
+/// `/`), so the contents path is read as the type of a name, which is a
+/// segment's: no recording these laws read is sent through that route.
+/// The copy keeps every byte of all of them beside the routes; the table
+/// loads with the laws' own map, which `table` sets, and with none for
+/// the plugin-table law.
 fn replay_routes_text() -> String {
     let mut all = json(&fix_component_words(ROUTES), tehas_core::call::store_failed);
     if let Some(top) = all.as_object_mut() {
@@ -240,33 +290,7 @@ fn replay_routes_text() -> String {
     all.to_string()
 }
 
-/// What the replay carries of each operation: every variable name any
-/// exchange of it fills in its call or sends in its body.
-fn replay_carried() -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut carried = std::collections::BTreeMap::new();
-    let all = json(EXCHANGES, tehas_core::call::store_failed);
-    for x in all["exchanges"].as_array().expect("a list of exchanges") {
-        let op = x["operation"].as_str().expect("an operation").to_string();
-        let here = carried.entry(op).or_insert_with(Vec::new);
-        if let Some(filled) = x["filled"].as_object() {
-            for k in filled.keys() {
-                if !here.contains(k) {
-                    here.push(k.clone());
-                }
-            }
-        }
-        if let Some(vars) = x["body"]["variables"].as_object() {
-            for k in vars.keys() {
-                if !here.contains(k) {
-                    here.push(k.clone());
-                }
-            }
-        }
-    }
-    carried
-}
-
-/// The plugin's route table with the `methods` of `METHODS` added, and
+/// The recorded route table with the `methods` of `METHODS` added, and
 /// nothing else changed, loaded by the host against an entry of the
 /// replay's own origins, for the instance `repository`.
 fn table(repository: &str) -> Table {
@@ -290,8 +314,8 @@ fn table(repository: &str) -> Table {
     load_table(&routes.to_string(), repository)
 }
 
-/// The documents of the replay entry: the laws' list, with the plugin's
-/// own corpus rows over them, so the load holds every served text to the
+/// The documents of the replay entry: the laws' list, with the recorded
+/// corpus rows over them, so the load holds every served text to the
 /// digest the corpus gives its name.
 fn replay_documents() -> std::collections::BTreeMap<String, String> {
     let mut documents = all_ops();
@@ -322,9 +346,6 @@ fn load_table(routes: &str, repository: &str) -> Table {
     )
     .expect("the plugin's table loads")
 }
-
-/// One port call on the handle of its port, as `Port` holds it.
-type Call = fn(&mut dyn Tickets);
 
 /// One port call, made on the handle of its port.
 #[derive(Clone, Copy)]
@@ -423,92 +444,6 @@ fn marked(t: &mut dyn Tickets, marks: Vec<Mark>) {
     let _ = t.list(&f, bound(50));
 }
 
-/// A project's own mark, by a name the call carries.
-fn project(name: &str) -> Mark {
-    Mark::Project(MarkName::new(name).expect("a mark name"))
-}
-
-/// The list of the open tickets carrying a project mark and aimed at
-/// milestone 7: the filter whose three words the question carries.
-fn listed_whole(t: &mut dyn Tickets) {
-    let _ = t.list(
-        &Filter {
-            open: Some(true),
-            carrying: vec![project("build")],
-            target: Some(TargetId::new("7")),
-            ..Filter::default()
-        },
-        bound(50),
-    );
-}
-
-/// The list of the tickets carrying any of the project marks: a
-/// narrowing the adapter takes on the search, not on the list.
-fn listed_any(t: &mut dyn Tickets) {
-    let _ = t.list(
-        &Filter {
-            carrying_any: vec![project("build")],
-            ..Filter::default()
-        },
-        bound(50),
-    );
-}
-
-/// The list of the tickets of target `spring`, no milestone number.
-fn listed_target(t: &mut dyn Tickets) {
-    let _ = t.list(
-        &Filter {
-            target: Some(TargetId::new("spring")),
-            ..Filter::default()
-        },
-        bound(50),
-    );
-}
-
-/// The list of the tickets of the task kind.
-fn listed_kind(t: &mut dyn Tickets) {
-    let _ = t.list(
-        &Filter {
-            kind: Some(tehas_ports::Kind::Task),
-            ..Filter::default()
-        },
-        bound(50),
-    );
-}
-
-/// The list of the tickets ticket 7 blocks.
-fn listed_blocker(t: &mut dyn Tickets) {
-    let _ = t.list(
-        &Filter {
-            blocker: Some(number(7)),
-            ..Filter::default()
-        },
-        bound(50),
-    );
-}
-
-/// The list of the tickets that are parts of ticket 7.
-fn listed_part(t: &mut dyn Tickets) {
-    let _ = t.list(
-        &Filter {
-            part: Some(number(7)),
-            ..Filter::default()
-        },
-        bound(50),
-    );
-}
-
-/// The list of the tickets that mention ticket 7.
-fn listed_mention(t: &mut dyn Tickets) {
-    let _ = t.list(
-        &Filter {
-            mention: Some(number(7)),
-            ..Filter::default()
-        },
-        bound(50),
-    );
-}
-
 /// The board's ask of the open changes of filter `f`, each with its five
 /// siblings.
 fn asked(b: &mut dyn Board, f: ChangeFilter) {
@@ -535,225 +470,6 @@ fn only(t: &mut dyn Tickets, only: &[HappenedKind]) {
 /// A ticket's number.
 fn number(n: u64) -> TicketKey {
     TicketKey::Number(NonZeroU64::new(n).expect("a number"))
-}
-
-/// The port call the plugin's replay (`src/adapter_export.rs`, the
-/// `replay_` laws) asks each recording of a graphql exchange by, with the
-/// operation the exchange names.
-fn calls() -> Vec<(&'static str, &'static str, Port)> {
-    vec![
-        (
-            "releases/fixture/tags.json",
-            "Tags",
-            Port::CodeHost(|c| {
-                let _ = c.tags(bound(50));
-            }),
-        ),
-        (
-            "activity/branch/branch-main.json",
-            "Branch",
-            Port::CodeHost(|c| {
-                let _ = c.branch(&Branch::new("main").expect("a branch"));
-            }),
-        ),
-        (
-            "issue-7/history.json",
-            "IssueEvents",
-            Port::Tickets(|t| history(t, number(7))),
-        ),
-        (
-            "five/list.json",
-            "IssueList",
-            Port::Tickets(|t| {
-                let _ = t.list(&Filter::default(), bound(50));
-            }),
-        ),
-        (
-            "vocabulary/live/types-first.json",
-            "IssueTypes",
-            Port::Tickets(|t| {
-                let _ = t.kinds();
-            }),
-        ),
-        (
-            "code-host/widget/changes-OPEN_CLOSED_MERGED.json",
-            "PullsList",
-            Port::CodeHost(|c| changes(c, states(ChangeStates::All))),
-        ),
-        (
-            "code-host/widget/changes-OPEN.json",
-            "PullsList",
-            Port::CodeHost(|c| changes(c, states(ChangeStates::Open))),
-        ),
-        (
-            "code-host/widget/changes-OPEN_CLOSED_MERGED-me.json",
-            "PullsListViewer",
-            Port::CodeHost(|c| {
-                changes(
-                    c,
-                    ChangeFilter {
-                        author: Some(Author::Me),
-                        ..states(ChangeStates::All)
-                    },
-                )
-            }),
-        ),
-        (
-            "code-host/widget/changes-OPEN_CLOSED_MERGED-updated.json",
-            "PullsList",
-            Port::CodeHost(|c| {
-                changes(
-                    c,
-                    ChangeFilter {
-                        merged_since: Some(At::new(JAN_3)),
-                        ..states(ChangeStates::All)
-                    },
-                )
-            }),
-        ),
-        (
-            "code-host/widget/changes-OPEN-updated.json",
-            "PullsList",
-            Port::CodeHost(|c| {
-                changes(
-                    c,
-                    ChangeFilter {
-                        updated_since: Some(At::new(JAN_5)),
-                        ..states(ChangeStates::Open)
-                    },
-                )
-            }),
-        ),
-        (
-            "code-host/many/changes-OPEN_CLOSED_MERGED-me.json",
-            "PullsListViewer",
-            Port::CodeHost(|c| {
-                changes(
-                    c,
-                    ChangeFilter {
-                        author: Some(Author::Me),
-                        ..states(ChangeStates::All)
-                    },
-                )
-            }),
-        ),
-        (
-            "code-host/twice/changes-OPEN.json",
-            "PullsList",
-            Port::CodeHost(|c| {
-                changes(
-                    c,
-                    ChangeFilter {
-                        author: Some(Author::Account(AccountId::new("101"))),
-                        ..states(ChangeStates::Open)
-                    },
-                )
-            }),
-        ),
-        (
-            "board/three-open/pulls-first.json",
-            "BoardPullsFiles",
-            Port::Board(|b| {
-                let _ = b.open_changes(&changes_ask(Some(10), None), bound(50));
-            }),
-        ),
-        (
-            "board/three-open-bare/pulls-first.json",
-            "BoardPulls",
-            Port::Board(|b| {
-                let _ = b.open_changes(&changes_ask(None, Some(5)), bound(50));
-            }),
-        ),
-        (
-            "board/two-pages/pulls-first.json",
-            "BoardPulls",
-            Port::Board(|b| {
-                let _ = b.open_changes(&changes_ask(None, Some(5)), bound(200));
-            }),
-        ),
-        (
-            "board/files-paged/pulls-first.json",
-            "BoardPullsFiles",
-            Port::Board(|b| {
-                let _ = b.open_changes(&changes_ask(Some(200), None), bound(50));
-            }),
-        ),
-    ]
-}
-
-/// Every graphql exchange of the plugin is the body the gate sends for the
-/// port call the plugin's replay asks it by: the operation's name and
-/// every variable of its route, the owner and the name from the instance
-/// and the rest filled from that call's typed arguments, compared as
-/// JSON, beside the text of the exchange's sha256. Each exchange is asked
-/// by one call, and each call replays one exchange. (Ruled with the
-/// corpus join's second wave: the ticket read of the added method rides
-/// the unwired row of the standing set, as the bare table holds that
-/// call for a word the minimal reach does not carry, while the plugin's
-/// own replay answers it whole. The row stands named below until the wiring
-/// unit joins it; its bytes ride the digests all the same.)
-#[test]
-fn every_graphql_exchange_of_the_plugin_is_the_body_the_gate_sends() {
-    for (text, sha256) in COPIED {
-        assert_eq!(tehas_core::sum::sha256_hex(text.as_bytes()), sha256);
-    }
-    const AWAITING_WIRING: [&str; 1] = ["reads_issue/issue-first-20.json"];
-    let all = json(EXCHANGES, tehas_core::call::store_failed);
-    let exchanges = all["exchanges"].as_array().expect("a list of exchanges");
-    let reads: Vec<_> = exchanges
-        .iter()
-        .filter(|x| x.get("body").is_some())
-        .filter(|x| !AWAITING_WIRING.contains(&x["recording"].as_str().expect("a recording")))
-        .collect();
-    let routes = json(ROUTES, tehas_core::call::store_failed);
-    let origins = routes["origins"].as_array().expect("a list of origins");
-    let calls = calls();
-    let mut asked: Vec<&str> = reads
-        .iter()
-        .filter_map(|x| x["recording"].as_str())
-        .collect();
-    let mut replayed: Vec<&str> = calls.iter().map(|(r, _, _)| *r).collect();
-    asked.sort_unstable();
-    replayed.sort_unstable();
-    assert_eq!(asked, replayed, "each exchange is asked by one call");
-    for x in reads {
-        let recording = x["recording"].as_str().expect("a recording");
-        let (_, op, port) = calls
-            .iter()
-            .find(|(r, _, _)| *r == recording)
-            .expect("the call");
-        assert_eq!(x["operation"].as_str(), Some(*op), "{recording}");
-        let repository = format!(
-            "{}/{}",
-            x["instance"]["owner"].as_str().expect("an owner"),
-            x["instance"]["repo"].as_str().expect("a repo")
-        );
-        let sent = sent(&repository, op, *port);
-        assert_eq!(sent.len(), 1, "{recording}: one request is sent");
-        let origin = origins
-            .iter()
-            .find(|o| o["id"] == x["outbound"]["origin"])
-            .expect("the exchange's origin");
-        let url = format!(
-            "https://{}{}",
-            origin["host"].as_str().expect("a host"),
-            x["sent"]["path"].as_str().expect("a path")
-        );
-        assert_eq!(sent[0].0, url, "{recording}: the exchange's URL");
-        let text = String::from_utf8(sent[0].1.clone()).expect("the body is text");
-        let mut body = json(&text, tehas_core::call::store_failed);
-        let query = body
-            .as_object_mut()
-            .and_then(|o| o.remove("query"))
-            .expect("the body sends the text");
-        let query = query.as_str().expect("the text is a string");
-        assert_eq!(
-            Some(tehas_core::sum::sha256_hex(query.as_bytes()).as_str()),
-            x["query_sha256"].as_str(),
-            "{recording}: the text of the exchange's sha256"
-        );
-        assert_eq!(body, x["body"], "{recording}: the body of the exchange");
-    }
 }
 
 /// A port call whose value the route grammar takes sends its read; one
@@ -1063,188 +779,4 @@ fn ask_of(name: &str) -> wh::Outbound {
         headers: Vec::new(),
         body: Some(format!("{{\"operation\":\"{name}\",\"variables\":{{}}}}").into_bytes()),
     }
-}
-
-/// A ticket filter that narrows: open tickets that carry a mark.
-fn narrowing() -> Filter {
-    Filter {
-        open: Some(true),
-        carrying: vec![Mark::Epic],
-        ..Filter::default()
-    }
-}
-
-/// The board's ask of `filter`, its tickets cut to one note.
-fn board_ask(filter: Filter) -> BoardAsk {
-    let mut ask = BoardAsk::new(Depth::Cut { notes: 1 });
-    ask.filter = filter;
-    ask
-}
-
-/// Five at most.
-fn five() -> NonZeroU32 {
-    NonZeroU32::new(5).expect("five")
-}
-
-/// The call `narrowed` holds and sends nothing; the call `plain`, the same
-/// call with nothing narrowed, sends one request of `op`.
-fn holds(op: &'static str, narrowed: Port, plain: Port) {
-    let got = sent("acme/widget", op, narrowed);
-    assert!(got.is_empty(), "{op}: the narrowing call is held: {got:?}");
-    let got = sent("acme/widget", op, plain);
-    assert_eq!(got.len(), 1, "{op}: the plain call is sent: {got:?}");
-}
-
-/// The list read fills the filter's `states`, `labels` and `milestone`
-/// as the GitHub adapter's own fill makes them: one IssueState for the
-/// open or closed ask, the names the call itself carries for the marks,
-/// and the milestone number for a target of one.
-#[test]
-fn the_list_fills_the_filter_words_the_question_names() {
-    let got = sent("acme/widget", "IssueList", Port::Tickets(listed_whole));
-    assert_eq!(got.len(), 1, "the three words are sent: {got:?}");
-    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
-    let body = json(&text, tehas_core::call::store_failed);
-    assert_eq!(
-        body["variables"]["states"].to_string(),
-        "[\"OPEN\"]",
-        "the state the call asks"
-    );
-    assert_eq!(
-        body["variables"]["labels"].to_string(),
-        "[\"build\"]",
-        "the mark the call names"
-    );
-    assert_eq!(
-        body["variables"]["milestone"].to_string(),
-        "\"7\"",
-        "the milestone number of the target"
-    );
-}
-
-/// Every narrowing the question carries on no word holds the list and
-/// sends nothing: the `carrying_any` the adapter takes on the search, a
-/// target that is no milestone number, and a kind, a blocker, a part or a
-/// mention, which name no word of it.
-#[test]
-fn the_list_holds_every_narrowing_no_word_carries() {
-    let cases: [(&str, Call); 6] = [
-        ("carrying any", listed_any),
-        ("a target that is no number", listed_target),
-        ("a kind", listed_kind),
-        ("a blocker", listed_blocker),
-        ("a part", listed_part),
-        ("a mention", listed_mention),
-    ];
-    for (what, call) in cases {
-        let got = sent("acme/widget", "IssueList", Port::Tickets(call));
-        assert!(
-            got.is_empty(),
-            "{what}: the narrowing call is held: {got:?}"
-        );
-    }
-}
-
-/// The recent tickets reach the plugin through the search with no filter
-/// word of the shim: the plugin composes the narrowing into the search's
-/// `q` from the call's typed filter, and a plugin that cannot serve it
-/// refuses; the shim holds nothing of a search read.
-#[test]
-fn tickets_recent_reaches_the_plugin_with_no_filter_word() {
-    let got = sent(
-        "acme/widget",
-        "IssueList",
-        Port::Tickets(|t| {
-            let _ = t.recent(&narrowing(), five());
-        }),
-    );
-    assert_eq!(got.len(), 1, "the narrowing recent is sent: {got:?}");
-    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
-    let body = json(&text, tehas_core::call::store_failed);
-    for word in ["states", "labels", "milestone"] {
-        assert!(
-            body["variables"][word].is_null(),
-            "no filter word of the shim rides the search: {word} in {}",
-            body["variables"]
-        );
-    }
-}
-
-/// The count of tickets reaches the plugin through the search as the
-/// recent read does: one request, no filter word of the shim.
-#[test]
-fn tickets_count_reaches_the_plugin_with_no_filter_word() {
-    let got = sent(
-        "acme/widget",
-        "Repository",
-        Port::Tickets(|t| {
-            let _ = t.count(&narrowing());
-        }),
-    );
-    assert_eq!(got.len(), 1, "the narrowing count is sent: {got:?}");
-    let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
-    let body = json(&text, tehas_core::call::store_failed);
-    for word in ["states", "labels", "milestone"] {
-        assert!(
-            body["variables"][word].is_null(),
-            "no filter word of the shim rides the search: {word} in {}",
-            body["variables"]
-        );
-    }
-}
-
-/// The tickets closed since a time hold a ticket filter that narrows.
-#[test]
-fn tickets_closed_since_holds_a_narrowing_filter() {
-    holds(
-        "ClosedSince",
-        Port::Tickets(|t| {
-            let _ = t.closed_since(&narrowing(), At::new(JAN_3), bound(50));
-        }),
-        Port::Tickets(|t| {
-            let _ = t.closed_since(&Filter::default(), At::new(JAN_3), bound(50));
-        }),
-    );
-}
-
-/// The board's open work holds an ask whose ticket filter narrows.
-#[test]
-fn board_open_work_holds_a_narrowing_ask() {
-    holds(
-        "OpenWork",
-        Port::Board(|b| {
-            let _ = b.open_work(&board_ask(narrowing()), bound(50));
-        }),
-        Port::Board(|b| {
-            let _ = b.open_work(&board_ask(Filter::default()), bound(50));
-        }),
-    );
-}
-
-/// The board's work item holds an ask whose ticket filter narrows.
-#[test]
-fn board_work_item_holds_a_narrowing_ask() {
-    holds(
-        "Repository",
-        Port::Board(|b| {
-            let _ = b.work_item(&number(7), &board_ask(narrowing()));
-        }),
-        Port::Board(|b| {
-            let _ = b.work_item(&number(7), &board_ask(Filter::default()));
-        }),
-    );
-}
-
-/// The board's closed work holds an ask whose ticket filter narrows.
-#[test]
-fn board_closed_work_holds_a_narrowing_ask() {
-    holds(
-        "ClosedSince",
-        Port::Board(|b| {
-            let _ = b.closed_work(&board_ask(narrowing()), At::new(JAN_3), bound(50));
-        }),
-        Port::Board(|b| {
-            let _ = b.closed_work(&board_ask(Filter::default()), At::new(JAN_3), bound(50));
-        }),
-    );
 }

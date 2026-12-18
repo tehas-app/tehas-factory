@@ -146,7 +146,7 @@ pub const RELAY_DIR: &str = "/run/tehas/relay";
 /// secret and the name git sends with it, kept fresh by the host and read
 /// by host/sandbox/tehas-git-credential. The same folder the image's gh
 /// reads stands beside it at the old place until gh-shim leaves the image:
-/// one directory, mounted twice, so a host of either age starts. The
+/// one directory, mounted twice, so image and host of either age start. The
 /// image's own age is asked first: a start of a cycle, a planning turn or
 /// a dev session refuses an image that carries no [`CREDENTIAL_HELPER`]
 /// with 78 and the name of the command that builds the image, so a folder

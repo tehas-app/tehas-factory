@@ -2,10 +2,10 @@
 //! carry, what its container is given, the slice it is started in, the
 //! issue's images it is given with `--issue`, and the lock of the session.
 //! A stub docker records its arguments, one per line, and exits at once, so
-//! no session runs. Where a case reaches no GitHub, gh is not a stub, so a
-//! call to it fails the case; the cases of the issue's images read the issue
-//! and its label events through a stub gh that answers those two reads, fetch
-//! images through a stub curl, and run the real attachment checker of
+//! no session runs. Where a case reaches no GitHub, the denied recorder of
+//! the PATH names a run of gh and fails it; the cases of the issue's images
+//! read the issue and its label events through the ports' fake, fetch images
+//! through a stub curl, and run the real attachment checker of
 //! console/attach. What the container is given is pinned here as strictly as
 //! the shell pinned it (AGENTS.md rule 4): every mount, every variable and
 //! every option, against the literal of console/cycle/tests/docker_args/.
@@ -346,7 +346,11 @@ impl Dev {
     fn new(name: &str) -> Dev {
         static CYCLE: Once = Once::new();
         let w = World::new(&format!("dev-{name}"));
-        fs::remove_file(w.t().join("bin/gh")).unwrap();
+        // The denied recorder of the PATH stands for gh: it records a run of
+        // the command and fails it, so a case that reaches it fails by name.
+        // The stub of gh goes first while the harness installs one; when the
+        // harness installs none, this removes nothing and the recorder stays.
+        let _ = fs::remove_file(w.t().join("bin/gh"));
         tehas_core::testing::install_gh_shim(&w.home).unwrap();
         w.stub("nproc", "echo 16");
         let t = w.t().to_path_buf();

@@ -103,13 +103,17 @@ pub fn host_git(w: &World) -> (PathBuf, PathBuf) {
     (upstream, checkout)
 }
 
-/// The host's fixed stubs and files: no gh at all, so a case that reaches
-/// it fails (the image cases stub it themselves), the gh shim for the
-/// attach reads, the CPU count, the git identity, Pi's settings as
-/// install.sh leaves them on a host, systemd behind the slice file, and the
-/// real attachment checker beside the home.
+/// The host's fixed stubs and files: no gh but the denied recorder of the
+/// PATH, which names and fails a case that reaches it (the image cases ask
+/// the ports' fake for their reads), the gh shim for the attach reads, the
+/// CPU count, the git identity, Pi's settings as install.sh leaves them on
+/// a host, systemd behind the slice file, and the real attachment checker
+/// beside the home.
 pub fn host_stubs(w: &World) {
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
+    // The denied recorder of the PATH stands for gh; the stub of it goes
+    // first while the harness installs one, and when the harness installs
+    // none this removes nothing and the recorder stays.
+    let _ = fs::remove_file(w.t().join("bin/gh"));
     tehas_core::testing::install_gh_shim(&w.home).unwrap();
     w.stub("nproc", "echo 16");
     w.fx(
