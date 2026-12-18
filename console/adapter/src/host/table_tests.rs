@@ -3850,7 +3850,8 @@ pub(super) fn sink_row(
         "\"pools\": [\"calls\"]".to_string(),
         "\"credential\": \"none\"".to_string(),
     ];
-    let vars = "{\"name\": \"asset\", \"ty\": \"bigid\", \"source\": \"adapter\"}".to_string();
+    let vars = "\"variables\": [{\"name\": \"asset\", \"ty\": \"bigid\", \"source\": \"adapter\"}]"
+        .to_string();
     if let Some(m) = method {
         fields.push(format!("\"method\": {}", quoted(m)));
     }

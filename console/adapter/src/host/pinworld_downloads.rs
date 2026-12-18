@@ -61,6 +61,9 @@ struct Row {
     method: String,
     /// Each adapter-given variable with its ty word.
     vars: Vec<(String, String)>,
+    /// The names of the row's instance-given variables, the words only
+    /// the host may give.
+    host_vars: Vec<String>,
 }
 
 /// The published bytes read whole, or the law falls: the word is set, so
@@ -131,18 +134,33 @@ fn published(dir: &Path) -> (Vec<Row>, Vec<(String, String)>) {
                     )
                 })
                 .collect(),
+            host_vars: r["variables"]
+                .as_array()
+                .expect("a row's variables")
+                .iter()
+                .filter(|v| v["source"].as_str() == Some("instance"))
+                .map(|v| v["name"].as_str().expect("a variable's name").to_string())
+                .collect(),
         });
     }
     (rows, hosts)
 }
 
+/// A full commit digest of lower case hex: what a `sha` row asks its
+/// word to be, forty of it, or the fill rules send the request home
+/// before the law ever reaches the row it came to read.
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
 /// The word a planted value of ty `ty` takes: a plain number for a
-/// number, a plain figure for a big id, letters for the rest.
+/// number, a plain figure for a big id, a whole commit digest for a
+/// sha, letters for the rest.
 fn planted(ty: &str) -> &'static str {
     if ty == "number" {
         "7"
     } else if ty == "bigid" {
         "4711"
+    } else if ty == "sha" {
+        SHA
     } else {
         "abc123"
     }
@@ -204,12 +222,15 @@ fn args_of(row: &Row) -> Vec<(&'static str, &'static [&'static str])> {
 }
 
 /// The single planted word of ty `ty` as a standing list, so the args of
-/// a row need no temporary to borrow.
+/// a row need no temporary to borrow. The words are the very ones
+/// `planted` gives, read from it so the two paths of a row fill alike.
 fn planted_values(ty: &str) -> &'static [&'static str] {
     if ty == "number" {
         &["7"]
     } else if ty == "bigid" {
         &["4711"]
+    } else if ty == "sha" {
+        &[SHA]
     } else {
         &["abc123"]
     }
@@ -593,4 +614,233 @@ fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
             );
         }
     }
+}
+
+/// The same walk on the direct road with the factory's token lent: every
+/// factory row of the shipped files goes to its bytes, the token on its
+/// first hop and on no other. The rows of the store's own host are
+/// answered with the store's signed redirect, so their hop onto the
+/// download host of the very same call wears no credential of anyone's;
+/// a row of no credential wears none either, token though there is one
+/// to lend. The words the request left on are the row's own host and
+/// path, and the bytes of the answer reach the caller's writer.
+#[test]
+fn the_lent_token_rides_the_factory_rows_on_the_direct_road_and_no_further() {
+    let Some(dir) = pinworld() else { return };
+    let (rows, hosts) = published(&dir);
+    let table = published_table(&dir);
+    let bytes: Vec<u8> = b"lent-bytes".to_vec();
+    let mut factory_walked = 0;
+    for row in &rows {
+        let twin = if row.class == "factory" {
+            let twin = rows
+                .iter()
+                .find(|t| t.origin != "api" && t.method == row.method && t.origin != row.origin)
+                .expect("the call lists a download row of the store");
+            Some(twin)
+        } else {
+            None
+        };
+        let answers = match &twin {
+            None => vec![(200u16, Vec::new(), bytes.clone())],
+            Some(twin) => {
+                let twin_host = hosts
+                    .iter()
+                    .find(|(id, _)| *id == twin.origin)
+                    .map(|(_, h)| h.clone())
+                    .expect("the twin's origin stands in the entry");
+                vec![
+                    (
+                        302,
+                        vec![(
+                            "location".to_string(),
+                            format!(
+                                "https://{twin_host}{}?Sig=abc123&Exp=4711",
+                                filled_path(twin)
+                            ),
+                        )],
+                        Vec::new(),
+                    ),
+                    (200, Vec::new(), bytes.clone()),
+                ]
+            }
+        };
+        let wire = Arc::new(Scripted {
+            answers: Mutex::new(answers.into()),
+            seen: Mutex::new(Vec::new()),
+            up: false,
+        });
+        let keys = LawKeys {
+            asked: Mutex::new(Vec::new()),
+        };
+        let grant = tehas_adapter_api::http::grant::Grant::with_reach(
+            table.origins.clone(),
+            &[],
+            &[],
+            table
+                .reach
+                .clone()
+                .expect("the published entry holds a reach"),
+        )
+        .expect("the grant is made");
+        let mut gate = Gate::new(
+            "p",
+            "i",
+            Some(REPOSITORY),
+            grant,
+            limits(),
+            Shared(wire.clone()),
+            keys,
+        );
+        let vals = args_of(row);
+        let args = given(&vals);
+        let call = table
+            .call(&row.method, &args)
+            .expect("the published method is routed");
+        gate.begin(call, Instant::now() + Duration::from_secs(30), None)
+            .expect("the call begins");
+        let mut into: Vec<u8> = Vec::new();
+        let out = gate.request_sink(ask(row), row.size, &mut into);
+        assert!(
+            out.is_ok(),
+            "on the direct road the download leaves: {out:?}"
+        );
+        assert_eq!(into, bytes, "the bytes reach the writer on the direct road");
+        let seen = wire.seen();
+        assert_eq!(
+            seen.len(),
+            if twin.is_some() { 2 } else { 1 },
+            "one request serves the row, and the signed redirect one more"
+        );
+        if row.class == "factory" {
+            factory_walked += 1;
+            assert_eq!(
+                seen[0].credential.as_deref(),
+                Some("pin-token"),
+                "the factory row of {} leaves under the very token its row names",
+                row.operation
+            );
+        } else {
+            assert_eq!(
+                seen[0].credential, None,
+                "a row of no credential takes nobody's token though one stands lent"
+            );
+        }
+        if twin.is_some() {
+            assert_eq!(
+                seen[1].credential, None,
+                "the signed hop of {} wears no credential of anyone's",
+                row.operation
+            );
+        }
+    }
+    assert_eq!(
+        factory_walked, 6,
+        "the release ships six factory rows and all six went"
+    );
+}
+
+/// The shipped rows that stand on instance words refuse a foreign owner
+/// and name, direct and behind a gateway alike: the request that gives
+/// what the host alone fills is refused before a byte leaves, for the
+/// instance's words are the host's to give and no request turns them
+/// into another's (10.2, the one instance these laws stand on).
+#[test]
+fn a_foreign_owner_and_name_is_refused_on_the_shipped_rows_direct_and_behind_a_gateway() {
+    let Some(dir) = pinworld() else { return };
+    let (rows, _) = published(&dir);
+    let table = published_table(&dir);
+    let mut walked = 0;
+    for row in &rows {
+        if row.host_vars.is_empty() {
+            continue;
+        }
+        walked += 1;
+        let vals = args_of(row);
+        let args = given(&vals);
+        let ask_foreign = || {
+            let mut ask = ask(row);
+            for name in &row.host_vars {
+                ask.args.push((name.clone(), "not-mine".to_string()));
+            }
+            ask
+        };
+        // Direct: the host's own request path, nothing scripted to
+        // answer, for nothing may go out.
+        let wire = Arc::new(Scripted {
+            answers: Mutex::new(VecDeque::new()),
+            seen: Mutex::new(Vec::new()),
+            up: false,
+        });
+        let mut d = Data::with_wire(
+            "p",
+            "i",
+            Vec::new(),
+            Some(table.clone()),
+            Box::new(Shared(wire.clone())),
+            &[],
+            tehas_adapter_api::lend::Desk::new(limits().renew),
+        )
+        .expect("the data starts");
+        d.enter(Some((row.method.as_str(), &args)), At::new(now_secs() + 30));
+        let mut into: Vec<u8> = Vec::new();
+        let out = Sinks::request_sink(&mut d, ask_foreign(), row.size, &mut into);
+        assert!(
+            out.is_err(),
+            "the foreign pair is refused on the direct road: {} {out:?}",
+            row.operation
+        );
+        assert!(
+            wire.seen().is_empty() && into.is_empty(),
+            "nothing went out and nothing stands for the foreign pair, direct: {}",
+            row.operation
+        );
+        // Behind a gateway: the same pair, refused before its first byte
+        // there too.
+        let wire = Arc::new(Scripted {
+            answers: Mutex::new(VecDeque::new()),
+            seen: Mutex::new(Vec::new()),
+            up: true,
+        });
+        let keys = LawKeys {
+            asked: Mutex::new(Vec::new()),
+        };
+        let grant = tehas_adapter_api::http::grant::Grant::with_reach(
+            table.origins.clone(),
+            &[],
+            &[],
+            table
+                .reach
+                .clone()
+                .expect("the published entry holds a reach"),
+        )
+        .expect("the grant is made");
+        let mut gate = Gate::new(
+            "p",
+            "i",
+            Some(REPOSITORY),
+            grant,
+            limits(),
+            Shared(wire.clone()),
+            keys,
+        );
+        let call = table
+            .call(&row.method, &args)
+            .expect("the published method is routed");
+        gate.begin(call, Instant::now() + Duration::from_secs(30), None)
+            .expect("the call begins");
+        let mut into: Vec<u8> = Vec::new();
+        let out = gate.request_sink(ask_foreign(), row.size, &mut into);
+        assert!(
+            out.is_err(),
+            "the foreign pair is refused behind the gateway: {} {out:?}",
+            row.operation
+        );
+        assert!(
+            wire.seen().is_empty() && into.is_empty(),
+            "nothing went out and nothing stands for the foreign pair, gateway: {}",
+            row.operation
+        );
+    }
+    assert_eq!(walked, 5, "five shipped rows stand on instance words");
 }

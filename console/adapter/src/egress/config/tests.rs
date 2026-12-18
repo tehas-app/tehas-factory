@@ -2014,6 +2014,87 @@ fn sink_into(
     up.send_into(&out, limit, into)
 }
 
+/// The streamed read the direct road runs brings a whole package into
+/// the writer: an answer of sixty MiB, far past the sixteen the plain
+/// read holds itself to, arrives whole under the size the row expects,
+/// and one byte over that size is refused with the bytes already written
+/// left written, never to be taken for the file (tehas-app/tehas-factory#5526).
+#[test]
+fn the_direct_road_streams_a_whole_package_past_the_answer_cap() {
+    const PACKAGE: usize = 60 << 20;
+    const ANSWER_CAP: u32 = 16 << 20;
+    let body = vec![b'p'; PACKAGE];
+    let answer = answer_bytes(FINE, &[("content-type", "application/octet-stream")], &body);
+    // The whole package, under a row's size that holds it: it arrives
+    // entire, though the plain read would have refused it at the cap.
+    let f = fake(A, vec![Act::Answer(answer.clone())]);
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let dial = super::send::Dial::from(&*up.0);
+    let request = hyper::Request::builder()
+        .method("GET")
+        .uri("/package.bin")
+        .version(hyper::Version::HTTP_11)
+        .header("host", NAME)
+        .header("accept-encoding", "identity")
+        .body(http_body_util::Full::new(hyper::body::Bytes::new()))
+        .expect("the law's request forms");
+    let mut written: Vec<u8> = Vec::new();
+    let got = super::send::streamed_to(
+        &dial,
+        request,
+        Instant::now() + Duration::from_secs(120),
+        ANSWER_CAP,
+        PACKAGE as u64 + (1 << 20),
+        vec![IpAddr::V4(HERE)],
+        &mut written,
+    );
+    match got {
+        Ok(answered) => assert_eq!(answered.status, FINE, "the package streams through"),
+        Err(why) => panic!("the package streams through: {why:?}"),
+    }
+    assert_eq!(written.len(), PACKAGE, "the whole of it reaches the writer");
+    assert!(
+        written.iter().all(|&b| b == b'p'),
+        "the bytes that came are the bytes written"
+    );
+    drop(f);
+    // One byte over the size the row expects is refused, and what the
+    // stream had already written stays written: the answer never said
+    // it was whole, and those bytes are the caller's to throw away.
+    let f = fake(A, vec![Act::Answer(answer)]);
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let dial = super::send::Dial::from(&*up.0);
+    let request = hyper::Request::builder()
+        .method("GET")
+        .uri("/package.bin")
+        .version(hyper::Version::HTTP_11)
+        .header("host", NAME)
+        .header("accept-encoding", "identity")
+        .body(http_body_util::Full::new(hyper::body::Bytes::new()))
+        .expect("the law's request forms");
+    let mut partial: Vec<u8> = Vec::new();
+    let got = super::send::streamed_to(
+        &dial,
+        request,
+        Instant::now() + Duration::from_secs(120),
+        ANSWER_CAP,
+        PACKAGE as u64 - 1,
+        vec![IpAddr::V4(HERE)],
+        &mut partial,
+    );
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::TooLarge),
+        "one byte over the row's size is refused"
+    );
+    assert!(
+        !partial.is_empty() && (partial.len() as u64) < PACKAGE as u64,
+        "the bytes the stream wrote stay written: {}",
+        partial.len()
+    );
+    drop(f);
+}
+
 /// A sink's gzipped 200 inflates under the gate's own answer cap, never
 /// under the caller's limit: a supplier that compresses a bomb bigger
 /// than the cap is refused there however wide the caller's bound is, and

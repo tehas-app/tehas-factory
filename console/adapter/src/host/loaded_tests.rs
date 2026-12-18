@@ -1363,10 +1363,17 @@ impl Wire for Streaming {
 
 /// The row's expect size walls the stream, the port's limit above it
 /// doing nothing to widen that wall (10.2, tehas-app/tehas-factory#5557):
-/// an answer longer than the row expects ends the call and leaves no
-/// file, the bytes being checked before any of them is passed on; the
-/// answer the row expects of reaches the caller's writer whole, and the
-/// request left on the row's host and path.
+/// an answer longer than the row expects ends the call; the answer the
+/// row expects of reaches the caller's writer whole, and the request
+/// left on the row's host and path. Where a wire reads the answer whole
+/// before passing any byte on, as this law's scripted one does, the
+/// writer stays empty: nothing is ever passed on of an answer too long.
+/// Where a wire streams, as the gateway and the direct road do, the
+/// bytes already written stay written, past the row's wall and all: the
+/// answer never said it was whole, and the caller throws those bytes
+/// away with the refused call, for a file stands only where the answer
+/// says the whole of it arrived. This law's wire is the whole-read one,
+/// so its writer may be read empty.
 #[test]
 fn a_download_answer_longer_than_the_row_expects_leaves_no_file() {
     let seen = Seen::default();

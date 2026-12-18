@@ -574,6 +574,75 @@ mod tests {
         &AT
     }
 
+    /// `call_as` on the sink's road: the very request handed to
+    /// `send_into`, under a row's size, into a writer the law reads
+    /// back. A refusal before the socket answers alike on both roads;
+    /// the laws below hold the two to the same answers shape for shape.
+    fn call_into(
+        wire: &Direct,
+        method: &str,
+        url: &str,
+        credential: Option<&Token>,
+        class: Credential,
+        deadline: Instant,
+        resolved: &[(&str, &[IpAddr])],
+    ) -> Result<Incoming, Fault> {
+        let url = Url::parse(url).expect("a url");
+        let resolved: Vec<(String, Vec<IpAddr>)> = resolved
+            .iter()
+            .map(|(name, at)| (name.to_string(), at.to_vec()))
+            .collect();
+        let out = outgoing(method, &url, credential, class, deadline, &resolved);
+        let mut wire = wire.clone();
+        let mut into: Vec<u8> = Vec::new();
+        wire.send_into(&out, 1 << 20, &mut into)
+    }
+
+    /// The sink's road meets the plain road's locks alike: every shape
+    /// that sends nothing and answers `Sent::No` on the plain road
+    /// answers so on the sink's, with the writer left empty, so no
+    /// streamed request slips a token past the row lock (5515, 5526).
+    #[test]
+    fn the_sink_road_meets_the_plain_road_locks_alike() {
+        let wire = rows_wire();
+        let gone = Some(Fault::Unavailable(Sent::No));
+        let shapes: [(&str, &str); 4] = [
+            ("GET", "https://web.example/user-attachments/assets/7?x=1"),
+            ("POST", "https://web.example/user-attachments/assets/7"),
+            ("GET", "https://mirror.example/user-attachments/assets/7"),
+            ("GET", "https://web.example/user-attachments/assets/7/extra"),
+        ];
+        for (method, url) in shapes {
+            let host = url
+                .split('/')
+                .nth(2)
+                .expect("the law's urls name their host")
+                .to_string();
+            let sink = call_into(
+                &wire,
+                method,
+                url,
+                Some(&token()),
+                Credential::Factory,
+                spent(),
+                &[(host.as_str(), dialed_at())],
+            )
+            .err();
+            let plain = call_as(
+                &wire,
+                method,
+                url,
+                Some(&token()),
+                Credential::Factory,
+                spent(),
+                &[(host.as_str(), dialed_at())],
+            )
+            .err();
+            assert_eq!(sink, gone, "{method} {url}: the sink road must refuse");
+            assert_eq!(sink, plain, "{method} {url}: the two roads refuse alike");
+        }
+    }
+
     /// The release's pin commit, another commit, and a digest of the
     /// shape the entry keeps: written from their digits so no name of a
     /// real object stands in this file.
@@ -952,7 +1021,7 @@ mod tests {
         let t = token();
         let none: Vec<(String, Vec<IpAddr>)> = Vec::new();
         let riding = outgoing("GET", &row, Some(&t), Credential::Factory, spent(), &none);
-        let request = head(&riding, "web.example").expect("the riding request builds");
+        let request = head(&riding, "web.example", false).expect("the riding request builds");
         let auth = request
             .headers()
             .get(hyper::header::AUTHORIZATION)
@@ -988,7 +1057,7 @@ mod tests {
         ] {
             let url = Url::parse(url).expect("a url");
             let bare = outgoing(method, &url, None, Credential::None, spent(), &none);
-            let request = head(&bare, host).expect("the bare shape of the row builds");
+            let request = head(&bare, host, false).expect("the bare shape of the row builds");
             assert!(
                 request
                     .headers()
@@ -1108,7 +1177,7 @@ mod tests {
                 wire.row_asks(&riding, host),
                 "the shipped row takes the token for the factory's call"
             );
-            let request = head(&riding, host).expect("the shipped row's request builds");
+            let request = head(&riding, host, false).expect("the shipped row's request builds");
             let auth = request
                 .headers()
                 .get(hyper::header::AUTHORIZATION)
@@ -1154,7 +1223,7 @@ mod tests {
             );
             let parsed = Url::parse(&url).expect("the download row fills to a url");
             let bare = outgoing("GET", &parsed, None, Credential::None, spent(), &none);
-            let request = head(&bare, host).expect("the bare download request builds");
+            let request = head(&bare, host, false).expect("the bare download request builds");
             assert!(
                 request
                     .headers()
@@ -1425,8 +1494,8 @@ mod tests {
             wire.row_asks(&out, "web.example"),
             "the wire's own lock takes the call the gate sent"
         );
-        let request =
-            head(&out, "web.example").expect("the wire builds the request the dialing takes");
+        let request = head(&out, "web.example", false)
+            .expect("the wire builds the request the dialing takes");
         assert_eq!(
             request
                 .headers()
