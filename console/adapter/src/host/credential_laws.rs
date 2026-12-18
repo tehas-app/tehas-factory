@@ -7,6 +7,7 @@
 //! and the held adapter's unsent end: an end other than Forbidden is
 //! the desk's own witness that the guard let the call through.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 
@@ -14,10 +15,23 @@ use tehas_adapter_api::credential::{Args, CredentialHost, Method};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::Socket;
-use tehas_ports::{Outcome, Passing, Sent};
+use tehas_ports::{At, Outcome, Passing, Sent};
 
 use super::sent_tests::common::{component, temp, Kind};
-use super::table_tests::{corpus_reach, REPO};
+use super::table_tests::{
+    comments, corpus_reach, given, load, operations_file, persisted, rest, Op, REPO,
+};
+
+/// The two instance words of the laws' persisted routes, with `extra`
+/// the call's own typed values beside them.
+fn repository_vars<'a>(extra: &[(&'a str, &'a str, &'a str)]) -> Vec<(&'a str, &'a str, &'a str)> {
+    let mut all = vec![
+        ("owner", "text(100)", "instance"),
+        ("name", "text(100)", "instance"),
+    ];
+    all.extend_from_slice(extra);
+    all
+}
 use super::{limits, CredentialDesk, Runtime};
 
 /// The five calls, in the order the laws walk them.
@@ -98,4 +112,408 @@ fn the_cycle_socket_holds_no_forbidden_for_any_of_the_five() {
             method.word()
         );
     }
+}
+
+/// One row of the credential ports, as the published entry gives them:
+/// the asked origin, the one place, the five bounds it needs, and the
+/// ports it answers alone.
+fn cred_row(
+    verb: &str,
+    path: &str,
+    credential: tehas_ports::Class,
+    methods: &[&str],
+    vars: &[(&str, tehas_ports::Var)],
+    body: Option<tehas_ports::Shape>,
+    answer: Option<tehas_ports::Answer>,
+    app: Option<tehas_ports::AppSpec>,
+    grants: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    needs: Option<BTreeMap<String, String>>,
+) -> tehas_ports::Exact {
+    tehas_ports::Exact {
+        origin: "api".to_string(),
+        method: verb.to_string(),
+        path: path.to_string(),
+        vars: vars
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.clone()))
+            .collect(),
+        keys: BTreeMap::new(),
+        body,
+        credential,
+        search: None,
+        methods: methods.iter().map(|m| m.to_string()).collect(),
+        at: None,
+        answer,
+        app,
+        grants,
+        needs,
+        pages: None,
+        form: None,
+    }
+}
+
+/// One variable of a row: its kind and the source that fills it.
+fn cred_var(ty: &str, source: tehas_ports::Source) -> tehas_ports::Var {
+    tehas_ports::Var {
+        ty: ty.to_string(),
+        source,
+        after: None,
+    }
+}
+
+/// The path an answer takes one word by, member by member.
+fn taken(words: &[&str]) -> Vec<tehas_ports::Member> {
+    words
+        .iter()
+        .map(|w| tehas_ports::Member::Word(w.to_string()))
+        .collect()
+}
+
+/// The App's shape of the mint, and the scopes it may ask: the words of
+/// the published entry, `full` holding every other scope and `needs`
+/// the permissions `full` cannot do without.
+fn mint_app() -> tehas_ports::AppSpec {
+    tehas_ports::AppSpec {
+        assertion: "jwt-rs256".to_string(),
+        levels: ["read", "write", "admin"]
+            .iter()
+            .map(|w| w.to_string())
+            .collect(),
+        beside: [("metadata".to_string(), "read".to_string())]
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The scopes the mint may ask, each with its permissions.
+fn mint_grants() -> BTreeMap<String, BTreeMap<String, String>> {
+    let perms = |list: &[(&str, &str)]| {
+        list.iter()
+            .map(|(n, l)| (n.to_string(), l.to_string()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    [
+        (
+            "full".to_string(),
+            perms(&[
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+            ]),
+        ),
+        ("read".to_string(), perms(&[("contents", "read")])),
+        ("files".to_string(), perms(&[("contents", "read")])),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// What `full` cannot do without, within it.
+fn mint_needs() -> BTreeMap<String, String> {
+    [
+        ("contents", "write"),
+        ("issues", "write"),
+        ("pull_requests", "write"),
+    ]
+    .iter()
+    .map(|(n, l)| (n.to_string(), l.to_string()))
+    .collect()
+}
+
+/// The rows of the five calls, the mint's with the read of the grant
+/// sent before the write of the token, as the published entry has them.
+/// With `group` false the row of the group question goes missing: the
+/// entry then answers four of the five and none the fifth.
+fn five_rows(group: bool) -> Vec<tehas_ports::Exact> {
+    let mut rows = vec![
+        cred_row(
+            "GET",
+            "/app",
+            tehas_ports::Class::App,
+            &["credentials.app"],
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        cred_row(
+            "GET",
+            "/repos/{owner}/{name}/installation",
+            tehas_ports::Class::App,
+            &["credentials.mint"],
+            &[
+                ("owner", cred_var("word", tehas_ports::Source::Instance)),
+                ("name", cred_var("word", tehas_ports::Source::Instance)),
+            ],
+            None,
+            Some(tehas_ports::Answer {
+                take: [("granted".to_string(), taken(&["permissions"]))]
+                    .into_iter()
+                    .collect(),
+                equal: [("repository_selection".to_string(), "selected".to_string())]
+                    .into_iter()
+                    .collect(),
+                standings: BTreeMap::new(),
+                show: None,
+            }),
+            Some(mint_app()),
+            Some(mint_grants()),
+            Some(mint_needs()),
+        ),
+        cred_row(
+            "POST",
+            "/app/installations/{grant}/access_tokens",
+            tehas_ports::Class::App,
+            &["credentials.mint"],
+            &[
+                ("grant", cred_var("number", tehas_ports::Source::Taken)),
+                ("name", cred_var("text(100)", tehas_ports::Source::Instance)),
+            ],
+            Some(tehas_ports::Shape::Map(
+                [
+                    (
+                        "repository".to_string(),
+                        tehas_ports::Shape::Text("{name}".to_string()),
+                    ),
+                    (
+                        "permissions".to_string(),
+                        tehas_ports::Shape::Text("{scope}".to_string()),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            )),
+            Some(tehas_ports::Answer {
+                take: [
+                    ("token".to_string(), taken(&["token"])),
+                    ("until".to_string(), taken(&["expires_at"])),
+                    ("project".to_string(), taken(&["repository", "full_name"])),
+                    ("project-id".to_string(), taken(&["repository", "id"])),
+                    ("permissions".to_string(), taken(&["permissions"])),
+                ]
+                .into_iter()
+                .collect(),
+                equal: [("repository_selection".to_string(), "selected".to_string())]
+                    .into_iter()
+                    .collect(),
+                standings: BTreeMap::new(),
+                show: Some(vec!["expires_at".to_string()]),
+            }),
+            Some(mint_app()),
+            Some(mint_grants()),
+            Some(mint_needs()),
+        ),
+        cred_row(
+            "GET",
+            "/user",
+            tehas_ports::Class::Taken,
+            &["credentials.signed_in"],
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        cred_row(
+            "POST",
+            "/app-manifests/{code}/conversions",
+            tehas_ports::Class::None,
+            &["credentials.app_made"],
+            &[("code", cred_var("code", tehas_ports::Source::Taken))],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+    ];
+    if group {
+        rows.push(cred_row(
+            "GET",
+            "/users/{group}",
+            tehas_ports::Class::None,
+            &["credentials.is_group"],
+            &[("group", cred_var("login", tehas_ports::Source::Argument))],
+            None,
+            None,
+            None,
+            None,
+            None,
+        ));
+    }
+    rows
+}
+
+/// The reach the plan's laws hold: the laws' provider and the rows of
+/// the five, whole or with the group question's row gone.
+fn five_reach(group: bool) -> tehas_ports::Reach {
+    let mut reach = corpus_reach();
+    reach.exact.extend(five_rows(group));
+    reach
+}
+
+/// The table the plan's laws install beside the component: a read and a
+/// write of the laws' comments, so the origins carry both verbs and a
+/// body, and the component is held by nothing.
+fn plan_table() -> (String, String) {
+    let routes = vec![
+        rest("things.read", "GET", comments(), &[]),
+        rest("things.write", "POST", comments(), &[]),
+        persisted(
+            "BoardOnePull",
+            &repository_vars(&[("number", "number", "argument")]),
+        ),
+    ];
+    let methods = |name: &str, writes: u32, ops: &[&str]| {
+        let ops: Vec<String> = ops.iter().map(|o| format!("\"{o}\"")).collect();
+        format!(
+            "\"{name}\": {{\"credential\": \"none\", \"writes\": {writes}, \"operations\": [{}]}}",
+            ops.join(", ")
+        )
+    };
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        [
+            methods("tickets.things_read", 0, &["things.read"]),
+            methods("ticket-writes.things_write", 1, &["things.write"]),
+            methods("board.open_change", 0, &["BoardOnePull"]),
+        ]
+        .join(", ")
+    );
+    (table, operations_file(&[Op::of("BoardOnePull")]))
+}
+
+/// The desk of the plan's laws: the asking component with the table of
+/// the ordinary routes beside it, the entry holding the reach of
+/// the five rows, and no way out.
+fn five_desk(group: bool) -> CredentialDesk {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, component(Kind::Ask)).expect("the component is written");
+    let dist = dir.0.join("dist");
+    fs::create_dir(&dist).expect("the release folder stands beside the component");
+    let (table, ops) = plan_table();
+    fs::write(dist.join("routes.json"), table).expect("the table is written");
+    fs::write(dist.join("operations.json"), ops).expect("the operations stand with it");
+    let rt = Runtime::open_for(&wasm, "i", &[], Some(REPO), &five_reach(group))
+        .expect("the engine starts");
+    assert!(
+        rt.held().is_none(),
+        "the desk's adapter must not be held: {}",
+        rt.held().unwrap_or_default()
+    );
+    CredentialDesk::new(Arc::new(rt), None, false)
+}
+
+/// The end a call must reach to have run: the component of the laws
+/// traps its credential export, so a call the guard let through and the
+/// entry planned ends on the unread answer of the row it never read
+/// back. A refusal above all is a call that began nothing.
+fn ran(d: &CredentialDesk, method: Method) {
+    assert_eq!(
+        ask(d, Socket::Cycle, method),
+        Err(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
+        "{} is planned from the entry's rows and runs to the component",
+        method.word()
+    );
+}
+
+/// The five calls go under the rows of the vetted entry alone: with no
+/// route of any table naming them, each one begins from the exact rows
+/// whose methods name it and runs to the component. None dies refused
+/// for want of a table route (tehas-app/tehas-factory#5533).
+#[test]
+fn the_five_calls_go_under_the_rows_of_the_vetted_entry() {
+    let d = five_desk(true);
+    for method in FIVE {
+        ran(&d, method);
+    }
+}
+
+/// One call goes under its own row and no row answers for another: the
+/// entry whose rows name no group question refuses that one call at the
+/// entry, while each of the four its rows do name goes on running
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn an_entry_that_lacks_the_row_of_one_call_refuses_that_call_alone() {
+    let d = five_desk(false);
+    assert_eq!(
+        ask(&d, Socket::Cycle, Method::IsGroup),
+        Err(Outcome::Refused(tehas_ports::Refusal::Unsupported)),
+        "no row of the entry names the group question, so it is refused at the entry"
+    );
+    for method in FIVE {
+        if method == Method::IsGroup {
+            continue;
+        }
+        ran(&d, method);
+    }
+}
+
+/// A component that asks by a credentials word begins no route, whatever
+/// its own table names: the methods of the table stay closed over the
+/// five, so the request its entry then makes is refused as one off any
+/// route and nothing reaches the wire (tehas-app/tehas-factory#5533).
+#[test]
+fn a_component_that_asks_by_a_credentials_word_begins_no_route() {
+    use super::loaded_tests::{data, Seen};
+    use super::now_secs;
+    use tehas_adapter_api::bindings::tehas::adapter::http as wh;
+    let seen = Seen::default();
+    let routes = vec![
+        rest("things.read", "GET", comments(), &[]),
+        rest("things.write", "POST", comments(), &[]),
+    ];
+    let methods = |name: &str, writes: u32, ops: &[&str]| {
+        let ops: Vec<String> = ops.iter().map(|o| format!("\"{o}\"")).collect();
+        format!(
+            "\"{name}\": {{\"credential\": \"none\", \"writes\": {writes}, \"operations\": [{}]}}",
+            ops.join(", ")
+        )
+    };
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}], \"methods\": {{{}}}}}",
+        routes.join(", "),
+        [
+            methods("credentials.mint", 0, &["things.read"]),
+            methods("ticket-writes.things_write", 1, &["things.write"]),
+        ]
+        .join(", ")
+    );
+    let t = load(&table, None, &five_reach(true), Some(REPO))
+        .expect("the table of the credential word loads");
+    let mut d = data(Some(t), &seen);
+    let no = given(&[]);
+    d.enter(
+        Some((
+            "credentials.mint",
+            &no as &dyn Fn(&str) -> Option<Vec<String>>,
+        )),
+        At::new(now_secs() + 30),
+    );
+    let got = wh::Host::request(
+        &mut d,
+        wh::Outbound {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: "/repos/acme/widgets/issues/7/comments".to_string(),
+            args: Vec::new(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+        },
+    );
+    assert_eq!(
+        got,
+        Err(wh::Error::Refused(wh::Rule::Route)),
+        "a credentials word begins no route of the table"
+    );
+    assert!(
+        seen.all().is_empty(),
+        "a credentials word sends nothing to the wire"
+    );
 }
