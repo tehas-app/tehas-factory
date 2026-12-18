@@ -114,11 +114,6 @@ fn world() -> &'static str {
 /// import map the gate writes (floating 6).
 const VIEW_PACKAGES: [&str; 2] = ["solid-js", "@solidjs/web"];
 
-/// The hosts a vendor library's git upstream may stand on, part 3 :490:
-/// the release names them, and the fetch builds its URL only from the
-/// parsed form of the upstream. Today, one.
-const GIT_HOSTS: [&str; 1] = ["github.com"];
-
 /// Where the gate serves the kit on a plugin's origin (floating 6.3).
 const KIT: &str = "dist/view/_kit/";
 const KIT_FILES: [&str; 2] = ["dist/view/_kit/island.js", "dist/view/_kit/kit.css"];
@@ -874,15 +869,21 @@ enum Side {
 }
 
 /// Vet `files`, each a file of `dist/` by its path in the repository, for
-/// the plugin `m`.
-pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
+/// the plugin `m`. `hosts` names the git hosts a vendor library's upstream
+/// may stand on (the readers module of the release's own file).
+pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)], hosts: &super::hosts::Hosts) -> Vetted {
     let reviewed: Vec<&str> = REVIEWED.iter().map(|(sha, _)| *sha).collect();
-    vet_with(m, files, &reviewed)
+    vet_with(m, files, &reviewed, hosts)
 }
 
 /// [`vet`], with the libraries of the sha256s `reviewed` let through with
 /// `Function` and `constructor`.
-fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vetted {
+fn vet_with(
+    m: &Manifest,
+    files: &[(String, Vec<u8>)],
+    reviewed: &[&str],
+    hosts: &super::hosts::Hosts,
+) -> Vetted {
     let mut out = Vec::new();
     let paths: BTreeSet<&str> = files
         .iter()
@@ -1045,13 +1046,13 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
     // not name would take it where no rule of the request gate reaches.
     for v in &m.vendor {
         if let Some(Upstream::Git { host, .. }) = manifest::upstream(&v.upstream) {
-            if !GIT_HOSTS.contains(&host.as_str()) {
+            if !hosts.names(&host) {
                 out.push(format!(
                     "{}: upstream {} names the host {}, and the release names none but {}",
                     super::shown(&format!("{VENDOR}{}", v.name), true),
                     super::shown(&v.upstream, true),
                     super::shown(&host, true),
-                    GIT_HOSTS.join(" ")
+                    hosts.listed().join(" ")
                 ));
             }
         }
@@ -1576,7 +1577,7 @@ mod tests {
         "import { fs } from \"tehas\";\nexport function run(ctx) { fs.write(\"/out/a\", ctx); }\n";
 
     fn refused(m: &Manifest, got: &[(String, Vec<u8>)]) -> Vec<String> {
-        vet(m, got).refusals
+        vet(m, got, &crate::plugin::hosts::shipped()).refusals
     }
 
     /// A wasm module's bytes: a core module's header, padded.
@@ -1614,7 +1615,7 @@ mod tests {
             ),
             ("dist/view/lib/render.js", "export const render = (a) => a / 2;\n"),
         ]);
-        let v = vet(&m, &got);
+        let v = vet(&m, &got, &crate::plugin::hosts::shipped());
         assert!(v.refusals.is_empty(), "{:?}", v.refusals);
         assert_eq!(v.sha256, sha256(&got));
     }
@@ -1708,7 +1709,7 @@ mod tests {
         .unwrap();
         let mut got = files(&[("dist/wasm/relay.wasm", ""), ("dist/routes.json", routes)]);
         got.extend(ops.map(|o| ("dist/operations.json".to_string(), o.as_bytes().to_vec())));
-        vet(&m, &got)
+        vet(&m, &got, &crate::plugin::hosts::shipped())
             .refusals
             .into_iter()
             .filter(|w| {
@@ -2079,7 +2080,12 @@ mod tests {
             ("dist/vendor/lib/o.js", &other),
         ]);
         let reviewed = crate::sum::sha256_hex(lib.as_bytes());
-        let v = vet_with(&m, &got, &[reviewed.as_str()]);
+        let v = vet_with(
+            &m,
+            &got,
+            &[reviewed.as_str()],
+            &crate::plugin::hosts::shipped(),
+        );
         let of = |file: &str| -> Vec<&String> {
             v.refusals
                 .iter()
