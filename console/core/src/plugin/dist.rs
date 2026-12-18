@@ -578,7 +578,8 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
         let segs: Vec<&str> = row.path.split('/').skip(1).collect();
         let host_word = |i: usize, word: &str| {
             segs.get(i).copied().and_then(bound) == Some(word)
-                && row.vars
+                && row
+                    .vars
                     .get(word)
                     .is_some_and(|v| v.source == tehas_ports::Source::Instance)
         };

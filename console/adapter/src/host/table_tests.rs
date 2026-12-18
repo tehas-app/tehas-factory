@@ -2981,9 +2981,12 @@ fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
     ));
     load_at(
         &none_table(
-            &["{\"operation\": \"assets.read\", \"kind\": \"rest\", \"method\": \"GET\", \
+            &[
+                "{\"operation\": \"assets.read\", \"kind\": \"rest\", \"method\": \"GET\", \
                 \"path\": \"/files/plain\", \"origin\": \"api\", \"keys\": [], \
-                \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}".to_string()],
+                \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}"
+                    .to_string(),
+            ],
             &[("assets.read", "none", 0, &["assets.read"])],
         ),
         None,
@@ -3035,7 +3038,9 @@ fn token_row_laws() -> (String, tehas_ports::Reach) {
         &[("assets.read", "factory", 0, &["assets.read"])],
     );
     let mut reach = cred_reach();
-    reach.exact.push(token_row(tehas_ports::Class::Factory, &["assets.read"]));
+    reach
+        .exact
+        .push(token_row(tehas_ports::Class::Factory, &["assets.read"]));
     (table, reach)
 }
 
@@ -3068,7 +3073,9 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // A row of another word at its place is no row of the route: refused
     // the same, beside its neighbour on the same origin.
     let mut reach = cred_reach();
-    reach.exact.push(token_row(tehas_ports::Class::None, &["assets.read"]));
+    reach
+        .exact
+        .push(token_row(tehas_ports::Class::None, &["assets.read"]));
     let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row of the neighbour's word carries no token"),
         Err(why) => why,
@@ -3083,7 +3090,9 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // load reads the methods, not the path alone, and the route's own
     // method stands outside it.
     let mut reach = cred_reach();
-    reach.exact.push(token_row(tehas_ports::Class::Factory, &["assets.list"]));
+    reach
+        .exact
+        .push(token_row(tehas_ports::Class::Factory, &["assets.list"]));
     let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row naming another method of the port carries no token for this route"),
         Err(why) => why,
@@ -3132,20 +3141,14 @@ fn a_token_row_begins_fixed_or_with_the_projects_own_words() {
             ],
         ),
     ] {
-        assert_eq!(
-            row_of(path, &vars),
-            None,
-            "{path} begins as the law allows"
-        );
+        assert_eq!(row_of(path, &vars), None, "{path} begins as the law allows");
     }
-    let begins_why = "begins with a fixed part, or with the project's owner and name filled by the host";
+    let begins_why =
+        "begins with a fixed part, or with the project's owner and name filled by the host";
     // A value of the plugin opens the row: refused.
     let why = row_of(
         "/{who}/assets/{no}",
-        &[
-            ("who", "login", "argument"),
-            ("no", "number", "argument"),
-        ],
+        &[("who", "login", "argument"), ("no", "number", "argument")],
     )
     .expect("a row that opens with a value of the plugin is refused");
     assert!(why.contains(begins_why), "{why}");
@@ -3202,9 +3205,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
         &["assets.read"],
         &[("no", "number", "argument")],
     );
-    keyed
-        .keys
-        .insert("page".to_string(), "number".to_string());
+    keyed.keys.insert("page".to_string(), "number".to_string());
     reach.exact.push(keyed);
     let why = rows_load(&reach).expect("the row is refused with the table");
     assert!(

@@ -4221,7 +4221,8 @@ fn v_row(
         source: tehas_ports::Source::Adapter,
         after: None,
     };
-    let mut vars: std::collections::BTreeMap<String, tehas_ports::Var> = std::collections::BTreeMap::new();
+    let mut vars: std::collections::BTreeMap<String, tehas_ports::Var> =
+        std::collections::BTreeMap::new();
     if board {
         vars.insert(s("board"), var("login"));
     }
@@ -4263,8 +4264,18 @@ fn vetted_reach() -> tehas_ports::Reach {
         }],
         locators: vec![],
         exact: vec![
-            v_row("/boards/{board}/threads/{id}", Class::Factory, &["files.read"], true),
-            v_row("/boards/{board}/plain/{id}", Class::None, &["files.read"], true),
+            v_row(
+                "/boards/{board}/threads/{id}",
+                Class::Factory,
+                &["files.read"],
+                true,
+            ),
+            v_row(
+                "/boards/{board}/plain/{id}",
+                Class::None,
+                &["files.read"],
+                true,
+            ),
             v_row(
                 "/boards/threads/{id}",
                 Class::Factory,
@@ -4300,8 +4311,14 @@ fn vetted_reach() -> tehas_ports::Reach {
 fn vetted_grant() -> Grant {
     Grant::with_reach(
         vec![
-            Origin::new("api", "https://api.example.com", true, &["GET", "HEAD"], Body::None)
-                .expect("the origin is exact"),
+            Origin::new(
+                "api",
+                "https://api.example.com",
+                true,
+                &["GET", "HEAD"],
+                Body::None,
+            )
+            .expect("the origin is exact"),
             Origin::new(
                 PAGES,
                 PAGES_URL,
@@ -4465,10 +4482,7 @@ fn an_exact_factory_row_sends_the_token_on_an_origin_of_no_credential() {
     g.request(thread(PAGES)).expect("the row's request goes");
     let seen = &g.wire().seen;
     assert_eq!(seen.len(), 1);
-    assert_eq!(
-        seen[0].url,
-        format!("{PAGES_URL}/boards/other/threads/9")
-    );
+    assert_eq!(seen[0].url, format!("{PAGES_URL}/boards/other/threads/9"));
     assert_eq!(
         seen[0].credential.as_deref(),
         Some(FACTORY),
@@ -4547,9 +4561,10 @@ fn a_redirect_from_a_credentialed_origin_onto_the_row_hops_bare() {
         None,
     )
     .expect("the call begins");
-    g.wire_mut()
-        .script
-        .extend([redirect_to(&format!("{PAGES_URL}/boards/other/threads/9")), Ok(ok(b"page"))]);
+    g.wire_mut().script.extend([
+        redirect_to(&format!("{PAGES_URL}/boards/other/threads/9")),
+        Ok(ok(b"page")),
+    ]);
     g.request(thread("api")).unwrap();
     let seen = &g.wire().seen;
     assert_eq!(seen.len(), 2);
@@ -4609,10 +4624,7 @@ fn a_bared_call_and_a_persons_call_ride_the_vetted_row_bare() {
 fn a_query_added_by_the_component_carries_no_token() {
     let mut g = vetted_gate();
     g.begin(
-        v_call(vec![thread_route(
-            PAGES,
-            vec![(s("page"), Type::Number)],
-        )]),
+        v_call(vec![thread_route(PAGES, vec![(s("page"), Type::Number)])]),
         soon(),
         None,
     )
@@ -4694,7 +4706,8 @@ fn a_vetted_read_of_an_authored_thread_counts_among_the_credentialed_hops() {
     // other credentialed hops count, and the write of the authored
     // thread goes.
     let mut g = run(tehas_ports::Class::Factory);
-    g.request(thread_one(PAGES)).expect("the row's read goes under the token");
+    g.request(thread_one(PAGES))
+        .expect("the row's read goes under the token");
     assert_eq!(g.wire().seen[0].credential.as_deref(), Some(FACTORY));
     g.request(edit_ask())
         .expect("the credentialed read counts among the credentialed hops");
@@ -4766,7 +4779,10 @@ fn the_keys_are_asked_once_for_the_row_and_never_for_a_bare_hop() {
     .expect("the call begins");
     g.request(thread(PAGES)).unwrap();
     for (path, args) in [
-        ("/boards/{board}/plain/{id}", vec![(s("board"), s("other")), (s("id"), s("9"))]),
+        (
+            "/boards/{board}/plain/{id}",
+            vec![(s("board"), s("other")), (s("id"), s("9"))],
+        ),
         ("/sheets/{sheet}", vec![(s("sheet"), s("first"))]),
         ("/boards/other/threads/9", vec![]),
     ] {
@@ -4795,10 +4811,12 @@ fn the_row_carries_only_the_port_method_it_names() {
     let mut call = v_call(vec![thread_route(PAGES, vec![])]);
     call.method = s("files.list");
     g.begin(call, soon(), None).expect("the call begins");
-    g.request(thread(PAGES)).expect("the un-named call's request goes");
+    g.request(thread(PAGES))
+        .expect("the un-named call's request goes");
     assert_eq!(g.wire().seen.len(), 1);
     assert_eq!(
-        g.wire().seen[0].credential, None,
+        g.wire().seen[0].credential,
+        None,
         "the row names files.read alone: a call it leaves unnamed rides bare"
     );
     assert_eq!(
@@ -4824,25 +4842,24 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
     // its rows by that call alone, so the standing row is the door
     // this hop leaves by, and the arm may only be asked the question
     // the line below answers: a call of its own in flight is above it.
-    let plain =
-        |methods: &[&str], answer: Option<tehas_ports::reach::Answer>| tehas_ports::Exact {
-            origin: s(PAGES),
-            method: s("GET"),
-            path: s("/boards/standing"),
-            vars: std::collections::BTreeMap::new(),
-            keys: std::collections::BTreeMap::new(),
-            body: None,
-            credential: tehas_ports::Class::Factory,
-            search: None,
-            methods: methods.iter().map(|m| s(m)).collect(),
-            at: None,
-            answer,
-            app: None,
-            grants: None,
-            needs: None,
-            pages: None,
-            form: None,
-        };
+    let plain = |methods: &[&str], answer: Option<tehas_ports::reach::Answer>| tehas_ports::Exact {
+        origin: s(PAGES),
+        method: s("GET"),
+        path: s("/boards/standing"),
+        vars: std::collections::BTreeMap::new(),
+        keys: std::collections::BTreeMap::new(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: methods.iter().map(|m| s(m)).collect(),
+        at: None,
+        answer,
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    };
     reach.exact.push(plain(
         &["identity.standing"],
         Some(tehas_ports::reach::Answer {
@@ -4867,7 +4884,9 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
             show: None,
         }),
     ));
-    reach.exact.push(plain(&["blueprint-writes.edit_comment"], None));
+    reach
+        .exact
+        .push(plain(&["blueprint-writes.edit_comment"], None));
     let keys = FakeKeys::new(vec![token(FACTORY, 3600)], Limits::default().renew);
     let mut g = Gate::new(
         "adapter",
@@ -4931,8 +4950,14 @@ fn a_credentials_call_in_flight_takes_nothing_from_the_token_row() {
 
 fn vetted_grant_origins() -> Vec<Origin> {
     vec![
-        Origin::new("api", "https://api.example.com", true, &["GET", "HEAD"], Body::None)
-            .expect("the origin is exact"),
+        Origin::new(
+            "api",
+            "https://api.example.com",
+            true,
+            &["GET", "HEAD"],
+            Body::None,
+        )
+        .expect("the origin is exact"),
         Origin::new(
             PAGES,
             PAGES_URL,
