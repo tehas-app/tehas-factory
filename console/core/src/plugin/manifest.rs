@@ -2436,7 +2436,7 @@ mod tests {
             super::upstream_url(
                 &super::upstream("npm:pad@1.0.0").unwrap(),
                 "lib/pad.js",
-                &super::hosts::shipped()
+                crate::plugin::hosts::shipped()
             )
             .unwrap(),
             "https://registry.npmjs.org/pad/-/pad-1.0.0.tgz#lib/pad.js"
@@ -2445,7 +2445,7 @@ mod tests {
             super::upstream_url(
                 &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
                 "x.js",
-                &super::hosts::shipped()
+                crate::plugin::hosts::shipped()
             )
             .unwrap(),
             format!("https://raw.githubusercontent.com/o/r/{commit}/x.js")
@@ -2470,20 +2470,20 @@ mod tests {
         assert!(super::upstream_url(
             &super::upstream("npm:pad@1.0.0").unwrap(),
             "../x.js",
-            &super::hosts::shipped()
+            crate::plugin::hosts::shipped()
         )
         .is_err());
         assert!(super::upstream_url(
             &super::upstream("npm:pad@1.0.0").unwrap(),
             "",
-            &super::hosts::shipped()
+            crate::plugin::hosts::shipped()
         )
         .is_err());
         assert_eq!(
             super::upstream_url(
                 &super::upstream(&format!("git:git.example/o/r@{commit}")).unwrap(),
                 "x.js",
-                &super::hosts::shipped()
+                crate::plugin::hosts::shipped()
             )
             .unwrap_err(),
             "no address to build for the host git.example"
@@ -6285,7 +6285,7 @@ mod tests {
                 Box::new(|t| {
                     let npm = super::upstream("npm:pad@1.0.0").unwrap();
                     vec![
-                        super::upstream_url(&npm, &format!("{t}/.."), &super::hosts::shipped())
+                        super::upstream_url(&npm, &format!("{t}/.."), crate::plugin::hosts::shipped())
                             .unwrap_err(),
                     ]
                 }),
@@ -6295,7 +6295,7 @@ mod tests {
                 false,
                 Box::new(move |t| {
                     let git = super::upstream(&format!("git:{t}/o/r@{commit}")).unwrap();
-                    vec![super::upstream_url(&git, "x.js", &super::hosts::shipped()).unwrap_err()]
+                    vec![super::upstream_url(&git, "x.js", crate::plugin::hosts::shipped()).unwrap_err()]
                 }),
             ),
         ];

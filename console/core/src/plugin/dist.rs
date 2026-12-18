@@ -1577,7 +1577,7 @@ mod tests {
         "import { fs } from \"tehas\";\nexport function run(ctx) { fs.write(\"/out/a\", ctx); }\n";
 
     fn refused(m: &Manifest, got: &[(String, Vec<u8>)]) -> Vec<String> {
-        vet(m, got, &crate::plugin::hosts::shipped()).refusals
+        vet(m, got, crate::plugin::hosts::shipped()).refusals
     }
 
     /// A wasm module's bytes: a core module's header, padded.
@@ -1615,7 +1615,7 @@ mod tests {
             ),
             ("dist/view/lib/render.js", "export const render = (a) => a / 2;\n"),
         ]);
-        let v = vet(&m, &got, &crate::plugin::hosts::shipped());
+        let v = vet(&m, &got, crate::plugin::hosts::shipped());
         assert!(v.refusals.is_empty(), "{:?}", v.refusals);
         assert_eq!(v.sha256, sha256(&got));
     }
@@ -1709,7 +1709,7 @@ mod tests {
         .unwrap();
         let mut got = files(&[("dist/wasm/relay.wasm", ""), ("dist/routes.json", routes)]);
         got.extend(ops.map(|o| ("dist/operations.json".to_string(), o.as_bytes().to_vec())));
-        vet(&m, &got, &crate::plugin::hosts::shipped())
+        vet(&m, &got, crate::plugin::hosts::shipped())
             .refusals
             .into_iter()
             .filter(|w| {
@@ -2084,7 +2084,7 @@ mod tests {
             &m,
             &got,
             &[reviewed.as_str()],
-            &crate::plugin::hosts::shipped(),
+            crate::plugin::hosts::shipped(),
         );
         let of = |file: &str| -> Vec<&String> {
             v.refusals
