@@ -298,7 +298,7 @@ pub(super) fn installation_row() -> Exact {
                 ("account-id", &["account", "id"]),
                 ("account-login", &["account", "login"]),
             ]),
-            equal: text(&[("repository_selection", "selected")]),
+            equal: text(&[]),
             standings: BTreeMap::new(),
             show: None,
         }),
@@ -311,34 +311,63 @@ pub(super) fn installation_row() -> Exact {
 }
 
 /// The row that mints: it takes the token and proves it against the
-/// list that was sent.
+/// list that was sent, and its project through the one element of the
+/// list the site answers by. The body names the project by its name
+/// alone, the one word the address reads beside the ids.
 pub(super) fn token_row() -> Exact {
     let mut vars = BTreeMap::new();
     vars.insert("grant".to_string(), var("number", Source::Taken));
-    vars.insert("repo".to_string(), var("text(100)", Source::Instance));
+    vars.insert("name".to_string(), var("text(100)", Source::Instance));
     Exact {
         origin: "depot".to_string(),
         method: "POST".to_string(),
         path: "/v9/installations/{grant}/access_tokens".to_string(),
         vars,
         keys: text(&[]),
-        body: Some(shape_map(&[
-            ("repository", "{repo}"),
-            ("permissions", "{scope}"),
-        ])),
+        body: Some(Shape::Map(
+            [
+                (
+                    "permissions".to_string(),
+                    Shape::Text("{scope}".to_string()),
+                ),
+                (
+                    "repositories".to_string(),
+                    Shape::List(vec![Shape::Text("{name}".to_string())]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )),
         credential: Class::App,
         search: None,
         methods: words(&["credentials.mint"]),
         at: None,
         answer: Some(Answer {
-            take: takes(&[
-                ("token", &["token"]),
-                ("project", &["repository", "full_name"]),
-                ("project-id", &["repository", "id"]),
-                ("permissions", &["permissions"]),
-                ("until", &["expires_at"]),
-            ]),
-            equal: text(&[]),
+            take: {
+                let mut take = takes(&[
+                    ("token", &["token"]),
+                    ("permissions", &["permissions"]),
+                    ("until", &["expires_at"]),
+                ]);
+                take.insert(
+                    "project".to_string(),
+                    vec![
+                        Member::Word("repositories".to_string()),
+                        Member::Zero(0),
+                        Member::Word("full_name".to_string()),
+                    ],
+                );
+                take.insert(
+                    "project-id".to_string(),
+                    vec![
+                        Member::Word("repositories".to_string()),
+                        Member::Zero(0),
+                        Member::Word("id".to_string()),
+                    ],
+                );
+                take
+            },
+            equal: text(&[("repository_selection", "selected")]),
             standings: BTreeMap::new(),
             show: Some(words(&["expires_at"])),
         }),
@@ -961,6 +990,37 @@ fn an_at_is_one_to_four_members_and_a_lone_zero() {
     let mut r = credential_rows();
     r.exact[2].at = Some(vec![Member::Zero(0)]);
     assert_eq!(r.check(), Ok(()), "a lone zero is the only element");
+}
+
+#[test]
+fn a_take_walks_the_one_of_a_list_through_a_zero_and_never_opens_one() {
+    // The mint proves its project through the list the site answers by:
+    // one project is one list of one element, and the words behind the
+    // zero name the members of that element. A zero may walk a path
+    // after a word, but it never opens one: the first member of a path
+    // must name a member of the answer itself.
+    let mut r = credential_rows();
+    r.exact[3].answer.as_mut().unwrap().take.insert(
+        "project".to_string(),
+        vec![
+            Member::Word("repositories".to_string()),
+            Member::Zero(0),
+            Member::Word("full_name".to_string()),
+        ],
+    );
+    assert_eq!(
+        r.check(),
+        Ok(()),
+        "a zero walks the one element of a list of one"
+    );
+    let mut r = credential_rows();
+    r.exact[3]
+        .answer
+        .as_mut()
+        .unwrap()
+        .take
+        .insert("project".to_string(), vec![Member::Zero(0)]);
+    assert!(r.check().is_err(), "a zero opens no member of an answer");
 }
 
 #[test]

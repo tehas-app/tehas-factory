@@ -888,14 +888,22 @@ fn is_shown_scalar(value: &Word) -> bool {
     }
 }
 
-/// Whether a rendered mint body names a repository: a `repository` of
-/// text not empty, or a `repository_ids` list with a member. The mint
-/// is never sent on a body that names none: a token of every
-/// repository the installation holds is wider than any call asked.
+/// Whether a rendered mint body names a repository: a `repositories`
+/// list of names, every one not empty, or a `repository_ids` list with
+/// a member. A singular `repository` is no word of the address: the
+/// site ignores it and would mint over every project of the
+/// installation, so it names none. The mint is never sent on a body
+/// that names none: a token of every repository the installation holds
+/// is wider than any call asked.
 fn names_a_repository(word: &Word) -> bool {
     match word {
         Word::Object(entries) => entries.iter().any(|(k, v)| match (k.as_str(), v) {
-            ("repository", Word::Text(t)) => !t.is_empty(),
+            ("repositories", Word::Array(list)) => {
+                !list.is_empty()
+                    && list
+                        .iter()
+                        .all(|x| matches!(x, Word::Text(t) if !t.is_empty()))
+            }
             ("repository_ids", Word::Array(list)) => !list.is_empty(),
             _ => false,
         }),
@@ -969,8 +977,18 @@ mod tests {
     }
 
     fn installation_body(granted: &[(&str, &str)]) -> Vec<u8> {
-        json::write(&obj(vec![
-            ("repository_selection", Word::Text("selected".to_string())),
+        installation_body_of(granted, Some("selected"))
+    }
+
+    /// The installation answer with the selection the site words: all
+    /// for a setup that took the whole lot, none for an answer that
+    /// says nothing of it.
+    fn installation_body_of(granted: &[(&str, &str)], selection: Option<&str>) -> Vec<u8> {
+        let mut members = Vec::new();
+        if let Some(word) = selection {
+            members.push(("repository_selection", Word::Text(word.to_string())));
+        }
+        members.extend(vec![
             ("permissions", perms(granted)),
             ("id", Word::Number(Number::Pos(12345))),
             (
@@ -980,22 +998,42 @@ mod tests {
                     ("login", Word::Text("acme".to_string())),
                 ]),
             ),
-        ]))
+        ]);
+        json::write(&obj(members))
     }
 
     fn token_body(sent: &[(&str, &str)]) -> Vec<u8> {
-        json::write(&obj(vec![
+        token_body_of(sent, Some("selected"), 1)
+    }
+
+    /// The token answer in the shape the site gives it: the token, its
+    /// end, the permissions it holds, the selection word when the
+    /// answer says one, and the projects as the elements of the
+    /// repositories list, each with its name and its id.
+    fn token_body_of(sent: &[(&str, &str)], selection: Option<&str>, projects: usize) -> Vec<u8> {
+        let mut members = vec![
             ("token", Word::Text("ghs_ABCdef123".to_string())),
-            (
-                "repository",
-                obj(vec![
-                    ("full_name", Word::Text("acme/widgets".to_string())),
-                    ("id", Word::Number(Number::Pos(99))),
-                ]),
-            ),
-            ("permissions", perms(sent)),
             ("expires_at", Word::Text(UNTIL.to_string())),
-        ]))
+            ("permissions", perms(sent)),
+        ];
+        if let Some(word) = selection {
+            members.push(("repository_selection", Word::Text(word.to_string())));
+        }
+        let list = (0..projects)
+            .map(|i| {
+                let name = if i == 0 {
+                    "acme/widgets".to_string()
+                } else {
+                    format!("acme/widgets{i}")
+                };
+                obj(vec![
+                    ("full_name", Word::Text(name)),
+                    ("id", Word::Number(Number::Pos(99 + i as u64))),
+                ])
+            })
+            .collect();
+        members.push(("repositories", Word::Array(list)));
+        json::write(&obj(members))
     }
 
     /// Read the grant with the installation row, as the call must.
@@ -1040,8 +1078,12 @@ mod tests {
         assert_eq!(rendered.path, "/v9/installations/12345/access_tokens");
         let body = String::from_utf8(rendered.body.clone().unwrap()).unwrap();
         assert!(
-            body.contains("acme/widgets"),
-            "the mint names the repository"
+            body.contains("\"widgets\""),
+            "the mint names the project by its name: {body}"
+        );
+        assert!(
+            !body.contains("acme"),
+            "the owner rides no mint body: {body}"
         );
         assert!(body.contains("\"contents\":\"write\""));
         // The record is the template, never the filled path.
@@ -1057,6 +1099,11 @@ mod tests {
             .expect("the token is proved");
         assert!(t.secret("token").is_some(), "the call holds the token");
         assert_eq!(t.number("project-id"), Some(99));
+        assert_eq!(
+            t.text("project"),
+            Some("acme/widgets"),
+            "the taken project is the call's own"
+        );
         let shown = String::from_utf8(shown).unwrap();
         assert!(
             shown.contains("expires_at"),
@@ -1224,6 +1271,151 @@ mod tests {
         let err = tok.render(&r, &v, &t).unwrap_err();
         assert!(err.contains("repository"), "{err}");
         assert!(err.contains("no repository"), "the mint body must name one");
+    }
+
+    /// The site reads two words of the mint body only: a list of names
+    /// or a list of ids. A singular `repository` is no word of the
+    /// address, and a body holding only it would mint over every
+    /// project of the installation while seeming to name one.
+    #[test]
+    fn the_guard_names_lists_and_refuses_the_ignored_key() {
+        let named = obj(vec![(
+            "repositories",
+            Word::Array(vec![Word::Text("widgets".to_string())]),
+        )]);
+        assert!(
+            names_a_repository(&named),
+            "a list of names names the project"
+        );
+        let ids = obj(vec![(
+            "repository_ids",
+            Word::Array(vec![Word::Number(Number::Pos(99))]),
+        )]);
+        assert!(names_a_repository(&ids), "a list of ids names the project");
+        let singular = obj(vec![("repository", Word::Text("widgets".to_string()))]);
+        assert!(
+            !names_a_repository(&singular),
+            "the site reads no singular repository"
+        );
+        let empty = obj(vec![("repositories", Word::Array(Vec::new()))]);
+        assert!(
+            !names_a_repository(&empty),
+            "a list with nothing in it names none"
+        );
+        let blank = obj(vec![(
+            "repositories",
+            Word::Array(vec![Word::Text(String::new())]),
+        )]);
+        assert!(!names_a_repository(&blank), "an empty name names nothing");
+        let no_ids = obj(vec![("repository_ids", Word::Array(Vec::new()))]);
+        assert!(!names_a_repository(&no_ids), "no id names nothing");
+    }
+
+    #[test]
+    fn a_mint_body_of_the_ignored_singular_key_is_never_sent() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let mut tok = token_row();
+        tok.body = Some(shape_map(&[
+            ("repository", "widgets"),
+            ("permissions", "{scope}"),
+        ]));
+        let err = tok.render(&r, &v, &t).unwrap_err();
+        assert!(
+            err.contains("no repository"),
+            "the ignored key names none: {err}"
+        );
+    }
+
+    /// The setup offers All repositories: the grant read over an
+    /// installation that took the whole lot must stand, and the mint of
+    /// the call's one project go on behind it.
+    #[test]
+    fn an_installation_of_all_repositories_still_mints_the_one_project() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        let rendered = installation_row()
+            .render(&r, &v, &t)
+            .expect("the grant read renders");
+        installation_row()
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof {
+                    status: 200,
+                    body: &installation_body_of(&full_grant(), Some("all")),
+                    sent: &[],
+                },
+            )
+            .expect("an installation of all is a grant as any other");
+        let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
+        token_row()
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof::of(&rendered, 200, &token_body(&full_grant())),
+            )
+            .expect("the token of the one project is proved");
+        assert_eq!(
+            t.text("project"),
+            Some("acme/widgets"),
+            "the taken project is the call's own"
+        );
+    }
+
+    /// The fence on the answer: the token of a narrowed mint says so
+    /// with its selection word. An answer that does not say selected
+    /// may ride every project of the installation and is refused whole,
+    /// whether it says all or says nothing.
+    #[test]
+    fn a_token_that_might_reach_every_project_is_refused_whole() {
+        for answer in [
+            token_body_of(&full_grant(), Some("all"), 1),
+            token_body_of(&full_grant(), None, 1),
+        ] {
+            let r = reach();
+            let v = values();
+            let mut t = Taken::default();
+            read_grant(&v, &mut t);
+            let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
+            let err = token_row()
+                .take(&r, &v, &mut t, now(), &Proof::of(&rendered, 200, &answer))
+                .expect_err("an answer that may ride every project is refused");
+            assert_eq!(err, Unproved::Shape);
+            assert!(!t.has("token"), "nothing is taken from a refused answer");
+        }
+    }
+
+    /// One project is one element: a token answer naming two projects
+    /// is no token of the call's own and is refused whole.
+    #[test]
+    fn a_token_of_two_projects_is_no_token_of_one() {
+        let r = reach();
+        let v = values();
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let rendered = token_row().render(&r, &v, &t).expect("the mint renders");
+        let err = token_row()
+            .take(
+                &r,
+                &v,
+                &mut t,
+                now(),
+                &Proof::of(
+                    &rendered,
+                    200,
+                    &token_body_of(&full_grant(), Some("selected"), 2),
+                ),
+            )
+            .expect_err("two projects are no one project");
+        assert_eq!(err, Unproved::Shape);
     }
 
     #[test]
