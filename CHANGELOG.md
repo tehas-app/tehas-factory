@@ -31,6 +31,7 @@ The thirteenth alpha of the 2.2 line. A sandbox that could not push no longer st
 - A gateway lets a request through that the adapter host would send itself: a file name with a space or an accent, a branch name with a slash, a search in the project. It refused them before (tehas-app/tehas-factory#5551)
 - The adapter host may carry the factory's token to a site that has no credential of its own, but only on the exact download row the vetted entry names, and never along a redirect (tehas-app/tehas-factory#5515)
 - The release names in `api/plugins-hosts` from which git hosts the library of a plugin may be fetched. The vetting and the fetch both read it now; they held the host in the code before (tehas-app/tehas-factory#5087)
+- Each signer in `api/plugins-signers` names the web address that its certificate writes before the repository. A signer without one is refused; the address stood in the code before (tehas-app/tehas-factory#5087)
 - The recorded answers of GitHub leave the factory. The plugin holds what they showed (tehas-app/tehas-factory#5225)
 
 ### Known issues
