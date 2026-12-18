@@ -1030,7 +1030,36 @@ fn a_root_that_does_not_name_the_repository_is_refused() {
     r.roots[0].path = "/{owner}/yards/{name}".to_string();
     assert!(r.check().is_err(), "a variable does not open a root");
     r.roots[0].path = "/v9/yards/{repo}".to_string();
-    assert_eq!(r.check(), Ok(()), "the repository alone names both");
+    assert!(
+        r.check().is_err(),
+        "a segment can hold no slash: no repository stands alone in a root"
+    );
+    r.roots[0].path = "/v9/yards/{owner}/{repo}".to_string();
+    assert_eq!(
+        r.check(),
+        Ok(()),
+        "the published pair names the instance beside the owner"
+    );
+}
+
+#[test]
+fn a_row_that_names_the_repository_alone_is_refused() {
+    let mut r = reach();
+    r.exact[1].path = "/v9/yards/{repo}/marks".to_string();
+    r.exact[1].vars.remove("name");
+    r.exact[1]
+        .vars
+        .insert("repo".to_string(), var("word", Source::Instance));
+    assert!(
+        r.check().is_err(),
+        "no repository stands alone in a row either"
+    );
+    let mut r = reach();
+    r.exact[1].path = "/v9/yards/{owner}/{repo}/marks".to_string();
+    r.exact[1]
+        .vars
+        .insert("repo".to_string(), var("word", Source::Instance));
+    assert_eq!(r.check(), Ok(()), "the published pair stands in a row too");
 }
 
 #[test]
@@ -1390,22 +1419,17 @@ fn the_host_and_the_gateway_admit_the_same() {
                     class_word(class)
                 ),
                 Ok(Fit::Exact(row)) => {
+                    // A row is a row even under a root: the host names
+                    // the row, and the gateway may hold the root beside
+                    // it, so only the row itself answers to its class.
                     assert_eq!(
-                        !fits.is_empty(),
+                        fits.contains(&Fit::Exact(row)),
                         row.credential == class,
-                        "{} {} for {}",
+                        "{} {} admits its row to its class alone for {}: {fits:?}",
                         asked.method,
                         asked.path,
                         class_word(class)
                     );
-                    if row.credential == class {
-                        assert!(
-                            fits.contains(&Fit::Exact(row)),
-                            "{} {} admits its row",
-                            asked.method,
-                            asked.path
-                        );
-                    }
                 }
                 Ok(want) => {
                     assert!(
@@ -1665,4 +1689,281 @@ fn a_carrier_that_reads_no_named_operation_is_refused() {
         r.chosen[0].carried = Some(c);
         assert!(r.check().is_err(), "{read:?} names no operation");
     }
+}
+
+// The shipped entry's own words, as the release carries them: one root
+// over the instance's repositories, the mint pair and the document.
+// Behind an industry a factory reads its own project through the
+// gateway, so these laws hold the root against the instance at depth.
+
+fn shipped() -> Reach {
+    let mut inst = BTreeMap::new();
+    inst.insert("owner".to_string(), var("word", Source::Instance));
+    inst.insert("name".to_string(), var("word", Source::Instance));
+    let mut grant_vars = BTreeMap::new();
+    grant_vars.insert("grant".to_string(), var("number", Source::Taken));
+    grant_vars.insert("repo".to_string(), var("text(100)", Source::Instance));
+    Reach {
+        roots: vec![Root {
+            origin: "api".to_string(),
+            path: "/repos/{owner}/{repo}".to_string(),
+            barred: words(&["repos", "networks"]),
+        }],
+        locators: vec![],
+        exact: vec![
+            Exact {
+                origin: "api".to_string(),
+                method: "GET".to_string(),
+                path: "/repos/{owner}/{name}/installation".to_string(),
+                vars: inst,
+                keys: text(&[]),
+                body: None,
+                credential: Class::App,
+                search: None,
+                methods: words(&["credentials.mint", "credentials.app"]),
+                at: None,
+                answer: Some(Answer {
+                    take: takes(&[
+                        ("granted", &["permissions"]),
+                        ("grant", &["id"]),
+                        ("account-id", &["account", "id"]),
+                        ("account-login", &["account", "login"]),
+                    ]),
+                    equal: text(&[("repository_selection", "selected")]),
+                    standings: BTreeMap::new(),
+                    show: None,
+                }),
+                app: Some(app_spec()),
+                grants: Some(mint_grants()),
+                needs: Some(mint_needs()),
+                pages: None,
+                form: None,
+            },
+            Exact {
+                origin: "api".to_string(),
+                method: "POST".to_string(),
+                path: "/app/installations/{grant}/access_tokens".to_string(),
+                vars: grant_vars,
+                keys: text(&[]),
+                body: Some(shape_map(&[
+                    ("repository", "{repo}"),
+                    ("permissions", "{scope}"),
+                ])),
+                credential: Class::App,
+                search: None,
+                methods: words(&["credentials.mint"]),
+                at: None,
+                answer: Some(Answer {
+                    take: takes(&[
+                        ("token", &["token"]),
+                        ("project", &["repository", "full_name"]),
+                        ("project-id", &["repository", "id"]),
+                        ("permissions", &["permissions"]),
+                        ("until", &["expires_at"]),
+                    ]),
+                    equal: text(&[]),
+                    standings: BTreeMap::new(),
+                    show: Some(words(&["expires_at"])),
+                }),
+                app: Some(app_spec()),
+                grants: Some(mint_grants()),
+                needs: Some(mint_needs()),
+                pages: None,
+                form: None,
+            },
+        ],
+        chosen: vec![],
+        persisted: Some(Persisted {
+            origin: "api".to_string(),
+            path: "/graphql".to_string(),
+        }),
+        search: None,
+        authored: None,
+        answers: Some(answers()),
+        headers: Headers::default(),
+    }
+}
+
+#[test]
+fn the_shipped_entry_keeps_every_law() {
+    shipped().check().expect("the shipped entry");
+}
+
+#[test]
+fn the_instance_reads_its_own_project_on_the_shipped_root() {
+    let r = shipped();
+    for path in [
+        "/repos/acme/widgets",
+        "/repos/acme/widgets/",
+        "/repos/acme/widgets/issues",
+        "/repos/acme/widgets/pulls/7",
+    ] {
+        let asked = Asked {
+            origin: "api",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "the plain address, the issues and the pull requests of the own project stand: {path}"
+        );
+    }
+}
+
+#[test]
+fn no_other_project_stands_on_the_shipped_root() {
+    let r = shipped();
+    for path in [
+        "/repos/evil/widgets",
+        "/repos/evil/widgets/issues",
+        "/repos/acme/others/issues",
+        "/repos/acme/widgets-archive",
+        "/repos/acme/widgets-archive/issues",
+        "/repos/EVIL/others",
+    ] {
+        let asked = Asked {
+            origin: "api",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).is_empty(),
+            "{path} is no own project"
+        );
+    }
+}
+
+#[test]
+fn a_barred_word_a_walk_and_an_escape_stand_on_nothing() {
+    let r = shipped();
+    for path in [
+        "/repos/acme/widgets/networks",
+        "/repos/acme/widgets/issues/networks",
+        "/repos/acme/widgets/repos",
+        "/repos/acme/widgets/Repos",
+        "/repos/acme/widgets%2fissues",
+        "/repos/acme/widgets/objects%2Fissues",
+        "/repos/acme/./widgets",
+        "/repos/acme/widgets/../widgets/issues",
+        "/repos//acme/widgets",
+        "/repos/acme//widgets/issues",
+        "/repos/acme/%2e%2e/widgets",
+    ] {
+        let asked = Asked {
+            origin: "api",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).is_empty(),
+            "{path} stands on no root"
+        );
+    }
+}
+
+#[test]
+fn a_barred_word_or_the_roots_first_literal_stand_on_nothing_deep_too() {
+    // The depot's words, so the rule is the rule and not one entry.
+    let r = reach();
+    for path in [
+        "/v9/yards/acme/sheds/widgets/v9",
+        "/v9/yards/acme/sheds/widgets/V9",
+        "/v9/yards/acme/sheds/widgets/yards",
+        "/v9/yards/acme/sheds/widgets/issues/yards",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "{path} walks where the root forbids"
+        );
+    }
+    for path in [
+        "/v9/yards/acme/sheds/widgets/marks",
+        "/v9/yards/acme/sheds/widgets/issues/7/comments",
+    ] {
+        let asked = Asked {
+            origin: "depot",
+            method: "GET",
+            path,
+            query: None,
+        };
+        assert!(
+            r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "an ordinary depth stands: {path}"
+        );
+    }
+}
+
+#[test]
+fn a_name_key_beside_the_repository_root_is_the_labels() {
+    let r = shipped();
+    let asked = Asked {
+        origin: "api",
+        method: "GET",
+        path: "/repos/acme/widgets",
+        query: Some("name=bug"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+        "the key rule reads the owner with the repository as it reads the owner with the name"
+    );
+    for key in [
+        "repo=evil/x",
+        "owner=evil",
+        "repository=evil/x",
+        "accountName=evil",
+        "name_it=x",
+    ] {
+        let asked = Asked {
+            origin: "api",
+            method: "GET",
+            path: "/repos/acme/widgets",
+            query: Some(key),
+        };
+        assert!(
+            !r.filled(REPO, Class::Factory, &asked).contains(&Fit::Root),
+            "a key that names a project or an account is refused: {key}"
+        );
+    }
+}
+
+#[test]
+fn a_row_that_names_the_pair_fills_from_the_instance() {
+    // The published pair in a row path: the repository segment is the
+    // instance's name, not its owner and name together.
+    let mut r = reach();
+    r.exact[1].path = "/v9/yards/{owner}/{repo}/marks".to_string();
+    r.exact[1]
+        .vars
+        .insert("repo".to_string(), var("word", Source::Instance));
+    let asked = Asked {
+        origin: "depot",
+        method: "GET",
+        path: "/v9/yards/acme/sheds/widgets/marks",
+        query: Some("state=open"),
+    };
+    assert!(
+        r.filled(REPO, Class::Factory, &asked)
+            .iter()
+            .any(|f| matches!(f, Fit::Exact(_))),
+        "the pair in a row fills on the instance"
+    );
+    let asked = Asked {
+        path: "/v9/yards/acme/sheds/other/marks",
+        ..asked
+    };
+    assert!(
+        !r.filled(REPO, Class::Factory, &asked)
+            .iter()
+            .any(|f| matches!(f, Fit::Exact(_))),
+        "another name fills no row"
+    );
 }
