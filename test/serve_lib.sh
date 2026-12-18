@@ -5,7 +5,6 @@
 # test/lib.sh. The case names its own world files and puts the adapter
 # program of a release install in the home, the road the served site
 # answers on.
-# shellcheck disable=SC2034  # the variables here are read by the test files
 
 # The fake provider: serve-fake binds the caller sockets of one directory
 # and answers the ports from the fakes of tehas-ports
@@ -19,8 +18,9 @@ if [ -z "${T_SERVE_BIN:-}" ] && [ -z "${T_STORE_WHY:-}" ] && command -v cargo >/
   export T_SERVE_BIN=$T/serve-fake-bin
 fi
 
-# The directory the sockets of the case stand in.
-SERVE_DIR=$T/site
+# The directory the sockets of the case stand in: exported, as the sourcing
+# tests read it to place the run's sockets and to read the served account.
+export SERVE_DIR=$T/site
 
 # t_serve <world.json>: answer the ports from the world until the case
 # ends it. The run is given the directory by TEHAS_ADAPTER_SOCK_DIR and
