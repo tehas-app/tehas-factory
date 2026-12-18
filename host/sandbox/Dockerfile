@@ -278,14 +278,14 @@ RUN chmod 755 /usr/local/bin/gh && [ -x /usr/bin/gh ]
 # laid beside the component as a build context of its own, with its kit.json's
 # hash as KIT_SHA256; an empty context and hash are the entry naming no kit,
 # and kit-install installs nothing then. It is the only code that reads the kit
-# here (host/sandbox/kit-install); tehas-ask goes where the old tool goes. That
-# gh stays until a kit brings that very name, which takes it out;
-# tehas-git-credential comes with a later unit, and the gh-shim lines go with
-# it.
+# here (host/sandbox/kit-install); tehas-ask goes where the old tool goes,
+# beside the git credential helper of the entry's origin. That gh stays until
+# a kit brings that very name, which takes it out; the gh-shim lines go with
+# it, later.
 ARG KIT_SHA256
 COPY --from=kit . /opt/pin/kit/
-COPY kit-install tehas-ask /opt/pin/
-RUN install -m 755 /opt/pin/tehas-ask /usr/local/bin/ \
+COPY kit-install tehas-ask tehas-git-credential /opt/pin/
+RUN install -m 755 /opt/pin/tehas-ask /opt/pin/tehas-git-credential /usr/local/bin/ \
  && sh /opt/pin/kit-install /opt/pin/kit "$KIT_SHA256" \
  && rm -rf /opt/pin
 # The kit this image was built with, its kit.json's hash; empty says none.
@@ -313,7 +313,7 @@ RUN mkdir -p /home/vscode/.npm && chown -R vscode:vscode /home/vscode/.npm
 USER vscode
 # gh answers from the image itself unless a kit brought that very name: it
 # took the image's own out, and its tool of that name stands in the kit folder.
-RUN for tool in bash cargo curl fd file find gh git jq node npm pi python3 rg shellcheck tsc tehas-ask codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
+RUN for tool in bash cargo curl fd file find gh git jq node npm pi python3 rg shellcheck tsc tehas-ask tehas-git-credential codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
       case $tool in gh) [ -e /opt/tehas/kit/gh ] && continue ;; esac; \
       command -v "$tool" >/dev/null 2>&1 || { echo "sandbox: $tool is not in this image" >&2; exit 1; }; \
     done \

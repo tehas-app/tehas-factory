@@ -41,6 +41,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's mark that the law child answers through the served path",
     ),
     (
+        "TEHAS_CREDENTIAL_DIR",
+        "the place the container's credential folder is read from: the image's git credential helper of this line reads its two files there, and the host mounts the one folder there",
+    ),
+    (
         "TEHAS_DISPATCH_LOCK_WAIT",
         "tehas update's wait, from the environment of its run",
     ),
