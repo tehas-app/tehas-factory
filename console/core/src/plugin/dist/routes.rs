@@ -223,7 +223,10 @@ words! {
     /// its type. A rest route where the component gives the value says
     /// `adapter`, never `argument`; `read` refuses a variable the
     /// component gives on a write, and the fit refuses one in the path of
-    /// a write under a root that the reach's `chosen` does not name.
+    /// a write under a root that the reach's `chosen` does not name. The
+    /// two credential words, `taken` and `holder`, are read so the
+    /// vocabulary stands whole, and `read` refuses a route that binds
+    /// either: the credential ports answer those rows.
     pub enum Source, read as SourceWord in "lowercase" {
         /// The host's instance, such as its repository.
         Instance,
@@ -233,6 +236,22 @@ words! {
         Intent,
         /// The component gives it, held to its type. Never on a write.
         Adapter,
+        /// The figure the write takes from the answer of a read this
+        /// very call made. It stands on a write alone, typed number, on
+        /// the one remove route and variable the vetted entry's reach
+        /// names as its carrier; `read` holds every other bound, and the
+        /// host holds the send to the call's own reading.
+        Carried,
+        /// The figure the call took from an earlier answer of the same
+        /// call. The credential ports answer it and it never reaches the
+        /// component: `read` reads the word, so the vocabulary stands
+        /// whole with the schema's, and refuses a route that binds it.
+        Taken,
+        /// The App's own id and secret, which its holder gives into the
+        /// body of a write alone. Read like the taken word, and refused
+        /// by `read` the same way: no value of the credential ports
+        /// stands in a table.
+        Holder,
     }
 }
 
@@ -247,9 +266,17 @@ impl Source {
             Self::Argument => "argument",
             Self::Intent => "intent",
             Self::Adapter => "adapter",
+            Self::Carried => "carried",
+            Self::Taken => "taken",
+            Self::Holder => "holder",
         }
     }
 }
+
+/// The words that name a repository or an account: a carried figure
+/// never wears one of these names, as the plugin's table law holds its
+/// one figure to no locator's name either.
+const LOCATORS: [&str; 7] = ["owner", "name", "repo", "org", "user", "account", "login"];
 
 /// What serde reads: private, so only [`super::read`] builds the types
 /// above, and named as before so a refusal of the shape reads the same.
@@ -684,9 +711,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
         {
             return say("a status is 100 to 599");
         }
-        let name = |b: u8| lower(b) || b.is_ascii_digit() || b == b'_';
+        let name = |b: u8| lower(b) || b.is_ascii_digit() || b == b'_' || b == b'-';
         if r.variables.iter().any(|v| !word(&v.name, lower, name)) {
-            return say("a variable's name is a-z, then a-z, 0-9 and _");
+            return say("a variable's name is a-z, then a-z, 0-9, _ and -");
         }
         if r.variables.iter().any(|v| !ty(&v.ty)) {
             return say("a variable's ty is a word of host/docs/contract.md");
@@ -706,9 +733,14 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
             return say("a word row's kind is a happened kind of api/adapter/adapter.wit");
         }
         for v in &r.variables {
-            // Rows turn the words of the call: a variable the component
-            // or the instance fills is turned by no table.
-            if !v.words.is_empty() && matches!(v.source, Source::Instance | Source::Adapter) {
+            // Rows turn the words of the call: only a variable the call
+            // fills, of source argument or intent, stands with rows.
+            // The list names the sources the call fills, negated, so a
+            // source word added to the enumeration later is refused by
+            // default.
+            if !v.words.is_empty()
+                && !matches!(v.source, Source::Argument | Source::Intent)
+            {
                 return Err(format!(
                     "{}: words rows stand on a variable the call fills",
                     super::super::shown(&r.operation, true)
@@ -749,6 +781,91 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
                 super::super::shown(&r.operation, true)
             ));
         }
+        // The fifth source word holds its one meaning: the write takes
+        // the figure from the answer of a read this very call made. It
+        // is no general licence. The word stands on a route that writes
+        // alone, never on a route of kind GraphQL, on one variable of
+        // the table alone, typed number, of a name that is no locator's
+        // and the very name the route's own path binds. A second
+        // carrier, a text carrier, a carrier of a locator's name, a
+        // carrier on a read, and a carrier the path does not bind each
+        // refuse the whole mapping, fail closed: elsewhere the word
+        // could stand for another item's figure. Which route the table
+        // may carry is the reach's, named beside this read.
+        for v in r.variables.iter().filter(|v| v.source == Source::Carried) {
+            if r.kind == RouteKind::Graphql {
+                return Err(format!(
+                    "{}: a route of kind GraphQL carries no figure",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            if !writes(r) {
+                return Err(format!(
+                    "{}: no read route carries a figure",
+                    super::super::shown(&r.operation, true)
+                ));
+            }
+            if v.ty != "number" {
+                return Err(format!(
+                    "{}: {}: a carried figure is a number",
+                    super::super::shown(&r.operation, true),
+                    super::super::shown(&v.name, true)
+                ));
+            }
+            if LOCATORS.contains(&v.name.as_str()) {
+                return Err(format!(
+                    "{}: {}: a locator's name carries no figure",
+                    super::super::shown(&r.operation, true),
+                    super::super::shown(&v.name, true)
+                ));
+            }
+            let bound = format!("{{{}}}", v.name);
+            if !r
+                .path
+                .as_deref()
+                .is_some_and(|p| p.split('/').any(|s| s == bound))
+            {
+                return Err(format!(
+                    "{}: {}: the path binds no figure of its name",
+                    super::super::shown(&r.operation, true),
+                    super::super::shown(&v.name, true)
+                ));
+            }
+        }
+        // The two credential sources, `taken` and `holder`, are words of
+        // the vocabulary and the reader reads them, so schema and reader
+        // name one set and a table that names one is read and not missed.
+        // Their values are the credential ports' own: no route binds a
+        // taken figure and no route holds a credential, each refusal
+        // with its own reason, naming its source and no other. The fit
+        // beside this read keeps the two words from ever standing in a
+        // row's place.
+        if let Some(v) = r.variables.iter().find(|v| v.source == Source::Taken) {
+            return Err(format!(
+                "{}: {}: a taken value stands in no route",
+                super::super::shown(&r.operation, true),
+                super::super::shown(&v.name, true)
+            ));
+        }
+        if let Some(v) = r.variables.iter().find(|v| v.source == Source::Holder) {
+            return Err(format!(
+                "{}: {}: a holder value stands in no route",
+                super::super::shown(&r.operation, true),
+                super::super::shown(&v.name, true)
+            ));
+        }
+    }
+    // One carrier in the table, as one path row stands in the carrier
+    // table: a second figure, here or on another route, refuses the
+    // whole mapping.
+    if t.routes
+        .iter()
+        .flat_map(|r| &r.variables)
+        .filter(|v| v.source == Source::Carried)
+        .count()
+        > 1
+    {
+        return Err("the table carries one figure on the one named remove route".to_string());
     }
     for (name, m) in t.methods.iter().flatten() {
         if !port_method(name) {
@@ -964,14 +1081,28 @@ mod tests {
             Source::Argument,
             Source::Intent,
             Source::Adapter,
+            Source::Carried,
+            Source::Taken,
+            Source::Holder,
         ]
         .into_iter()
         .map(Source::word)
         .collect();
         assert_eq!(words, read, "schema and reader name one vocabulary");
         // Every word of the schema reads as a table's variable, and no
-        // word outside it does.
-        for word in words.iter().chain(std::iter::once(&"component")) {
+        // word outside it does. `carried` is no word to stand in
+        // anywhere: the reader holds it to the one bound carrier, so it
+        // is read on the carrier row by `the_carried_word_stands_on_the_
+        // one_bound_carrier_alone` and takes here only its place in the
+        // vocabulary. The two credential words are read too, and a route
+        // that binds either is refused: each stands in the table only in
+        // `a_table_that_binds_a_taken_value_is_refused` and its holder
+        // twin, where the refusal is the point.
+        for word in words
+            .iter()
+            .filter(|w| !["carried", "taken", "holder"].contains(w))
+            .chain(std::iter::once(&"component"))
+        {
             let mut t = api("adapter-routes.sample.json");
             t["routes"][0]["variables"][0]["source"] = json!(word);
             let held = refused(t.to_string().as_bytes());
@@ -1039,6 +1170,7 @@ mod tests {
             ("/routes/0/when/status", json!(600)),
             ("/routes/0/when/after", json!("_issues")),
             ("/routes/0/variables/0/name", json!("Owner")),
+            ("/routes/0/variables/0/name", json!("-owner")),
             ("/routes/0/variables/0/source", json!("env")),
             (
                 "/routes/2/variables/0/words",
@@ -1363,30 +1495,27 @@ mod tests {
     fn words_rows_stand_where_the_call_fills_the_variable() {
         let rows = |t: &Value, at: &str, source: &str| {
             let mut t = t.clone();
-            if source != "argument" {
-                t.pointer_mut(at).unwrap()["source"] = json!(source);
-            }
+            t.pointer_mut(at).unwrap()["source"] = json!(source);
             t.pointer_mut(at).unwrap()["words"] =
                 json!([{"kind": "closed", "word": "CLOSED_EVENT"}]);
             refused(t.to_string().as_bytes())
         };
         let sample = api("adapter-routes.sample.json");
         let held = Some("issues.get: words rows stand on a variable the call fills");
-        assert_eq!(
-            rows(&sample, "/routes/0/variables/0", "instance").as_deref(),
-            held,
-            "instance"
-        );
-        assert_eq!(
-            rows(&sample, "/routes/0/variables/0", "adapter").as_deref(),
-            held,
-            "adapter"
-        );
-        assert_eq!(
-            rows(&sample, "/routes/0/variables/0", "intent"),
-            None,
-            "intent"
-        );
+        for source in ["instance", "adapter", "carried", "taken", "holder"] {
+            assert_eq!(
+                rows(&sample, "/routes/0/variables/0", source).as_deref(),
+                held,
+                "{source}"
+            );
+        }
+        for source in ["argument", "intent"] {
+            assert_eq!(
+                rows(&sample, "/routes/0/variables/0", source),
+                None,
+                "{source}"
+            );
+        }
         let mut t = sample.clone();
         t["routes"][2]["variables"][0]["words"] = json!([
             {"kind": "targeted", "word": "MILESTONED_EVENT"},
@@ -1479,6 +1608,9 @@ mod tests {
             Source::Argument,
             Source::Intent,
             Source::Adapter,
+            Source::Carried,
+            Source::Taken,
+            Source::Holder,
         ];
         let words: Vec<String> = variants.iter().map(|v| v.word().to_string()).collect();
         assert_eq!(listed, words, "schema and reader name one vocabulary");
@@ -1539,6 +1671,180 @@ mod tests {
             None,
             "a mutation of the call's argument"
         );
+    }
+
+    /// The alpha.5 table's one carrier row: the remove of an issue's
+    /// waiting list, whose path carries the figure the call reads of the
+    /// blocking issue (tehas-app/tehas-plugin-github#208). The sample
+    /// with its first route made that row, and of no methods: the load
+    /// reads routes and operations, and the methods go with them.
+    fn carrier_table() -> Value {
+        let mut t = api("adapter-routes.sample.json");
+        t.as_object_mut().unwrap().remove("methods");
+        t["routes"][0] = json!({
+            "operation": "issues.unwait",
+            "kind": "rest",
+            "method": "DELETE",
+            "path": "/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by/{issue_id}",
+            "origin": "api",
+            "pools": ["writes"],
+            "credential": "factory",
+            "variables": [
+                {"name": "owner", "ty": "text(100)", "source": "instance"},
+                {"name": "repo", "ty": "text(100)", "source": "instance"},
+                {"name": "no", "ty": "number", "source": "intent"},
+                {"name": "issue_id", "ty": "number", "source": "carried"}
+            ]
+        });
+        t
+    }
+
+    /// The carrier's load laws, both ways, the plugin's table law read
+    /// whole: the word stands on the one named remove route alone, on
+    /// one variable typed number, of the very name its path binds and
+    /// never a locator's, on a write alone. The shipped alpha.5 row
+    /// validates against the schema and loads; a second figure, a text
+    /// figure, a figure of a locator's name, a figure on a read, a
+    /// figure the path does not bind, and a figure on a route of kind
+    /// GraphQL each refuse the whole mapping, fail closed.
+    #[test]
+    fn the_carried_word_stands_on_the_one_bound_carrier_alone() {
+        let schema = api("adapter-routes.schema.json");
+        let t = carrier_table();
+        assert!(fits(&t, &schema), "the schema left the carrier row");
+        assert_eq!(
+            refused(t.to_string().as_bytes()),
+            None,
+            "the shipped table's one carrier row loads whole"
+        );
+        // A second figure, on another route: one carrier stands in the
+        // table, as one path row stands in the carrier table.
+        let mut second = carrier_table();
+        let again = second["routes"][0].clone();
+        second["routes"]
+            .as_array_mut()
+            .expect("a list of routes")
+            .push(again);
+        second["routes"][1]["operation"] = json!("issues.unwaitAgain");
+        assert_eq!(
+            refused(second.to_string().as_bytes()).as_deref(),
+            Some("the table carries one figure on the one named remove route")
+        );
+        // A figure of no number type.
+        let mut soft = carrier_table();
+        soft["routes"][0]["variables"][3]["ty"] = json!("text(8)");
+        let why = refused(soft.to_string().as_bytes()).unwrap_or_default();
+        assert!(why.contains("a carried figure is a number"), "{why}");
+        // A figure of a locator's name.
+        let mut locator = carrier_table();
+        locator["routes"][0]["path"] =
+            json!("/repos/{owner}/{repo}/issues/{no}/dependencies/blocked_by/{user}");
+        locator["routes"][0]["variables"][3]["name"] = json!("user");
+        let why = refused(locator.to_string().as_bytes()).unwrap_or_default();
+        assert!(why.contains("a locator's name carries no figure"), "{why}");
+        // A figure on a read: no read route carries.
+        let mut read = carrier_table();
+        read["routes"][0]["method"] = json!("GET");
+        read["routes"][0]["pools"] = json!(["calls"]);
+        let why = refused(read.to_string().as_bytes()).unwrap_or_default();
+        assert!(why.contains("no read route carries a figure"), "{why}");
+        // A figure the path does not bind: the figure is the position's
+        // very name, and a variable of another name could stand for
+        // another item's figure.
+        let mut unbound = carrier_table();
+        unbound["routes"][0]["variables"][3]["name"] = json!("blocker");
+        let why = refused(unbound.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("the path binds no figure of its name"),
+            "{why}"
+        );
+        // A figure on a route of kind GraphQL: a persisted route
+        // answers by its document and carries none.
+        let mut persisted = carrier_table();
+        persisted["routes"][2]["variables"] =
+            json!([{"name": "issue_id", "ty": "number", "source": "carried"}]);
+        let why = refused(persisted.to_string().as_bytes()).unwrap_or_default();
+        assert!(
+            why.contains("a route of kind GraphQL carries no figure"),
+            "{why}"
+        );
+    }
+
+    /// The credential ports' own word, read so the vocabulary stands
+    /// whole with the schema's, and the table refused the value: the
+    /// sample with a variable of source `taken` refuses the mapping with
+    /// a reason that names its own source and never the holder's.
+    #[test]
+    fn a_table_that_binds_a_taken_value_is_refused() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["variables"][0]["source"] = json!("taken");
+        assert_eq!(
+            refused(t.to_string().as_bytes()).as_deref(),
+            Some("issues.get: owner: a taken value stands in no route")
+        );
+    }
+
+    /// Its twin: a variable of source `holder` refuses the mapping with a
+    /// reason that names its own source and never the taken one. Each
+    /// word refuses alone, as the plugin's reader holds the host's own
+    /// words: read, and never admitted from a row.
+    #[test]
+    fn a_table_that_binds_a_holder_value_is_refused() {
+        let mut t = api("adapter-routes.sample.json");
+        t["routes"][0]["variables"][0]["source"] = json!("holder");
+        assert_eq!(
+            refused(t.to_string().as_bytes()).as_deref(),
+            Some("issues.get: owner: a holder value stands in no route")
+        );
+    }
+
+    /// Only the two credential words are refused at load: each route of
+    /// every admitted source else still reads. The four the host and the
+    /// component fill stand together on the sample's read, and the
+    /// carried word on the one bound carrier row.
+    #[test]
+    fn every_admitted_source_but_the_two_credential_words_reads() {
+        for word in ["instance", "argument", "intent", "adapter"] {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][0]["variables"][0]["source"] = json!(word);
+            assert_eq!(refused(t.to_string().as_bytes()), None, "{word}");
+        }
+        let mut whole = api("adapter-routes.sample.json");
+        whole["routes"][0]["variables"] = json!([
+            {"name": "owner", "ty": "login", "source": "instance"},
+            {"name": "number", "ty": "number", "source": "argument"},
+            {"name": "mark", "ty": "label", "source": "intent"},
+            {"name": "item", "ty": "text(8)", "source": "adapter"}
+        ]);
+        assert_eq!(
+            refused(whole.to_string().as_bytes()),
+            None,
+            "the four together"
+        );
+        assert_eq!(
+            refused(carrier_table().to_string().as_bytes()),
+            None,
+            "the carried word on its one row"
+        );
+    }
+
+    /// The plugin's credential rows name their variables with a hyphen
+    /// after the first letter: the bot's account read asks
+    /// `account-login`, the sign in's client pair `client-id` and
+    /// `client-secret`, and the factory reads that very table through
+    /// [`super::read_adapter`]. So a name hyphenated in its body reads,
+    /// schema and reader alike: the sample with such a name fits the
+    /// schema and is not refused. The bent list above holds the twin: a
+    /// name beginning with a hyphen, refused by both.
+    #[test]
+    fn a_variable_name_hyphenated_after_its_first_letter_reads() {
+        let schema = api("adapter-routes.schema.json");
+        for name in ["account-login", "client-id", "client-secret"] {
+            let mut t = api("adapter-routes.sample.json");
+            t["routes"][0]["variables"][0]["name"] = json!(name);
+            assert!(fits(&t, &schema), "the schema left {name}");
+            assert_eq!(refused(t.to_string().as_bytes()), None, "{name}");
+        }
     }
 
     /// A route of kind GraphQL sends a persisted operation, its text and

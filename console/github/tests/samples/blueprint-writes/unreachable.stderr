@@ -1,1 +1,0 @@
-Post "https://api.github.com/repos/acme/widget/issues": dial tcp: lookup api.github.com: no such host

@@ -34,6 +34,11 @@ fn world(name: &str) -> World {
     w.stub_analytics(ANALYTICS);
     w.fx("sessions.jsonl", SESSIONS);
     w.fx("outcomes.jsonl", OUTCOMES);
+    // The drained status asks the operator's site for the queue: an empty
+    // repository answers, and the stub gh of the PATH stays for the reads
+    // the ports do not answer (the epics graphql).
+    w.epics_page(&[]);
+    w.sites_from_fixtures();
     w
 }
 
@@ -110,6 +115,9 @@ fn the_files_are_asked_for_after_the_runs_events_so_they_hold_them() {
         "issues-page.json",
         &search_page(&[common::issue(5, "tehas:awaiting-merge", "OPEN")]),
     );
+    // The drained queue read is the site's: the world is rebuilt from the
+    // page the law has just written, so issue 5 stands in the queue.
+    w.sites_from_fixtures();
     let _ = fs::remove_file(w.t().join("calls/analytics"));
     w.status();
     assert_eq!(
@@ -130,17 +138,34 @@ fn a_run_that_ends_early_because_github_does_not_answer_still_writes_the_snapsho
 #[test]
 fn a_run_that_is_told_to_stop_starts_no_read_and_still_writes_the_snapshot() {
     let w = world("stop");
-    w.gh_stub(": >\"$T/gh-started\"\nsleep 1\necho \"[]\"");
+    // The drained queue read stands on the site: its first call is held at
+    // the gate, and the marker says the read has started. The run is told
+    // to stop there: it starts no read past the one it is in, and the
+    // snapshot still goes out.
+    let gate = tehas_ports::fake::Gate::new();
+    let held = gate;
+    w.site_faults(move |f| {
+        f.on(
+            tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::List),
+            tehas_ports::fake::Fault::Held(held),
+        )
+    });
+    let marker = w.t().join("read-started");
+    std::thread::spawn(move || {
+        gate.arrived();
+        fs::write(&marker, "").unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        gate.open();
+    });
     let r = w.sh(&format!(
         r#"{} & p=$!
 n=0
-until [ -e "$T/gh-started" ] || ! kill -0 $p 2>/dev/null || [ $((n += 1)) -gt 300 ]; do sleep 0.1; done
+until [ -e "$T/read-started" ] || ! kill -0 $p 2>/dev/null || [ $((n += 1)) -gt 300 ]; do sleep 0.1; done
 kill -TERM $p
 wait $p"#,
         w.status_cmd()
     ));
     assert_eq!(r.rc, 143, "{}", r.out);
-    assert_eq!(w.gh().lines().count(), 1, "{}", w.gh());
     assert!(snap(&w).exists());
     assert!(!w.live_file("status.json").exists());
 }

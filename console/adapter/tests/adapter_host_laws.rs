@@ -21,7 +21,8 @@ use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, LOGIN_UID,
 use tehas_adapter::fetch;
 use tehas_adapter::host::{self, MAX_LIVE};
 use tehas_adapter::peer::{self, Cred, Peer};
-use tehas_adapter_api::lend::Book;
+use tehas_adapter_api::credential::{Args, CredentialHost, Method};
+use tehas_adapter_api::lend::{Book, Desk};
 use tehas_adapter_api::operator;
 use tehas_adapter_api::site::{AdapterSite, LinkBook};
 use tehas_adapter_api::sockets::Socket;
@@ -100,7 +101,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         sock_dir: sock_dir.to_path_buf(),
         component,
         run: sock_dir.to_path_buf(),
-        peer: Peer {
+        peer: Peer::Login {
             login_uid: own_uid(),
             login_name: "tehas-user".to_string(),
             group: format!("tehas-{id}"),
@@ -111,6 +112,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
     }
 }
 
@@ -140,7 +142,7 @@ fn a_group_row_holds_only_its_named_members() {
 }
 
 fn want() -> Peer {
-    Peer {
+    Peer::Login {
         login_uid: 1000,
         login_name: "tehas-user".to_string(),
         group: "tehas-0a1b2c3d".to_string(),
@@ -178,15 +180,18 @@ fn another_user_or_a_peer_outside_the_group_is_refused() {
     assert!(peer::accepts(&outsider, &want(), "").is_err());
     // Nothing about a peer the kernel will not name is ever read as allow.
     let cred = UnixStream::pair().expect("a pair");
-    let wrong_login = Peer {
-        login_uid: own_uid() + 1,
-        ..want_for_self()
+    let wrong_login = {
+        let mut w = want_for_self();
+        if let Peer::Login { login_uid, .. } = &mut w {
+            *login_uid = own_uid() + 1;
+        }
+        w
     };
     assert!(peer::check(&cred.0, &wrong_login, "").is_err());
 }
 
 fn want_for_self() -> Peer {
-    Peer {
+    Peer::Login {
         login_uid: own_uid(),
         login_name: config::user_of(&passwd(), own_uid()).expect("the test user is an account"),
         group: format!("tehas-{}", own_uid()),
@@ -262,11 +267,20 @@ fn the_load_takes_the_layout_the_bootstrap_makes() {
     assert_eq!(cfg.sock_dir, run.join("0a1b2c3d").join("sock"));
     assert_eq!(cfg.run, run.join("0a1b2c3d"));
     assert_eq!(cfg.component, run.join("adapter.wasm"));
-    assert_eq!(cfg.peer.login_uid, own_uid());
-    assert_eq!(cfg.peer.login_name, "tehas-user");
-    assert_eq!(cfg.peer.group, "tehas-0a1b2c3d");
+    let Peer::Login {
+        login_uid,
+        login_name,
+        group,
+        group_gid,
+    } = &cfg.peer
+    else {
+        panic!("the service's peer names the login user");
+    };
+    assert_eq!(*login_uid, own_uid());
+    assert_eq!(login_name, "tehas-user");
+    assert_eq!(group, "tehas-0a1b2c3d");
     assert_eq!(
-        cfg.peer.group_gid,
+        *group_gid,
         fs::metadata(cfg.sock_dir)
             .expect("the socket directory")
             .gid()
@@ -307,7 +321,12 @@ fn the_load_never_reads_the_login_users_home() {
     // pinned keys are the instance's settings of the upstream path, each
     // from the environment its unit gives it; the credentials' directory
     // is where systemd puts the client certificate and its key.
+    // `TEHAS_ADAPTER_FOR` names the project this host is the settings
+    // row's for, the one word its credential calls take (tehas-app/
+    // tehas-factory#5179); no other host unit sets it, and a host asked
+    // for another word stops at the load.
     let allowed = [
+        "TEHAS_ADAPTER_FOR",
         SOCK_DIR,
         INSTANCE_RECORD,
         RUN,
@@ -814,8 +833,16 @@ fn the_host_never_asks_the_instance_directory() {
     let passwd = system("tehas-ad-0a1b2c3d");
     let cfg = config::load(&lookup, own_uid(), &passwd, "")
         .expect("the host loads with the instance hidden");
-    assert_eq!(cfg.peer.login_uid, own_uid());
-    assert_eq!(cfg.peer.login_name, "tehas-ad-0a1b2c3d");
+    let Peer::Login {
+        login_uid,
+        login_name,
+        ..
+    } = &cfg.peer
+    else {
+        panic!("the service's peer names the login user");
+    };
+    assert_eq!(*login_uid, own_uid());
+    assert_eq!(login_name, "tehas-ad-0a1b2c3d");
 }
 
 #[test]
@@ -863,7 +890,9 @@ fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
 fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
     let sock = temp();
     let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
-    cfg.peer.login_uid = own_uid() + 1;
+    if let Peer::Login { login_uid, .. } = &mut cfg.peer {
+        *login_uid = own_uid() + 1;
+    }
     let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
     let stream = UnixStream::connect(sock.join(tehas_adapter_api::sockets::NAMES[0]))
         .expect("the connect goes through the file's group");
@@ -1065,6 +1094,7 @@ fn run_config(run: &Path) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
     }
 }
 
@@ -1097,4 +1127,231 @@ fn a_spool_that_will_not_open_stops_the_run() {
     let run = temp();
     let why = fetch::run(&run_config(&run)).expect_err("with no spool nothing is fetched");
     assert!(why.contains("fetch"), "the word names the spool: {why}");
+}
+
+// The entry laws of the carried figure: the vetted entry holds the
+// carrier as a field of its chosen row, and the installed table must
+// carry a figure only under the route, the variable, the read and the
+// pair that very row names. A table that carries elsewhere, or not at
+// all where none is named, is refused when the host opens, with the
+// reason the row gives.
+
+/// The carrier's table: the read of one item by its number, and the
+/// remove of one waiting list that carries the figure the read answered,
+/// under the entry's one writing port.
+const CARRIER_TABLE: &str = concat!(
+    r#"{"mapping": 1, "origins": [{"id": "api", "host": "api.example.com", "credential": "none"}], "#,
+    r#""routes": ["#,
+    r#"{"operation": "issues.get", "kind": "rest", "method": "GET", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{number}", "origin": "api", "keys": [], "#,
+    r#""pools": ["calls"], "credential": "none", "variables": ["#,
+    r#"{"name": "owner", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "repo", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "number", "ty": "number", "source": "adapter"}]}, "#,
+    r#"{"operation": "issues.unwait", "kind": "rest", "method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}", "#,
+    r#""origin": "api", "keys": [], "pools": ["writes"], "credential": "none", "variables": ["#,
+    r#"{"name": "owner", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "repo", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "no", "ty": "number", "source": "intent"}, "#,
+    r#"{"name": "issue_id", "ty": "number", "source": "carried"}]}], "#,
+    r#""methods": {"ticket-writes.unwait": {"credential": "none", "writes": 1, "#,
+    r#""operations": ["issues.get", "issues.unwait"]}}}"#,
+);
+
+/// The reach that names the carrier whole.
+const CARRIER_REACH: &str = concat!(
+    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}], "#,
+    r#""chosen": [{"method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}", "#,
+    r#""carried": {"variable": "issue_id", "read": "issues.get", "field": "id", "#,
+    r#""read_arg": "number", "write_arg": "no"}}]}"#,
+);
+
+/// The same reach with the row holding no carrier: the write still
+/// stands, but no figure of the table is the row's.
+const CARRIER_REACH_UNNAMED: &str = concat!(
+    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}], "#,
+    r#""chosen": [{"method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}"}]}"#,
+);
+
+/// The vetted entry holds the carrier row whole: the host opens on the
+/// installed table whose figure the row names, route, variable, read
+/// and pair, and a table whose carrier the reach does not name is
+/// refused at the open, whole, with the row's own reason.
+#[test]
+fn the_entry_holds_the_carrier_row_and_refuses_a_carrier_it_does_not_name() {
+    let dir = temp();
+    let cfg = test_config("carry", &dir.0, dir.0.join("adapter.wasm"));
+    fs::write(&cfg.component, common::component(common::Kind::Ask)).expect("the component goes");
+    let open = |reach: &str| common::runtime_words(&cfg, CARRIER_TABLE, reach);
+    let rt = open(CARRIER_REACH).expect("the engine starts");
+    assert_eq!(rt.held(), None, "the named carrier is held whole");
+    let why = open(CARRIER_REACH_UNNAMED)
+        .expect("the engine starts")
+        .held()
+        .expect("a carrier of no named row holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+    // A row that names the write but not the figure's variable names no
+    // carrier either: the host holds the send to words the row gives,
+    // and a figure the row does not name has none to hold it to.
+    let misspelt = CARRIER_REACH.replace("\"variable\": \"issue_id\"", "\"variable\": \"figure\"");
+    let why = open(&misspelt)
+        .expect("the engine starts")
+        .held()
+        .expect("the figure of no named variable holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+}
+
+// The credential desk of the host's side of the port (#5179): the
+// gate's socket serves no credential call, and `for` rides the frame
+// of the settings row's host alone, on the methods that take it. The
+// laws' table routes no credential method, so a call that stands the
+// host's own rules ends at the host that cannot route it.
+
+fn cred_args() -> Args {
+    Args {
+        scope: None,
+        name: Some("tehas-group".to_string()),
+        code: None,
+        back: None,
+    }
+}
+
+/// The desk of a host that serves the laws' component, with the `for`
+/// rule of the settings row's host or of every other, and the temporary
+/// directory that holds the component and its table.
+fn cred_desk(settings_row: bool) -> (host::CredentialDesk, Temp) {
+    let dir = temp();
+    fs::write(
+        dir.0.join("adapter.wasm"),
+        common::component(common::Kind::Ask),
+    )
+    .expect("the component goes");
+    let cfg = test_config("0a1b2c3d", &dir.0, dir.0.join("adapter.wasm"));
+    let desk = host::CredentialDesk::new(runtime(&cfg), None, settings_row);
+    (desk, dir)
+}
+
+#[test]
+fn the_gate_sockets_desk_serves_no_credential_call() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::PluginGate,
+            Method::App,
+            &cred_args(),
+            None,
+            None,
+            &lending,
+        ),
+        Err(Outcome::Forbidden),
+        "the plugin gate's plugin carries no credential export, and the sign-in answer is the host's own"
+    );
+}
+
+#[test]
+fn for_rides_the_frame_of_the_settings_rows_host_alone() {
+    let (plain, _dir) = cred_desk(false);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        plain.credential(
+            Socket::Cycle,
+            Method::App,
+            &cred_args(),
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "a host that is not the settings row's takes no for"
+    );
+}
+
+#[test]
+fn a_method_that_takes_no_for_refuses_it() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::IsGroup,
+            &cred_args(),
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "is-group names its account, never a second project"
+    );
+    let mint = Args {
+        scope: Some(Scope::Read),
+        name: None,
+        code: None,
+        back: None,
+    };
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::Mint,
+            &mint,
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "a mint takes for under the files scope alone"
+    );
+}
+
+#[test]
+fn a_for_must_read_as_a_repository() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::App,
+            &cred_args(),
+            Some("not a repository"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "the for of a frame reads as the instance's own word, or the call is refused"
+    );
+}
+
+#[test]
+fn the_settings_rows_host_lets_a_frame_it_rules_through() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    let mint = Args {
+        scope: Some(Scope::Files),
+        name: None,
+        code: None,
+        back: None,
+    };
+    for (method, args, for_project) in [
+        (Method::App, cred_args(), Some("acme/widgets")),
+        (Method::Mint, mint.clone(), Some("acme/widgets")),
+        (Method::App, cred_args(), None),
+    ] {
+        assert_eq!(
+            desk.credential(Socket::Cycle, method, &args, for_project, None, &lending),
+            Err(Outcome::Refused(p::Refusal::Unsupported)),
+            "the call stands the host's own rules and ends at the table that routes no credential method: {:?}",
+            method.word()
+        );
+    }
 }

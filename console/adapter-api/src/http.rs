@@ -82,8 +82,9 @@ pub mod wire;
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tehas_ports::reach::edge::{Proof, Taken, Values};
 use tehas_ports::{Authored, Reach, Search, Sent, Token};
 use url::Url;
 
@@ -133,6 +134,24 @@ struct InFlight {
     /// call begins, and dropped with it. None outside an edit call, so
     /// every comment write of one is refused.
     edit: Option<Edit>,
+    /// The credential call in flight, armed once as the credential
+    /// export is entered: the call's values, and what its answers have
+    /// taken. None outside a credential call (tehas-app/tehas-factory#5179).
+    credential: Option<CredentialCall>,
+    /// An answer of the credential call in flight would not take: the
+    /// whole call reads `Unread(Inconsistent)` to its caller, and the
+    /// component has been refused the answer.
+    unread: bool,
+}
+
+/// The credential call in flight: the values of one project's call,
+/// from its caller and its holder, and what its answers have given.
+/// The rows of the credential ports are rendered from these alone: the
+/// component names the row and never holds a code, a secret or an
+/// assertion (#5179).
+struct CredentialCall {
+    values: Values,
+    taken: Taken,
 }
 
 /// What the comment-edit rule holds for the call in flight: the comment
@@ -248,6 +267,141 @@ const EDIT_COMMENT: &str = "blueprint-writes.edit_comment";
 /// The most bytes of the adapter's body on a graphql route: an
 /// operation's name and its typed variables, read before any route's cap.
 const ADAPTER_BODY: usize = 4096;
+
+/// The most one sink call takes, in seconds. A served call of the
+/// adapter's own bound has 29 s (`shim::SERVED_CALL_CAP`); a sink stands
+/// the longer time in its place, so a release file can stream while the
+/// port's own `limit` bounds its bytes. The call's deadline still
+/// holds: a sink runs to the earlier of the two, and a hop that sees no
+/// byte for a while ends by the wire's silence rule.
+pub const SINK_CALL_CAP: Duration = Duration::from_secs(600);
+
+/// The stream one sink hop's 200 answer is cut into, with the port's own
+/// bound on its bytes. The bytes are the caller's: what reached `into`
+/// stays written, and a hop cut short is the answer's end, not a undoing.
+struct Sink<'a> {
+    limit: u64,
+    into: &'a mut dyn std::io::Write,
+}
+
+/// The writer a sink hop's bytes are passed through: a rolling window
+/// that holds back, at the tail of what it was given, the length of the
+/// longest secret minus one, so no byte of a secret is passed on before
+/// the bytes that follow it have been read with it. Each round of bytes
+/// is tested, tail first, against every secret the call may carry and
+/// against the keys' own `secret_in`. A hit stops the stream and says
+/// so; the caller of this writer then ends the call and says the file is
+/// not to be used.
+struct HeldBack<'a, K: Keys> {
+    into: &'a mut dyn std::io::Write,
+    secrets: Vec<Vec<u8>>,
+    longest: usize,
+    keys: &'a K,
+    /// The bytes read but not passed on: the tail a following round is
+    /// read with, so a secret begun in what is passed on and ended in
+    /// what follows is read whole before a byte of it leaves.
+    tail: Vec<u8>,
+    hit: bool,
+    broke: bool,
+    count: u64,
+}
+
+impl<'a, K: Keys> HeldBack<'a, K> {
+    fn new(into: &'a mut dyn std::io::Write, keys: &'a K, secrets: Vec<Vec<u8>>) -> Self {
+        let longest = secrets
+            .iter()
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(0)
+            .max(keys.longest_secret())
+            .max(1);
+        HeldBack {
+            into,
+            secrets,
+            longest,
+            keys,
+            tail: Vec::new(),
+            hit: false,
+            broke: false,
+            count: 0,
+        }
+    }
+
+    /// The bytes a round may pass on: all but the hold-back tail. Every
+    /// window of bytes read so far is tested each round, the held-back
+    /// tail among them: a secret begun in bytes that may pass on cannot
+    /// end before the tail, so it is read whole, in the round where its
+    /// last byte arrives, before a byte of it leaves.
+    fn check(&mut self, data: &[u8]) {
+        if self.hit || self.broke {
+            return;
+        }
+        let mut buf = std::mem::take(&mut self.tail);
+        buf.extend_from_slice(data);
+        let hold = (self.longest - 1).min(buf.len());
+        let cut = buf.len() - hold;
+        if self.found(&buf) {
+            self.hit = true;
+            self.tail = Vec::new();
+            return;
+        }
+        if self.into.write_all(&buf[..cut]).is_err() {
+            self.broke = true;
+            self.tail = Vec::new();
+            return;
+        }
+        self.count += cut as u64;
+        self.tail = buf[cut..].to_vec();
+    }
+
+    /// Whether `round` carries any secret: one of the call's tokens, or
+    /// one the keys know of.
+    fn found(&self, round: &[u8]) -> bool {
+        self.keys.secret_in(round)
+            || self
+                .secrets
+                .iter()
+                .any(|s| round.windows(s.len()).any(|w| w == s))
+    }
+
+    /// The hop's stream ended: every window of what was read has been
+    /// tested with the round that completed it, and what still stands
+    /// held back carries no secret. The caller writes it only for an
+    /// answer the gate keeps whole.
+    fn finish(self) -> Left {
+        Left {
+            hit: self.hit,
+            broke: self.broke,
+            passed: self.count,
+            tail: self.tail,
+        }
+    }
+}
+
+impl<K: Keys> std::io::Write for HeldBack<'_, K> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.hit || self.broke {
+            // The stream is over: the wire stops reading and the gate
+            // says why from what this writer left behind.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "held back",
+            ));
+        }
+        self.check(data);
+        if self.hit || self.broke {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "held back",
+            ));
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.into.flush()
+    }
+}
 
 /// The graphql route of `routes` a request's `body` names, and the body
 /// the host sends for it: the route's operation, its text and name, and
@@ -765,8 +919,44 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             maybe: BTreeSet::new(),
             stamp,
             edit: None,
+            credential: None,
+            unread: false,
         });
         Ok(())
+    }
+
+    /// Arms the call in flight as a credential call of one project:
+    /// its values, from its caller and its holder, answer the rows of
+    /// the credential ports alone. The gate renders every such row from
+    /// these; the component never holds a code, a secret or the
+    /// App's assertion. Nothing to arm outside a call, and one call
+    /// arms once (#5179).
+    pub fn arm_credential(&mut self, values: Values) {
+        if let Some(f) = self.call.as_mut() {
+            if f.credential.is_none() {
+                f.credential = Some(CredentialCall {
+                    values,
+                    taken: Taken::default(),
+                });
+            }
+        }
+    }
+
+    /// Whether an answer of the credential call in flight would not
+    /// take: the call reads unread to its caller whatever the export
+    /// answered.
+    pub fn credential_unread(&self) -> bool {
+        self.call.as_ref().is_some_and(|f| f.unread)
+    }
+
+    /// What the credential call in flight has taken out of its answers,
+    /// for the host to read into the end's items. None outside a
+    /// credential call.
+    pub fn credential_taken(&self) -> Option<&Taken> {
+        self.call
+            .as_ref()
+            .and_then(|f| f.credential.as_ref())
+            .map(|c| &c.taken)
     }
 
     /// The comment-edit rule of the call in flight, when its method is
@@ -862,6 +1052,44 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 }
             }
         };
+        // A credential call names its rows by their template: the
+        // component writes the row's own method, path and origin and
+        // sends no body, and the gate renders the row from the call's
+        // values alone (tehas-app/tehas-factory#5179). Nothing of a
+        // code, a secret or an assertion crosses to the component.
+        if f.credential.is_some() {
+            if req.body.is_some() || !req.query.is_empty() || !req.headers.is_empty() {
+                return refused(Rule::Body);
+            }
+            let named = self
+                .grant
+                .reach()
+                .is_some_and(|reach| {
+                    reach.exact.iter().any(|row| {
+                        row.origin == req.origin
+                            && row.method == req.method
+                            && row.path == req.path
+                            && row.is_credential()
+                    })
+                })
+                .then_some(())
+                .is_some();
+            if !named {
+                return refused(Rule::Route);
+            }
+            let mut url = origin.url().clone();
+            url.set_path(&req.path);
+            url.set_query(None);
+            let Some(hit) = Hit::of(&f.call.routes, &req.origin, &req.method, &req.path) else {
+                return refused(Rule::Route);
+            };
+            return Ok(Built {
+                hit,
+                url,
+                headers: Vec::new(),
+                body: None,
+            });
+        }
         let Ok(path) = rules::fill(&route.path, &route.vars, &req.args) else {
             return refused(Rule::Path);
         };
@@ -985,9 +1213,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// left, or may have: every end of it but its answer, a refusal after
     /// the send or a fault, holds the routes of each such hop, so the same
     /// write is never made again in the call (5.4).
-    fn send(&mut self, req: &Outbound, b: Built, started: Instant) -> Result<Answer, Error> {
+    fn send(
+        &mut self,
+        req: &Outbound,
+        b: Built,
+        started: Instant,
+        sink: Option<&mut Sink<'_>>,
+    ) -> Result<Answer, Error> {
         let mut gone = Vec::new();
-        let got = self.hops(req, b, started, &mut gone);
+        let got = self.hops(req, b, started, &mut gone, sink);
         if got.is_err() {
             if let Some(f) = self.call.as_mut() {
                 f.maybe.extend(gone);
@@ -997,13 +1231,16 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     }
 
     /// The hops of `send`, each route of a write that is not idempotent
-    /// and left, or may have, put in `gone` as its hop is sent.
+    /// and left, or may have, put in `gone` as its hop is sent. A `sink`
+    /// streams each hop's 200 answer through the secret check into the
+    /// caller's writer instead of reading it whole.
     fn hops(
         &mut self,
         req: &Outbound,
         b: Built,
         started: Instant,
         gone: &mut Vec<usize>,
+        mut sink: Option<&mut Sink<'_>>,
     ) -> Result<Answer, Error> {
         let first = req.origin.clone();
         let mut url = b.url;
@@ -1046,11 +1283,19 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return Err(self.refusal(req, &path, hops, Rule::Writes, started));
             }
             let now = Instant::now();
+            // A sink stands the longer time in place of the request's
+            // bound: the port's own `limit` bounds its bytes, and this
+            // bounds its seconds. The call's deadline still holds.
+            let cap = if sink.is_some() {
+                SINK_CALL_CAP
+            } else {
+                self.limits.request
+            };
             let end = f
                 .deadline
                 .checked_sub(self.limits.margin)
                 .unwrap_or(f.deadline)
-                .min(started + self.limits.request);
+                .min(started + cap);
             if end <= now {
                 let e = Error::Timeout(after(Sent::No, hops));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
@@ -1060,8 +1305,34 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             };
             let origin_id = origin.id.clone();
             let attach = origin.credential && origin_id == first;
+            // The exact row of the credential call in flight, named by
+            // its template: the row's class signs, not the call's, the
+            // row is recorded by its template, and the row is rendered
+            // from the call's values alone (#5179).
+            let row: Option<tehas_ports::Exact> = f.credential.as_ref().and_then(|_| {
+                // The first hop carries the path as the component spoke
+                // it, the template: `Url` encodes a brace, so the row is
+                // named from the request, never from the built URL.
+                let named = if hops == 0 {
+                    req.path.as_str()
+                } else {
+                    path.as_str()
+                };
+                self.grant
+                    .reach()?
+                    .exact
+                    .iter()
+                    .find(|r| r.origin == origin_id && r.method == method && r.path == named)
+                    .cloned()
+            });
+            let path = row.as_ref().map_or_else(|| path.clone(), |r| r.record());
             let kind = if attach {
-                f.call.credential
+                match row.as_ref().map(|r| r.credential) {
+                    Some(tehas_ports::Class::App) => Credential::App,
+                    Some(tehas_ports::Class::Taken) => Credential::Taken,
+                    Some(tehas_ports::Class::None) => Credential::None,
+                    _ => f.call.credential,
+                }
             } else {
                 Credential::None
             };
@@ -1073,22 +1344,46 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let lent = (kind == Credential::Factory && !upstream)
                 .then(|| self.keys.factory(&f.call.method, end))
                 .flatten();
+            // The row of the credential ports that asks for the App's
+            // own credential is answered by the holder's assertion,
+            // asked over the caller's own connection inside this call
+            // alone: a holder with no key leaves the row unsent.
+            let app_token = (kind == Credential::App && !upstream)
+                .then(|| self.keys.app(end))
+                .flatten();
             // The keys may have waited on the caller for a renewal: the
             // request leaves only while its time is still left.
             if end <= Instant::now() {
                 let e = Error::Timeout(after(Sent::No, hops));
                 return Err(self.held(req, &path, hops, started, Decision::Held, e));
             }
+            // A row of class `taken` goes under the token an earlier
+            // row of the same call took out of its answer: the token
+            // and its end, never the raw answer.
+            let taken_token: Option<Token> = (kind == Credential::Taken)
+                .then(|| {
+                    let c = f.credential.as_ref()?;
+                    let secret = c.taken.secret(crate::credential::row::TOKEN)?;
+                    Some(Token::new(
+                        secret.clone(),
+                        crate::credential::row::until(&c.taken)?,
+                    ))
+                })
+                .flatten();
             let credential = match kind {
                 Credential::None => None,
                 Credential::Person => f.person.as_ref(),
                 Credential::Factory => lent.as_ref(),
+                Credential::App => app_token.as_ref(),
+                Credential::Taken => taken_token.as_ref(),
             }
             .filter(|t| t.until.secs() > secs());
             let needs = match kind {
                 Credential::None => false,
                 Credential::Person => true,
                 Credential::Factory => !upstream,
+                Credential::App => !upstream,
+                Credential::Taken => true,
             };
             if needs && credential.is_none() {
                 let e = Error::Unavailable(after(Sent::No, hops));
@@ -1139,6 +1434,35 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                         .map(|(name, level)| (name.to_string(), level.to_string()))
                         .collect()
                 });
+            // The row of the credential ports is rendered from the
+            // call's values and what its answers have taken: path and
+            // body are the gate's, filled from the row's template. A
+            // row that will not render is refused with nothing sent.
+            let rendered = match (&row, f.credential.as_ref()) {
+                (Some(r), Some(c)) => match self
+                    .grant
+                    .reach()
+                    .map(|reach| r.render(reach, &c.values, &c.taken))
+                {
+                    Some(Ok(rendered)) => Some(rendered),
+                    _ => {
+                        let e = Error::Refused(Rule::Body);
+                        return Err(if hops > 0 {
+                            self.refusal(req, &path, hops, Rule::Body, started)
+                        } else {
+                            self.unsent(req, &path, Decision::Held, started, e)
+                        });
+                    }
+                },
+                _ => None,
+            };
+            if let Some(rd) = &rendered {
+                let mut next = origin.url().clone();
+                next.set_path(&rd.path);
+                next.set_query(None);
+                url = next;
+                body = rd.body.clone();
+            }
             let out = Outgoing {
                 origin: &origin_id,
                 method: &method,
@@ -1159,7 +1483,21 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             if let Some(t) = credential.filter(|_| kind == Credential::Factory) {
                 carried.push(t.clone());
             }
-            let got = match self.wire.send(&out) {
+            // A sink hop streams its 200 answer through the held-back
+            // secret check into the caller's writer; a hop of a call that
+            // is no sink is read whole, as ever.
+            let mut check = None;
+            let got = match &mut sink {
+                Some(s) => {
+                    let secrets = sink_secrets(f.person.as_ref(), &carried);
+                    let (got, held) =
+                        stream_hop(&mut self.wire, &self.keys, &out, s.limit, s.into, secrets);
+                    check = Some(held);
+                    got
+                }
+                None => self.wire.send(&out),
+            };
+            let got = match got {
                 Err(Fault::Upstream(Sent::No, c)) if answered(c) => {
                     Err(Fault::Upstream(Sent::Maybe, c))
                 }
@@ -1182,8 +1520,16 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             } else {
                 self.left -= 1;
             }
-            let incoming = match got {
+            let mut incoming = match got {
                 Err(fault) => {
+                    // A stream the checker stopped is a secret, whatever
+                    // the wire says the write's end was: the file is not
+                    // to be used.
+                    if check.as_ref().is_some_and(|check| check.hit) {
+                        self.note(req, &path, Decision::Answered, started);
+                        self.refuse_last(Rule::Secret);
+                        return Err(Error::RefusedAfterSend(Rule::Secret));
+                    }
                     if let Fault::Upstream(_, c) = fault {
                         self.keys.failed(c);
                     }
@@ -1206,11 +1552,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 .flatten();
             let decision = told.map_or(Decision::Answered, Decision::Failed);
             self.note(req, &path, decision, started);
+            // A sink hop's body has left the wire already, into the
+            // checker: what was passed on counts beside what stayed.
+            let passed = check.as_ref().map_or(0, |check| check.passed);
             if let Some(r) = self.records.last_mut() {
                 r.peer = incoming.peer;
                 r.status = Some(incoming.status);
                 r.sent = sent;
-                r.got = incoming.body.len() as u64;
+                r.got = incoming.body.len() as u64 + passed;
             }
             match told {
                 None => {}
@@ -1248,6 +1597,61 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             if self.holds_secret(&incoming, &carried) {
                 self.refuse_last(Rule::Secret);
                 return Err(Error::RefusedAfterSend(Rule::Secret));
+            }
+            // The row's answer is proved and taken after the cap and
+            // the secret check, never before: what the row reads joins
+            // the call's taken values, and only the members the row
+            // shows stay visible to the component. An answer the row
+            // would not take leaves the whole call unread, and the
+            // component is refused what it must not read (#5179).
+            if let Some(r) = &row {
+                let taken = match (
+                    &rendered,
+                    self.call.as_mut().and_then(|f| f.credential.as_mut()),
+                    self.grant.reach(),
+                ) {
+                    (Some(rd), Some(c), Some(reach)) => {
+                        let CredentialCall { values, taken } = c;
+                        Some(r.take(
+                            reach,
+                            values,
+                            taken,
+                            secs(),
+                            &Proof::of(rd, incoming.status, &incoming.body),
+                        ))
+                    }
+                    _ => None,
+                };
+                match taken {
+                    Some(Ok(shown)) => incoming.body = shown,
+                    _ => {
+                        if let Some(f) = self.call.as_mut() {
+                            f.unread = true;
+                        }
+                        self.refuse_last(Rule::Body);
+                        return Err(Error::RefusedAfterSend(Rule::Body));
+                    }
+                }
+            }
+            // The answer the gate keeps is a 200: the checker's held-back
+            // tail was read with the round before it and is safe, and
+            // joins what the caller already holds. Any other answer
+            // streamed nothing: its tail is dropped, the file is not the
+            // caller's.
+            if let Some(Left {
+                broke, tail: rest, ..
+            }) = check.take()
+            {
+                if !broke && incoming.status == 200 {
+                    if let Some(s) = sink.as_mut() {
+                        if s.into.write_all(&rest).is_err() {
+                            return Err(Error::Unavailable(after(Sent::Maybe, hops)));
+                        }
+                        if let Some(r) = self.records.last_mut() {
+                            r.got += rest.len() as u64;
+                        }
+                    }
+                }
             }
             let credentialed = attach.then_some(origin_id.as_str());
             self.note_author(&url, &method, incoming.status, &incoming.body, credentialed);
@@ -1487,6 +1891,45 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     }
 }
 
+/// The secret bytes a sink hop's stream is checked against: the call's
+/// person token and the factory's tokens its hops carried, as the
+/// whole-answer `holds_secret` reads them.
+fn sink_secrets(person: Option<&Token>, carried: &[Token]) -> Vec<Vec<u8>> {
+    person
+        .into_iter()
+        .chain(carried.iter())
+        .map(|t| t.secret.expose().as_bytes().to_vec())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// What the checker left behind when a sink's stream ended: whether it
+/// found a secret, whether the caller's writer refused, the bytes it
+/// passed on, and its held-back tail.
+struct Left {
+    hit: bool,
+    broke: bool,
+    passed: u64,
+    tail: Vec<u8>,
+}
+
+/// One sink hop out on the wire: the answer's 200 body is written
+/// through `HeldBack`, which tests every round against the call's token
+/// bytes and the keys' own `secret_in` before passing a byte on. The
+/// wire's end of the stream and what the checker left behind.
+fn stream_hop<W: Wire, K: Keys>(
+    wire: &mut W,
+    keys: &K,
+    out: &Outgoing<'_>,
+    limit: u64,
+    into: &mut dyn std::io::Write,
+    secrets: Vec<Vec<u8>>,
+) -> (Result<wire::Incoming, Fault>, Left) {
+    let mut held = HeldBack::new(into, keys, secrets);
+    let got = wire.send_into(out, limit, &mut held);
+    (got, held.finish())
+}
+
 fn secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1536,11 +1979,32 @@ fn after(s: Sent, hops: u32) -> w::Sent {
     }
 }
 
-impl<W: Wire, K: Keys> Host for Gate<W, K> {
-    fn request(&mut self, req: Outbound) -> Result<Answer, Error> {
+impl<W: Wire, K: Keys> Gate<W, K> {
+    /// The gate's answer to a sink's request: as `Host::request`, save
+    /// that the last hop's 200 answer streams. Its bytes go into `into`
+    /// as they come from the wire, at most `limit` of them, none of them
+    /// before the secret check has read it with the bytes that follow.
+    /// The call keeps the sink's bounds alone: the port's `limit` on its
+    /// bytes, the seconds to the earlier of the call's deadline and
+    /// [`SINK_CALL_CAP`], and every other call keeps its own numbers.
+    /// The answer of a 200 comes back with an empty body: its bytes are
+    /// the ones that reached `into`, and where the stream was cut short,
+    /// by the limit or by a secret, what reached `into` stays written.
+    pub fn request_sink(
+        &mut self,
+        req: Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Answer, Error> {
+        let mut sink = Sink { limit, into };
+        self.request_to(req, Some(&mut sink))
+    }
+
+    /// `Host::request`, with the sink's stream when there is one.
+    fn request_to(&mut self, req: Outbound, sink: Option<&mut Sink<'_>>) -> Result<Answer, Error> {
         let started = Instant::now();
         match self.check(&req) {
-            Ok(b) => self.send(&req, b, started),
+            Ok(b) => self.send(&req, b, started, sink),
             Err(e) => {
                 let rule = match e {
                     Error::Refused(r) => r,
@@ -1550,6 +2014,12 @@ impl<W: Wire, K: Keys> Host for Gate<W, K> {
                 Err(self.unsent(&req, &path, Decision::Refused(rule), started, e))
             }
         }
+    }
+}
+
+impl<W: Wire, K: Keys> Host for Gate<W, K> {
+    fn request(&mut self, req: Outbound) -> Result<Answer, Error> {
+        self.request_to(req, None)
     }
 }
 
@@ -1593,6 +2063,7 @@ mod tests {
             chosen: vec![tehas_ports::Chosen {
                 method: "PATCH".to_string(),
                 path: "/x/y/issues/comments/{id}".to_string(),
+                carried: None,
             }],
             persisted: Some(tehas_ports::Persisted {
                 origin: "api".to_string(),
@@ -1652,6 +2123,8 @@ mod tests {
             made,
             writes: made,
             maybe: BTreeSet::new(),
+            credential: None,
+            unread: false,
             stamp: Stamp::default(),
             edit: None,
         }

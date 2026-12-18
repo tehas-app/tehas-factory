@@ -896,3 +896,385 @@ fn an_expired_default_list_keeps_the_routes_hash_of_its_entry() {
     .expect("an expired release list still stands for its own entry");
     assert_eq!(sha, routes, "the same entry's routes hash, expired or not");
 }
+
+// The carried send's laws: the host holds a write that carries the
+// figure to the readings of its own call, begin to end. The read is the
+// carrier's row, the answer the relayed one, and the pair the words the
+// entry's reach named. Every refusal is before the send, as invalid,
+// with nothing on the wire; the transport laws stand unchanged under it.
+
+use super::table_tests::{carrier, carrier_reach, carrier_table, CARRIER_READ, CARRIER_WRITE};
+use std::collections::VecDeque;
+
+/// The wire the carrier laws stand on: each request is answered in turn
+/// from `answers`, the last answering on, and every request's URL and
+/// body are kept.
+struct Carrying {
+    seen: Seen,
+    answers: VecDeque<(u16, Vec<u8>)>,
+}
+
+impl Wire for Carrying {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let body = out.body.map(<[u8]>::to_vec).unwrap_or_default();
+        self.seen
+            .0
+            .lock()
+            .expect("one lock")
+            .push((out.url.to_string(), body));
+        let (status, body) = if self.answers.len() > 1 {
+            self.answers.pop_front().expect("more than one answer")
+        } else {
+            self.answers.front().cloned().expect("an answer")
+        };
+        Ok(Incoming {
+            status,
+            headers: Vec::new(),
+            body,
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The table of the carrier laws, loaded: the read and the remove under
+/// one port method, the carrier named by the entry's reach.
+fn carrier_table_loaded() -> Table {
+    load(
+        &carrier_table(),
+        None,
+        &carrier_reach(Some(carrier())),
+        Some(REPO),
+    )
+    .expect("the carrier table loads")
+}
+
+/// The host's data of a pass under the carrier table, its wire answering
+/// each request in turn from `answers`.
+fn carrier_data(seen: &Seen, answers: Vec<(u16, Vec<u8>)>) -> Data {
+    Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(carrier_table_loaded())),
+        Box::new(Carrying {
+            seen: seen.clone(),
+            answers: answers.into(),
+        }),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts")
+}
+
+/// The read of the carrier's row, item `number`.
+fn carrier_read(number: &str) -> wh::Outbound {
+    wh::Outbound {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: CARRIER_READ.to_string(),
+        args: vec![("number".to_string(), number.to_string())],
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    }
+}
+
+/// The carrier's remove: waiting entry `no` of the instance's items,
+/// the blocking item carried as `issue_id`, no body.
+fn carrier_write(no: &str, figure: &str, args: Vec<(String, String)>) -> wh::Outbound {
+    let args = if args.is_empty() {
+        vec![
+            ("no".to_string(), no.to_string()),
+            ("issue_id".to_string(), figure.to_string()),
+        ]
+    } else {
+        args
+    };
+    wh::Outbound {
+        origin: "api".to_string(),
+        method: "DELETE".to_string(),
+        path: CARRIER_WRITE.to_string(),
+        args,
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    }
+}
+
+/// The call of the remove, begun on the table's one method.
+fn enter_unwait(d: &mut Data) {
+    let args = given(&[("no", &["7"])]);
+    d.enter(Some(("ticket-writes.unwait", &args)), soon());
+}
+
+/// A carried send goes on what this very call read: with the read made
+/// and its answer holding the figure, the remove goes, its path
+/// carrying the figure the answer gave.
+#[test]
+fn a_carried_send_goes_on_the_calls_own_reading() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert!(write.is_ok(), "{write:?}");
+    let sent = seen.all();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].0,
+        "https://api.example.com/repos/acme/widgets/items/7/dependencies/blocked_by/42"
+    );
+}
+
+/// Without the read, the carried send is refused before its first byte:
+/// the figure has no reading of this call to answer to, and nothing
+/// leaves the host.
+#[test]
+fn a_carried_send_without_the_read_is_refused() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert!(
+        matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+        "{write:?}"
+    );
+    assert!(seen.all().is_empty(), "nothing was sent");
+}
+
+/// The figure must be the very one the call's reading answered: another
+/// figure is refused, and the refusal sends nothing beside the read.
+#[test]
+fn a_carried_send_of_another_figure_is_refused() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    for figure in ["99", "424", "4", "43", ""] {
+        let write = wh::Host::request(&mut d, carrier_write("7", figure, Vec::new()));
+        assert!(
+            matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+            "{figure:?}: {write:?}"
+        );
+    }
+    assert_eq!(seen.all().len(), 1, "only the read was sent");
+}
+
+/// The pair binds the item, not the names alone: a reading of one item
+/// does not carry the remove of another, though it relayed the very
+/// figure. The refusal is the host's, before the first byte, and sends
+/// nothing beside the read.
+#[test]
+fn a_carried_figure_of_another_item_is_refused() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("1"));
+    assert!(read.is_ok(), "{read:?}");
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert!(
+        matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+        "{write:?}"
+    );
+    assert_eq!(seen.all().len(), 1, "only the read was sent");
+}
+
+/// The figure is plain decimal above zero, a number the code rendered:
+/// a leading zero, a zero, a sign, a point, spaces and a huge digit
+/// string each name no figure and are refused, as the record of a
+/// reading of zero or a text answers nothing.
+#[test]
+fn a_carried_figure_that_is_no_canonical_number_is_refused() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    for figure in [
+        "042", "0", "+42", "42.0", "4.2", " 42", "42 ", "-42", "4e1", "٤٢",
+    ] {
+        let write = wh::Host::request(&mut d, carrier_write("7", figure, Vec::new()));
+        assert!(
+            matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+            "{figure:?}: {write:?}"
+        );
+    }
+    assert_eq!(seen.all().len(), 1, "only the read was sent");
+    // A reading that answers a text, or zero, or no field at all, holds
+    // no figure: the record stays empty and every send is refused.
+    for body in [r#"{"id": "42"}"#, r#"{"id": 0}"#, "{}", "42"] {
+        let seen = Seen::default();
+        let mut d = carrier_data(&seen, vec![(200, body.as_bytes().to_vec())]);
+        enter_unwait(&mut d);
+        let read = wh::Host::request(&mut d, carrier_read("7"));
+        assert!(read.is_ok(), "{body}: {read:?}");
+        let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+        assert!(
+            matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+            "{body}: {write:?}"
+        );
+        assert_eq!(seen.all().len(), 1, "{body}: only the read was sent");
+    }
+}
+
+/// The write's arguments are the pair, whole: an argument beside them,
+/// a missing one, a doubled name and the figure under no name each
+/// refuse the send before the first byte.
+#[test]
+fn a_carried_send_beyond_the_pair_is_refused() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    let pair = |no: &str, figure: &str| {
+        vec![
+            ("no".to_string(), no.to_string()),
+            ("issue_id".to_string(), figure.to_string()),
+        ]
+    };
+    let beyond = [
+        (
+            "an argument beside the pair",
+            pair("7", "42")
+                .into_iter()
+                .chain([("extra".to_string(), "x".to_string())])
+                .collect(),
+        ),
+        (
+            "no write argument",
+            pair("7", "42").into_iter().skip(1).collect(),
+        ),
+        ("no figure", pair("7", "42").into_iter().take(1).collect()),
+        (
+            "a doubled name",
+            pair("7", "42")
+                .into_iter()
+                .chain([("no".to_string(), "8".to_string())])
+                .collect(),
+        ),
+        (
+            "the figure alone",
+            pair("7", "42").into_iter().skip(1).rev().collect(),
+        ),
+    ];
+    for (why, args) in beyond {
+        let write = wh::Host::request(&mut d, carrier_write("7", "42", args));
+        assert!(
+            matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+            "{why}: {write:?}"
+        );
+    }
+    assert_eq!(seen.all().len(), 1, "only the read was sent");
+}
+
+/// No body-position carrier names the remove route: a body could carry
+/// another figure beside the path's, and the send is refused whole.
+#[test]
+fn a_carried_send_with_a_body_is_refused() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    let mut write = carrier_write("7", "42", Vec::new());
+    write.body = Some(b"{\"issue_id\": 42}".to_vec());
+    let answer = wh::Host::request(&mut d, write);
+    assert!(
+        matches!(answer, Err(wh::Error::Refused(wh::Rule::Body))),
+        "{answer:?}"
+    );
+    assert_eq!(seen.all().len(), 1, "only the read was sent");
+}
+
+/// Two readings under identical arguments answering apart refuse every
+/// carried send alike: the record no longer names one figure, and no
+/// figure of it can be held to the call.
+#[test]
+fn two_readings_that_answer_apart_refuse_the_send() {
+    let seen = Seen::default();
+    let mut d = carrier_data(
+        &seen,
+        vec![
+            (200, br#"{"id": 42}"#.to_vec()),
+            (200, br#"{"id": 99}"#.to_vec()),
+        ],
+    );
+    enter_unwait(&mut d);
+    for _ in 0..2 {
+        let read = wh::Host::request(&mut d, carrier_read("7"));
+        assert!(read.is_ok(), "{read:?}");
+    }
+    for figure in ["42", "99"] {
+        let write = wh::Host::request(&mut d, carrier_write("7", figure, Vec::new()));
+        assert!(
+            matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+            "{figure}: {write:?}"
+        );
+    }
+    assert_eq!(seen.all().len(), 2, "only the two reads were sent");
+    // Two readings under one set of arguments answering as one do not
+    // taint the record: the same figure twice is still the one figure.
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    for _ in 0..2 {
+        let read = wh::Host::request(&mut d, carrier_read("7"));
+        assert!(read.is_ok(), "{read:?}");
+    }
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert!(write.is_ok(), "{write:?}");
+    assert_eq!(seen.all().len(), 3, "the remove went after the two reads");
+}
+
+/// The record stands begin to end of one call: what one call read
+/// never serves a write of the next, and the next call reads again for
+/// its own.
+#[test]
+fn no_reading_of_one_call_serves_the_write_of_the_next() {
+    let seen = Seen::default();
+    let mut d = carrier_data(&seen, vec![(200, br#"{"id": 42}"#.to_vec())]);
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    // The next call begins with an empty record of its own.
+    enter_unwait(&mut d);
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert!(
+        matches!(write, Err(wh::Error::Refused(wh::Rule::Route))),
+        "the last call's reading is none of this one: {write:?}"
+    );
+    assert_eq!(seen.all().len(), 1, "only the first call's read was sent");
+    // This call reads, and its own reading holds its own send.
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert!(write.is_ok(), "{write:?}");
+    assert_eq!(seen.all().len(), 3);
+}
+
+/// No transport exception attaches to a carried send: a lawful one
+/// meets the wire's fault as any send does, with the fault's own words
+/// and nothing of the carrier in them.
+#[test]
+fn the_carried_send_inherits_the_transport_laws() {
+    let seen = Seen::default();
+    let mut d = carrier_data(
+        &seen,
+        vec![(200, br#"{"id": 42}"#.to_vec()), (500, b"gone".to_vec())],
+    );
+    enter_unwait(&mut d);
+    let read = wh::Host::request(&mut d, carrier_read("7"));
+    assert!(read.is_ok(), "{read:?}");
+    // The wire answers 500 to the remove: the answer is the origin's
+    // own status, relayed as the funnel relays it, refused by no law of
+    // the carrier.
+    let write = wh::Host::request(&mut d, carrier_write("7", "42", Vec::new()));
+    assert_eq!(write.expect("a relayed answer").status, 500);
+    assert_eq!(seen.all().len(), 2);
+}

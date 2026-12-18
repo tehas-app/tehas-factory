@@ -18,6 +18,8 @@ use work::{has, lacks, uid, World, A, PNG};
 fn world(name: &str) -> World {
     let w = World::new(name);
     install_gh_shim(&w.home).unwrap();
+    // What the curl stub hands out. Every law of this suite serves its
+    // world, which takes the stub off the PATH before the run.
     w.stub_github();
     w
 }

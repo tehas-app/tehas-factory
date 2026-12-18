@@ -30,7 +30,7 @@ use tehas_adapter_api::shim::BotId;
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
     AccountId, Actor, At, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
-    SameItem, SignInState, Site, Sum, Took, Unread, Whole,
+    SameItem, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -576,7 +576,6 @@ pub enum Lie {
     #[default]
     None,
     /// `sign-in-link` answers this text.
-    WebLink(String),
     /// `me` answers this outcome.
     Me(Outcome),
     /// Every call of a handle traps.
@@ -689,6 +688,11 @@ pub struct Host {
 /// What the shim entered, in order: each entry's port method (None for
 /// one that calls none) beside the factory's own account id it brought.
 pub type Entered = Arc<Mutex<Vec<(Option<String>, Option<std::num::NonZeroU64>)>>>;
+
+/// A sink's request through the probe's store reads its answer whole, as
+/// the fake's does; the sink laws that want the streaming path drive the
+/// real gate instead.
+impl tehas_adapter_api::shim::Sinks for Host {}
 
 /// The store's data holds the files the shim gives a write call.
 impl Given for Host {
@@ -1064,19 +1068,6 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
                 .handle::<Handles>(h.rep())?
                 .assignable(&AccountId::new(who));
             Ok(got(answer, |b| b))
-        },
-    )?;
-    i.func_wrap(
-        "[method]identity.sign-in-link",
-        |mut s: Ctx<'_>, (h, state): (Resource<Held>, String)| {
-            let host = s.data_mut();
-            let lie = host.lie.clone();
-            let handle = host.handle::<Handles>(h.rep())?;
-            if let Lie::WebLink(text) = lie {
-                return Ok((Ok::<_, w::Outcome>(text),));
-            }
-            let answer = handle.sign_in_link(&SignInState::new(state));
-            Ok(got(answer, |l| l.as_str().to_string()))
         },
     )?;
     tickets::link(&mut i)?;

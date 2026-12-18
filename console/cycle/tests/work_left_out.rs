@@ -8,9 +8,7 @@ use tehas_core::home::Home;
 use work::{git_out, has, lacks, World, A};
 
 fn world(name: &str) -> World {
-    let w = World::new(&format!("files-{name}"));
-    w.stub_github();
-    w
+    World::new(&format!("files-{name}"))
 }
 
 fn there(p: &Path) -> bool {
@@ -87,7 +85,9 @@ fn an_issue_never_dispatched_has_no_record_so_nothing_is_said_nothing_is_written
     );
     assert_eq!(gapline(&w), "");
     assert_eq!(kept_manifests(&w), 0);
-    assert_eq!(format!("{}{}", w.gh(), w.calls("curl")), "");
+    assert_eq!(w.calls("curl"), "");
+    // Nothing was said: the site holds no write of the start.
+    assert!(w.writes().is_empty(), "the start wrote: {:?}", w.writes());
 }
 
 #[test]
@@ -104,12 +104,18 @@ fn an_approval_the_store_cannot_read_starts_no_cycle_exit_4_nothing_kept_and_the
         0,
     );
     w.issue_is(&body, "NONE", "");
+    // The refusal is said to the issue as a note the site took.
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
     lacks(&r.out, "gives a cycle none");
     has(
         &r.out,
         "tehas work: the approval of this issue could not be read, not starting a cycle",
+    );
+    has(
+        &w.notes(),
+        "Tehas started no cycle: the approval of this issue could not be read.",
     );
     assert_eq!(docker_runs(&w), 0);
     assert_eq!(gapline(&w), "");
@@ -121,6 +127,8 @@ fn a_cycle_the_push_check_stopped_leaves_no_copy_of_the_index_beside_its_workspa
     let w = world("push-stopped");
     w.images_on(&[]);
     w.issue_is("Words only.", "", "");
+    // The start writes to the site, as on a served host.
+    w.writes_to_site();
     let _ = fs::remove_dir_all(&w.hostindex);
     fs::create_dir_all(&w.hostindex).unwrap();
     fs::write(w.hostindex.join("widget.db"), "index\n").unwrap();

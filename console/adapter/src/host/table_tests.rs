@@ -238,14 +238,17 @@ pub(super) fn provider(credential: tehas_ports::Class) -> tehas_ports::Reach {
             tehas_ports::Chosen {
                 method: "PATCH".to_string(),
                 path: comment_path(),
+                carried: None,
             },
             tehas_ports::Chosen {
                 method: "DELETE".to_string(),
                 path: comment_path(),
+                carried: None,
             },
             tehas_ports::Chosen {
                 method: "DELETE".to_string(),
                 path: laws_doc("unmark"),
+                carried: None,
             },
         ],
         persisted: Some(tehas_ports::Persisted {
@@ -1510,6 +1513,179 @@ fn a_write_item_of_the_adapters_refuses_the_table() {
     let why = load(&table, None, &unchosen, Some(REPO)).expect_err("not chosen");
     assert!(
         why.contains("a write under a root takes the call's intent"),
+        "{why}"
+    );
+}
+
+/// The read the carrier's table reads: one item of the instance's
+/// repository by its number, the number the component gives.
+pub(super) const CARRIER_READ: &str = "/repos/{owner}/{repo}/items/{number}";
+
+/// The remove the carrier's table removes: one waiting entry of one
+/// item, whose path carries the figure the call read of the blocking
+/// item under the name `issue_id`.
+pub(super) const CARRIER_WRITE: &str =
+    "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}";
+
+/// The carrier of the laws' chosen row: the figure `issue_id` of the
+/// remove, read of `issues.get` under its answer's `id`, the pair
+/// naming the item on each side of the table.
+pub(super) fn carrier() -> tehas_ports::Carrier {
+    tehas_ports::Carrier {
+        variable: "issue_id".to_string(),
+        read: "issues.get".to_string(),
+        field: "id".to_string(),
+        read_arg: "number".to_string(),
+        write_arg: "no".to_string(),
+    }
+}
+
+/// The laws' carrier table, as one port method routes it: the read of
+/// one item and the remove of its waiting list, the read's `number` the
+/// component gives, the remove's `no` the call's intent and its
+/// `issue_id` the figure the call carries. One method of both, as the
+/// plugin ships the pair: the carried send reads within its own call.
+pub(super) fn carrier_table() -> String {
+    format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}, {}], \"methods\": {{\"ticket-writes.unwait\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"issues.get\", \"issues.unwait\"]}}}}}}",
+        rest_vars("issues.get", "GET", CARRIER_READ, &[], &[("number", "number", "adapter")]),
+        rest_vars(
+            "issues.unwait",
+            "DELETE",
+            CARRIER_WRITE,
+            &[],
+            &[("no", "number", "intent"), ("issue_id", "number", "carried")],
+        ),
+    )
+}
+
+/// The reach the laws' carrier entry holds: the corpus' with the chosen
+/// row of the remove, holding the carrier as a field of the row.
+pub(super) fn carrier_reach(carried: Option<tehas_ports::Carrier>) -> tehas_ports::Reach {
+    let mut reach = corpus_reach();
+    reach.chosen.push(tehas_ports::Chosen {
+        method: "DELETE".to_string(),
+        path: CARRIER_WRITE.to_string(),
+        carried,
+    });
+    reach
+}
+
+/// The carrier of the chosen row and the carrier of the table are one:
+/// the row names the route, the variable, the read and the pair, and
+/// the load builds its hold from these words alone.
+#[test]
+fn the_carrier_row_of_the_reach_loads_whole() {
+    let t = load(
+        &carrier_table(),
+        None,
+        &carrier_reach(Some(carrier())),
+        Some(REPO),
+    )
+    .expect("the named carrier loads");
+    let c = t.carrier.expect("the reach named the carrier");
+    assert_eq!(c.origin, "api");
+    assert_eq!(c.method, "DELETE");
+    assert_eq!(c.path, CARRIER_WRITE);
+    assert_eq!(c.variable, "issue_id");
+    assert_eq!(c.read_origin, "api");
+    assert_eq!(c.read_path, CARRIER_READ);
+    assert_eq!(c.field, "id");
+    assert_eq!(c.read_arg, "number");
+    assert_eq!(c.write_arg, "no");
+}
+
+/// A carried figure of no route and variable the entry's reach names
+/// refuses the whole mapping: the word is no licence the table may
+/// answer to itself, and a table that carries where none is named
+/// carries a figure no law can hold.
+#[test]
+fn a_carrier_the_reach_does_not_name_refuses_the_table() {
+    let why = load(&carrier_table(), None, &carrier_reach(None), Some(REPO))
+        .expect_err("no carrier named");
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+    // A row that names the route but not its variable names no carrier
+    // either: the figure's name is part of what the row holds.
+    let mut misspelt = carrier();
+    misspelt.variable = "figure".to_string();
+    let why = load(
+        &carrier_table(),
+        None,
+        &carrier_reach(Some(misspelt)),
+        Some(REPO),
+    )
+    .expect_err("the variable is no name of the table");
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+}
+
+/// The read the carrier names must stand in the table, a read of the
+/// rest, holding the pair's read argument: a carrier that reads nothing
+/// of the table, or reads a route that is no read, or names an argument
+/// the read does not hold, refuses the mapping.
+#[test]
+fn a_carrier_that_reads_no_row_refuses_the_table() {
+    let mut none = carrier();
+    none.read = "issues.fetch".to_string();
+    let why = load(
+        &carrier_table(),
+        None,
+        &carrier_reach(Some(none)),
+        Some(REPO),
+    )
+    .expect_err("the read names no route");
+    assert!(why.contains("reads no route of the table"), "{why}");
+    let mut no_arg = carrier();
+    no_arg.read_arg = "item".to_string();
+    let why = load(
+        &carrier_table(),
+        None,
+        &carrier_reach(Some(no_arg)),
+        Some(REPO),
+    )
+    .expect_err("the read holds no such argument");
+    assert!(why.contains("holds no argument the carrier names"), "{why}");
+}
+
+/// The write of the carrier holds the pair and the figure, and nothing
+/// of its own beside them: a write with a third bound variable of its
+/// own could carry another item's figure beside the pair's, and the
+/// whole mapping goes with it.
+#[test]
+fn a_write_beyond_the_pair_refuses_the_table() {
+    // The path binds a third position, of the call's intent: the fit
+    // and the gate's own rules are content, and the pair law is not.
+    let beyond = format!("{CARRIER_WRITE}/{{state}}");
+    let table = format!(
+        "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"none\"}}], \"routes\": [{}, {}], \"methods\": {{\"ticket-writes.unwait\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"issues.get\", \"issues.unwait\"]}}}}}}",
+        rest_vars("issues.get", "GET", CARRIER_READ, &[], &[("number", "number", "adapter")]),
+        rest_vars(
+            "issues.unwait",
+            "DELETE",
+            &beyond,
+            &[],
+            &[
+                ("no", "number", "intent"),
+                ("issue_id", "number", "carried"),
+                ("state", "text(8)", "intent"),
+            ],
+        ),
+    );
+    let mut reach = corpus_reach();
+    reach.chosen.push(tehas_ports::Chosen {
+        method: "DELETE".to_string(),
+        path: beyond,
+        carried: Some(carrier()),
+    });
+    let why = load(&table, None, &reach, Some(REPO))
+        .expect_err("the write holds a third variable of its own");
+    assert!(
+        why.contains("the write's own variables are the carrier's pair alone"),
         "{why}"
     );
 }

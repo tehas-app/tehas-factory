@@ -19,6 +19,82 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.9 (2026-12-18)
+
+The ninth alpha of the 2.2 line. The built-in GitHub code host is gone from the factory: filing a plan and the pause carried by an update now go through the operator's adapter host, the route table reads the credential words the plugin writes, and every credential call goes through the credential port. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The built-in GitHub code host leaves the workspace: the crate, its member and dependency lines and its lock entries go, and what read the code host directly reads the operator's adapter host (tehas-app/tehas-factory#5448)
+- `tehas plan` files a drafted plan through the operator's adapter host, and the filed link reaches the turn's answer: the answer's filed list no longer recognises only the built-in code host's addresses, so a plan filed on the operator's own code host shows what it filed (tehas-app/tehas-factory#5448)
+- `tehas update`'s carry reads its control issue through the operator's adapter host again: on a host that serves the tickets port, a pause mark carried on the control issue pauses updates as it did before the built-in code host left; a host with no site still fails closed (tehas-app/tehas-factory#5448)
+- The adapter's default name comes from the release's own entries (tehas-app/tehas-factory#5442)
+- The route table reads the credential source words and the names the plugin writes (tehas-app/tehas-factory#5470)
+- The credential calls of the gate, the desk, the socket and the client move onto the credential port, and Identity gives up its four token methods (tehas-app/tehas-factory#5179)
+- The gate's sign in exchange goes through the credential port on its own socket, and stays off until a plugin entry asks for it (tehas-app/tehas-factory#5230)
+
+### Known issues
+
+- Signing in does not complete yet: the gate's exchange is in this release, but the default plugin entry does not turn it on (tehas-app/tehas-factory#5230).
+- Where no adapter host serves the tickets, tehas start cannot approve an open issue from the host or withdraw a waiting approval; it stops and starts nothing (tehas-app/tehas-factory#5079).
+- A first install does not carry a pause set on the old control issue over to the host: pause the host by hand after the install (tehas-app/tehas-factory#5079).
+- A fresh install no longer makes the tehas:ready label in the repository: make it by hand before the first issue is labelled (tehas-app/tehas-factory#5181).
+- The update page of the console does not read the newest release yet (tehas-app/tehas-factory#5218).
+- The pins task of the checkout refuses its reads of releases and tags (tehas-app/tehas-factory#5444).
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.9), since latest never points at a pre-release.
+
+## v2.2.0-alpha.8 (2026-12-17)
+
+The eighth alpha of the 2.2 line. The factory learns the carried route-variable word, the retry budget holds its retried read rules in the core, the adapter child host serves one peer under its own fence, files stream from the wire to the caller under the call's own bound, the release ships a package named for the factory beside the older one, the adapter's pin and replay fixture follow the github plugin's sixth alpha, and the pins of outside tools become a release task of the checkout. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The factory learns the route-variable source word carried, the one figure a write takes from the answer of a read this very call made (tehas-app/tehas-factory#5395)
+- The retry budget keeps its retried read rules in the core (tehas-app/tehas-factory#5424)
+- The adapter child host serves one peer under its own fence (tehas-app/tehas-factory#5407)
+- An attachment, a release file and an archive now cross from the network to the caller as a stream: the bytes pass on chunk by chunk under the call's own bound, and the secret check reads them as they come, instead of the whole file standing in memory at every step (tehas-app/tehas-factory#5438)
+- The release package ships as tehas-factory with a top folder of that name, beside the older top folder for hosts of 2.0 and 2.1 (tehas-app/tehas-factory#5399)
+- The pin of the adapter component ships the github plugin v2.0.0-alpha.6 (tehas-app/tehas-factory#5433)
+- The adapter's replay fixture follows the github plugin's sixth alpha (tehas-app/tehas-factory#5435)
+- The pins of outside tools become a release task of the checkout (tehas-app/tehas-factory#5440)
+
+### Known issues
+
+- Three laws of the cycle program stand red on the alpha red list while their start comments wait to be read as write records on the fake.
+- The release read of the console update command stands red on the alpha red list until its change brings it onto the plugin's answers.
+- tehas-app/tehas-factory#5218 lands after this tag, so the console update read stays red here.
+- The suites that read the built-in github code stand red on the tip while the move carries that code into the plugin, and leave with it (tehas-app/tehas-factory#5433, tehas-app/tehas-factory#5435). Nothing else is known.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.8), since latest never points at a pre-release.
+
+## v2.2.0-alpha.7 (2026-12-17)
+
+The seventh alpha of the 2.2 line. The served worlds grow: the park and the cycle approval answer from a served world, the console test harness serves the fake beside the stub, the console answer verb and the direct write roads retire into the host's own gh shim, the manifest schema admits the two identity value types, and the code host remote is held to the instance's project. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The bound of a caller stands as one scope word (tehas-app/tehas-factory#5393)
+- The park laws answer from a served world (tehas-app/tehas-factory#5400)
+- The cycle approval laws answer from a served world (tehas-app/tehas-factory#5403)
+- The verify report and the ask test pass the shell lint (tehas-app/tehas-factory#5404)
+- The console test harness serves the fake beside the stub (tehas-app/tehas-factory#5408)
+- The console answer verb and the direct write roads retire, the refusal of a write on a refused host moving into the host's own gh shim (tehas-app/tehas-factory#5402)
+- The manifest schema admits the two identity value types beside the seven shapes, both shipped copies riding the one pattern line as the standing reach law demands (tehas-app/tehas-factory#5409)
+- The code host remote is held to the instance's project, and a refused remote ends as a configuration error (tehas-app/tehas-factory#5420)
+
+### Known issues
+
+- Three laws of the cycle program stand red on the alpha red list while their start comments wait to be read as write records on the fake. Nothing else is known.
+
+### Adopter action
+
+- Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.7), since latest never points at a pre-release.
+
 ## v2.2.0-alpha.6 (2026-12-17)
 
 The sixth alpha of the 2.2 line. The console holds no person token and drops its own release reads, the neutral adapter host loads its table on the reach of the vetted entry, the dispatch laws answer on the served site with the pinned tool quiet, the preview laws answer the served reads, the list read fills its states, labels and milestones by the pinned table, and the image and sign-in rows close on the plugin's answers. For test hosts only: interfaces may still change between alphas.

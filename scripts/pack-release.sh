@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Pack a release tarball for a tag, from the tree it is given and the arguments.
+# Pack a tag's release packages, from the tree it is given and the arguments.
 #
 # An adopter downloads one tarball, unpacks it and runs install.sh from it, so
 # what is packed is what install.sh reads: the directories, the top-level
-# files and the example instance named in lib/release.list, the console
+# files and the example instance named in lib/release.list, less what its
+# [without] section keeps out of both packages, the console
 # binary it was given as libexec/console, a VERSION file with the tag, a COMMIT file with the commit
 # it was packed from when one is given, and host/versions.env, to which
-# the pins are put when they are given. The tarball holds one top directory,
-# tehas-<tag>/, so unpacking it leaves that and nothing beside it. Its name
-# names the architecture of the programs inside it, which the pack reads from
-# their ELF headers rather than from what it was told to believe.
+# the pins are put when they are given. One tree is staged and written twice:
+# as tehas-factory-<tag>/, the name a reader of the release outside this
+# repository takes as its own, and under the older tehas-<tag>/, so hosts of
+# 2.0 and 2.1 keep finding the file they ask for; an older tag than the first
+# under the new name keeps the old file alone. Unpacking either leaves its one
+# top directory and nothing beside it. The two written files are read back and
+# compared member by member before either reaches the out dir, so a release
+# never signs two packages that disagree. A name says the architecture of the
+# programs inside, which the pack reads from their ELF headers rather than
+# from what it was told to believe.
 #
 # The pins name what this release builds the sandbox from: PI_RUKAS_FOLLOW and
 # PI_RUKAS_IMAGE_DIGEST, one line each at the end of versions.env. The release
@@ -37,7 +44,7 @@
 #                               [--rukas-digest sha256:<64 hex>]
 #   <tag>        the release tag, vX.Y.Z or a prerelease vX.Y.Z-alpha.N,
 #                -beta.N or -rc.N, as tag-release.sh makes them
-#   <out dir>    where the tarball and its .sha256 go; it is created
+#   <out dir>    where the packages and their .sha256 go; it is created
 #   --arch       the architecture the release is for, x86_64 (the default) or
 #                aarch64: it names the tarball and says which e_machine every
 #                program given has to have
@@ -113,13 +120,18 @@
 # (console/xtask/src/pack.rs), built offline with cargo from the workspace
 # beside this script, or the build TEHAS_XTASK names. It builds no console
 # and writes nothing into the tree; what it writes is
-# <out dir>/tehas-<tag>-linux-<arch>.tar.gz and its .sha256 beside it, each
-# named only by its own name, so sha256sum -c checks them from that directory.
+# <out dir>/tehas-factory-<tag>-linux-<arch>.tar.gz and <out dir>/tehas-<tag>-linux-<arch>.tar.gz,
+# each with its .sha256 beside it, each named only by its own name, so
+# sha256sum -c checks them from that directory. The pack prints the
+# tehas-factory file's path and hash line, as it printed the one file's
+# before; an older tag than the first under the new name writes and prints
+# the old file alone.
 #
 # Example:
 #   scripts/pack-release.sh v0.7.6 dist --console console/target/release/console
 #
-# Exit: 0 the tarball and its .sha256 are written, their paths on two lines;
+# Exit: 0 the packages and their .sha256 are written, the printed file's path
+#       and hash line on two lines;
 #       64 a bad argument (the tag is not vX.Y.Z or a prerelease, --arch names neither
 #       architecture, --console is missing, is not a file or is the tree's own
 #       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate or --adapter names no program,
@@ -133,7 +145,9 @@
 #       shape, the component pin is missing or malformed, the component is not
 #       the one it pins or not of the adapter's world, the engine pin is
 #       missing or malformed, the engine or its WIT listing is not the one it
-#       pins, or staging, tar or the hash failed; another status when cargo
+#       pins, staging, tar or the hash failed, the two written packages are
+#       not the same release, or a member path would not fit a tar header's
+#       name field under the tehas-factory top; another status when cargo
 #       cannot build the task.
 set -uo pipefail
 

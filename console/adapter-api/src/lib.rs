@@ -6,6 +6,8 @@
 //! - `bindings`: what wasmtime generates from the WIT.
 //! - `blobs`: `blobs.read`, the files the write call in flight was given,
 //!   each checked against its sum before the adapter reads it.
+//! - `child`: the caller's starter of a child host, `tehas-adapter
+//!   --child`, for the moments no adapter host runs (DS4 3.2).
 //! - `cross`: each port type to the world's and back, every answer held to
 //!   the ports' rules on the way in.
 //! - `direct`: the lender of a caller on the direct path: it lends what
@@ -55,6 +57,7 @@ pub mod bindings;
 #[cfg(feature = "component")]
 pub mod blobs;
 pub mod caller;
+pub mod child;
 #[cfg(feature = "component")]
 pub mod cross;
 pub mod direct;
@@ -62,6 +65,7 @@ pub mod frame;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
+pub mod credential;
 #[cfg(all(feature = "component", any(feature = "fuzzing", test)))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -70,7 +74,6 @@ pub mod http;
 #[cfg(feature = "component")]
 pub mod imports;
 pub mod lend;
-pub mod mint;
 pub mod operator;
 pub mod serve;
 #[cfg(feature = "component")]

@@ -562,9 +562,10 @@ fn exactly_the_documented_paths_are_mounted() {
 #[test]
 fn with_files_given_exactly_the_documented_paths_and_the_issues_directory_are_mounted() {
     let w = World::new("mounts-files");
-    w.stub_github();
     w.images_on(&[]);
     w.issue_is("Words only.", "", "");
+    // The issue's links are read on the site, as on a served host.
+    w.writes_to_site();
     ok2(&w.work7());
     let mut want = lines(&w.mounts_off());
     want.push(format!(
@@ -1116,7 +1117,10 @@ fn no_token_to_be_had_starts_no_container() {
     w.env("TEHAS_GITHUB_APP_KEY", &key);
     let r = w.work7();
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "tehas work: no GitHub token for the app");
+    has(
+        &r.out,
+        "tehas work: no cycle token from the app, not starting a cycle",
+    );
     assert_eq!(docker_runs(&w), 0);
 }
 
@@ -1436,7 +1440,6 @@ fn lean_record(w: &World) {
 
 fn driver(name: &str) -> World {
     let w = World::new(name);
-    w.stub_github();
     lean_fresh(&w);
     w
 }

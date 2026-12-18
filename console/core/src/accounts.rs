@@ -805,6 +805,23 @@ impl Accounts {
         }
     }
 
+    /// Says, once a process, why an action naming `login` with `id` does
+    /// not count: the typed twin of what `vouch` says for an action read
+    /// as JSON. A read that gives no list to doubt says nothing.
+    pub fn say_doubt(&self, login: &str, id: Option<u64>) {
+        if self.listed.is_empty() {
+            return;
+        }
+        match &self.unread {
+            Some(line) => say_once(line.clone()),
+            None => {
+                if let Some(d) = self.doubt(login, id) {
+                    say_once(says(login, id, &d));
+                }
+            }
+        }
+    }
+
     /// Every object of `v` with a `login`: a listed login that does not come
     /// with its recorded id is renamed, and said once on standard error. The id
     /// is REST's `id` or GraphQL's `databaseId`; a GraphQL node `id` is text and

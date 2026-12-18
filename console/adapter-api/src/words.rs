@@ -207,12 +207,33 @@ pub trait Keys {
     /// Whether `bytes` hold a secret the host keeps, the factory's
     /// tokens the keys gave among them.
     fn secret_in(&self, bytes: &[u8]) -> bool;
+    /// The length of the longest secret `secret_in` answers true for, so
+    /// a stream checker knows how many bytes to hold back at its tail:
+    /// a secret of this length may begin that far before it is read.
+    /// Zero when the keys keep none.
+    fn longest_secret(&self) -> usize {
+        0
+    }
     /// What core sent with the port call in flight beside its token.
     fn stamp(&self) -> Stamp {
         Stamp::default()
     }
     /// The call in flight failed on the upstream path for `cause`.
     fn failed(&mut self, _cause: Cause) {}
+    /// The App's assertion, signed now by the caller's holder and asked
+    /// over its own connection, for a row of the credential ports that
+    /// signs with it: None where the keys' caller has no holder or
+    /// refuses. Asked once a call, inside a credential call alone, on
+    /// the keys' own connection (tehas-app/tehas-factory#5179).
+    fn app(&mut self, _by: Instant) -> Option<Token> {
+        None
+    }
+    /// The App's client, from the caller's holder, for the exchange
+    /// row alone: None where the caller has no holder or refuses. Once
+    /// a call, as the assertion is.
+    fn client(&mut self, _by: Instant) -> Option<tehas_ports::Client> {
+        None
+    }
 }
 
 #[cfg(test)]

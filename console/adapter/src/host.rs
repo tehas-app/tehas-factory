@@ -69,14 +69,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log as wl};
 use tehas_adapter_api::blobs::{Files, Given};
+use tehas_adapter_api::credential::Minter;
+use tehas_adapter_api::credential::{self as cred, CredentialHost, Method};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
 use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Stamp, Wire};
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::stamp::permissions;
 use tehas_adapter_api::{serve, shim, sockets, Adapter};
+use tehas_ports::reach::edge;
 use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
@@ -134,6 +137,14 @@ struct Egress(Box<dyn Wire + Send>);
 impl Wire for Egress {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         self.0.send(out)
+    }
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        self.0.send_into(out, limit, into)
     }
     fn upstream(&self) -> bool {
         self.0.upstream()
@@ -204,7 +215,7 @@ impl Minter for CycleMint {
             // The direct path's named refusal, the answer its own wire
             // gives with no upstream to send through: nothing left the
             // host, and no other frame of the connection changes. The
-            // end it makes has one owner, `mint::outcome`, which both
+            // end it makes has one owner, `credential::outcome`, which both
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
@@ -247,6 +258,210 @@ impl Minter for CycleMint {
         }
         got
     }
+}
+
+/// The host's side of the credential port: the desk that answers the
+/// five calls of the credential export, entering the component once per
+/// call, arming the gate with the call's values, and reading the taken
+/// row back into the end's item (tehas-app/tehas-factory#5179). The
+/// settings row's host is the only one that takes `for`.
+pub struct CredentialDesk {
+    rt: Arc<Runtime>,
+    way: Option<Way>,
+    settings_row: bool,
+}
+
+impl CredentialDesk {
+    /// The desk of the host's `rt`, going out `way` as its site does,
+    /// and taking `for` alone where the settings say this host is the
+    /// settings row's (`TEHAS_ADAPTER_FOR`).
+    pub fn new(rt: Arc<Runtime>, way: Option<Way>, settings_row: bool) -> Self {
+        CredentialDesk {
+            rt,
+            way,
+            settings_row,
+        }
+    }
+}
+
+impl CredentialHost for CredentialDesk {
+    fn credential(
+        &self,
+        socket: Socket,
+        method: Method,
+        args: &cred::Args,
+        for_project: Option<&str>,
+        at: Option<At>,
+        desk: &Desk,
+    ) -> Result<Item, p::Outcome> {
+        // The gate's socket holds the credential port for the person's
+        // sign-in alone: the code exchange is the host's own edge flow,
+        // already the desk's to run, and the other four calls answer
+        // Forbidden there (tehas-app/tehas-factory#5179).
+        if socket == Socket::PluginGate && !matches!(method, Method::SignedIn) {
+            return Err(p::Outcome::Forbidden);
+        }
+        // `for`: the settings row's host alone takes it, on `app` and
+        // on a `files` mint alone, and it must read as a repository.
+        // With none, the call is for this host's own project.
+        let project: String = match for_project {
+            Some(name) => {
+                let ok = self.settings_row
+                    && method.takes_for(args.scope)
+                    && p::RepoName::new(name).is_ok();
+                if !ok {
+                    return Err(p::Outcome::Refused(p::Refusal::Invalid));
+                }
+                name.to_string()
+            }
+            None => self
+                .rt
+                .repository
+                .clone()
+                .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?,
+        };
+        let values = edge::Values {
+            project: project.clone(),
+            scope: args.scope,
+            code: args.code.clone(),
+            back: args.back.clone(),
+            name: args.name.clone(),
+            client: None,
+        };
+        let word = format!("credentials.{}", method.word());
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let end = at.unwrap_or_else(|| At::new(secs + limits().request.as_secs() as i64));
+        // One instance, one call: the port keeps nothing between two.
+        let adapter = match instance(&self.rt, desk, self.way.clone()) {
+            Ok(a) => a,
+            Err(_) => {
+                return Err(p::Outcome::Unavailable {
+                    why: p::Passing::Unreachable,
+                    sent: p::Sent::No,
+                });
+            }
+        };
+        if !adapter.with_data_mut(|d| d.enter_credential(&word, values, end)) {
+            return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        }
+        let _ = adapter.credential_call(method.word());
+        adapter.with_data_mut(|d| {
+            let unread = d.gate.credential_unread();
+            let got = credential_item(method, d.gate.credential_taken(), &project, args.scope);
+            d.gate.end();
+            if unread {
+                return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+            }
+            got
+        })
+    }
+}
+
+/// The end's item of one credential call, read out of the row its hops
+/// took: the words the reach row's take names record under the names
+/// the credential contract gives (`console/adapter-api/src/credential.rs`).
+/// A row with no take, or one missing a word the method's end needs,
+/// is an answer the host cannot read.
+fn credential_item(
+    method: Method,
+    taken: Option<&edge::Taken>,
+    project: &str,
+    scope: Option<p::Scope>,
+) -> Result<Item, p::Outcome> {
+    let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
+    let row = taken.ok_or_else(unread)?;
+    let number =
+        |name: &str| -> Option<i64> { row.number(name).and_then(|n| i64::try_from(n).ok()) };
+    let token = || -> Option<p::Token> {
+        Some(p::Token::new(
+            row.secret(cred::row::TOKEN)?.clone(),
+            cred::row::until(row)?,
+        ))
+    };
+    match method {
+        Method::App => {
+            let account = account_of(row, p::AccountKind::Bot)?;
+            let grants = row
+                .map(cred::row::GRANTED)
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            let on = row
+                .map(cred::row::INSTALLED)
+                .map(|m| m.keys().map(|k| p::Login::new(k.clone())).collect())
+                .unwrap_or_default();
+            let mut facts = p::AppFacts::new(account, grants, on);
+            facts.here = number(cred::row::HERE).map(|n| n != 0).ok_or_else(unread)?;
+            Ok(cred::end_app(&facts))
+        }
+        Method::IsGroup => {
+            let group = number(cred::row::GROUP)
+                .map(|n| n != 0)
+                .ok_or_else(unread)?;
+            Ok(Item::Bool(group))
+        }
+        Method::Mint => {
+            let scope = scope.ok_or_else(unread)?;
+            let name = p::ProjectName::new(project.to_string());
+            let id = row
+                .number(cred::row::PROJECT_ID)
+                .map(|n| p::ProjectId::new(n.to_string()))
+                .ok_or_else(unread)?;
+            let minted = p::Minted::new(token().ok_or_else(unread)?, scope, name, id);
+            cred::end_mint(&minted).ok_or_else(unread)
+        }
+        Method::SignedIn => {
+            let account = account_of(row, p::AccountKind::Person)?;
+            let signed = p::SignedIn::new(account, token().ok_or_else(unread)?);
+            Ok(cred::end_signed_in(&signed))
+        }
+        Method::AppMade => {
+            let app = row
+                .text(cred::row::APP)
+                .map(str::to_string)
+                .ok_or_else(unread)?;
+            let login = row
+                .text(cred::row::LOGIN)
+                .map(p::Login::new)
+                .ok_or_else(unread)?;
+            let key = row.secret(cred::row::KEY).cloned().ok_or_else(unread)?;
+            let mut made = p::AppMade::new(app, login, key);
+            made.client = match (
+                row.text(cred::row::CLIENT_ID),
+                row.secret(cred::row::CLIENT_SECRET),
+            ) {
+                (Some(id), Some(secret)) if !id.is_empty() => {
+                    Some(p::Client::new(id.to_string(), secret.clone()))
+                }
+                _ => None,
+            };
+            Ok(cred::end_app_made(&made))
+        }
+    }
+}
+
+/// The account a credential row records: its login alone is needed,
+/// its kind and stable id where the row names them.
+fn account_of(row: &edge::Taken, kind: p::AccountKind) -> Result<p::Account, p::Outcome> {
+    let unread = || p::Outcome::Unread(p::Unread::Inconsistent);
+    let login = row
+        .text(cred::row::LOGIN)
+        .map(p::Login::new)
+        .ok_or_else(unread)?;
+    let kind = match row.text(cred::row::KIND) {
+        Some("ours") => p::AccountKind::Ours,
+        Some("bot") => p::AccountKind::Bot,
+        Some("person") => p::AccountKind::Person,
+        Some(_) => p::AccountKind::Unknown,
+        None => kind,
+    };
+    let mut account = p::Account::new(p::Realm::CodeHost, login, kind);
+    // The id a row proves is a number; the ports' id is its text.
+    account.id = row
+        .number(cred::row::ACCOUNT_ID)
+        .map(|n| p::AccountId::new(n.to_string()));
+    Ok(account)
 }
 
 /// The store's data of one pass: the request gate of the instance in
@@ -313,6 +528,12 @@ pub struct Data {
     /// rule refuses the remote where it judges the host, and nothing is
     /// asked of the wire.
     remote_refused: Option<&'static str>,
+    /// The readings of the call in flight a carried send is held to,
+    /// while the installed table holds a carrier and the call is begun:
+    /// reset as each entry enters, so the record stands begin to end of
+    /// one call and no reading of one call serves a write of another
+    /// (`Table::carried_law`, `Table::carried_note`).
+    carried: Option<Readings>,
     /// The call the last entry began the gate with, as the gate got it:
     /// the laws of the stranger's call read it.
     #[cfg(test)]
@@ -411,6 +632,7 @@ impl Data {
             told: None,
             stranger: false,
             remote_refused: None,
+            carried: None,
             #[cfg(test)]
             last: None,
         })
@@ -455,8 +677,39 @@ impl Data {
         }
         // The call entering now has made no request yet.
         self.asked = false;
+        // What the last call read for its carried send goes with it: a
+        // carried write is held to the readings of this call alone, from
+        // here to the next entry.
+        self.carried = self
+            .table
+            .as_ref()
+            .and_then(|t| t.carrier.as_ref())
+            .map(|_| Vec::new());
         // A growth of an earlier call has happened by now.
         self.pending = None;
+    }
+
+    /// The entry of one credential call: the gate's call of the last
+    /// entry ends, and this one begins with the table's call of the
+    /// method `name` names, the gate armed with `values` so its hops
+    /// render and take the credential row (#5179). Whether the table
+    /// routed it: with no route, nothing of it begins.
+    fn enter_credential(&mut self, name: &str, values: edge::Values, end: At) -> bool {
+        self.until = Some(end);
+        self.gate.end();
+        let Some(call) = self.table.as_ref().and_then(|t| t.call(name, &|_| None)) else {
+            return false;
+        };
+        let begun = self.gate.begin(call, instant_of(end), None);
+        self.late = matches!(begun, Err(Begin::Late));
+        if begun.is_err() {
+            return false;
+        }
+        self.gate.arm_credential(values);
+        self.asked = false;
+        self.carried = None;
+        self.pending = None;
+        true
     }
 }
 
@@ -548,6 +801,17 @@ impl wh::Host for Data {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
         let before = self.gate.records().len();
+        // The carried send's law comes before the gate: a write that
+        // carries a figure the call's own readings do not hold is
+        // refused here, before its first byte, with nothing asked of the
+        // wire. A lawful send keeps no mark of the carrier on its
+        // answer: it inherits the funnel's standing transport laws.
+        if let Some(rule) = self.carried_law(&req) {
+            return Err(wh::Error::Refused(rule));
+        }
+        // The row-named reading is noted from the relayed answer, so the
+        // request is kept while the gate has it.
+        let keeping = self.carried.as_ref().map(|_| req.clone());
         // A persisted read is known by the word the entry's reach gives
         // its document: the request's last segment names the persisted
         // path's last word, in any case or escape (`Table::persists`,
@@ -557,6 +821,9 @@ impl wh::Host for Data {
             .as_ref()
             .is_some_and(|t| t.persists(&req.origin, &req.method, &req.path));
         let mut out = wh::Host::request(&mut self.gate, req);
+        if let Some(req) = keeping {
+            self.carried_note(&req, &out);
+        }
         // The call in flight has sent something when the gate let a
         // request out: a late answer of the call says `sent maybe` then.
         if self.gate.records()[before..]
@@ -616,6 +883,36 @@ impl wh::Host for Data {
                     }
                 }
             }
+        }
+        out
+    }
+}
+
+impl shim::Sinks for Data {
+    /// A sink's request answers from the gate's streaming path: the 200
+    /// body goes into the caller's writer as it comes, held back and
+    /// checked for a secret byte by byte, and the record counts what was
+    /// passed on. No persisted answer is looked for: a sink is asked for
+    /// a file of the supplier's, which no shipped answer holds.
+    fn request_sink(
+        &mut self,
+        req: wh::Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<wh::Answer, wh::Error> {
+        if self.late {
+            return Err(wh::Error::Timeout(w::Sent::No));
+        }
+        let before = self.gate.records().len();
+        let out = self.gate.request_sink(req, limit, into);
+        if self.gate.records()[before..]
+            .iter()
+            .any(|r| left_host(&r.decision))
+        {
+            self.asked = true;
+        }
+        for line in self.told(before) {
+            eprintln!("adapter[{}]: {line}", self.instance);
         }
         out
     }
@@ -1322,6 +1619,14 @@ pub fn instance(rt: &Runtime, desk: &Desk, way: Option<Way>) -> Result<Adapter<D
     Ok(adapter)
 }
 
+/// What every connection of every socket is answered with, beside the
+/// site: the host's minter and, where the host is the settings row's,
+/// its side of the credential port (#5179).
+struct HostAnswers {
+    mint: Arc<CycleMint>,
+    cred: Option<Arc<dyn CredentialHost>>,
+}
+
 /// One of the [`MAX_LIVE`] places, freed when the connection's thread
 /// ends.
 struct Slot(Arc<AtomicUsize>);
@@ -1355,7 +1660,21 @@ pub fn bind_and_serve_minting(
     make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
     mint: Arc<CycleMint>,
 ) -> std::io::Result<Vec<JoinHandle<()>>> {
+    bind_and_serve_credentialled(cfg, make, mint, None)
+}
+
+/// As [`bind_and_serve_minting`], with the host's side of the credential
+/// port beside the mint: where it is none, a connection that opens a
+/// credential call is refused, as every connection did before the port
+/// existed (#5179).
+pub fn bind_and_serve_credentialled(
+    cfg: &Config,
+    make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+    mint: Arc<CycleMint>,
+    cred: Option<Arc<dyn CredentialHost>>,
+) -> std::io::Result<Vec<JoinHandle<()>>> {
     let make = Arc::new(make);
+    let answers = Arc::new(HostAnswers { mint, cred });
     // One count for the host, not one per socket: the cap of 10.9 is
     // what the host holds at once, whatever socket they came from.
     let live = Arc::new(AtomicUsize::new(0));
@@ -1364,12 +1683,12 @@ pub fn bind_and_serve_minting(
         let want = cfg.peer.clone();
         let group = cfg.group_text.clone();
         let make = make.clone();
-        let mint = mint.clone();
+        let answers = answers.clone();
         let live = live.clone();
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
                 match stream {
-                    Ok(stream) => accept(stream, socket, &want, &group, &make, &mint, &live),
+                    Ok(stream) => accept(stream, socket, &want, &group, &make, &answers, &live),
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => return,
                 }
@@ -1408,22 +1727,38 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
         })()
         .map(Way::Direct),
     };
-    bind_and_serve_with(cfg, move |desk| {
-        let way = match &way {
-            Ok(way) => way.clone(),
-            Err(why) => {
-                return Arc::new(Unreached {
+    // The credential desk rides the same way out as the site, and is
+    // none where the way itself is held: a held adapter answers no
+    // credential call, as it answers no request (#5179).
+    let mint = Arc::new(CycleMint::new(cfg.upstream.clone(), cfg.repo.clone()));
+    let cred = way.as_ref().ok().map(|way| {
+        Arc::new(CredentialDesk::new(
+            rt.clone(),
+            Some(way.clone()),
+            cfg.settings_row,
+        )) as Arc<dyn CredentialHost>
+    });
+    bind_and_serve_credentialled(
+        cfg,
+        move |desk| {
+            let way = match &way {
+                Ok(way) => way.clone(),
+                Err(why) => {
+                    return Arc::new(Unreached {
+                        why: format!("the adapter is held: {why}"),
+                    }) as Arc<dyn p::Site>
+                }
+            };
+            match instance(&rt, desk, Some(way)) {
+                Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
+                Err(why) => Arc::new(Unreached {
                     why: format!("the adapter is held: {why}"),
-                }) as Arc<dyn p::Site>
+                }) as Arc<dyn p::Site>,
             }
-        };
-        match instance(&rt, desk, Some(way)) {
-            Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
-            Err(why) => Arc::new(Unreached {
-                why: format!("the adapter is held: {why}"),
-            }) as Arc<dyn p::Site>,
-        }
-    })
+        },
+        mint,
+        cred,
+    )
 }
 
 /// One connection, seen from the listener: refused on sight if its peer
@@ -1435,7 +1770,7 @@ fn accept<F>(
     want: &peer::Peer,
     group: &str,
     make: &Arc<F>,
-    mint: &Arc<CycleMint>,
+    answers: &Arc<HostAnswers>,
     live: &Arc<AtomicUsize>,
 ) where
     F: Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
@@ -1455,12 +1790,19 @@ fn accept<F>(
     }
     let make = make.clone();
     let live = live.clone();
-    let mint = mint.clone();
+    let answers = answers.clone();
     std::thread::spawn(move || {
         let _slot = Slot(live);
         let desk = Desk::new(limits().renew);
         let site = make(&desk);
-        serve::answer_with(stream, socket, site.as_ref(), &desk, Some(mint.as_ref()));
+        serve::answer_credentials(
+            stream,
+            socket,
+            site.as_ref(),
+            &desk,
+            Some(answers.mint.as_ref()),
+            answers.cred.as_deref(),
+        );
     });
 }
 
@@ -1490,6 +1832,9 @@ mod answer_tests;
 
 #[cfg(test)]
 mod plugin_laws_tests;
+
+#[cfg(test)]
+mod credential_laws;
 
 #[cfg(test)]
 mod tests {
@@ -1866,5 +2211,275 @@ mod tests {
         d.asked = true;
         d.bounded(At::new(now_secs() + 30), None);
         assert!(!d.made_request(), "the entry count begins clean");
+    }
+
+    // The credential rows read back into the ends' items (#5179): the
+    // reader takes the words the reach row recorded, by the names the
+    // credential contract gives. The taken below is no fixture of its
+    // own: a row takes it from an answer, as the hop of a call does.
+
+    /// The taken of one laws' row: `take` names, per word, the members
+    /// of `answer` it walks to. `perms` is the list the render sent.
+    fn cred_taken(answer: &str, take: &[(&str, &[&str])]) -> edge::Taken {
+        let row = p::Exact {
+            origin: "api".to_string(),
+            method: "POST".to_string(),
+            path: "/x".to_string(),
+            vars: std::collections::BTreeMap::new(),
+            keys: std::collections::BTreeMap::new(),
+            body: None,
+            credential: p::Class::Taken,
+            search: None,
+            methods: vec!["credentials.app".to_string()],
+            at: None,
+            answer: Some(p::reach::Answer {
+                take: take
+                    .iter()
+                    .map(|(w, path)| {
+                        (
+                            w.to_string(),
+                            path.iter()
+                                .map(|m| p::reach::Member::Word(m.to_string()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+                equal: Default::default(),
+                standings: Default::default(),
+                show: None,
+            }),
+            app: Some(p::AppSpec {
+                assertion: "jwt-rs256".to_string(),
+                levels: vec!["read".to_string(), "write".to_string()],
+                beside: std::collections::BTreeMap::new(),
+            }),
+            grants: Some(
+                [(
+                    "files".to_string(),
+                    [("metadata".to_string(), "read".to_string())]
+                        .into_iter()
+                        .collect(),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            needs: None,
+            pages: None,
+            form: None,
+        };
+        let reach = p::Reach {
+            roots: Vec::new(),
+            locators: Vec::new(),
+            exact: vec![row.clone()],
+            chosen: Vec::new(),
+            persisted: None,
+            search: None,
+            authored: None,
+            answers: None,
+            headers: Default::default(),
+        };
+        let values = edge::Values {
+            project: "acme/widgets".to_string(),
+            scope: None,
+            code: None,
+            back: None,
+            name: None,
+            client: None,
+        };
+        let rendered = edge::Rendered {
+            path: String::new(),
+            body: None,
+            perms: Vec::new(),
+        };
+        let mut taken = edge::Taken::default();
+        row.take(
+            &reach,
+            &values,
+            &mut taken,
+            now_secs(),
+            &edge::Proof::of(&rendered, 200, answer.as_bytes()),
+        )
+        .expect("the answer proves whole");
+        taken
+    }
+
+    /// The calendar text one hour on, the form a row proves an end in.
+    fn an_hour_on() -> (i64, String) {
+        let secs = now_secs() + 3600;
+        (
+            secs,
+            tehas_ports::events::rfc3339::text(At::new(secs)).expect("the calendar text"),
+        )
+    }
+
+    #[test]
+    fn the_app_item_is_read_from_the_words_the_row_took() {
+        let taken = cred_taken(
+            r#"{"granted":{"metadata":"read"},"here":1,"kind":"bot","login":"tehas-bot","id":7}"#,
+            &[
+                ("granted", &["granted"]),
+                ("here", &["here"]),
+                ("kind", &["kind"]),
+                ("login", &["login"]),
+                ("account-id", &["id"]),
+            ],
+        );
+        let got = credential_item(Method::App, Some(&taken), "acme/widgets", None)
+            .expect("the app reads");
+        let facts = cred::of_app(&got).expect("the caller reads the facts back");
+        assert_eq!(facts.account.login.as_str(), "tehas-bot");
+        assert_eq!(
+            facts.account.id.as_ref().map(|i| i.as_str()),
+            Some("7"),
+            "the id a row proves is a number, and the ports' id is its text"
+        );
+        assert!(facts.here, "a here of one is the App installed here");
+        assert_eq!(
+            facts.grants,
+            vec![("metadata".to_string(), "read".to_string())],
+            "the grant the answer carried is the grant the end gives"
+        );
+    }
+
+    #[test]
+    fn a_group_is_a_bool_and_nothing_else() {
+        let taken = cred_taken(r#"{"group":1}"#, &[("group", &["group"])]);
+        assert_eq!(
+            credential_item(Method::IsGroup, Some(&taken), "acme/widgets", None)
+                .expect("the group reads"),
+            Item::Bool(true)
+        );
+        let no_group = cred_taken(r#"{"other":1}"#, &[("other", &["other"])]);
+        assert_eq!(
+            credential_item(Method::IsGroup, Some(&no_group), "acme/widgets", None),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "a row that took no group answered nothing the call can read"
+        );
+    }
+
+    #[test]
+    fn the_mint_carries_the_token_its_end_and_the_project_whole() {
+        let (secs, cal) = an_hour_on();
+        let taken = cred_taken(
+            &format!(r#"{{"access_token":"m1nt-tok3n","expires_at":"{cal}","id":7}}"#),
+            &[
+                ("token", &["access_token"]),
+                ("until", &["expires_at"]),
+                ("project-id", &["id"]),
+            ],
+        );
+        let got = credential_item(
+            Method::Mint,
+            Some(&taken),
+            "acme/widgets",
+            Some(p::Scope::Files),
+        )
+        .expect("the mint reads");
+        let minted = cred::of_mint(&got).expect("the caller reads the mint back");
+        assert_eq!(minted.token.secret.expose(), "m1nt-tok3n");
+        assert_eq!(
+            minted.token.until.secs(),
+            secs,
+            "the end the row proved as calendar text reads back as the instant it names"
+        );
+        assert_eq!(minted.project.as_str(), "acme/widgets");
+        assert_eq!(
+            minted.id.as_str(),
+            "7",
+            "the project id is the row's number as text"
+        );
+        assert_eq!(minted.scope, p::Scope::Files);
+    }
+
+    #[test]
+    fn the_signed_in_person_comes_with_their_token() {
+        let (secs, cal) = an_hour_on();
+        let taken = cred_taken(
+            &format!(
+                r#"{{"access_token":"p3rson-tok3n","expires_at":"{cal}","login":"tehas-person","id":77}}"#
+            ),
+            &[
+                ("token", &["access_token"]),
+                ("until", &["expires_at"]),
+                ("login", &["login"]),
+                ("account-id", &["id"]),
+            ],
+        );
+        let got = credential_item(Method::SignedIn, Some(&taken), "acme/widgets", None)
+            .expect("the sign-in reads");
+        let signed = cred::of_signed_in(&got).expect("the caller reads the person back");
+        assert_eq!(signed.account.login.as_str(), "tehas-person");
+        assert_eq!(signed.account.id.as_ref().map(|i| i.as_str()), Some("77"));
+        assert_eq!(signed.token.secret.expose(), "p3rson-tok3n");
+        assert_eq!(signed.token.until.secs(), secs);
+    }
+
+    #[test]
+    fn the_made_app_comes_with_its_key_and_its_client() {
+        let taken = cred_taken(
+            r#"{"app":"My App","login":"tehas-bot","key":"-----BEGIN PRIVATE KEY-----\nbmdfc3R1ZmY=\n-----END PRIVATE KEY-----\n","client-id":"Iv1.abc123","client-secret":"s3cr3t-v4lu3"}"#,
+            &[
+                ("app", &["app"]),
+                ("login", &["login"]),
+                ("key", &["key"]),
+                ("client-id", &["client-id"]),
+                ("client-secret", &["client-secret"]),
+            ],
+        );
+        let got = credential_item(Method::AppMade, Some(&taken), "acme/widgets", None)
+            .expect("the made app reads");
+        let made = cred::of_app_made(&got).expect("the caller reads the app back");
+        assert_eq!(made.app, "My App");
+        assert_eq!(made.login.as_str(), "tehas-bot");
+        assert!(made.key.expose().starts_with("-----BEGIN PRIVATE KEY-----"));
+        let client = made.client.expect("the row named a client");
+        assert_eq!(client.id, "Iv1.abc123");
+        assert_eq!(client.secret.expose(), "s3cr3t-v4lu3");
+    }
+
+    #[test]
+    fn a_row_with_no_take_is_an_answer_the_host_cannot_read() {
+        for (method, scope) in [
+            (Method::App, None),
+            (Method::Mint, Some(p::Scope::Files)),
+            (Method::SignedIn, None),
+            (Method::AppMade, None),
+        ] {
+            assert_eq!(
+                credential_item(method, None, "acme/widgets", scope),
+                Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+                "a call whose row took nothing is read as unread, never as empty: {:?}",
+                method.word()
+            );
+        }
+        let no_here = cred_taken(
+            r#"{"granted":{"metadata":"read"},"login":"tehas-bot"}"#,
+            &[("granted", &["granted"]), ("login", &["login"])],
+        );
+        assert_eq!(
+            credential_item(Method::App, Some(&no_here), "acme/widgets", None),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "an App without its here names no installation and reads as unread"
+        );
+        let (_, cal) = an_hour_on();
+        let no_id = cred_taken(
+            &format!(r#"{{"access_token":"m1nt-tok3n","expires_at":"{cal}"}}"#),
+            &[("token", &["access_token"]), ("until", &["expires_at"])],
+        );
+        assert_eq!(
+            credential_item(
+                Method::Mint,
+                Some(&no_id),
+                "acme/widgets",
+                Some(p::Scope::Files)
+            ),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "a mint with no project id is no mint"
+        );
+        assert_eq!(
+            credential_item(Method::Mint, Some(&no_id), "acme/widgets", None),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "a mint that asked no scope is no mint"
+        );
     }
 }

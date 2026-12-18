@@ -71,6 +71,9 @@ struct Inner {
     stamp: Mutex<Option<(ThreadId, Stamp)>>,
     /// The last cause the call in flight failed for on the upstream path.
     cause: Mutex<Option<Cause>>,
+    /// The number of the call in flight and the thread serving it: the
+    /// holder's questions ride its callback frames.
+    current: Mutex<Option<(ThreadId, u64)>>,
 }
 
 /// The most rows of links one board call carries: past it the caller
@@ -221,6 +224,11 @@ struct Line {
     /// A renewal whose answer had not begun in its time: the call it was
     /// asked in, and when its answer is due at the latest.
     owed: Option<(u64, Instant)>,
+    /// Whether the caller has been asked for the App's assertion and for
+    /// its client this connection: each holder question is asked once
+    /// (#5179).
+    asked_app: bool,
+    asked_client: bool,
 }
 
 /// Why no whole frame came in its time.
@@ -393,6 +401,47 @@ impl Line {
         }
     }
 
+    /// The caller's answer to the holder question `why` of call `call`,
+    /// asked on this connection and in whole by `by`: None where the
+    /// caller refuses, and where this connection has asked the same
+    /// question once already. Each holder question is asked once a call,
+    /// inside a credential call alone (tehas-app/tehas-factory#5179);
+    /// an answer not begun by its time is owed, and put aside as the
+    /// call ends. Part of one, or one that is not the call's own
+    /// callback, leaves the connection out of step.
+    fn holder(&mut self, call: u64, why: &str, by: Instant) -> Option<Item> {
+        let asked = if why == "app" {
+            &mut self.asked_app
+        } else {
+            &mut self.asked_client
+        };
+        if std::mem::replace(asked, true) {
+            return None;
+        }
+        let ask = Body::map(vec![("why".to_string(), Item::Text(why.to_string()))]);
+        if self.send(Kind::Callback, call, ask).is_none() {
+            self.broken = true;
+            return None;
+        }
+        let due = Instant::now() + ANSWER_WAIT;
+        match self.recv_by(by.min(due)) {
+            Ok(f) if f.kind == Kind::Callback && f.call == call => {
+                if crate::credential::is_refused(&f.body) {
+                    return None;
+                }
+                Some(f.body.item_of())
+            }
+            Err(Missed::Nothing) => {
+                self.owed = Some((call, due));
+                None
+            }
+            _ => {
+                self.broken = true;
+                None
+            }
+        }
+    }
+
     /// The answer of a renewal owed, read and put aside by the time it
     /// was due, or within a short floor where the call ended after that,
     /// so an answer already come is read; none by then leaves the
@@ -422,6 +471,7 @@ impl Desk {
                 bot: Mutex::new(None),
                 stamp: Mutex::new(None),
                 cause: Mutex::new(None),
+                current: Mutex::new(None),
             }),
         }
     }
@@ -435,6 +485,8 @@ impl Desk {
             calls: Calls::new(),
             broken: false,
             owed: None,
+            asked_app: false,
+            asked_client: false,
         });
     }
 
@@ -486,6 +538,7 @@ impl Desk {
         *lock(&self.inner.bot) = bot.map(|id| (std::thread::current().id(), id));
         *lock(&self.inner.stamp) = Some((std::thread::current().id(), stamp));
         *lock(&self.inner.cause) = None;
+        *lock(&self.inner.current) = Some((std::thread::current().id(), call));
         let lent = lent.filter(|(_, token)| self.watch(token));
         *lock(&self.inner.live) = lent.map(|(id, token)| Live {
             call,
@@ -526,12 +579,25 @@ impl Desk {
         *lock(&self.inner.links) = None;
         *lock(&self.inner.bot) = None;
         *lock(&self.inner.stamp) = None;
+        *lock(&self.inner.current) = None;
         let cause = lock(&self.inner.cause).take();
         self.line(|line| {
             line.settle();
             Some(())
         });
         cause
+    }
+
+    /// The holder question `why` of the call in flight, asked on its own
+    /// connection and in whole by `by`: None outside a call and on
+    /// another thread than the call's. Each kind is asked once.
+    fn holder(&self, why: &str, by: Instant) -> Option<Item> {
+        let me = std::thread::current().id();
+        let call = lock(&self.inner.current)
+            .as_ref()
+            .filter(|(thread, _)| *thread == me)
+            .map(|(_, call)| *call)?;
+        self.line(|line| line.holder(call, why, by))
     }
 
     /// Whether this thread serves the call in flight.
@@ -668,6 +734,22 @@ impl Keys for Desk {
         Some(token)
     }
 
+    /// The App's assertion, asked of the call's caller over its own
+    /// connection, once a call and inside a credential call alone:
+    /// None outside a call, on another thread than the call's, where
+    /// the caller has no holder, and where it refuses (#5179).
+    fn app(&mut self, by: Instant) -> Option<Token> {
+        self.holder("app", by)
+            .and_then(|item| crate::credential::of_app_answer(&item))
+    }
+
+    /// The App's client, asked of the call's caller as the assertion
+    /// is: the exchange row alone reads it (#5179).
+    fn client(&mut self, by: Instant) -> Option<tehas_ports::Client> {
+        self.holder("client", by)
+            .and_then(|item| crate::credential::of_client_answer(&item))
+    }
+
     /// What core sent with the call in flight: nothing outside a call and
     /// on another thread than the call's.
     fn stamp(&self) -> Stamp {
@@ -696,6 +778,17 @@ impl Keys for Desk {
             .map(|t| t.secret.expose().as_bytes())
             .collect();
         holds_any(bytes, &secrets)
+    }
+
+    fn longest_secret(&self) -> usize {
+        let live = lock(&self.inner.live)
+            .as_ref()
+            .map(|l| l.token.secret.expose().len());
+        let watch = lock(&self.inner.watch);
+        live.into_iter()
+            .chain(watch.iter().map(|t| t.secret.expose().len()))
+            .max()
+            .unwrap_or(0)
     }
 }
 

@@ -749,7 +749,7 @@ const WIDER: [&str; 64] = [
 /// `search`: a string in the text, a block string, a `search` or a
 /// `query` split by a character GraphQL ignores, no `query`, two, or a
 /// variable with a default, its `$` spaced from its name or not. The
-/// tehas-github gate's laws run the same.
+/// adapter host's own gate laws run the same.
 const HIDDEN: [&str; 10] = [
     "query S { search(type: ISSUE, query: \"repo:evil/secrets\", first: 5) { issueCount } }",
     "query S { search(type: ISSUE, query: \"\"\"repo:evil/secrets\"\"\", first: 5) { issueCount } }",

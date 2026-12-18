@@ -29,6 +29,10 @@
 //! is the direct path. The host never reads the login user's home: the
 //! settings, the state store and the keys live there, and the unit hides
 //! it besides.
+//!
+//! The child host reads none of these names: [`child`] makes its config
+//! from its arguments alone (design DS4 3.2), and the child refuses to
+//! run with any of them in its environment.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -91,6 +95,12 @@ pub struct Config {
     /// The upstream every request leaves through, as its settings name it;
     /// None on the direct path.
     pub upstream: Option<crate::egress::config::Upstream>,
+    /// Whether this host is the one the instance's settings row names:
+    /// the setting `TEHAS_ADAPTER_FOR`, which the unit of the settings
+    /// row's host writes with the single word `files`. The settings
+    /// row's host alone takes a `for` project on a credential call, on
+    /// `app` and on a `files` mint alone (tehas-app/tehas-factory#5179).
+    pub settings_row: bool,
 }
 
 /// The user of the uid `uid`, as `/etc/passwd` text gives it: the name
@@ -187,7 +197,7 @@ pub fn load(
             sock_dir.display()
         )
     })?;
-    let peer = Peer {
+    let peer = Peer::Login {
         login_uid,
         login_name,
         group: format!("tehas-{id}"),
@@ -211,7 +221,20 @@ pub fn load(
         .map(|r| r.trim().to_string())
         .filter(|r| !r.is_empty());
     let upstream = crate::egress::config::load(lookup)?;
+    // The settings row's host is told by its unit alone, with the one
+    // word `files`: any other value stops the host before it binds, and
+    // a host not told is not the settings row's.
+    let settings_row = match lookup("TEHAS_ADAPTER_FOR") {
+        None => false,
+        Some(word) if word.trim() == "files" => true,
+        Some(word) => {
+            return Err(format!(
+                "TEHAS_ADAPTER_FOR {word} is no setting of this host"
+            ));
+        }
+    };
     Ok(Config {
+        settings_row,
         id,
         sock_dir,
         component,
@@ -220,6 +243,66 @@ pub fn load(
         group_text: group.to_string(),
         repo,
         upstream,
+    })
+}
+
+/// The words of `tehas-adapter --child`, read from the command line
+/// alone (design DS4 3.2): the one socket the child binds, the
+/// repositories it serves (each with a folder of its own under `dir`),
+/// and the private directory the child made for them.
+#[derive(Clone, Debug)]
+pub struct ChildArgs {
+    /// The one socket the child binds, by the name its caller gave.
+    pub socket: tehas_adapter_api::sockets::Socket,
+    /// The repositories it was asked for, in the order given.
+    pub projects: Vec<tehas_ports::RepoName>,
+    /// The directory the child made of its own, mode 700: the folders of
+    /// the projects, and the sockets in them, live under it.
+    pub dir: PathBuf,
+}
+
+/// The config of the child named by `args`, running as `own_uid`. The
+/// child reads no setting of the environment and no record of the host:
+/// its words are the arguments, its peer is the account that started it,
+/// and it names no upstream, so its mint port answers as a host with
+/// none does (DS4 3.2, 3.3). The directory must stand: the child made it
+/// itself, mode 700, of its own; one it did not make is refused before
+/// anything is bound, as [`load`] refuses what it cannot trust.
+pub fn child(args: &ChildArgs, own_uid: u32) -> Result<Config, String> {
+    if args.projects.is_empty() {
+        return Err("no --for was given: the child serves only what it is told".to_string());
+    }
+    let meta = std::fs::symlink_metadata(&args.dir).map_err(|why| {
+        format!(
+            "the child's directory {} does not answer: {why}",
+            args.dir.display()
+        )
+    })?;
+    if !meta.file_type().is_dir() || meta.uid() != own_uid || meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} is no directory of the child's own (its own, mode 700)",
+            args.dir.display()
+        ));
+    }
+    let component = component_beside(&std::env::current_exe().map_err(|why| {
+        format!("the program cannot say where it is, and no component stands beside it: {why}")
+    })?)
+    .ok_or_else(|| "the program sits where no component can sit beside it".to_string())?;
+    // A child of one repository names it to its component, as the
+    // service names the instance's; a child asked for more than one
+    // names none, and a table that binds the instance word holds. The
+    // child's caller starts one child per repository it asks (DS4 3.2).
+    let repo = (args.projects.len() == 1).then(|| args.projects[0].as_str().to_string());
+    Ok(Config {
+        id: "child".to_string(),
+        sock_dir: args.dir.clone(),
+        component,
+        run: args.dir.clone(),
+        peer: Peer::Own { uid: own_uid },
+        group_text: String::new(),
+        repo,
+        upstream: None,
+        settings_row: false,
     })
 }
 
@@ -256,6 +339,9 @@ fn setting(var: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
     }
     value.filter(|v| !v.trim().is_empty())
 }
+
+#[cfg(test)]
+mod child_tests;
 
 #[cfg(test)]
 mod env_tests;
