@@ -1757,7 +1757,7 @@ mod tests {
         Exact {
             origin: "depot".to_string(),
             method: "GET".to_string(),
-            path: format!("/v9/things/{name}"),
+            path: format!("/v9/things/{{{name}}}"),
             vars,
             keys: text(&[]),
             body: None,
