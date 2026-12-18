@@ -731,7 +731,13 @@ pub fn capabilities(image: &str) -> Vec<String> {
 /// and no variables, one file answering for itself.
 pub fn helper_present(image: &str) -> Vec<String> {
     let mut w = words(&[
-        "docker", "run", NEVER_PULL, "--rm", "--entrypoint", "test", image,
+        "docker",
+        "run",
+        NEVER_PULL,
+        "--rm",
+        "--entrypoint",
+        "test",
+        image,
     ]);
     w.extend(words(&["-x", CREDENTIAL_HELPER]));
     w

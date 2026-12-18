@@ -600,7 +600,8 @@ fn complete_name(dir: &Path, by: i64, read_only: Option<bool>) -> Result<Option<
         return Ok(None);
     };
     let user_new = dir.join("user.new");
-    let moved = write_new(&user_new, &mint_user()) && fs::rename(&user_new, dir.join("user")).is_ok();
+    let moved =
+        write_new(&user_new, &mint_user()) && fs::rename(&user_new, dir.join("user")).is_ok();
     if !moved {
         let _ = fs::remove_file(&user_new);
         return Err(format!(
@@ -2835,7 +2836,10 @@ mod tests {
             old,
             "the token itself stays: it keeps its token"
         );
-        assert_eq!(fs::read_to_string(d.join("user")).unwrap(), "x-access-token\n");
+        assert_eq!(
+            fs::read_to_string(d.join("user")).unwrap(),
+            "x-access-token\n"
+        );
         let mode = fs::metadata(d.join("user")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "the name's mode is the token's");
         assert!(!d.join("user.new").exists(), "no new file left behind");
