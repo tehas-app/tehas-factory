@@ -3879,7 +3879,7 @@ fn cred_reach() -> tehas_ports::Reach {
         "POST",
         "/apps/{code}/token",
         tehas_ports::Class::App,
-        vec![("code", "code"), ("repo", "repo")],
+        vec![("code", "code"), ("repo", "text(100)")],
         Some(Shape::Map(
             [
                 ("repository".to_string(), Shape::Text("{repo}".to_string())),
@@ -3919,7 +3919,7 @@ fn cred_reach() -> tehas_ports::Reach {
     made_row.vars.insert(
         "repo".to_string(),
         tehas_ports::Var {
-            ty: "repo".to_string(),
+            ty: "text(100)".to_string(),
             source: tehas_ports::Source::Instance,
             after: None,
         },
@@ -4122,6 +4122,10 @@ fn a_holder_with_no_assertion_sends_no_row_that_signs() {
 
 #[test]
 fn a_taken_row_goes_under_the_token_an_earlier_row_took() {
+    // The clock is read once: the calendar text of the answer and the
+    // end the law asserts are made from one and the same second, or a
+    // second passing between two reads fails the law of its own accord.
+    let at = now();
     let mut g = cred_gate(None);
     g.begin(
         cred_call(vec![
@@ -4135,7 +4139,7 @@ fn a_taken_row_goes_under_the_token_an_earlier_row_took() {
     g.arm_credential(cred_values());
     let exchange_answer = format!(
         "{{\"access_token\":\"{EXCHANGE_TOKEN}\",\"expires_at\":\"{}\"}}",
-        expires_in_an_hour()
+        tehas_ports::events::rfc3339::text(At::new(at + 3600)).expect("the calendar text")
     );
     g.wire_mut()
         .script
@@ -4158,7 +4162,7 @@ fn a_taken_row_goes_under_the_token_an_earlier_row_took() {
     );
     assert_eq!(
         tehas_adapter_api::credential::row::until(taken),
-        Some(At::new(now() + 3600)),
+        Some(At::new(at + 3600)),
         "the row proved its end as the calendar text, the reader reads the seconds back"
     );
     g.wire_mut()
