@@ -33,9 +33,9 @@ use crate::forge::runnable;
 use crate::github;
 use crate::poll_timer;
 use crate::settings;
-use crate::update::host::{ROOT_COPY, login_name};
+use crate::update::host::{login_name, ROOT_COPY};
 use crate::update::steps;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -47,8 +47,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use tehas_core::sandbox::HELPER_KEY;
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::settings::{
-    INSTANCE_SETTINGS,
     load::{self, Vars},
+    INSTANCE_SETTINGS,
 };
 use tehas_core::verb::Verb;
 use tehas_core::{call, exit};
@@ -66,8 +66,8 @@ enum Fail {
     /// The status, with what there was to say said.
     Stop(u8),
 }
-use Fail::{Bad, Die, Stop};
 use tehas_core::home::{Home, TokenDir};
+use Fail::{Bad, Die, Stop};
 
 pub(crate) mod manifest;
 mod product;
@@ -2896,11 +2896,9 @@ mod tests {
             .ok()
             .unwrap();
         assert_eq!((id.as_str(), slug.as_str()), ("9", "acme-factory"));
-        assert!(
-            fs::read_to_string(&key)
-                .unwrap()
-                .starts_with("-----BEGIN RSA")
-        );
+        assert!(fs::read_to_string(&key)
+            .unwrap()
+            .starts_with("-----BEGIN RSA"));
         assert_eq!(
             fs::metadata(&key).unwrap().permissions().mode() & 0o777,
             0o600
@@ -3097,12 +3095,10 @@ mod tests {
         std::os::unix::fs::symlink("real/instance.env", &link).unwrap();
         assert!(put(&link, "B", "2", false).unwrap());
         assert!(put(&link, "A", "3", false).unwrap());
-        assert!(
-            fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(
             fs::read_link(&link).unwrap(),
             Path::new("real/instance.env")
@@ -3113,12 +3109,10 @@ mod tests {
         let dangling = d.join("env");
         std::os::unix::fs::symlink("real/env", &dangling).unwrap();
         assert!(put(&dangling, "C", "4", false).unwrap());
-        assert!(
-            fs::symlink_metadata(&dangling)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_to_string(d.join("real/env")).unwrap(), "C=4\n");
     }
 
@@ -4808,8 +4802,8 @@ mod tests {
     fn http_401_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
         let listener = TcpListener::bind("127.0.0.1:0").expect("the 401 server binds");
         let port = listener.local_addr().expect("the 401 server's port").port();
         let asked_auth = Arc::new(AtomicBool::new(false));
