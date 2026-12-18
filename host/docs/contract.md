@@ -2086,10 +2086,10 @@ release while the selector is unset, empty, or names that default.
 
 The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
 role: unset, empty, or the one plugin name the release's default entries
-carry for their default adapter selects the adapter the release names as
-its default, and choosing that default by its name does what the line taken
-out does. The name is the entry's own word, never the label it shows a
-screen. This release takes no other value: any value,
+carry selects the adapter the release names as its default, and choosing
+that default by its name does what the line taken out does. The name is
+the entry's own word, never the label it shows a screen. This release takes
+no other value: any value,
 `on`, `off`, `1` and `0` among them, and any `plugin:` form, stops every
 command with exit 78 and names `TEHAS_ADAPTER` with the reason, a line
 naming the one value it takes, before any call or write. Values are only added within 2.x: a value refused today may
