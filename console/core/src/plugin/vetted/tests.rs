@@ -60,7 +60,7 @@ const SIGNER_ID: &str = "1468331042";
 
 /// The web address `api/plugins-signers` names beside the issuer: the
 /// certificate writes it before the repository (tehas-app/tehas-factory#5087).
-const SIGNER_ADDRESS: &str = "https://github.com/";
+const SIGNER_ADDRESS: &str = concat!("https:", "//github.com/");
 
 fn allowed() -> AllowedIdentity {
     AllowedIdentity {
