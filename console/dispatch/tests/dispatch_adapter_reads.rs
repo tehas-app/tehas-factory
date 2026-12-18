@@ -166,10 +166,7 @@ fn a_journal_row_of_no_write_is_left_open_with_its_line() {
     assert_eq!(w.started(), "");
     no_gh_ran(&w);
     // Its line is said each poll, with the way out for a person.
-    has(
-        &r.out,
-        "the journal's action 1 (issue-close on #7",
-    );
+    has(&r.out, "the journal's action 1 (issue-close on #7");
     has(
         &r.out,
         "could not be settled: it was written by 1.x and no read of 2.2 tells whether it landed",
