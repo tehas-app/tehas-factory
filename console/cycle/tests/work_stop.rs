@@ -497,6 +497,26 @@ fn a_push_check_that_does_not_end_is_given_up_after_its_bound_exit_3_no_cycle() 
     assert!(began.elapsed().as_secs() < 20);
 }
 
+/// An image of an older release carries no credential helper: the start
+/// asks it before the check can mistake the image's silence for a refused
+/// push. The start stops with 78, names the command that builds the image,
+/// and records no push fault and starts no container
+/// (tehas-app/tehas-factory#5087).
+#[test]
+fn an_image_without_the_helper_stops_the_start_with_78_names_the_build_and_records_no_fault() {
+    let w = world("start-helper-absent");
+    w.fresh();
+    w.touch("helper.absent");
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is older than this host");
+    has(&r.out, "/usr/local/bin/tehas-git-credential");
+    has(&r.out, "sandbox/build.sh");
+    assert!(w.cycle_args().is_empty(), "no cycle container");
+    assert!(w.preflight_args().is_empty(), "no push check container");
+    assert_eq!(w.push_fault_file(), "", "no push fault recorded");
+}
+
 // A sandbox that cannot push is a fault of the factory: the host records it,
 // the start ends as push-fault, and the issue gets the short comment of a
 // start that began nothing, with its labels left alone.
