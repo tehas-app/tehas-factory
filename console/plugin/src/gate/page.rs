@@ -3,7 +3,10 @@
 //! gate's own blocks ([`blocks`]), with no read of its bytes.
 
 use super::csp::{self, Blocks};
-use tehas_core::plugin::verdict::{End, Word};
+use tehas_core::plugin::{
+    adapter_label,
+    verdict::{End, Word},
+};
 
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -63,8 +66,11 @@ const POLL: &str = "if(self.origin==='null'){document.documentElement.className=
 /// the sign-in in a tab of its own, `start`; in a view's frame, a prompt to
 /// open the view in a tab of its own and sign in there.
 pub fn sign_in(label: &str, start: &str) -> Vec<u8> {
+    // The provider is named by the label of the release's default entry,
+    // escaped as any value.
+    let who = escape(adapter_label());
     let body = format!(
-        "<p>Sign in with GitHub to see {}.</p><p class=\"top\"><a href=\"{}\" target=\"_blank\" rel=\"noopener\">Sign in with GitHub</a></p><p class=\"top\">The sign-in opens in a new tab. This page reloads when it is done.</p><p class=\"frame\">The sign-in does not open inside the dashboard. Open this view in a new tab, sign in there, then open it here again.</p>",
+        "<p>Sign in with {who} to see {}.</p><p class=\"top\"><a href=\"{}\" target=\"_blank\" rel=\"noopener\">Sign in with {who}</a></p><p class=\"top\">The sign-in opens in a new tab. This page reloads when it is done.</p><p class=\"frame\">The sign-in does not open inside the dashboard. Open this view in a new tab, sign in there, then open it here again.</p>",
         escape(label),
         escape(start)
     );
@@ -128,6 +134,13 @@ mod tests {
     #[test]
     fn the_sign_in_runs_at_the_top_and_a_frame_shows_a_prompt_with_no_fetch() {
         let doc = String::from_utf8(sign_in("floorplan", "https://p.example/_auth/start")).unwrap();
+        assert!(
+            doc.contains(&format!(
+                "<p>Sign in with {} to see floorplan.</p>",
+                adapter_label()
+            )),
+            "{doc}"
+        );
         assert!(doc.contains(
             "<a href=\"https://p.example/_auth/start\" target=\"_blank\" rel=\"noopener\">"
         ));
