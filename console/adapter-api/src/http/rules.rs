@@ -660,11 +660,8 @@ mod tests {
         assert!(fits(t, &vars, "/r/acme/kit/contents/a/b/c.txt"));
         assert!(fits(t, &vars, "/r/acme/kit/contents/x"));
         for v in ["../x", "a/../b", "a//b", "/a", "a/", "a%2Fb", "."] {
-            assert_eq!(
-                fill(t, &vars, &[arg("path", v)]),
-                Err(Unfilled::Value),
-                "{v:?}"
-            );
+            let got = fill(t, &vars, &[arg("path", v)]);
+            assert_eq!(got, Err(Unfilled::Value), "{v:?}");
         }
         for p in [
             "/r/acme/kit/contents",
