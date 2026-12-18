@@ -761,7 +761,7 @@ impl AdapterSite {
         let item = self
             .view
             .call(Port::Mint, "cycle", vec![("args".to_string(), args)])?;
-        crate::mint::of(&item).ok_or(p::Outcome::Unread(p::Unread::Inconsistent))
+        crate::credential::of(&item).ok_or(p::Outcome::Unread(p::Unread::Inconsistent))
     }
 
     /// One question of the site itself, its arguments crossing whole.
@@ -1651,22 +1651,6 @@ impl p::Identity for Remote {
     }
     fn assignable(&mut self, who: &p::AccountId) -> p::Got<bool> {
         self.got("assignable", &(who,))
-    }
-    fn token(&mut self, _scope: p::Scope) -> p::Got<p::Token> {
-        // No secret crosses the socket (10.2): core mints the tokens.
-        Err(p::Outcome::Refused(p::Refusal::Unsupported))
-    }
-    fn token_over(&mut self, _scope: p::Scope, _projects: &[p::ProjectName]) -> p::Got<p::Token> {
-        // No secret crosses the socket (10.2): core mints the tokens.
-        Err(p::Outcome::Refused(p::Refusal::Unsupported))
-    }
-    fn sign_in_link(&self, state: &p::SignInState) -> p::Got<p::WebLink> {
-        self.got("sign-in-link", &(state,))
-    }
-    fn signed_in(&mut self, _code: &p::SignInCode) -> p::Got<(p::Account, p::Secret)> {
-        // The session's secret is core's (10.1, 10.2): it never crosses
-        // the socket.
-        Err(p::Outcome::Refused(p::Refusal::Unsupported))
     }
     fn public(&mut self) -> p::Got<bool> {
         self.got("public", &())

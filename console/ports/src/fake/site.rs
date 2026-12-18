@@ -14,11 +14,11 @@ use super::MemoryTokens;
 use crate::{
     Account, AccountKind, Actor, At, Blocker, Blueprint, BlueprintNo, BlueprintWrites, Blueprints,
     Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, Cite, Cites, CodeHost, CodeHostWrites,
-    Comment, CommentId, Covers, Depth, Filter, Got, Identity, Join, Login, MarkHeld, Marker,
-    MarkerEdit, MeterRow, OpenWork, Outcome, Pool, PortName, ProjectId, ProjectName, Realm, Ref,
-    Refusal, Report, Reports, Revision, Scope, Secret, SignInCode, SignInState, Site, SiteId,
-    Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, Token, TokenStore, Took,
-    Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
+    Comment, CommentId, Depth, Filter, Got, Identity, Join, Login, MarkHeld, Marker, MarkerEdit,
+    MeterRow, OpenWork, Outcome, Pool, PortName, ProjectId, ProjectName, Realm, Ref, Refusal,
+    Report, Reports, Revision, Scope, Site, Standing, TargetId, TicketDigest, TicketKey,
+    TicketWrites, Tickets, TokenStore, Took, Unread, WebLink, Whole, Window, WorkItem, Write,
+    ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -137,8 +137,6 @@ impl FakeSite {
             me,
             meter: Arc::clone(&self.meter),
             reports: Vec::new(),
-            tokens: Arc::clone(&self.tokens),
-            keyless: self.keyless,
             scope,
             told_signed_out: false,
             deadline: self.deadline,
@@ -227,9 +225,7 @@ pub(crate) fn allowed(by: &Actor, scope: Option<Scope>, op: Op) -> Got<()> {
     use super::faulty::{BlueprintsOp as B, CodeHostOp as C, IdentityOp as I, TicketsOp as T};
     let scoped = matches!(by, Actor::Ours(_) | Actor::Given(_));
     let ok = match op {
-        Op::Identity(I::Me | I::Standing | I::Assignable | I::Token | I::TokenOver) => {
-            !matches!(by, Actor::Anonymous)
-        }
+        Op::Identity(I::Me | I::Standing | I::Assignable) => !matches!(by, Actor::Anonymous),
         Op::CodeHost(c) if scoped && op.is_write() => match scope {
             Some(Scope::Full) => true,
             Some(Scope::Agent) => matches!(
@@ -490,8 +486,6 @@ pub(crate) struct Handle {
     pub me: Option<String>,
     meter: Arc<Mutex<Vec<MeterRow>>>,
     reports: Vec<Report>,
-    tokens: Arc<dyn TokenStore>,
-    keyless: bool,
     /// The scope it acts with: its own for `Ours`, its token's for `Given`.
     pub scope: Option<Scope>,
     told_signed_out: bool,
@@ -769,44 +763,6 @@ impl Handle {
     pub fn project(&self) -> ProjectName {
         self.world.project()
     }
-
-    fn covers(&self) -> Covers {
-        Covers::Site(SiteId::new(self.project().as_str()))
-    }
-
-    /// A kept token of the factory's, or a new one kept for the next
-    /// caller. A keyless site mints none: none kept is `SignedOut`. Only a
-    /// mint is a request, counted in the meter and logged in the world.
-    fn token_for(&self, covers: &Covers, scope: Scope, now: At) -> Got<Token> {
-        if let Some(t) = self.tokens.kept(covers, scope, TOKEN_LEFT) {
-            return Ok(t);
-        }
-        if self.keyless {
-            return Err(Outcome::SignedOut);
-        }
-        self.meter_call(Pool::Calls);
-        let n = {
-            let mut s = self.world.lock();
-            s.sent.push(self.actor.clone());
-            s.fresh_id("minted")
-        };
-        let token = Token {
-            secret: Secret::new(n),
-            until: At::new(now.secs() + TOKEN_LIFE),
-        };
-        // A token that cannot be kept is given once, kept nowhere.
-        let _kept = self.tokens.keep(covers, scope, &token);
-        Ok(token)
-    }
-
-    /// May this handle's actor have a token of `scope`: its own scope, or
-    /// any for `Full`.
-    fn scope_ok(&self, scope: Scope) -> bool {
-        match &self.actor {
-            Actor::Ours(own) => covers(*own, scope),
-            _ => false,
-        }
-    }
 }
 
 /// Whether `spelling` names the account, folded as the fake's site folds
@@ -821,15 +777,6 @@ fn same_login(a: &AccountRec, spelling: &str) -> bool {
         _ => lower,
     };
     a.login.eq_ignore_ascii_case(&name)
-}
-
-/// Whether a token of scope `own` may answer for `asked`: a full token for
-/// any known scope, any other only for itself.
-fn covers(own: Scope, asked: Scope) -> bool {
-    match own {
-        Scope::Full => asked != Scope::Unknown,
-        own => own == asked,
-    }
 }
 
 impl Reports for Handle {
@@ -958,99 +905,6 @@ impl Identity for Handle {
             s.login_of(who, ctx.realm)
                 .map(|a| a.assignable)
                 .ok_or(Outcome::NotFound)
-        })
-    }
-
-    /// The factory's token for this project: kept, or minted and kept. A
-    /// given token is answered as it was handed in, never minted. Only a
-    /// mint is a request; every other answer is made with no request.
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        if let Some(o) = self.past_deadline() {
-            self.report(o.clone());
-            return Err(o);
-        }
-        let now = self.world.now();
-        let answer = match self.actor.clone() {
-            Actor::Given(key) => match crate::Keyring::given(&self.world, &key) {
-                Some(t) if t.until <= now => {
-                    self.world.given_signed_out(&key);
-                    Err(Outcome::SignedOut)
-                }
-                // A given token answers for its own scope alone: a wider
-                // one is `Forbidden`, as `token_over` refuses, with no
-                // request.
-                Some(t) => match self.world.given_scope(&key) {
-                    Some(own) if covers(own, scope) => Ok(t),
-                    _ => Err(Outcome::Forbidden),
-                },
-                None => {
-                    self.world.given_signed_out(&key);
-                    Err(Outcome::SignedOut)
-                }
-            },
-            Actor::Ours(_) if self.scope_ok(scope) => self.token_for(&self.covers(), scope, now),
-            _ => Err(Outcome::Forbidden),
-        };
-        if let Err(o) = &answer {
-            self.report(o.clone());
-        }
-        answer
-    }
-
-    /// One token over a set of projects of the factory's grant, this
-    /// project among them. A project outside the grant, or a set without
-    /// this project, is `Forbidden` before any mint.
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        if let Some(o) = self.past_deadline() {
-            self.report(o.clone());
-            return Err(o);
-        }
-        let now = self.world.now();
-        let (grant, covered) = {
-            let s = self.world.lock();
-            (s.grant.clone(), s.grant_projects.clone())
-        };
-        let own = self.project();
-        let answer = if !matches!(self.actor, Actor::Ours(_))
-            || !self.scope_ok(scope)
-            || !projects.contains(&own)
-            || projects.iter().any(|p| !covered.contains(p))
-        {
-            Err(Outcome::Forbidden)
-        } else {
-            match Covers::projects(grant, projects.to_vec()) {
-                Ok(covers) => self.token_for(&covers, scope, now),
-                Err(_) => Err(Outcome::Forbidden),
-            }
-        };
-        if let Err(o) = &answer {
-            self.report(o.clone());
-        }
-        answer
-    }
-
-    /// A world with no sign-in refuses it, as a site without a client
-    /// for people does.
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        if !self.world.lock().sign_in_on {
-            return Err(Outcome::Refused(Refusal::Unsupported));
-        }
-        Ok(web(&format!("sign-in?state={}", escaped(state.as_str()))))
-    }
-
-    /// A code good once: used again, or never handed out, is
-    /// `Refused(Invalid)`.
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
-        self.run(Pool::Calls, |s, ctx| {
-            let at = s
-                .sign_ins
-                .iter()
-                .position(|(c, _, used)| c == code && !used)
-                .ok_or(Outcome::Refused(Refusal::Invalid))?;
-            s.sign_ins[at].2 = true;
-            let login = s.sign_ins[at].1.clone();
-            let secret = Secret::new(format!("secret-{login}"));
-            Ok((s.account(&login, ctx.realm), secret))
         })
     }
 }

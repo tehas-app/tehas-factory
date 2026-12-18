@@ -319,7 +319,7 @@ impl Table {
                 .cloned()
                 .collect();
             let routed = Routed {
-                credential: credential_of(m.credential)
+                credential: credential_of(name, m.credential)
                     .map_err(|why| format!("{}: {why}", routes::ROUTES))?,
                 writes: m.writes,
                 routes,
@@ -464,15 +464,24 @@ fn kind_of(t: operations::OperationType) -> Kind {
     }
 }
 
-fn credential_of(c: routes::Credential) -> Result<Credential, String> {
+fn credential_of(name: &str, c: routes::Credential) -> Result<Credential, String> {
     match c {
         routes::Credential::Factory => Ok(Credential::Factory),
         routes::Credential::Person => Ok(Credential::Person),
         routes::Credential::None => Ok(Credential::None),
         // The App's own credential and the one taken from an earlier
-        // answer belong to the credential ports: the last trusted hop
-        // signs and proves them (DS1 3.6). No port gate begins a call
-        // with either, so a table that asks one is refused here.
+        // answer belong to the credential ports alone: a method named
+        // for that port may ask for one, and the gate renders and
+        // proves its rows (#5179). Any other method that asks for one
+        // is refused here.
+        routes::Credential::App | routes::Credential::Taken
+            if name.split('.').next() == Some("credentials") =>
+        {
+            Ok(match c {
+                routes::Credential::App => Credential::App,
+                _ => Credential::Taken,
+            })
+        }
         routes::Credential::App | routes::Credential::Taken => {
             Err("a method of the credential ports: the credential ports answer it".to_string())
         }

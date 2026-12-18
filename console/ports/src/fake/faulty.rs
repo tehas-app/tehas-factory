@@ -20,12 +20,12 @@ use crate::{
     CommitId, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind,
     HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark, MarkHeld,
     MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
-    NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectName,
-    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, SiteId,
-    Standing, Step, StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
-    WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem, Write,
+    NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, Proposal,
+    ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev,
+    ReviewComment, Revision, Sent, Site, SiteId, Standing, Step, StepPart, Tag, TagName, Target,
+    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
+    Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem,
+    Write,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -228,12 +228,6 @@ pub enum IdentityOp {
     AccountByLogin,
     /// `Identity::assignable`.
     Assignable,
-    /// `Identity::token`.
-    Token,
-    /// `Identity::token_over`.
-    TokenOver,
-    /// `Identity::signed_in`.
-    SignedIn,
     /// `Identity::public`.
     Public,
 }
@@ -256,8 +250,8 @@ pub enum BoardOp {
 }
 
 /// Every method of every port that answers an outcome. A method that
-/// makes no request (`cite`, `link`, `attachments_in`, `take_reports`, `new_ticket_link`,
-/// `sign_in_link`) has no outcome to inject and no `Op`.
+/// makes no request (`cite`, `link`, `attachments_in`, `take_reports`, `new_ticket_link`) has no
+/// outcome to inject and no `Op`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Op {
     /// A method of the tickets port.
@@ -1948,22 +1942,6 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.call(Op::Identity(IdentityOp::Assignable), Err, |h| {
             h.assignable(who)
-        })
-    }
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        self.call(Op::Identity(IdentityOp::Token), Err, |h| h.token(scope))
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        self.call(Op::Identity(IdentityOp::TokenOver), Err, |h| {
-            h.token_over(scope, projects)
-        })
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(crate::Account, Secret)> {
-        self.call(Op::Identity(IdentityOp::SignedIn), Err, |h| {
-            h.signed_in(code)
         })
     }
     fn public(&mut self) -> Got<bool> {
