@@ -17,33 +17,3 @@
 # F-M7b (tehas-app/tehas-factory#5218), the release feed onto the plugin's
 # answers, before beta.1. Cure owner: l5-fac-prog.
 console update_release
-# Unit F-L4a (tehas-app/tehas-factory#5063) retired the 1.x journal settle and
-# the looked keys of the upgrade, the gh arms of the settle with them. The
-# feature was retired by the owner's word of 2026-12-14; nothing brings it
-# back. A row with no write to read is now left open with the line that says
-# so each poll and gates nothing. The dispatch laws that left as removed
-# tests, named: a_write_never_attempted_is_abandoned_and_one_that_landed_is_done,
-# a_comment_is_found_by_its_sum_and_one_not_there_is_not_posted_again,
-# a_comment_by_a_login_with_two_bot_suffixes_is_not_the_bots,
-# a_write_github_took_but_answered_with_a_5xx_is_not_sent_again,
-# an_unknown_write_a_read_cannot_settle_is_not_sent,
-# an_unknown_write_a_read_finds_missing_is_sent_once,
-# a_question_a_1x_row_posted_is_not_posted_again,
-# a_question_posted_as_json_is_found_by_the_sum_of_its_body,
-# an_action_a_read_cannot_settle_stays_open,
-# a_sub_issue_add_is_done_only_when_its_own_id_is_linked,
-# a_sub_issue_add_without_a_readable_id_stays_open,
-# a_changes_mark_is_settled_by_its_labels_under_either_word,
-# a_plans_issue_edit_is_settled_by_its_title,
-# a_plans_issue_edit_is_settled_by_its_body_not_its_title,
-# a_body_written_whole_settles_as_done_by_its_sum,
-# a_note_that_did_not_land_on_a_filed_issue_did_not_happen; with them the five
-# fixture helpers of the old rows: open_label_swap, park_tell, unknown_tell,
-# gh_comments, open_sub_issue_add.
-# F-L4a: three laws of this target watched the retired settle read rows that
-# carry no write: one asked for the refusal line of a gh read the settle no
-# longer makes, two asked for the settled lines of such rows and counted the
-# reads they made through the gh stub. Rows of the ports settle through the
-# ports as before. They stand red until the target's laws are retyped without
-# the retired reads (cure owner l5-fac-prog).
-console/dispatch dispatch_adapter_reads
