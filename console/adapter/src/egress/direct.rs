@@ -912,6 +912,7 @@ mod tests {
             "Bearer and the token, on the riding request"
         );
         assert!(auth.is_sensitive(), "the token leaves marked sensitive");
+        let wire = rows_wire();
         for (method, url, host) in [
             (
                 "GET",
@@ -943,6 +944,24 @@ mod tests {
                     .get(hyper::header::AUTHORIZATION)
                     .is_none(),
                 "no Authorization on the bare shape of {url}"
+            );
+            // The same shape with a held credential, sent through the
+            // gate: the lock is the only thing between the token and
+            // the writer, so its refusal is the claim, and a spent
+            // hour tells a lost lock (Timeout) from the lock's own.
+            assert_eq!(
+                call_as(
+                    &wire,
+                    method,
+                    url.as_str(),
+                    Some(&t),
+                    Credential::None,
+                    spent(),
+                    &[(host, dialed_at())]
+                )
+                .err(),
+                Some(Fault::Unavailable(Sent::No)),
+                "the held token never reaches the header writer through {url}"
             );
         }
     }
@@ -1064,6 +1083,23 @@ mod tests {
                 .err(),
                 Some(Fault::Unavailable(Sent::No)),
                 "the token never leaves for the download host of {template}"
+            );
+            // And bare of class: the lock owes the token its road only
+            // to the factory's hop, so a held token that claims no
+            // class dies at the same lock, with nothing sent.
+            assert_eq!(
+                call_as(
+                    &wire,
+                    "GET",
+                    &url,
+                    Some(&token()),
+                    Credential::None,
+                    spent(),
+                    &[(host.as_str(), dialed_at())]
+                )
+                .err(),
+                Some(Fault::Unavailable(Sent::No)),
+                "the token never leaves for the download host of {template}, bare of class as much as claiming the factory's call"
             );
             let parsed = Url::parse(&url).expect("the download row fills to a url");
             let bare = outgoing("GET", &parsed, None, Credential::None, spent(), &none);
