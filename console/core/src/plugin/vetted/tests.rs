@@ -6955,6 +6955,92 @@ fn the_declared_shapes_are_held_to_their_words() {
     );
 }
 
+/// The label is shown on pages and in people's words: markup a page
+/// would read and a character a reader does not see are no name. A
+/// plain name of a person's words, spaces kept, reads.
+#[test]
+fn a_label_with_markup_or_a_hidden_character_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    for bad in [
+        r#""label":"Forge & Co""#,
+        r#""label":"a<b>""#,
+        r#""label":"a>b""#,
+        r#""label":"a\u0022b""#,
+        r#""label":"a`b""#,
+        r#""label":"a\u202eb""#,
+        r#""label":"a\u2060b""#,
+        r#""label":"a\u00adb""#,
+    ] {
+        let why = parsed_with(&with_fields(&good, bad))
+            .expect_err("a page would misread this as more than a name");
+        assert!(why.contains("label"), "{why} for {bad}");
+    }
+    for ok in [r#""label":"Forge""#, r#""label":"Forge Pro""#] {
+        parsed_with(&with_fields(&good, ok)).expect("a plain label reads");
+    }
+}
+
+/// The default adapter's label answers from the entries' bytes, and a
+/// refusal keeps the reader's reason words: the missing label names the
+/// entry, a malformed label is refused by the parse under the label's
+/// name, and none or two adapter entries say how many they found.
+#[test]
+fn the_default_adapter_label_answers_or_names_its_refusal() {
+    let e = adapter_entry(); // the fixture entry, labelled "Fixture"
+    let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", e.clone())]))
+        .expect("the fixture bytes");
+    assert_eq!(
+        default_adapter_label(&bytes).expect("the entry's own label"),
+        "Fixture",
+        "the answer is the entry's label"
+    );
+    let mut mute = e.clone();
+    mute.label = None;
+    let bytes =
+        serde_json::to_vec(&defaults_of(vec![default_of("fixture", mute)])).expect("fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("no label, no answer");
+    assert!(why.contains("names no label"), "{why}");
+    assert!(
+        why.contains("fixture"),
+        "the refusal names the entry: {why}"
+    );
+    let mut hidden = e.clone();
+    hidden.label = Some("a\u{202e}b".to_string());
+    let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", hidden)]))
+        .expect("the fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("a hidden character is no label");
+    assert!(
+        why.contains("label"),
+        "the parse keeps the label's name: {why}"
+    );
+    let mut ordinary = e.clone();
+    ordinary.policy = plugin_world();
+    // A plugin's entry carries none of the adapter's fields, so the
+    // reader reads it and finds no adapter among the entries.
+    ordinary.routes_sha256 = None;
+    ordinary.origins = None;
+    ordinary.label = None;
+    ordinary.operations = None;
+    ordinary.reach = None;
+    ordinary.docs = None;
+    ordinary.git_root = None;
+    ordinary.container_hosts = None;
+    ordinary.kit_sha256 = None;
+    ordinary.kit_names = None;
+    ordinary.token_shapes = None;
+    let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", ordinary)]))
+        .expect("the fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("a plugin's entry is no adapter's");
+    assert!(why.contains("no adapter entry"), "{why}");
+    let bytes = serde_json::to_vec(&defaults_of(vec![
+        default_of("fixture", e.clone()),
+        default_of("fixture-two", e),
+    ]))
+    .expect("the fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("two are none");
+    assert!(why.contains("2 adapter entries"), "{why}");
+}
+
 /// The entry's bytes with `extra` added to the entry's object.
 fn with_fields(entry: &str, extra: &str) -> String {
     let at = entry.rfind('}').expect("an object");
