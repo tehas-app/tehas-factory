@@ -29,6 +29,15 @@
 //! serving it alone, and `Desk::bot` answers the shim from it as the
 //! handle opens. Outside such a call, or in one that carried none, there is
 //! none, and no account is the factory's.
+//!
+//! A call that serves a person carries that person's token in place of the
+//! factory's handle: the desk holds it while that call is in flight, for
+//! the thread serving it alone, and `Desk::person` answers the host from
+//! it as the call's entry begins. It is never renewed: a renewal is the
+//! factory token's alone, and one asked for a person is refused. Its
+//! secret is watched for in answers like every token lent on the
+//! connection; a watch with no room for it leaves the call no credential,
+//! and the person's call is then refused before it runs.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
@@ -69,6 +78,10 @@ struct Inner {
     /// What core sent with the call in flight beside its token, and the
     /// thread serving the call: the only one it is given to.
     stamp: Mutex<Option<(ThreadId, Stamp)>>,
+    /// The person's token the call in flight carries, and the thread
+    /// serving it: live while that call is, asked of nobody, renewed
+    /// never, and dropped when the call ends.
+    person: Mutex<Option<(ThreadId, Token)>>,
     /// The last cause the call in flight failed for on the upstream path.
     cause: Mutex<Option<Cause>>,
     /// The number of the call in flight and the thread serving it: the
@@ -304,6 +317,46 @@ pub(crate) fn person_of(item: &Item) -> Option<(u64, Token, tehas_ports::Account
     })
 }
 
+/// The port methods a person's token serves, as the port word and the
+/// method word the call frame names: these alone are answered under a
+/// lent person credential, on the console socket alone. They are what an
+/// industry's workshop asks as a person: the person's own identity, the
+/// project's facts, one work item read, what a ticket is and who filed
+/// the recent ones, and the ticket writes and change writes the press
+/// makes under the person's own name. Any other method of a person's
+/// handle is `Forbidden` before anything is sent; I-P14 checks this list.
+pub const PERSON_METHODS: [(&str, &str); 10] = [
+    ("identity", "me"),
+    ("code-host", "facts"),
+    ("board", "work-item"),
+    ("tickets", "what-is"),
+    ("tickets", "filed-by"),
+    ("ticket-writes", "file"),
+    ("ticket-writes", "edit"),
+    ("ticket-writes", "apply"),
+    ("code-host-writes", "propose"),
+    ("code-host-writes", "merge"),
+];
+
+/// The one method that is no port method's own: a handle's open, which
+/// carries its handle's credential like the calls it makes. The ten
+/// stand behind it: a person's handle opens on a port of the list
+/// alone, and then answers the ten and nothing else.
+pub const PERSON_OPEN: &str = "open";
+
+/// Whether `(port, method)` is one of the ten a person's token serves,
+/// or the open of a handle on a port of the list. A method word is read
+/// with its underscores as hyphens too, so the entry word a table names
+/// a route by and the method word a frame carries are one list's two
+/// spellings, not two lists.
+pub fn serves_person(port: &str, method: &str) -> bool {
+    let fits = |m: &str| m == method || m == method.replace('_', "-");
+    if method == PERSON_OPEN {
+        return PERSON_METHODS.iter().any(|(p, _)| *p == port);
+    }
+    PERSON_METHODS.iter().any(|(p, m)| *p == port && fits(m))
+}
+
 impl Line {
     /// One frame in, waiting no longer than `wait` for its first byte.
     fn recv(&mut self, wait: Duration) -> Option<Frame> {
@@ -504,6 +557,7 @@ impl Desk {
                 links: Mutex::new(None),
                 bot: Mutex::new(None),
                 stamp: Mutex::new(None),
+                person: Mutex::new(None),
                 cause: Mutex::new(None),
                 current: Mutex::new(None),
             }),
@@ -556,7 +610,9 @@ impl Desk {
     /// Call `call` is in flight on this thread, with the handle it lent,
     /// none where the watch has no room for its token, and what core sent
     /// with it beside the token. Its links and its bot id, where it
-    /// carried them, are the call's whatever its token.
+    /// carried them, are the call's whatever its token. Its person token,
+    /// where the call carried one, is the call's too: watched like every
+    /// lent token, and none where the watch has no room for it.
     pub(crate) fn open(
         &self,
         call: u64,
@@ -564,6 +620,7 @@ impl Desk {
         links: Option<Book>,
         bot: Option<NonZeroU64>,
         stamp: Stamp,
+        person: Option<Token>,
     ) {
         *lock(&self.inner.links) = links.map(|book| CallLinks {
             thread: std::thread::current().id(),
@@ -573,6 +630,8 @@ impl Desk {
         *lock(&self.inner.stamp) = Some((std::thread::current().id(), stamp));
         *lock(&self.inner.cause) = None;
         *lock(&self.inner.current) = Some((std::thread::current().id(), call));
+        let person = person.filter(|token| self.watch(token));
+        *lock(&self.inner.person) = person.map(|token| (std::thread::current().id(), token));
         let lent = lent.filter(|(_, token)| self.watch(token));
         *lock(&self.inner.live) = lent.map(|(id, token)| Live {
             call,
@@ -605,14 +664,15 @@ impl Desk {
         true
     }
 
-    /// The call in flight ended: its handle and its stamp are dropped,
-    /// and the answer of a renewal it owes is put aside. The last cause
-    /// it failed for on the upstream path, if any.
+    /// The call in flight ended: its handle, its person token and its
+    /// stamp are dropped, and the answer of a renewal it owes is put
+    /// aside. The last cause it failed for on the upstream path, if any.
     pub(crate) fn close(&self) -> Option<Cause> {
         *lock(&self.inner.live) = None;
         *lock(&self.inner.links) = None;
         *lock(&self.inner.bot) = None;
         *lock(&self.inner.stamp) = None;
+        *lock(&self.inner.person) = None;
         *lock(&self.inner.current) = None;
         let cause = lock(&self.inner.cause).take();
         self.line(|line| {
@@ -640,6 +700,19 @@ impl Desk {
         lock(&self.inner.stamp)
             .as_ref()
             .is_some_and(|(thread, _)| *thread == me)
+    }
+
+    /// The person's token of the call in flight, as the host reads it
+    /// when an entry begins: what the call carried, on the thread
+    /// serving it. Outside such a call, on another thread, or in a call
+    /// that carried none, it is None. A person's token is never renewed:
+    /// the desk asks nothing for it, ever.
+    pub fn person(&self) -> Option<Token> {
+        let me = std::thread::current().id();
+        lock(&self.inner.person)
+            .as_ref()
+            .filter(|(thread, _)| *thread == me)
+            .map(|(_, token)| token.clone())
     }
 }
 
@@ -805,9 +878,11 @@ impl Keys for Desk {
     fn secret_in(&self, bytes: &[u8]) -> bool {
         let now = now_secs();
         let live = lock(&self.inner.live).as_ref().map(|l| l.token.clone());
+        let person = lock(&self.inner.person).as_ref().map(|(_, t)| t.clone());
         let watch = lock(&self.inner.watch);
         let secrets: Vec<&[u8]> = live
             .iter()
+            .chain(person.iter())
             .chain(watch.iter().filter(|t| t.until.secs() > now))
             .map(|t| t.secret.expose().as_bytes())
             .collect();
@@ -818,8 +893,12 @@ impl Keys for Desk {
         let live = lock(&self.inner.live)
             .as_ref()
             .map(|l| l.token.secret.expose().len());
+        let person = lock(&self.inner.person)
+            .as_ref()
+            .map(|(_, t)| t.secret.expose().len());
         let watch = lock(&self.inner.watch);
         live.into_iter()
+            .chain(person)
             .chain(watch.iter().map(|t| t.secret.expose().len()))
             .max()
             .unwrap_or(0)
@@ -948,6 +1027,7 @@ mod tests {
             Some(Book::Rows(vec![(key.clone(), no(12))])),
             None,
             Stamp::default(),
+            None,
         );
         assert_eq!(links.blueprints_of(&key), Ok(vec![no(12)]));
         assert_eq!(links.blueprints_of(&seven), Ok(vec![]), "not by number");
@@ -964,7 +1044,7 @@ mod tests {
             Err(unread.clone()),
             "after the call"
         );
-        desk.open(2, None, None, None, Stamp::default());
+        desk.open(2, None, None, None, Stamp::default(), None);
         assert_eq!(
             links.blueprints_of(&key),
             Err(unread.clone()),
@@ -976,7 +1056,7 @@ mod tests {
             "a call of none"
         );
         desk.close();
-        desk.open(3, None, Some(Book::SameItem), None, Stamp::default());
+        desk.open(3, None, Some(Book::SameItem), None, Stamp::default(), None);
         assert_eq!(links.blueprints_of(&seven), Ok(vec![no(7)]));
         assert_eq!(links.ticket_of(no(7)), Ok(Some(seven)));
         assert_eq!(links.blueprints_of(&key), Ok(vec![]));
@@ -993,14 +1073,14 @@ mod tests {
         let bot = desk.bot();
         let id = NonZeroU64::new(42);
         assert_eq!(bot.bot_id(), None, "outside");
-        desk.open(1, None, None, id, Stamp::default());
+        desk.open(1, None, None, id, Stamp::default(), None);
         assert_eq!(bot.bot_id(), id);
         let other = desk.bot();
         let theirs = std::thread::spawn(move || other.bot_id()).join().unwrap();
         assert_eq!(theirs, None, "another thread");
         desk.close();
         assert_eq!(bot.bot_id(), None, "after the call");
-        desk.open(2, None, None, None, Stamp::default());
+        desk.open(2, None, None, None, Stamp::default(), None);
         assert_eq!(bot.bot_id(), None, "a call of none");
         desk.close();
     }
@@ -1097,6 +1177,115 @@ mod tests {
         ] {
             assert!(person_of(&missing(entries)).is_none(), "a part is none");
         }
+    }
+
+    /// The ten are served and nothing else is: a frame's method word and
+    /// a table's entry word name the same method, and no other port and
+    /// method pair passes.
+    #[test]
+    fn ten_methods_are_the_only_ones_a_person_serves() {
+        for (port, method) in PERSON_METHODS {
+            assert!(serves_person(port, method), "{port}.{method}");
+            let entry = method.replace('-', "_");
+            assert!(serves_person(port, &entry), "{port}.{entry}");
+        }
+        assert_eq!(PERSON_METHODS.len(), 10, "the ten, no more");
+        for (port, method) in [
+            ("tickets", "list"),
+            ("tickets", "search"),
+            ("tickets", "history"),
+            ("tickets", "notes"),
+            ("ticket-writes", "close"),
+            ("ticket-writes", "mark"),
+            ("blueprints", "blueprint"),
+            ("blueprint-writes", "open"),
+            ("code-host", "changes"),
+            ("code-host-writes", "mark-change"),
+            ("identity", "standing"),
+            ("board", "open-work"),
+            ("board", "open_work"),
+            ("site", "meter"),
+            ("credential", "mint"),
+            ("identity", "me "),
+            ("identity ", "me"),
+            ("", "open"),
+            ("site", "open"),
+            ("credential", "open"),
+            ("mint", "open"),
+        ] {
+            assert!(!serves_person(port, method), "{port}.{method}");
+        }
+        // A handle's open stands where its port does: the ten behind it,
+        // and no port off the list opens at all.
+        assert!(
+            serves_person("tickets", PERSON_OPEN),
+            "a person opens their handle"
+        );
+        assert!(serves_person("ticket-writes", PERSON_OPEN), "and to write");
+        assert!(
+            serves_person("board", PERSON_OPEN),
+            "and on a listed read port"
+        );
+        assert!(
+            !serves_person("blueprints", PERSON_OPEN),
+            "not a port of none"
+        );
+    }
+
+    /// A person's token is the call's alone: outside a call and on
+    /// another thread than the call's there is none, the call that
+    /// carried none has none, and the close drops it. It is watched like
+    /// every token lent, and the factory handle is no part of it: the
+    /// desk asks no renewal for a person.
+    #[test]
+    fn a_persons_token_is_the_call_its_alone() {
+        use std::time::Duration;
+        let desk = Desk::new(Duration::from_secs(540));
+        let token = Token::new(Secret::new("prson-lent"), At::new(now_secs() + 60));
+        assert!(desk.person().is_none(), "outside a call");
+        desk.open(1, None, None, None, Stamp::default(), Some(token.clone()));
+        assert_eq!(
+            desk.person().map(|t| t.secret.expose().to_string()),
+            Some("prson-lent".to_string())
+        );
+        let other = {
+            let desk = desk.clone();
+            std::thread::spawn(move || desk.person()).join().unwrap()
+        };
+        assert!(other.is_none(), "another thread");
+        assert!(desk.secret_in(b"body carries prson-lent inside"), "watched");
+        assert!(
+            !desk.secret_in(b"body carries nothing of it"),
+            "and only it"
+        );
+        // No factory handle stands on this call: a renewal asked of the
+        // keys is refused, so the gate sends nothing that would renew.
+        let mut keys = desk.clone();
+        assert!(
+            keys.factory("tickets.list", Instant::now() + Duration::from_secs(5))
+                .is_none(),
+            "no renewal is asked for a person"
+        );
+        desk.close();
+        assert!(desk.person().is_none(), "after the call");
+        desk.open(2, None, None, None, Stamp::default(), None);
+        assert!(desk.person().is_none(), "a call of none");
+        desk.close();
+        // A watch with no room for the token leaves the call none: the
+        // person's call then begins without a credential.
+        let desk = Desk::new(Duration::from_secs(540));
+        for n in 0..64 {
+            assert!(desk.watch(&Token::new(
+                Secret::new(format!("filled-{n}")),
+                At::new(now_secs() + 3600)
+            )));
+        }
+        desk.open(3, None, None, None, Stamp::default(), Some(token));
+        assert!(
+            desk.person().is_none(),
+            "a full watch lends no person token"
+        );
+        desk.close();
     }
 
     /// Tokens of different lengths are each found where they sit, and a
