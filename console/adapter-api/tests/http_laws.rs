@@ -398,6 +398,77 @@ fn asset_route(origin: &str) -> Route {
     }
 }
 
+/// A file tail under the fixture root: a GET read whose last segment
+/// the adapter fills with text.
+fn file_route() -> Route {
+    Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/files/{path}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("path"), Var::Adapter(Type::Text(1024))),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: true,
+        persisted: None,
+    }
+}
+
+#[test]
+fn a_file_of_a_project_is_sent_by_its_whole_path() {
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![file_route()], 0),
+        soon(),
+        None,
+    )
+    .expect("the tail route begins");
+    let a = g.request(get(
+        "/spaces/{space}/{project}/files/{path}",
+        &[("path", "src/a/b.txt")],
+    ));
+    assert!(a.is_ok(), "the gate refused it: {a:?}");
+    g.end();
+    let seen = &g.wire().seen;
+    assert_eq!(seen.len(), 1, "one request went out");
+    assert_eq!(
+        seen[0].url,
+        "https://api.example.com/spaces/acme/widgets/files/src/a/b.txt"
+    );
+}
+
+#[test]
+fn a_file_tail_beside_a_route_of_another_class_never_begins() {
+    let deep = Route {
+        origin: s("api"),
+        method: s("GET"),
+        path: s("/spaces/{space}/{project}/files/{a}/{b}"),
+        vars: vec![
+            (s("space"), Var::Instance(s("acme"))),
+            (s("project"), Var::Instance(s("widgets"))),
+            (s("a"), Var::Adapter(Type::Label)),
+            (s("b"), Var::Adapter(Type::Label)),
+        ],
+        query: vec![],
+        body: None,
+        write: false,
+        idempotent: false,
+        persisted: None,
+    };
+    for routes in [vec![file_route(), deep.clone()], vec![deep, file_route()]] {
+        let mut g = gate();
+        assert!(matches!(
+            g.begin(call(Credential::Factory, routes, 0), soon(), None),
+            Err(Begin::Invalid(_))
+        ));
+        assert!(g.wire().seen.is_empty(), "nothing begins");
+    }
+}
+
 fn call(credential: Credential, routes: Vec<Route>, writes: u32) -> Call {
     Call {
         method: s("tickets.ticket"),

@@ -342,19 +342,54 @@ pub(crate) fn chosen_names(reach: &Reach, method: &str, template: &str) -> bool 
         .any(|c| c.method == method && rules::overlap(&c.path, template))
 }
 
-/// Whether the variable `n` of route `r` is the one case that may hold
-/// the adapter's free text: a `text` type, a GET, no persisted
-/// operation, standing under a root of the reach, and the last segment
-/// of the template. A file of a project lies in folders, so its path
-/// runs over segments; the fill and the fit hold every part of it to
-/// the segment rules. Everywhere else the refusal of a non segment type
-/// stands and [`rules::segment_type`] itself does not change.
-fn file_tail(ty: Type, r: &Route, reach: Option<&Reach>, n: &str) -> bool {
-    matches!(ty, Type::Text(_))
-        && r.method == "GET"
+/// Whether route `r` is a file tail: a read of no persisted operation
+/// whose last template segment is a variable the adapter fills with
+/// text. A file of a project lies in folders, so its path runs over
+/// segments; the making admits the tail under a root, the fill and the
+/// fit hold every part of it to the segment rules, and the charging
+/// names the route by the whole path. A write never becomes a tail.
+pub(crate) fn file_tail(r: &Route) -> bool {
+    r.method == "GET"
+        && !r.write
         && r.persisted.is_none()
-        && reach.is_some_and(|x| under_root(x, &r.path))
-        && r.path.ends_with(&format!("{{{n}}}"))
+        && r.path
+            .split('/')
+            .next_back()
+            .and_then(rules::variable)
+            .is_some_and(|name| {
+                matches!(
+                    r.vars.iter().find(|(k, _)| k == name).map(|(_, v)| v),
+                    Some(Var::Adapter(Type::Text(_)))
+                )
+            })
+}
+
+/// Whether route `r` can name `path`: as the overlap reads two paths,
+/// or, for a file tail, with the path running on: at least as many
+/// segments as the template, every pair before the tail's last as the
+/// overlap pairs them, and no segment of the rest empty. It errs on
+/// the side of overlap, as the overlap itself must: a path another
+/// route names too is charged to both.
+pub(crate) fn names_path(r: &Route, path: &str) -> bool {
+    if rules::overlap(&r.path, path) {
+        return true;
+    }
+    if !file_tail(r) {
+        return false;
+    }
+    let t: Vec<&str> = r.path.split('/').collect();
+    let p: Vec<&str> = path.split('/').collect();
+    let pair = |x: &str, y: &str| match (rules::variable(x), rules::variable(y)) {
+        (None, None) => {
+            x.eq_ignore_ascii_case(y)
+                || rules::decode(x)
+                    .is_some_and(|a| rules::decode(y).is_some_and(|b| a.eq_ignore_ascii_case(&b)))
+        }
+        _ => !x.is_empty() && !y.is_empty(),
+    };
+    p.len() >= t.len()
+        && t[..t.len() - 1].iter().zip(&p).all(|(x, y)| pair(x, y))
+        && p[t.len() - 1..].iter().all(|seg| !seg.is_empty())
 }
 
 /// Whether `template` stands under one of the reach's roots: the root's
@@ -767,7 +802,10 @@ impl Call {
                 match r.vars.iter().find(|(k, _)| k == n).map(|(_, v)| v) {
                     None => return Err(format!("{at}: {n} has no source")),
                     Some(Var::Adapter(ty)) if !rules::segment_type(*ty) => {
-                        if !file_tail(*ty, r, reach, n) {
+                        let at_tail = file_tail(r)
+                            && r.path.ends_with(&format!("{{{n}}}"))
+                            && reach.is_some_and(|x| under_root(x, &r.path));
+                        if !at_tail {
                             return Err(format!("{at}: {n} is not a segment's type"));
                         }
                     }
@@ -791,7 +829,7 @@ impl Call {
                 p.origin == r.origin
                     && p.method == r.method
                     && (p.write, p.idempotent) != (r.write, r.idempotent)
-                    && rules::overlap(&p.path, &r.path)
+                    && (names_path(r, &p.path) || names_path(p, &r.path))
             });
             if let Some(p) = other {
                 return Err(format!(
@@ -803,7 +841,7 @@ impl Call {
                 p.origin == r.origin
                     && p.method == r.method
                     && p.persisted.is_some() != r.persisted.is_some()
-                    && rules::overlap(&p.path, &r.path)
+                    && (names_path(r, &p.path) || names_path(p, &r.path))
             });
             if plain {
                 return Err(format!(

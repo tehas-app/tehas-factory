@@ -27,7 +27,7 @@ pub fn path_ok(path: &str) -> bool {
 
 /// `p` percent-decoded, or None where a `%` is not followed by two hex
 /// digits or the bytes are not UTF-8.
-fn decode(p: &str) -> Option<String> {
+pub(crate) fn decode(p: &str) -> Option<String> {
     let b = p.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
