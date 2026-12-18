@@ -1169,6 +1169,26 @@ impl Reach {
     fn check_credential(&self) -> Result<(), String> {
         for (n, row) in self.exact.iter().enumerate() {
             let at = format!("row {n}");
+            // The rows of the credential ports alone are the host's to
+            // plan: a row of them that names a kind or a source the host
+            // does not know is refused at the load of the entry, not at
+            // the call, so no credential call dies of a fact the entry
+            // carried from the first (tehas-app/tehas-factory#5533).
+            if !row.methods.is_empty() && row.methods.iter().all(|m| is_credentials(m)) {
+                for (name, v) in &row.vars {
+                    if !known_kind(&v.ty) {
+                        return Err(format!(
+                            "{at} gives {name} no kind the host knows: {}",
+                            v.ty
+                        ));
+                    }
+                    if matches!(v.source, Source::Intent | Source::Adapter) {
+                        return Err(format!(
+                            "{at} fills {name} from a source the host does not know"
+                        ));
+                    }
+                }
+            }
             if let Some(a) = &row.answer {
                 self.check_answer(&at, a)?;
             }
@@ -1998,6 +2018,38 @@ pub fn kind_ok(kind: &str, value: &str) -> bool {
             None => false,
         },
     }
+}
+
+/// Whether `kind` is a kind the host knows: the eleven typed values, the
+/// bounded text, the four credential words and the scope. These are the
+/// kinds the fill of a row answers for; the load of an entry refuses any
+/// other on a row the host plans, so no row waits for a call to
+/// discover that no check of the house knows its kind. A trailing
+/// question mark is the nullable's own.
+fn known_kind(kind: &str) -> bool {
+    let kind = kind.strip_suffix('?').unwrap_or(kind);
+    matches!(
+        kind,
+        "number"
+            | "bigid"
+            | "sha"
+            | "ref"
+            | "tag"
+            | "label"
+            | "login"
+            | "datetime"
+            | "bool"
+            | "cursor"
+            | "word"
+            | "client"
+            | "code"
+            | "link"
+            | "scope"
+    ) || kind
+        .strip_prefix("text(")
+        .and_then(|r| r.strip_suffix(')'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some()
 }
 
 /// A page's host: the shape of an origin's name, lower case letters,
