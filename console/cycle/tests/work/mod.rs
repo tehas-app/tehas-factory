@@ -1,6 +1,7 @@
 //! What the tests of `tehas work` share, as test/work_lib.sh does for the
 //! shell tests: `tehas work` through the console, which execs the tehas-cycle
-//! beside it, against stub docker, gh and curl, the real store and a scratch
+//! beside it, against stub docker and curl, with a denied recorder standing
+//! where gh did, the real store and a scratch
 //! acme/widget whose default branch is main. A stub docker records the words
 //! of each run, one per line, in `calls/docker.args.<pid>` and ends at once,
 //! so no cycle runs; it answers --capabilities from `$T/caps.json`.
@@ -337,63 +338,7 @@ says() { says2 "$1" "${2:-}"; }
 progress() { printf "%s\n" "$1" >&2; }
 "#;
 
-#[allow(dead_code)] // each test file uses a part of this module
-/// The word the judged reads are called with.
-const GH_API: &str = "api graphql";
-
-/// The answers of the stub gh (stub_github). `fx/issue.json` is issue #7,
-/// `fx/events.json` its events (none is an issue nobody labelled),
-/// `fx/events-fail` a failed read of them, `fx/comment-fails` a comment GitHub
-/// refuses. The judged read of `console label allowed` asks the timeline, not
-/// the REST events: the repository's labels from `fx/marks.json` first, then
-/// the issue's label events from `fx/timeline.json`, what `labelled_by`
-/// writes (none is an issue nobody labelled).
-const GH: &str = r#"case "$1 $2" in
-  "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
-  "api repos/acme/widget/issues/7/events?per_page=100")
-    [ ! -e "$T/fx/events-fail" ] || exit 1
-    cat "$T/fx/events.json" 2>/dev/null || echo "[]" ;;
-  "@GQL@")
-    case "$*" in
-      *"labels(first: 100"*) cat "$T/fx/marks.json" ;;
-      *"-F n0=7 -F use0=true"*"issueOrPullRequest(number: \$n0)"*)
-        echo '{"data":{"repository":{"s0":{"__typename":"PullRequest","number":7}}}}' ;;
-      *"number=7"*) [ ! -e "$T/fx/events-fail" ] || exit 1
-        cat "$T/fx/timeline.json" ;;
-    esac ;;
-  "issue comment") [ ! -e "$T/fx/comment-fails" ] || exit 1 ;;
-esac"#;
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// The timeline call of the judged read, as the arm of `number=7` tells
-/// it from the labels call.
-pub fn timeline_call() -> String {
-    format!("{GH_API} -F owner=acme -F name=widget -F number=7 -f types[]=LABELED_EVENT -f types[]=UNLABELED_EVENT -f types[]=RENAMED_TITLE_EVENT -f query=")
-}
-
-/// The repository's labels as GitHub answers them, the issue's timeline
-/// as GitHub answers it of the label events `labelled_by` gives, and one
-/// such event: the same fixtures the console's judged-read tests read,
-/// by their byte-for-byte goldens.
-/// Issue `@N@` as GitHub's REST read answers it, open and never touched.
-const ISSUE: &str = include_str!("../fixtures/templates/issue-rest.json");
-
-const MARKS_ANSWER: &str = include_str!("../../../tests/fixtures/marks-answer.json");
-const TIMELINE_ANSWER: &str = include_str!("../../../tests/fixtures/timeline-answer.json");
-const EVENT_TEMPLATE: &str = include_str!("../../../tests/fixtures/labelled-event.json");
-
-fn marks_answer() -> String {
-    MARKS_ANSWER
-        .trim_end()
-        .replace("@LABEL_ID@", "LA_ready")
-        .replace("@LABEL@", "tehas:ready")
-}
-
-fn timeline_answer(nodes: &str) -> String {
-    TIMELINE_ANSWER.trim_end().replace("@NODES@", nodes)
-}
-
-/// The stub curl (stub_github): it hands out `fx/net/<address, with _ for
+/// The stub curl: it hands out `fx/net/<address, with _ for
 /// every other character>`; `<name>.rc` is an exit status to fail with. The
 /// header given on standard input goes to `calls/curl-headers`, a config file
 /// of a model request to `calls/curl-config`.
@@ -418,61 +363,6 @@ key=$(printf %s "$url" | tr -c "A-Za-z0-9" _)
 cp "$T/fx/net/$key" "$out"
 printf application/octet-stream
 exit 0"#;
-
-/// The start of the stub gh: the call numbered and recorded, and the answer
-/// gh_fail() named for it.
-const GH_HEAD: &str = r####"exec 6>>"$T/gh-n.lock" || exit 64
-command -p flock 6
-raw=$(command -p cat "$T/gh-n" 2>/dev/null)
-case $raw in '' | *[!0-9]*) raw=0 ;; esac
-n=$((raw + 1))
-echo "$n" >"$T/gh-n"
-exec 6<&-
-call="$*"
-case " $* " in
-  *" --body-file - "*) body=$(cat); call=${call/--body-file -/--body $body} ;;
-  *" --input - "*) body=$(cat); body=$(jq -r '.body // empty' <<<"$body" 2>/dev/null); call=${call/--input -/-f body=$body} ;;
-esac
-printf '%s\n' "$call" >>"$T/calls/gh"
-f_rc=
-f_answer=
-while IFS=$'\t' read -r f_n f_w f_msg || [ -n "$f_n" ]; do
-  [ "$f_n" = "$n" ] || continue
-  f_rc=$f_w
-  f_answer=$f_msg
-done < <(command -p cat "$T/gh-fails" 2>/dev/null)
-if [ -n "$f_rc" ]; then
-  printf '%s\n' "$f_answer" >&2
-  exit "$f_rc"
-fi"####;
-
-/// The end of the stub gh: the answer run in the background, so a signal
-/// ends it at once, and every login in it given its user id.
-const GH_TAIL: &str = r####"t_got=$T/gh-out.$$
-exec 3<&0
-( t_answer "$@" ) <&3 3<&- >"$t_got" 2>"$t_got.e" &
-t_pid=$!
-exec 3<&-
-trap 'kill -TERM "$t_pid" 2>/dev/null; command -p cat "$t_got.e" >&2; command -p rm -f "$t_got" "$t_got.e"; exit 143' TERM INT
-wait "$t_pid"
-t_rc=$?
-command -p cat "$t_got.e" >&2
-if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
-  case "$1 $2 $3 $4" in
-    "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
-    "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
-  esac
-fi
-if command -p grep -q '"login"' "$t_got" &&
-  jq -c 'walk(if type == "object" and has("login") and (has("id") or has("databaseId") | not)
-    then . + {id: (.login | tostring | sub("\\[bot\\]$"; "") | explode | add)} else . end)' "$t_got" >"$t_got.j" 2>/dev/null; then
-  command -p cat "$t_got.j"
-else
-  command -p cat "$t_got"
-fi
-command -p rm -f "$t_got" "$t_got.j" "$t_got.e"
-exit "$t_rc"
-"####;
 
 /// The checkout of this source: lib/ comes from it.
 pub fn root() -> PathBuf {
@@ -740,8 +630,6 @@ impl World {
             )
             .unwrap();
         }
-        w.fs("gh-n.lock", "");
-        fs::set_permissions(w.t.join("gh-n.lock"), fs::Permissions::from_mode(0o600)).unwrap();
         w.stub("nproc", "echo 16");
         w.env_always("TEHAS_WATCH_TICK", "0.1");
         w.env_always("TEHAS_CONSOLE_CMD", &w.console.to_string_lossy());
@@ -925,40 +813,11 @@ impl World {
         let _ = fs::remove_file(self.t.join("bin").join(name));
     }
 
-    /// The stub gh with these answers, as `t_stub gh` writes one: each call
-    /// is numbered, recorded with a body read from standard input written
-    /// out, answered by gh_fail() when it names it, and every login in its
-    /// answer is given the test's user id.
-    pub fn gh_stub(&self, answers: &str) {
-        let text = format!(
-            "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\n{GH_TAIL}",
-            self.bash
-        );
-        write_exe(self.t.join("bin/gh"), text).unwrap();
-    }
-
-    /// The `n`-th gh call of the test prints `message` on stderr and ends
-    /// with `rc`. Several calls may be named.
-    pub fn gh_fail(&self, n: u32, rc: u8, message: &str) {
-        assert!(n > 0 && rc > 0 && !message.contains(['\t', '\n']));
-        let path = self.t.join("gh-fails");
-        let mut text = fs::read_to_string(&path).unwrap_or_default();
-        text.push_str(&format!("{n}\t{rc}\t{message}\n"));
-        fs::write(path, text).unwrap();
-    }
-
-    /// gh answers for the issue and its events from fixtures, and curl hands
-    /// out what `net` wrote (stub_github). The judged read of
-    /// `console label allowed` finds the one ready label and no label event
-    /// until `labelled_by` writes one.
-    pub fn stub_github(&self) {
-        self.gh_stub(&GH.replace("@GQL@", GH_API));
+    /// The stub curl: it hands out what `net` wrote. A served law that
+    /// fetches the files an issue links stands its own fetch on this stub;
+    /// the code host itself is answered by the fake, never by a stub.
+    pub fn stub_curl(&self) {
         self.stub("curl", CURL);
-        // The console asks GitHub only through the instance's shim; it execs
-        // the gh of PATH, which is the stub above.
-        tehas_core::testing::install_gh_shim(&self.home).unwrap();
-        self.fx("marks.json", marks_answer());
-        self.fx("timeline.json", timeline_answer(""));
     }
 
     /// Something GitHub would hand out at `url`.
@@ -1297,11 +1156,6 @@ impl World {
         self.read(&format!("calls/{name}"))
     }
 
-    /// The gh calls.
-    pub fn gh(&self) -> String {
-        self.calls("gh")
-    }
-
     /// The runs take the operator's ports rather than the gh on the PATH:
     /// this clears the test's gh stub, so a run whose site is on (issue_is)
     /// keeps its site through the preflight (tehas-cycle/src/main.rs) and
@@ -1373,12 +1227,10 @@ impl World {
             .join("\n")
     }
 
-    /// The calls are forgotten, the count of gh calls with them.
+    /// The calls are forgotten.
     pub fn clear_calls(&self) {
         self.rm("calls");
         fs::create_dir_all(self.t.join("calls")).unwrap();
-        self.rm("gh-n");
-        self.rm("gh-fails");
     }
 
     /// The words of the docker calls whose words hold one line equal to
@@ -1530,10 +1382,6 @@ impl World {
         self.rm("container.sh");
         self.store_home();
         fs::create_dir_all(self.fx.join("net")).unwrap();
-        // The wipe above took the judged-read answers with it; the ready
-        // label stands again, with no label event until `labelled_by`.
-        self.fx("marks.json", marks_answer());
-        self.fx("timeline.json", timeline_answer(""));
         self.slice_good();
         self.reads_image("1");
         self.env_ok();
@@ -1556,25 +1404,16 @@ impl World {
 
     // --- GitHub ------------------------------------------------------------
 
-    /// The answer for issue 7 as REST gives it: open, with `body`, the
-    /// author's association (OWNER for "") and a title when one is given
-    /// (the fixture's own otherwise).
+    /// Issue 7 as the site holds it: open, with `body`, the author's
+    /// association (OWNER for "") and a title when one is given
+    /// ("The issue" otherwise). From now on the runs of this world read
+    /// the issue on the site, over the adapter host's sockets.
     pub fn issue_is(&self, body: &str, association: &str, title: &str) {
         let who = if association.is_empty() {
             "OWNER"
         } else {
             association
         };
-        let mut v: Value = serde_json::from_str(&ISSUE.replace("@N@", "7")).unwrap();
-        v["body"] = json!(body);
-        v["author_association"] = json!(who);
-        if !title.is_empty() {
-            v["title"] = json!(title);
-        }
-        self.fx("issue.json", format!("{v}\n"));
-        // As the site holds it too: from now on the checker reads the
-        // issue for its images there, over the adapter host's sockets
-        // (console/attach/src/take.rs, the served read).
         let relation = match who {
             "OWNER" => Relation::Owner,
             "MEMBER" => Relation::Member,
@@ -1594,41 +1433,6 @@ impl World {
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);
-    }
-
-    /// The account that applied tehas:ready last.
-    pub fn labelled_by(&self, who: &str) {
-        let v = json!([
-            {"event": "labeled", "label": {"name": "tehas:plan"}, "actor": {"login": "alice"}, "created_at": "2026-10-12T00:00:00Z"},
-            {"event": "labeled", "label": {"name": "tehas:ready"}, "actor": {"login": who}, "created_at": "2026-10-11T00:00:00Z"}
-        ]);
-        self.fx("events.json", format!("{v}\n"));
-        // The judged read of `console label allowed` asks the timeline, not
-        // these events: the ready label applied by `who`, the actor carrying
-        // the site's user id as state/account-ids records it.
-        let at = "2026-10-11T00:00:00Z";
-        let node = EVENT_TEMPLATE
-            .trim_end()
-            .replace("@ID@", &uid(who).to_string())
-            .replace(
-                "@DIGITS@",
-                &at.chars()
-                    .filter(|c| c.is_ascii_digit())
-                    .collect::<String>(),
-            )
-            .replace("@LOGIN@", who)
-            .replace("@LABEL_ID@", "LA_ready")
-            .replace("@LABEL@", "tehas:ready")
-            .replace("@AT@", at);
-        self.fx("timeline.json", format!("{}\n", timeline_answer(&node)));
-    }
-
-    /// How many times a start asked GitHub for the issue itself.
-    pub fn issue_reads(&self) -> usize {
-        self.gh()
-            .lines()
-            .filter(|l| *l == "api repos/acme/widget/issues/7")
-            .count()
     }
 
     /// jq -c `filter` of the cycle's manifest, or what jq says.

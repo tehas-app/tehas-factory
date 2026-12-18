@@ -1,5 +1,6 @@
-//! `tehas-cycle report <issue>` against a stub store, gh and docker: the order
-//! of its writes, its tries, and each try's row in the journal. The cases of
+//! `tehas-cycle report <issue>` against a stub store and docker, with a
+//! denied recorder standing where the gh on the PATH would be: the order of
+//! its writes, its tries, and each try's row in the journal. The cases of
 //! the report's words are the shell tests', run a second time with it on.
 
 mod common;
@@ -30,34 +31,14 @@ case $1 in
 esac
 "#;
 
+// The recorder that stands where the gh on the PATH would be: a run that
+// asks the code host leaves a line in `denied` and fails on the spot. No
+// report of this suite may ask it anything.
 const GH: &str = r#"#!/usr/bin/env bash
 d=$(dirname "$0")
-body=""
-case " $* " in *" --body-file - "* | *" --input - "*) body=$(cat) ;; esac
-printf 'gh %s%s\n' "$*" "${body:+ <<< $body}" >>"$d/../calls.log"
-if [ -f "$d/../gh-hangs" ]; then exec sleep 30; fi
-if [ -f "$d/../gh-fail" ]; then
-  while IFS= read -r p; do case "$*" in *"$p"*)
-    # gh-fail-once: the call fails the first time only.
-    [ ! -f "$d/../gh-fail-once" ] || rm -f "$d/../gh-fail"
-    cat "$d/../gh-says" >&2 2>/dev/null || echo "gh: HTTP 422" >&2; exit 1 ;; esac; done <"$d/../gh-fail"
-fi
-# What a ticket read asks beside the issue's: nothing beside it.
-case "$*" in *"subIssues(first: 100"*) sed "s/@N@/7/g" "$d/../ticket-beside.json"; exit ;; esac
-# The bot's pull requests on a branch, as the code host's list asks them:
-# prs.json as GitHub's GraphQL gives it.
-case "$*" in *"pullRequests(first: 100"*)
-  head=$(printf "%s\n" "$@" | sed -n "s/^head=//p")
-  jq -n --argjson prs "$(cat "$d/../prs.json" 2>/dev/null || echo '[]')" --arg head "$head" \
-    --arg repo a/b -f "$d/../pulls.jq"
-  exit ;;
-esac
-case "$1 $2" in
-  "api repos/a/b/issues/7/comments?per_page=100") cat "$d/../comments.json" 2>/dev/null || exit 1 ;;
-  "api repos/a/b/issues/7/comments") echo 4002 ;;
-  "api repos/a/b/pulls/9") cat "$d/../pull.json" 2>/dev/null || exit 1 ;;
-  "api repos/a/b/issues/7") cat "$d/../issue.json" 2>/dev/null || sed "s/@N@/7/g; s|acme/widget|a/b|" "$d/../issue-rest.json" ;;
-esac
+printf 'gh %s\n' "$*" >>"$d/../denied"
+echo 'no stub stands in for it' >&2
+exit 97
 "#;
 
 struct Host {
@@ -77,11 +58,6 @@ impl Host {
         fs::create_dir_all(Home::new(dir.path()).cycles_dir()).unwrap();
         exe(&dir.join("libexec/store"), STORE);
         exe(&dir.join("bin/gh"), GH);
-        fs::write(dir.join("pulls.jq"), include_str!("fixtures/pulls.jq")).unwrap();
-        let issue = include_str!("fixtures/templates/issue-rest.json");
-        fs::write(dir.join("issue-rest.json"), issue).unwrap();
-        let beside = include_str!("fixtures/templates/ticket-beside.json");
-        fs::write(dir.join("ticket-beside.json"), beside).unwrap();
         exe(&dir.join("bin/docker"), "#!/bin/sh\nexit 1\n");
         exe(&dir.join("bin/systemctl"), "#!/bin/sh\nexit 0\n");
         Host { dir }
@@ -136,8 +112,7 @@ impl Host {
             .env("TEHAS_WORK_DIR", self.dir.join("work/widget"))
             .env("TEHAS_CYCLE_RETRY_WAIT", "0")
             .env("TEHAS_CYCLE_STOP_GH_WAIT", "1")
-            .env("TEHAS_ANALYTICS", "off")
-            .env("TEHAS_TEST_GH_STUB", "1");
+            .env("TEHAS_ANALYTICS", "off");
         c
     }
 
@@ -165,6 +140,12 @@ impl Host {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// The recorder holds no line: no call reached the code host.
+    fn no_code_host_call(&self) {
+        let denied = fs::read_to_string(self.dir.join("denied")).unwrap_or_default();
+        assert!(denied.is_empty(), "a call reached the code host:\n{denied}");
     }
 }
 
@@ -203,6 +184,7 @@ fn a_cycle_whose_facts_name_no_repo_still_keeps_the_lean_record_and_ends_70() {
     assert!(Home::new(h.dir.path())
         .cycle_note(7, "lean-state.json")
         .exists());
+    h.no_code_host_call();
 }
 
 #[test]
@@ -215,6 +197,7 @@ fn a_report_not_named_its_programs_is_refused() {
         .unwrap();
     assert_eq!(o.status.code(), Some(64), "{}", out(&o));
     assert_eq!(h.calls().len(), 0);
+    h.no_code_host_call();
 }
 
 #[test]
@@ -273,4 +256,5 @@ done
         serde_json::from_str(&fs::read_to_string(h.dir.join("facts.json")).unwrap()).unwrap();
     assert_eq!(facts["line"]["step"].as_str(), Some(step.as_str()));
     assert!(Home::new(h.dir.path()).state(State::DispatchAgain).exists());
+    h.no_code_host_call();
 }
