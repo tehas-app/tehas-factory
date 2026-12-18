@@ -102,6 +102,16 @@ impl Wire for Github {
                 out.method
             )
         });
+        if answer.0 == 302 {
+            // The redirect: the gate follows the location, finds no
+            // granted origin there and refuses the hop.
+            return Ok(Incoming {
+                status: 302,
+                headers: vec![("location".to_string(), answer.1.clone())],
+                body: Vec::new(),
+                peer: None,
+            });
+        }
         Ok(Incoming {
             status: answer.0,
             headers: vec![("content-type".to_string(), "application/json".to_string())],
@@ -181,6 +191,10 @@ pub(super) struct Script {
     pub(super) conversions: String,
     /// The whole body of `GET /users/{group}`, the group answer.
     pub(super) group: Option<String>,
+    /// The shapes the code host answers with a redirect: the gate
+    /// follows the location and refuses it, so the row of that shape
+    /// never answers and no word of it is taken.
+    pub(super) redirect: Vec<(String, String)>,
 }
 
 /// The words the concrete paths hold: the instance's repository, the
@@ -236,6 +250,7 @@ impl Script {
             conversions: r#"{"id":500,"slug":"tehas-new","pem":"-----BEGIN RSA PRIVATE KEY-----\nbWFrZXNoaWZ0\n-----END RSA PRIVATE KEY-----\n","client_id":"Iv1.abc123","client_secret":"s3cr3t-v4lu3"}"#
                 .to_string(),
             group: Some(format!(r#"{{"login":"{ORG}","type":"Organization"}}"#)),
+            redirect: Vec::new(),
         }
     }
 
@@ -273,6 +288,9 @@ impl Script {
             Some(&self.conversions),
         );
         put(format!("GET /users/{ORG}"), self.group.as_ref());
+        for (shape, where_to) in &self.redirect {
+            out.insert(shape.clone(), (302, where_to.clone()));
+        }
         out
     }
 }
@@ -717,99 +735,70 @@ fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
 
 /// A request the gate refused ends as the refusal the plugin reports,
 /// never as an unread answer (tehas-app/tehas-factory#5533). The mint,
-/// the sign-in and the made App each walk the world where one row of
-/// the call is kept (the entrys own guards hold their rows in place)
-/// but moved to another origin, so the component still speaks it at its
-/// own place: the rows answered go to the wire and take their words,
-/// and the moved row is refused by the gate before one byte of it
-/// leaves, the record naming a refusal while the export answers with
-/// its own word. What none of the three may ever be is the unread that
-/// sends the reader to rows that never answered.
+/// the sign-in and the made App each walk the world where the code
+/// host answers one row of the call with a redirect the gate follows
+/// and refuses: the row never answers, no word of it is taken, the
+/// record names the refusal, and the export tells its own word at the
+/// end. What none of the three may ever be is the unread that sends
+/// the reader to rows that never answered.
 #[test]
 fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
     let Some(dir) = staged() else { return };
     let code = || Some(Secret::new(CODE.to_string()));
     let back = || Some("https://tehas.app/back".to_string());
-    // (1) The mints token row, kept (the entry holds that the mint has
-    // a row that takes a token, H17) but standing at another origin:
-    // the installation row answers and takes, the POST of the token is
-    // refused by the gate, the export tells.
-    let mut reach = tree_reach();
-    let before = reach.exact.len();
-    let mut moved = 0;
-    for row in reach.exact.iter_mut() {
-        if row.origin == "api"
-            && row.method == "POST"
-            && row.path == "/app/installations/{grant}/access_tokens"
-        {
-            row.origin = "web".to_string();
-            moved += 1;
-        }
-    }
-    assert!(moved == 1 && reach.exact.len() == before, "the token row moved its origin");
-    let rig = rig_at(&dir, Script::whole(), reach, REPO);
+    const NOWHERE: &str = "https://stranger.invalid/gone";
+    // (1) The mint: the code host redirects the installation row, the
+    // gate follows the location and refuses it, no word is taken, and
+    // the export tells.
+    let mut script = Script::whole();
+    script.redirect.push((format!("GET /repos/{REPO}/installation"), NOWHERE.to_string()));
+    let rig = rig(&dir, script);
     let ended = rig.call(Method::Mint, Some(p::Scope::Files), None, None, None);
     assert!(
         matches!(ended, Err(Outcome::Refused(_))),
-        "a mint whose token row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
+        "a mint whose row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
     assert!(
         rig.witness().contains("Refused("),
-        "the gate record names the refusal of the row that stands out: {}",
+        "the gate record names the refusal the redirect drew: {}",
         rig.witness(),
     );
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
-    // (2) The sign-ins account row, kept and moved to another origin:
-    // the exchange answers and takes its token, the GET of the account
-    // is refused by the gate.
-    let mut reach = tree_reach();
-    let before = reach.exact.len();
-    let mut moved = 0;
-    for row in reach.exact.iter_mut() {
-        if row.origin == "api" && row.method == "GET" && row.path == "/user" {
-            row.origin = "web".to_string();
-            moved += 1;
-        }
-    }
-    assert!(moved == 1 && reach.exact.len() == before, "the account row moved its origin");
-    let rig = rig_at(&dir, Script::whole(), reach, REPO);
+    // (2) The sign-in: the code host redirects the exchange.
+    let mut script = Script::whole();
+    script.redirect.push((
+        "POST /login/oauth/access_token".to_string(),
+        NOWHERE.to_string(),
+    ));
+    let rig = rig(&dir, script);
     let ended = rig.call(Method::SignedIn, None, None, code(), back());
     assert!(
         matches!(ended, Err(Outcome::Refused(_))),
-        "a sign-in whose account row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
+        "a sign-in whose exchange the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
     assert!(
         rig.witness().contains("Refused("),
-        "the gate record names the refusal of the row that stands out: {}",
+        "the gate record names the refusal the redirect drew: {}",
         rig.witness(),
     );
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
-    // (3) The made Apps row, kept and moved to another origin: its
-    // one request is refused by the gate and the export tells.
-    let mut reach = tree_reach();
-    let before = reach.exact.len();
-    let mut moved = 0;
-    for row in reach.exact.iter_mut() {
-        if row.origin == "api"
-            && row.method == "POST"
-            && row.path == "/app-manifests/{code}/conversions"
-        {
-            row.origin = "web".to_string();
-            moved += 1;
-        }
-    }
-    assert!(moved == 1 && reach.exact.len() == before, "the conversions row moved its origin");
-    let rig = rig_at(&dir, Script::whole(), reach, REPO);
+    // (3) The made App: the code host redirects the conversions row.
+    let mut script = Script::whole();
+    script.redirect.push((
+        format!("POST /app-manifests/{CODE}/conversions"),
+        NOWHERE.to_string(),
+    ));
+    let rig = rig(&dir, script);
     let ended = rig.call(Method::AppMade, None, None, code(), None);
     assert!(
         matches!(ended, Err(Outcome::Refused(_))),
-        "a made App no row answers ends with the clear word the host gives, never unread: gave {ended:?}; {}",
+        "a made App whose row the gate refused ends as the refusal the plugin reports, never unread: gave {ended:?}; {}",
         rig.witness(),
     );
     drop(rig.d);
