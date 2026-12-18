@@ -103,10 +103,9 @@ fn the_arguments_are_strict() {
     assert_eq!(started("1792000000,5"), Some(1_792_000_000_500));
     assert_eq!(started("17920x"), None);
     assert_eq!(started("-1"), None);
-    assert!(usage(&["poll-record", "--started", "1"]).contains("--cpu-ms is required"));
-    assert!(
-        usage(&["poll-record", "--started", "1", "--cpu-ms", "1"]).contains("--calls is required")
-    );
+    assert!(usage(&["poll-record", "--started", "1"]).contains("--calls is required"));
+    assert!(usage(&["poll-record", "--started", "1", "--calls", "1"])
+        .contains("--cpu-ms is required"));
     assert!(usage(&[
         "poll-record",
         "--started",
