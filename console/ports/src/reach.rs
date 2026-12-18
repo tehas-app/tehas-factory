@@ -963,29 +963,40 @@ impl Reach {
     /// nothing. A row is a fit for its class alone, and takes a key no
     /// row names not.
     pub fn filled<'a>(&'a self, repo: &str, class: Class, asked: &Asked<'_>) -> Vec<Fit<'a>> {
-        if asked.path.contains(';') {
+        if asked.path.contains(';') || !wire_free(asked.path) {
             return Vec::new();
         }
         let Some(raw) = percent(asked.path) else {
             return Vec::new();
         };
-        if raw.contains('%') || raw.contains(';') {
+        if !decoded_free(&raw) {
             return Vec::new();
         }
         let Some(path) = dots(&raw) else {
             return Vec::new();
         };
+        // The query is told apart at its ampersands first: each key is
+        // decoded and judged, and a value need only decode cleanly, so
+        // an escape can never forge a key out of a value.
         let raw_query = asked.query.unwrap_or("");
         if raw_query.contains(';') {
             return Vec::new();
         }
-        let Some(raw_query) = percent(raw_query) else {
-            return Vec::new();
-        };
-        if raw_query.contains('%') || raw_query.contains(';') {
-            return Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        for pair in raw_query.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            if !wire_free(k) || !wire_free(v) {
+                return Vec::new();
+            }
+            let (Some(k), Some(v)) = (percent(k), percent(v)) else {
+                return Vec::new();
+            };
+            let _ = v;
+            if !decoded_free(&k) {
+                return Vec::new();
+            }
+            keys.push(k);
         }
-        let keys: Vec<String> = query_keys(Some(raw_query.as_str()));
         let mut out = Vec::new();
         for row in &self.exact {
             if row.origin != asked.origin
@@ -1011,7 +1022,13 @@ impl Reach {
         // A path stands on a root whole: an empty or dot segment, or a
         // slash an escape let in, keeps it off the root though, and the
         // root is judged in the decoded form, taken at its word. Rows
-        // and the document keep the path as its dots speak.
+        // and the document keep the path as its dots speak. The root
+        // reads no method, and that is the rule: the root says WHERE a
+        // request may go and the token says WHAT it may do. A factory
+        // must comment, label and open its pull requests, and its token
+        // is made for its one repository, its list fixed and no
+        // administration in it, so a write under the root is the tokens
+        // own to carry, never a wider door opened by the root.
         let rootable = {
             let body = raw.strip_prefix('/').unwrap_or(&raw);
             let mut segs: Vec<&str> = body.split('/').collect();
@@ -1864,16 +1881,6 @@ fn segments(path: &str) -> Vec<&str> {
     path.split('/').filter(|s| !s.is_empty()).collect()
 }
 
-/// The query's keys, each before its `=`, in order.
-fn query_keys(query: Option<&str>) -> Vec<String> {
-    query
-        .unwrap_or("")
-        .split('&')
-        .filter(|k| !k.is_empty())
-        .map(|k| k.split('=').next().unwrap_or(k).to_string())
-        .collect()
-}
-
 /// A code (3.2's `code`): one to two hundred and fifty-six of letters,
 /// digits, dash and underscore. The setup code and the sign-in code are
 /// of this shape before anything dials out.
@@ -2162,7 +2169,11 @@ fn ty_is_text(ty: &str) -> bool {
 }
 
 /// The path after one percent decode, None when an escape is no escape
-/// or a byte comes that no path holds.
+/// or the bytes make no text. The host writes exactly the names an
+/// escape carries, a space, an accent, an emoji, so the decode takes any
+/// bytes that make valid UTF-8; what no path holds, a control byte, a
+/// backslash, a second encoding and a semicolon, the gates beside
+/// refuse, the request read whole and raw alike.
 fn percent(path: &str) -> Option<String> {
     if !path.contains('%') {
         return Some(path.to_string());
@@ -2175,21 +2186,27 @@ fn percent(path: &str) -> Option<String> {
             let hex = bytes.get(i + 1..i + 3)?;
             let hi = (hex[0] as char).to_digit(16)?;
             let lo = (hex[1] as char).to_digit(16)?;
-            let byte = (hi * 16 + lo) as u8;
-            if !(0x21..=0x7e).contains(&byte) {
-                return None;
-            }
-            out.push(byte);
+            out.push((hi * 16 + lo) as u8);
             i += 3;
         } else {
-            if !(bytes[i].is_ascii_graphic() || bytes[i] == b' ') {
-                return None;
-            }
             out.push(bytes[i]);
             i += 1;
         }
     }
     String::from_utf8(out).ok()
+}
+
+/// The bytes the request itself may carry in a path, a key or a value:
+/// the wires visible alphabet, without its space and without its
+/// backslash. What an escape brings is judged beside, decoded.
+fn wire_free(s: &str) -> bool {
+    s.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'\\')
+}
+
+/// What no decoded path or key holds: a control byte or NUL, a
+/// backslash, a percent a second encoding let in, and a semicolon.
+fn decoded_free(s: &str) -> bool {
+    !s.contains(['\\', '%', ';']) && s.bytes().all(|b| !b.is_ascii_control())
 }
 
 /// The path with its dot segments taken at their word: `.` gone, `..`
