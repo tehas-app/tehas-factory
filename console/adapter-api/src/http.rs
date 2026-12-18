@@ -791,7 +791,7 @@ fn route_vars_are_the_rows(route: &Route, row: &tehas_ports::Exact) -> bool {
         && route.vars.iter().all(|(name, v)| {
             row.vars
                 .get(name)
-                .is_some_and(|rv| rv.source == source(v) && kind(v).map_or(true, |k| k == rv.ty))
+                .is_some_and(|rv| rv.source == source(v) && kind(v).is_none_or(|k| k == rv.ty))
         })
 }
 
@@ -1351,14 +1351,13 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             let origin_id = origin.id.clone();
             let attach = origin.credential && origin_id == first;
             // The token rides an origin of no credential on the first
-            // hop alone, and only on an exact row of the entry that
-            // names this origin, GET, the path template as the
-            // component spoke it and the calling method, and says
-            // factory (tehas-app/tehas-factory#5515). It answers one
-            // question and takes nothing from the credential call: a
-            // call of its own stands above this arm and its rows are
-            // decided there. A redirect never rides it: the arm is of
-            // the first hop, not of the first origin.
+            // hop alone, on the exact row of the entry that names this
+            // origin and the calling method and says factory
+            // (tehas-app/tehas-factory#5515). It answers one question
+            // and takes nothing from the credential call: a call of its
+            // own stands above this arm and its rows are decided there.
+            // A redirect never rides it: the arm is of the first hop,
+            // not of the first origin.
             let vetted = !origin.credential
                 && hops == 0
                 && f.credential.is_none()

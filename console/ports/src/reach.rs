@@ -1733,10 +1733,10 @@ fn row_matches(row_path: &str, path: &str) -> bool {
 }
 
 /// Whether a real path is a row's, through the one fit the reach keeps
-/// for a path against a template: the same segments, with the row's
-/// braces bound by any value. What the braces name is judged by the
-/// reader that holds the instance and the call, never here: the direct
-/// wire asks this alone (tehas-app/tehas-factory#5515).
+/// for a path against a template and no second matcher: what the
+/// braces name is judged by the reader that holds the instance and the
+/// call, never here, and the direct wire asks this alone
+/// (tehas-app/tehas-factory#5515).
 pub fn row_holds_path(row_path: &str, path: &str) -> bool {
     row_matches(row_path, path)
 }
