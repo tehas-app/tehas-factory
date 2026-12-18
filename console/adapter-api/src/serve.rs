@@ -1220,6 +1220,26 @@ impl Peer<'_> {
                 // them, and nowhere else.
                 Ok((meter_rows(&self.site.meter()), Vec::new()))
             }
+            "names-in" => {
+                let (text,): (String,) = arg(args)?;
+                out(&self.site.names_in(&text))
+            }
+            "project-of" => {
+                let (remote,): (p::GitRemote,) = arg(args)?;
+                out(&self.site.project_of(&remote))
+            }
+            "page" => {
+                let (page,): (p::SitePage,) = arg(args)?;
+                out(&self.site.page(&page))
+            }
+            "holds-marker" => {
+                let (text,): (String,) = arg(args)?;
+                out(&self.site.holds_marker(&text))
+            }
+            "commit-email" => {
+                let (who,): (p::Account,) = arg(args)?;
+                out(&self.site.commit_email(&who))
+            }
             _ => Err(p::Outcome::Refused(p::Refusal::Unsupported)),
         }
     }
@@ -1528,6 +1548,21 @@ impl p::Site for ServedSite {
     }
     fn marker_text(&self, marker: &p::Marker) -> String {
         self.site.marker_text(marker)
+    }
+    fn names_in(&self, text: &str) -> Vec<p::Named> {
+        self.site.names_in(text)
+    }
+    fn project_of(&self, remote: &p::GitRemote) -> Option<p::ProjectName> {
+        self.site.project_of(remote)
+    }
+    fn page(&self, page: &p::SitePage) -> Option<p::WebLink> {
+        self.site.page(page)
+    }
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site.holds_marker(text)
+    }
+    fn commit_email(&self, who: &p::Account) -> Option<String> {
+        self.site.commit_email(who)
     }
     fn until(&self, until: p::At) -> Arc<dyn p::Site> {
         self.site.until(until)

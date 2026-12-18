@@ -218,6 +218,10 @@ pub(crate) struct State {
     /// Each mark's id by the name the site gives it now. An id is made at
     /// first sight and a rename keeps it, as a site's label ids do.
     pub mark_ids: Vec<(String, MarkId)>,
+    /// The time each mark was made, by the name the site gives it now.
+    /// Made once, when a prepare, an `ensure_mark` or a spec makes the
+    /// mark, and a rename keeps it; a mark made another way names no time.
+    pub mark_made: Vec<(String, At)>,
     /// The ids the board's answer carries, by name: what [`World::board_id`]
     /// seeded. A name it does not carry here takes the default id named
     /// from the label, as every label on a site has one; a name in
@@ -324,6 +328,36 @@ impl State {
         id
     }
 
+    /// Record the time a mark was made, once: the first making of its
+    /// name stands, a later one changes nothing. A mark naming no word
+    /// keeps no time, as the marks read answers none for it.
+    pub(crate) fn make_mark(&mut self, mark: &Mark, at: At) {
+        let name = super::site::mark_name(mark);
+        if name.is_empty() {
+            return;
+        }
+        if !self
+            .mark_made
+            .iter()
+            .any(|(n, _)| super::same_label(n, &name))
+        {
+            self.mark_made.push((name, at));
+        }
+    }
+
+    /// The time the marks read answers for when a mark was made, or
+    /// None where nothing made it at a known time.
+    pub(crate) fn mark_made_at(&self, mark: &Mark) -> Option<At> {
+        let name = super::site::mark_name(mark);
+        if name.is_empty() {
+            return None;
+        }
+        self.mark_made
+            .iter()
+            .find(|(n, _)| super::same_label(n, &name))
+            .map(|(_, at)| *at)
+    }
+
     /// Seed the id the board's read gives for a mark, as a test that
     /// stands it beside the marks read. An empty name seeds nothing; a
     /// second seeding of the same name replaces the id.
@@ -408,6 +442,16 @@ impl State {
         if let Some(id) = id {
             self.mark_ids.push((new.clone(), id));
         }
+        let made = self
+            .mark_made
+            .iter()
+            .find(|(n, _)| super::same_label(n, &old))
+            .map(|(_, at)| *at);
+        self.mark_made
+            .retain(|(n, _)| !super::same_label(n, &new) && !super::same_label(n, &old));
+        if let Some(at) = made {
+            self.mark_made.push((new.clone(), at));
+        }
         let rename = |m: &mut Mark| {
             if super::same_mark(m, from) {
                 *m = to.clone();
@@ -480,6 +524,7 @@ impl State {
             prepared_marks: Vec::new(),
             project_marks: Vec::new(),
             mark_ids: Vec::new(),
+            mark_made: Vec::new(),
             board_ids: Vec::new(),
             board_cleared: Vec::new(),
             commits: Vec::new(),

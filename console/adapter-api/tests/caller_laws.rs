@@ -2775,3 +2775,68 @@ fn a_named_upstream_that_does_not_read_stamps_no_address() {
         "the name is read from the setting, once"
     );
 }
+
+/// A host that miscounts its own text is trusted nowhere in it: one
+/// name past the end is no names, whole. And a host that cannot answer
+/// the marker question is answered as the port says a site that cannot
+/// tell is: the text holds a marker.
+#[test]
+fn a_lying_hosts_name_past_its_text_is_no_name_and_its_silence_holds_a_marker() {
+    let (dir, listener) = listening("lying-names", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site =
+        std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
+    let host = std::thread::spawn(move || {
+        let mut host = Host::accept(&listener);
+        let realms = host.recv();
+        host.end_ok(
+            realms.call,
+            Item::List(vec![Item::Text("tickets".to_string())]),
+        );
+        host.stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("the host reads with a long clock");
+        while let Some(frame) = host.try_recv() {
+            match frame.body.text("method") {
+                Some("names-in") => {
+                    // The name stands past the text the call gave, at
+                    // `12 + 20` in a text eighteen bytes long.
+                    let bad = vec![tehas_ports::Named::new(
+                        tehas_ports::ProjectName::new("fake/project"),
+                        true,
+                        tehas_ports::Item::Ticket(tehas_ports::TicketKey::Number(
+                            std::num::NonZeroU64::new(7).unwrap(),
+                        )),
+                        tehas_ports::WebLink::new("https://fake.test/fake/project/t/7").unwrap(),
+                        12,
+                        20,
+                    )];
+                    host.end_ok(frame.call, encode(&bad).expect("the batch writes"));
+                }
+                Some("holds-marker") => {
+                    host.end_outcome(
+                        frame.call,
+                        vec![("outcome", Item::Text("unavailable".into()))],
+                    );
+                }
+                _ => {
+                    host.end_ok(frame.call, Item::Text(String::new()));
+                }
+            }
+        }
+    });
+    let site = site
+        .join()
+        .expect("the preflight returns")
+        .expect("the site connects");
+    assert!(
+        site.names_in("read ticket 7 here").is_empty(),
+        "a name past the text the call gave is no names"
+    );
+    assert!(
+        site.holds_marker("any text at all"),
+        "a host that cannot tell is a site that holds a marker"
+    );
+    let _ = host;
+    let _ = std::fs::remove_dir_all(&dir);
+}

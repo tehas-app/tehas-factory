@@ -50,6 +50,9 @@ tehas-ops = { path = "ops" }
 # The cycle id of status and history (src/history.rs), the events' own word,
 # and the tickets port the commands take from the wiring.
 tehas-ports = { path = "ports" }
+# The caller's starter of the child host: the release reads start their
+# children through it, the same crate their laws bind their fake sites in.
+tehas-adapter-api = { path = "adapter-api" }
 
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
