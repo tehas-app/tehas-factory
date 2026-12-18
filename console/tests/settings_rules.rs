@@ -203,23 +203,15 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
     has(&section, "the release names as its default");
     has(&section, "does what the line taken out does");
     // The one name of the default, read from the release's default
-    // entries: the entries name exactly one adapter and it names its
-    // label.
-    let defaults: Value = serde_json::from_str(&read("api/plugins-default")).unwrap();
-    let labels: Vec<&str> = defaults["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| {
-            e["entry"]["policy"]
-                .as_str()
-                .is_some_and(|p| p.starts_with("tehas:adapter@"))
-        })
-        .filter_map(|e| e["entry"]["label"].as_str())
-        .collect();
-    assert_eq!(labels.len(), 1, "the default entries name one adapter");
+    // entries through the vetting tool's own answer: entries that single
+    // out no one adapter are an error there that says why, so this law
+    // holds the rule to the same source the rule itself reads.
+    let name = tehas_core::plugin::vetted::default_adapter_label(
+        &fs::read(root().join("api/plugins-default")).unwrap(),
+    )
+    .unwrap_or_else(|why| panic!("the default entries give no one name: {why}"));
     // Choosing the default does what the line taken out does.
-    let done = valid("TEHAS_ADAPTER", labels[0]);
+    let done = valid("TEHAS_ADAPTER", &name);
     assert_eq!(
         (done.rc, done.out.as_str()),
         (0, ""),
@@ -233,7 +225,7 @@ fn the_contract_states_the_adapter_selector_as_the_load_takes_it() {
         assert_eq!(done.rc, 1, "TEHAS_ADAPTER={value}");
         assert!(done.out.starts_with("expected no value"), "{}", done.out);
         assert!(
-            done.out.contains(labels[0]),
+            done.out.contains(&name),
             "names the value: {}",
             done.out
         );
