@@ -21,7 +21,8 @@ use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, LOGIN_UID,
 use tehas_adapter::fetch;
 use tehas_adapter::host::{self, MAX_LIVE};
 use tehas_adapter::peer::{self, Cred, Peer};
-use tehas_adapter_api::lend::Book;
+use tehas_adapter_api::credential::{Args, CredentialHost, Method};
+use tehas_adapter_api::lend::{Book, Desk};
 use tehas_adapter_api::operator;
 use tehas_adapter_api::site::{AdapterSite, LinkBook};
 use tehas_adapter_api::sockets::Socket;
@@ -111,6 +112,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
     }
 }
 
@@ -319,7 +321,12 @@ fn the_load_never_reads_the_login_users_home() {
     // pinned keys are the instance's settings of the upstream path, each
     // from the environment its unit gives it; the credentials' directory
     // is where systemd puts the client certificate and its key.
+    // `TEHAS_ADAPTER_FOR` names the project this host is the settings
+    // row's for, the one word its credential calls take (tehas-app/
+    // tehas-factory#5179); no other host unit sets it, and a host asked
+    // for another word stops at the load.
     let allowed = [
+        "TEHAS_ADAPTER_FOR",
         SOCK_DIR,
         INSTANCE_RECORD,
         RUN,
@@ -1087,6 +1094,7 @@ fn run_config(run: &Path) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
     }
 }
 
@@ -1202,4 +1210,148 @@ fn the_entry_holds_the_carrier_row_and_refuses_a_carrier_it_does_not_name() {
         why.contains("a carried figure of no route and variable the entry's reach names"),
         "{why}"
     );
+}
+
+// The credential desk of the host's side of the port (#5179): the
+// gate's socket serves no credential call, and `for` rides the frame
+// of the settings row's host alone, on the methods that take it. The
+// laws' table routes no credential method, so a call that stands the
+// host's own rules ends at the host that cannot route it.
+
+fn cred_args() -> Args {
+    Args {
+        scope: None,
+        name: Some("tehas-group".to_string()),
+        code: None,
+        back: None,
+    }
+}
+
+/// The desk of a host that serves the laws' component, with the `for`
+/// rule of the settings row's host or of every other, and the temporary
+/// directory that holds the component and its table.
+fn cred_desk(settings_row: bool) -> (host::CredentialDesk, Temp) {
+    let dir = temp();
+    fs::write(
+        dir.0.join("adapter.wasm"),
+        common::component(common::Kind::Ask),
+    )
+    .expect("the component goes");
+    let cfg = test_config("0a1b2c3d", &dir.0, dir.0.join("adapter.wasm"));
+    let desk = host::CredentialDesk::new(runtime(&cfg), None, settings_row);
+    (desk, dir)
+}
+
+#[test]
+fn the_gate_sockets_desk_serves_no_credential_call() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::PluginGate,
+            Method::App,
+            &cred_args(),
+            None,
+            None,
+            &lending,
+        ),
+        Err(Outcome::Forbidden),
+        "the plugin gate's plugin carries no credential export, and the sign-in answer is the host's own"
+    );
+}
+
+#[test]
+fn for_rides_the_frame_of_the_settings_rows_host_alone() {
+    let (plain, _dir) = cred_desk(false);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        plain.credential(
+            Socket::Cycle,
+            Method::App,
+            &cred_args(),
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "a host that is not the settings row's takes no for"
+    );
+}
+
+#[test]
+fn a_method_that_takes_no_for_refuses_it() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::IsGroup,
+            &cred_args(),
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "is-group names its account, never a second project"
+    );
+    let mint = Args {
+        scope: Some(Scope::Read),
+        name: None,
+        code: None,
+        back: None,
+    };
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::Mint,
+            &mint,
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "a mint takes for under the files scope alone"
+    );
+}
+
+#[test]
+fn a_for_must_read_as_a_repository() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::App,
+            &cred_args(),
+            Some("not a repository"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "the for of a frame reads as the instance's own word, or the call is refused"
+    );
+}
+
+#[test]
+fn the_settings_rows_host_lets_a_frame_it_rules_through() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    let mint = Args {
+        scope: Some(Scope::Files),
+        name: None,
+        code: None,
+        back: None,
+    };
+    for (method, args, for_project) in [
+        (Method::App, cred_args(), Some("acme/widgets")),
+        (Method::Mint, mint.clone(), Some("acme/widgets")),
+        (Method::App, cred_args(), None),
+    ] {
+        assert_eq!(
+            desk.credential(Socket::Cycle, method, &args, for_project, None, &lending),
+            Err(Outcome::Refused(p::Refusal::Unsupported)),
+            "the call stands the host's own rules and ends at the table that routes no credential method: {:?}",
+            method.word()
+        );
+    }
 }

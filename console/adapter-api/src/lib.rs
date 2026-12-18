@@ -65,6 +65,7 @@ pub mod frame;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
+pub mod credential;
 #[cfg(all(feature = "component", any(feature = "fuzzing", test)))]
 #[doc(hidden)]
 pub mod fuzz;
@@ -73,7 +74,6 @@ pub mod http;
 #[cfg(feature = "component")]
 pub mod imports;
 pub mod lend;
-pub mod mint;
 pub mod operator;
 pub mod serve;
 #[cfg(feature = "component")]

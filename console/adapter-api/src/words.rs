@@ -220,6 +220,20 @@ pub trait Keys {
     }
     /// The call in flight failed on the upstream path for `cause`.
     fn failed(&mut self, _cause: Cause) {}
+    /// The App's assertion, signed now by the caller's holder and asked
+    /// over its own connection, for a row of the credential ports that
+    /// signs with it: None where the keys' caller has no holder or
+    /// refuses. Asked once a call, inside a credential call alone, on
+    /// the keys' own connection (tehas-app/tehas-factory#5179).
+    fn app(&mut self, _by: Instant) -> Option<Token> {
+        None
+    }
+    /// The App's client, from the caller's holder, for the exchange
+    /// row alone: None where the caller has no holder or refuses. Once
+    /// a call, as the assertion is.
+    fn client(&mut self, _by: Instant) -> Option<tehas_ports::Client> {
+        None
+    }
 }
 
 #[cfg(test)]

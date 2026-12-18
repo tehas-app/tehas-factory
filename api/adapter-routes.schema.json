@@ -188,10 +188,10 @@
               "properties": {
                 "name": {
                   "type": "string",
-                  "pattern": "^[a-z][a-z0-9_]*$"
+                  "pattern": "^[a-z][a-z0-9_-]*$"
                 },
                 "ty": {
-                  "description": "The variable's type, a word of the contract's list (host/docs/contract.md): number, bigid, sha, ref, tag, label, login, datetime, text(max), bool, id, list(ty), and any of them with ? after it for a value that may be null.",
+                  "description": "The variable's type, a word of the contract's list (host/docs/contract.md): number, bigid, sha, ref, tag, label, login, datetime, text(max), bool, id, cursor (one to two hundred fifty-six of the page mark's characters, 1 to 256 of [A-Za-z0-9+/=_-]), list(ty), and any of them with ? after it for a value that may be null.",
                   "type": "string"
                 },
                 "source": {
@@ -200,8 +200,34 @@
                     "argument",
                     "intent",
                     "adapter",
-                    "carried"
+                    "carried",
+                    "taken",
+                    "holder"
                   ]
+                },
+                "words": {
+                  "description": "The rows that turn the caller's words into the site's for this variable: each row names a kind the caller's rule makes, by the word the call gives it, and the site's word it stands for. A variable with rows fills every word of the call through them, in the table's order: a word no row names leaves the route out of the call, as a value the call does not give does. A variable of none fills verbatim, as it always did. Only a variable the call fills has rows: the instance's word and the component's are turned by no table.",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "word"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "description": "The kind the caller's rule makes, in its own word: a word of the happened kinds of api/adapter/adapter.wit. The reader holds the list.",
+                        "type": "string",
+                        "pattern": "^[a-z][a-z-]*$"
+                      },
+                      "word": {
+                        "description": "The site's word the row stands for.",
+                        "type": "string",
+                        "pattern": "^[A-Z][A-Z0-9_]*$"
+                      }
+                    }
+                  }
                 }
               }
             }

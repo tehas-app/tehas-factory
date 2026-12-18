@@ -648,6 +648,10 @@ fn head(
         Credential::Factory => "adapter",
         Credential::Person => "person",
         Credential::None => "none",
+        // The credential port's classes are not on the upstream's
+        // wire yet: a hop of one is no request this way can form
+        // (tehas-app/tehas-factory#5179).
+        Credential::App | Credential::Taken => return Err(unformed()),
     };
     let mut target = format!("/v1/{class}/{host}{path}");
     if let Some(query) = url.query() {

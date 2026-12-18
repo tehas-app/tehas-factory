@@ -1995,10 +1995,6 @@ interface outcome {
   /// A sha-256 as 64 lower-case hex digits, checked when made.
   type sha256 = string;
 
-  /// What a sign-in link carries, for the caller to match when the person
-  /// comes back.
-  type sign-in-state = string;
-
   /// The size of a change.
   record size {
     /// How many files it changes.
@@ -2623,7 +2619,7 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, sign-in-state, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
+  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
   use http.{outbound};
 
   /// The words of the one project this copy serves, named by the host
@@ -2685,10 +2681,6 @@ interface site {
     account-by-login: func(login: login) -> result<account, outcome>;
     /// Whether an account can be assigned tickets on this project.
     assignable: func(who: account-id) -> result<bool, outcome>;
-    /// The link a person opens to sign in, carrying `state`. No request.
-    /// `refused` of `unsupported` from a site set up with no way for a person
-    /// to sign in, such as an adapter without its client for people.
-    sign-in-link: func(state: sign-in-state) -> result<web-link, outcome>;
   }
 
   /// The tickets port's reads. A handle is bound to one project, one actor
