@@ -11,7 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tehas_core::home::{self, Home};
 use tehas_ports::fake::{Fault, Op, TicketsOp};
-use tehas_ports::{CloseReason, Item, Mark, State, TicketKey};
+use tehas_ports::{CloseReason, Mark, State};
 
 fn now() -> u64 {
     SystemTime::now()
@@ -164,16 +164,21 @@ fn the_issue_is_read_again_before_it_is_parked_and_a_failed_read_ends_the_poll()
             .mark(Mark::State(State::Running))
             .closed(CloseReason::Done)
     });
+    // The pass makes exactly two several calls on this road: the own read
+    // of the ends (read/build.rs known_of, through read/own.rs) and the
+    // mark read again by the apply (apply.rs, the reread branch). A
+    // several call names no item to the fake (faulty.rs: the method
+    // wrapper fills About::none for it), so the arming counts calls, and
+    // the second one is the re-read.
     let w = World::new("st-marked-read-fails");
     let s = w.serve_with(site, |f| {
         f.on(Op::Tickets(TicketsOp::Several), Fault::Unreachable)
-            .only(Item::Ticket(TicketKey::Number(
-                std::num::NonZeroU64::new(9).unwrap(),
-            )))
+            .after(1)
     });
     let r = w.poll();
     drop(s);
     assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "GitHub's answer for #9 could not be read");
     assert_eq!(w.marks(None), 0);
     assert_eq!(w.started(), "");
 }
