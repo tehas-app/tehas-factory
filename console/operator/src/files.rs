@@ -2717,7 +2717,27 @@ mod tests {
                         assert!(files.write(&path(&failing), b"1".to_vec()).is_err());
                         let good = format!("/state/g{run}/k{n}");
                         if files.write(&path(&good), b"1".to_vec()).is_ok() && n + 1 < rounds {
-                            let _ = files.remove(&path(&good));
+                            // A remove answers `timeout` while another
+                            // run holds `/state` past the call's wait,
+                            // and the file then stands: the test may
+                            // not read the folder before the removal it
+                            // asked for has landed. Ask again until the
+                            // answer is not a timeout, and sleep none
+                            // of it: what it waits for is the file gone,
+                            // never a length of time. `missing` after a
+                            // timeout is the same truth: a remove takes
+                            // the file before it prunes, so one cut
+                            // short can leave the name gone and the
+                            // answer still timeout. Any other answer on
+                            // the run's own fresh file is a fault.
+                            let mut removed = files.remove(&path(&good));
+                            while matches!(removed, Err(Error::Timeout(_))) {
+                                removed = files.remove(&path(&good));
+                            }
+                            assert!(
+                                removed.is_ok() || matches!(removed, Err(Error::Missing(_))),
+                                "the remove of {good} answered {removed:?}"
+                            );
                         }
                     }
                 })
