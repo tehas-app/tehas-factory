@@ -667,6 +667,78 @@ pub fn cycle_run(c: &CycleRun) -> Vec<String> {
     w
 }
 
+/// What the one run of the coding agent that resolves a conflict is started
+/// from.
+pub struct ResolveRun<'a> {
+    /// The limits and then the security options of the slice.
+    pub held: &'a [String],
+    pub user: &'a str,
+    pub network: &'a [String],
+    /// The variables of the model endpoints' tokens, by name.
+    pub tokens: &'a [String],
+    /// The path of the merge in the container, and the directory it is.
+    pub tree: &'a str,
+    pub host: &'a str,
+    /// The files that conflict, the only ones the run can write.
+    pub files: &'a [String],
+    /// The container's own models.json, and Pi's settings.json.
+    pub models: &'a str,
+    pub settings: &'a str,
+    pub image: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub brief: &'a str,
+}
+
+/// The container that resolves a conflict. It is given the text of a merge and
+/// no git, no GitHub token and no shell: the tree is mounted read only and each
+/// file that conflicts is mounted over it, so the kernel refuses a write to any
+/// other, whatever the agent was told by the text it read. Project files that
+/// would instruct the agent are left unread: one side of them is the request's.
+pub fn resolve_run(c: &ResolveRun) -> Vec<String> {
+    let pi = "/home/vscode/.pi/agent";
+    let mut w = words(&["docker", "run", NEVER_PULL, "--rm", "--init"]);
+    w.extend_from_slice(c.held);
+    w.extend(words(&["--user", c.user, "-e", "HOME=/home/vscode"]));
+    w.extend(pair("-e", c.tokens.to_vec()));
+    w.extend_from_slice(c.network);
+    let bind = |file: &str, only: &str| {
+        let (src, dst) = (format!("{}{file}", c.host), format!("{}{file}", c.tree));
+        format!("type=bind,src={src},dst={dst}{only}")
+    };
+    let mut mounts = vec![bind("", ",readonly")];
+    mounts.extend(c.files.iter().map(|f| bind(&format!("/{f}"), "")));
+    w.extend(words(&["-w", c.tree]));
+    w.extend(pair("--mount", mounts));
+    w.extend(pair(
+        "-v",
+        vec![
+            format!("{}:{pi}/models.json:ro", c.models),
+            format!("{}:{pi}/settings.json:ro", c.settings),
+        ],
+    ));
+    w.extend(words(&["--entrypoint", "pi", c.image]));
+    w.extend(words(&[
+        "--print",
+        "--no-session",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-approve",
+        "--offline",
+        "--tools",
+        "read,edit,grep,find,ls",
+    ]));
+    if !c.provider.is_empty() {
+        w.extend(words(&["--provider", c.provider]));
+    }
+    w.extend(words(&["--model", c.model, "--", c.brief]));
+    w
+}
+
 /// The check of what an image supports.
 pub fn capabilities(image: &str) -> Vec<String> {
     words(&[
@@ -1330,6 +1402,39 @@ mod tests {
     /// The fault's record: the time as the ISO of the second given, the login as
     /// given, and git's line with the host's secrets replaced.
     #[cfg(feature = "mask")]
+    #[test]
+    fn the_run_that_resolves_a_conflict_writes_its_files_alone() {
+        let one = |w: &str| vec![w.to_string()];
+        let run = resolve_run(&ResolveRun {
+            held: &one("--memory=1g"),
+            user: "1:1",
+            network: &one("--network=n"),
+            tokens: &one("TEHAS_MODEL_KEY_MAIN"),
+            tree: "/w",
+            host: "/h",
+            files: &one("src/a b.rs"),
+            models: "/s/models.json",
+            settings: "/a/settings.json",
+            image: "img",
+            provider: "p",
+            model: "m",
+            brief: "--do it",
+        });
+        assert_eq!(
+            run.join(" "),
+            "docker run --pull=never --rm --init --memory=1g --user 1:1 \
+             -e HOME=/home/vscode -e TEHAS_MODEL_KEY_MAIN --network=n -w /w \
+             --mount type=bind,src=/h,dst=/w,readonly \
+             --mount type=bind,src=/h/src/a b.rs,dst=/w/src/a b.rs \
+             -v /s/models.json:/home/vscode/.pi/agent/models.json:ro \
+             -v /a/settings.json:/home/vscode/.pi/agent/settings.json:ro \
+             --entrypoint pi img --print --no-session --no-extensions --no-mcp \
+             --no-skills --no-prompt-templates --no-themes --no-context-files \
+             --no-approve --offline --tools read,edit,grep,find,ls \
+             --provider p --model m -- --do it"
+        );
+    }
+
     #[test]
     fn the_push_fault_record_names_its_time_its_login_and_a_masked_line() {
         let doc = push_fault_record(

@@ -20,6 +20,8 @@
 //! `supervise` starts a cycle, runs tehas work and sees to its report, and
 //! `events` raises what it recorded: `hook`, the plugins' bridge, asks for
 //! the plugins' hooks on the change it offered.
+//! `merge` makes a conflicted pull request's merge with one run of the coding
+//! agent, inside the bounds `resolve` sets; nothing starts it yet.
 //! `lock` takes the locks of a cycle, tehas work and the index, and hands them
 //! down to what they start.
 
@@ -40,6 +42,7 @@ pub mod index;
 pub mod last_attempt;
 pub mod lock;
 pub mod loose;
+pub mod merge;
 pub mod pin;
 pub mod prepare;
 pub mod progress;

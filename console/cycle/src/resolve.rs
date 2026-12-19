@@ -23,15 +23,23 @@ pub const MARK: usize = 31;
 pub const MOST_FILES: usize = 10;
 pub const MOST_HUNKS: usize = 30;
 
-/// One file git could not merge: the sides of it that the index holds (bit 0
-/// the base, 1 ours, 2 theirs), and whether each is an ordinary file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// One file git could not merge: the object of each side that the index holds
+/// (the base, ours, theirs), and whether one of them is no ordinary file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sides {
-    held: u8,
+    pub ids: [Option<String>; 3],
     odd: bool,
 }
 
-/// The files of `git ls-files -u -z`, by path. None for a line of another
+impl Sides {
+    /// Whether both sides of the merge still hold the file.
+    pub fn both(&self) -> bool {
+        self.ids[1].is_some() && self.ids[2].is_some()
+    }
+}
+
+/// The files of `git ls-files -u -z`, or of `git merge-tree -z` after its first
+/// word, by path. None for a line of another
 /// shape: an answer that cannot be read is no list of nothing.
 pub fn unmerged(text: &str) -> Option<BTreeMap<String, Sides>> {
     let mut out: BTreeMap<String, Sides> = BTreeMap::new();
@@ -42,14 +50,14 @@ pub fn unmerged(text: &str) -> Option<BTreeMap<String, Sides>> {
         if !tehas_core::grammar::commit_id(id) || path.is_empty() || words.next().is_some() {
             return None;
         }
-        let bit = match stage {
-            "1" => 1,
-            "2" => 2,
-            "3" => 4,
+        let side = match stage {
+            "1" => 0,
+            "2" => 1,
+            "3" => 2,
             _ => return None,
         };
         let sides = out.entry(path.to_string()).or_default();
-        sides.held |= bit;
+        sides.ids[side] = Some(id.to_string());
         sides.odd |= !matches!(mode, "100644" | "100755");
     }
     Some(out)
@@ -78,6 +86,22 @@ fn gate_file(path: &str) -> bool {
             name,
             "AGENTS.md" | "CLAUDE.md" | "agents.json" | ".gitattributes"
         )
+}
+
+/// Whether a path is a changelog. Two of the thirty conflicts the resolver was
+/// measured on ended wrong with nothing to notice it, and both were there: a
+/// paragraph lost, an entry left under a version already released.
+fn changelog(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("");
+    name.eq_ignore_ascii_case("CHANGELOG.md")
+}
+
+/// Whether a path can be named to docker as a mount, and to the agent on a line
+/// of its own.
+fn nameable(path: &str) -> bool {
+    !path
+        .chars()
+        .any(|c| c.is_control() || matches!(c, ',' | '"'))
 }
 
 /// Whether a line is a marker of the resolver's merge.
@@ -117,10 +141,18 @@ pub fn refuse(
         if gate_file(path) {
             return Some("a file that cycles are judged by conflicts".into());
         }
+        if changelog(path) {
+            return Some("the changelog conflicts, and no check would notice a lost entry".into());
+        }
+        if !nameable(path) {
+            return Some(
+                "a file with a comma, a quote or a control character in its name conflicts".into(),
+            );
+        }
         if sides.odd {
             return Some("a link or a submodule conflicts".into());
         }
-        if sides.held & 6 != 6 {
+        if !sides.both() {
             return Some("one side deleted or renamed a file the other changed".into());
         }
         let Some(text) = text(path) else {
@@ -216,6 +248,9 @@ mod tests {
                 "judged by",
             ),
             ("docs/AGENTS.md", "100644", &[1, 2, 3], "judged by"),
+            ("docs/CHANGELOG.md", "100644", &[1, 2, 3], "the changelog"),
+            ("a,b.rs", "100644", &[1, 2, 3], "a comma"),
+            ("a\nb.rs", "100644", &[1, 2, 3], "a comma"),
             ("lib", "120000", &[1, 2, 3], "a link"),
             ("vendor/x", "160000", &[1, 2, 3], "a link"),
             ("a.rs", "100644", &[1, 2], "deleted or renamed"),
