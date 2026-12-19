@@ -463,14 +463,19 @@ impl Operator {
     /// run made after this word. A production build stands no setter and
     /// no step to move: the clock runs
     /// [`STEP`](crate::engine::STEP) alone.
+    /// A step of zero would freeze the clock: the law's loads would spin
+    /// against their time bound instead of pacing, which is a broken
+    /// test, not a law.
     #[cfg(any(test, feature = "testing"))]
     pub fn set_steady_step(&self, step: u64) {
+        debug_assert!(step > 0, "a step of zero freezes the clock");
         self.step.store(step, Ordering::Relaxed);
     }
 
     /// The bytes the last finished run's memory limiter had counted: the
-    /// peak of linear memory the run's own limiter saw, which the law of
-    /// the stepped clock reads after the run's ask.
+    /// peak of linear memory the run's own limiter saw. Read it after
+    /// your own ask's run has ended, on an operator that runs nothing
+    /// else the while: the counter names the last run, whoever's it was.
     #[cfg(any(test, feature = "testing"))]
     pub fn run_memory_peak(&self) -> usize {
         self.last_memory.load(Ordering::Relaxed)

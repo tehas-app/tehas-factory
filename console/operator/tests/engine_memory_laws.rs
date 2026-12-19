@@ -24,16 +24,22 @@
 //! harness's: what the export list holds and the caps cannot win back.
 //!
 //! The law, per source: the load ends well; the peak at the production
-//! step of 10 ms is under the cap; the peak at the fine step of 100 us
-//! is under the cap and not above the peak at 10 ms (the margin law L44
-//! asks equal peaks; measured through the door, two sources peak 2 MiB
-//! LOWER at the fine step, so equality is not asserted). The peak at a
-//! step of 1 ms is measured, not asserted: nobody has measured it before.
+//! step of 10 ms and the peak at the fine step of 100 us are each under
+//! the cap and under its seven-eighths (the limiter itself stops growth
+//! past the cap, so only room under it can fail for a drifting
+//! collector); the peak at 100 us is not above the peak at 10 ms (the
+//! margin law L44 asks equal peaks; measured through the door, two
+//! sources peak 2 MiB LOWER at the fine step, so equality is not
+//! asserted). The peak at a step of 1 ms is measured, not asserted:
+//! nobody has measured it before.
 //!
-//! The teeth: at a step of 50 us every source's peak rises above its
-//! 10 ms peak, and both array-keys sources grow past the cap and the run
-//! traps. The step is lowered through `Service::set_steady_step`, a hook
-//! of the `testing` feature; production keeps its constant.
+//! The teeth stand in the law, not only in its proofs: at a step of
+//! 50 us every source's peak rises above its 10 ms peak (measured:
+//! 94.184, 64.184, 67.184, 102.184 and 80.184 MiB), so a wiring that
+//! ignored the step could not pass with equal peaks. The traps the
+//! round before saw stood at 50 ns, not 50 us. The step is lowered
+//! through `Service::set_steady_step`, a hook of the `testing` feature;
+//! production keeps its constant.
 //!
 //! The engine's bytes are a release's, as in `engine_laws.rs`: the law
 //! runs where `TEHAS_ENGINE` names the file, and says that it was
@@ -61,8 +67,18 @@ const STEP_NS: u64 = 10_000_000;
 const FINE_NS: u64 = 100_000;
 /// The step whose peak is only measured: no law holds the 1 ms step.
 const MEASURE_NS: u64 = 1_000_000;
+/// The step that gives the law its teeth: past the knee every source's
+/// peak rises, so a wiring that ignored the step could not pass with
+/// equal peaks. Measured at this step: 94.184, 64.184, 67.184, 102.184
+/// and 80.184 MiB.
+const TEETH_NS: u64 = 50_000;
 /// The cap of a run, as the node harness names it (L25: `MEMORY_CAP`).
 const MEMORY_CAP: usize = 128 * 1024 * 1024;
+/// Seven eighths of the cap. The run's own limiter stops any growth past
+/// the cap, so a plain under-cap assert can never fire for a live load;
+/// the law fails when a peak creeps into the last eighth, before the
+/// limiter itself kills the run.
+const HEADROOM: usize = 112 * 1024 * 1024;
 
 const ENTRY: &str = "dist/driver/main.js";
 
@@ -270,14 +286,15 @@ fn door() -> Option<&'static (Service, PathBuf)> {
 }
 
 /// One ask of the door: `source` as the plugin's whole driver, answering
-/// its `run`. The bound carries a load of the biggest of the sources,
-/// whose face the node harness bounds at a minute of the law engine; the
-/// run's own time bound stays the ask's.
+/// its `run`. The node harness bounds the face of the biggest of the
+/// sources at a minute of the law engine; the run bound stands at two
+/// minutes so a loaded host cannot trap a load that is only slow, and
+/// the connection bound stays above it.
 fn ask(service: &Service, plugin: &str, source: &str) -> Answer {
     let ask = Ask::new(
         plugin.to_string(),
         Vec::new(),
-        30_000,
+        120_000,
         json!({"trigger": "memory law"}).to_string(),
         Code::Script {
             entry: ENTRY.to_string(),
@@ -347,12 +364,15 @@ fn the_memory_laws_hold_their_peak_at_both_clock_steps() {
     for (name, source) in sources() {
         let full = peak(service, name, &source, STEP_NS);
         let fine = peak(service, name, &source, FINE_NS);
+        let past = peak(service, name, &source, TEETH_NS);
         measure(service, name, &source, MEASURE_NS);
-        // Under the cap of a run, at both steps.
+        // Under the headroom the limiter leaves, at both steps: the
+        // limiter stops growth at the cap itself, so only room under it
+        // can fail for a drifting collector.
         assert!(
-            full < MEMORY_CAP && fine < MEMORY_CAP,
+            full < HEADROOM && fine < HEADROOM,
             "{name}: the peak is {} MiB at the step and {} MiB at the fine step, \
-             past the cap of {} MiB",
+             into the last eighth of the cap of {} MiB",
             full as f64 / 1048576.0,
             fine as f64 / 1048576.0,
             MEMORY_CAP as f64 / 1048576.0,
@@ -371,6 +391,17 @@ fn the_memory_laws_hold_their_peak_at_both_clock_steps() {
              the operator's clock is no longer answered past the knee, the step must be \
              measured again",
             fine as f64 / 1048576.0,
+            full as f64 / 1048576.0,
+        );
+        // The teeth: at 50 us, past the knee, every source's peak rises
+        // above its 10 ms peak. A wiring that ignored the step, a clock
+        // answered with a constant say, holds equal peaks and cannot get
+        // past this assert while passing the three above.
+        assert!(
+            past > full,
+            "{name}: the peak is {} MiB at the 50 us step and {} MiB at the step: \
+             the peaks do not move with the clock, so the step is not being answered",
+            past as f64 / 1048576.0,
             full as f64 / 1048576.0,
         );
     }
