@@ -31,6 +31,8 @@ use tehas_operator::service::{
 };
 use tehas_operator::Operator;
 
+mod door_keeper;
+
 /// The probe, committed compiled as the plugin's entry bytes stand in a
 /// commit: it imports every port the door links, exports each again, and
 /// its driver asks `git.head` before answering the gate allow, so a law
@@ -151,26 +153,43 @@ fn core_side(
 
 /// A door serving its own socket in a thread of its own, with the
 /// operator's own directory ready under the keeper's place for it to
-/// build runs in; the keeper holds both.
+/// build runs in; the keeper holds both, and stands over the place
+/// until the door's threads have ended their writing.
 fn open_door(
     operator: Operator,
     peer: Peer,
     group_text: String,
-) -> (Arc<Service>, PathBuf, tempfile::TempDir) {
+) -> (Arc<Service>, PathBuf, door_keeper::Keeper) {
+    open_door_at(operator, peer, group_text, door::COMPONENT_MAX)
+}
+
+/// The same door at the component cap its instance names, for the law
+/// of the frame bound the setting gives.
+fn open_door_at(
+    operator: Operator,
+    peer: Peer,
+    group_text: String,
+    component_max: usize,
+) -> (Arc<Service>, PathBuf, door_keeper::Keeper) {
     let keep = tempfile::tempdir().expect("the instance's place");
     let path = keep.path().join("op.sock");
     let listener = UnixListener::bind(&path).expect("the door's socket");
-    let service = Arc::new(Service::new(
+    let service = Arc::new(Service::new_at(
         operator,
         peer,
         group_text,
         op_dir(keep.path()),
+        component_max,
     ));
     let door = service.clone();
     thread::spawn(move || {
         let _ = door.serve(&listener);
     });
-    (service, path, keep)
+    (
+        service.clone(),
+        path,
+        door_keeper::Keeper::new(service, keep),
+    )
 }
 
 /// One ask of the door: the probe's bytes, this plugin, these grants.
@@ -1317,21 +1336,13 @@ fn the_door_audits_a_component_ask_before_it_compiles_the_bytes() {
 #[test]
 fn the_door_reads_asks_at_the_cap_the_setting_names() {
     let cap = tehas_core::plugin::door::COMPONENT_MAX_MIN;
-    let keep = tempfile::tempdir().expect("the instance's place");
-    let path = keep.path().join("op.sock");
-    let listener = UnixListener::bind(&path).expect("the door's socket");
-    let service = Arc::new(Service::new_at(
+    let (service, path, _keeper) = open_door_at(
         Operator::new(2).expect("an operator"),
         my_peer(),
         String::new(),
-        op_dir(keep.path()),
         cap,
-    ));
+    );
     assert_eq!(service.component_max(), cap, "the door keeps its cap");
-    let door = service.clone();
-    thread::spawn(move || {
-        let _ = door.serve(&listener);
-    });
     let release = Release::new();
     let code = |len: usize| {
         let mut a = Ask::new(

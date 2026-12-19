@@ -32,6 +32,8 @@ use tehas_dispatch::gatestep::{poll_the_gate_with, GateHold, GateStep};
 use tehas_operator::service::{cred_of, Peer, Service};
 use tehas_operator::Operator;
 
+mod door_keeper;
+
 /// The gate probe: one component of the plugin world that compiles,
 /// links every port the door links, and whose driver answers the one
 /// gate allow this repository's schema gives, reading nothing of the ctx
@@ -83,11 +85,12 @@ fn served(home: &Path, name: &str) {
 }
 
 /// A door that stands: the operator's own service, accepting on its own
-/// socket in a thread of its own, under the keeper's place.
+/// socket in a thread of its own, under the keeper's place. The keeper
+/// stands over the place until the door's threads have ended their
+/// writing: see `door_keeper`.
 struct Door {
     service: Arc<Service>,
-    sock_dir: PathBuf,
-    _keep: tempfile::TempDir,
+    keeper: door_keeper::Keeper,
 }
 
 fn open_door() -> Door {
@@ -109,9 +112,8 @@ fn open_door() -> Door {
         let _ = door.serve(&listener);
     });
     Door {
+        keeper: door_keeper::Keeper::new(service.clone(), keep),
         service,
-        sock_dir: keep.path().to_path_buf(),
-        _keep: keep,
     }
 }
 
@@ -183,7 +185,7 @@ fn a_fake(entry: &[u8]) -> Fake {
 /// One gate step of one start, of the law's home and the standing door,
 /// with the poll's own clock given.
 fn the_gate(home: &Path, door: &Door, x: &mut Fake, clock: &dyn Fn() -> Duration) -> GateStep {
-    the_gate_at(home, &door_sock_path(&door.sock_dir), x, clock)
+    the_gate_at(home, &door_sock_path(door.keeper.path()), x, clock)
 }
 
 /// The same step against the door whose socket is `sock`.
