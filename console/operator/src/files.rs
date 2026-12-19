@@ -241,6 +241,11 @@ pub struct Files {
     /// most: [`FS_CALL`], lowered for a law. The call's own deadline ends
     /// the wait sooner when it comes first.
     lock_wait: Duration,
+    /// The laws' stand-in for a disk that refuses the bytes of a write
+    /// after the file already stands: a full one, or one with a quota
+    /// spent. Test only, like the other lowered caps.
+    #[cfg(test)]
+    fail_bytes: bool,
 }
 
 impl Files {
@@ -259,6 +264,8 @@ impl Files {
             state_total: STATE_TOTAL,
             state_entries: STATE_ENTRIES_MAX,
             lock_wait: FS_CALL,
+            #[cfg(test)]
+            fail_bytes: false,
         }
     }
 
@@ -299,6 +306,15 @@ impl Files {
     #[cfg(test)]
     fn with_lock_wait(mut self, wait: Duration) -> Files {
         self.lock_wait = wait;
+        self
+    }
+
+    /// The laws' switch: the disk refuses the bytes of a write after its
+    /// file stands, as a full disk or a spent quota does. The answer is
+    /// the one such a disk gives.
+    #[cfg(test)]
+    fn with_fail_bytes(mut self, on: bool) -> Files {
+        self.fail_bytes = on;
         self
     }
 
@@ -729,6 +745,10 @@ impl Files {
             Err(e) => return Err(unavailable(path)(e.into())),
         };
         let parent = opened.last().map_or(root.as_fd(), |dir| dir.as_fd());
+        // Whether this call made the file new. Only a file this call
+        // made can go back with a failure of the write: a name that
+        // already stood belongs to whoever wrote it, and stands still.
+        let mut made_file = false;
         let wrote = in_time(path).and_then(|()| {
             let (fd, fresh) = open_write(&parent, last).map_err(|e| match e {
                 e if e == rustix::io::Errno::LOOP => refused(format!("{path} is a link")),
@@ -736,6 +756,7 @@ impl Files {
                 e if e == rustix::io::Errno::XDEV => missing(format!("no file {path}")),
                 e => unavailable(path)(e.into()),
             })?;
+            made_file = fresh;
             if !fresh {
                 // The kind of what stands there is judged on this
                 // handle, never on an earlier look.
@@ -753,10 +774,34 @@ impl Files {
             }
             let mut file = fs::File::from(fd);
             file.set_len(0)
-                .and_then(|()| file.write_all(&data))
+                .and_then(|()| {
+                    // The stand-in fires where a full disk would: the
+                    // file stands, truncated, and the bytes are refused.
+                    #[cfg(test)]
+                    if self.fail_bytes {
+                        return Err(io::Error::from_raw_os_error(
+                            rustix::io::Errno::NOSPC.raw_os_error(),
+                        ));
+                    }
+                    file.write_all(&data)
+                })
                 .map_err(|e| unavailable(path)(e))
         });
         if let Err(e) = wrote {
+            // A write that fails after opening its file new would else
+            // leave the empty or half-written file standing while its
+            // directories are taken back: the answer is failure, yet the
+            // bytes it never wrote count against the `/state` total for
+            // good, and enough failed writes fill the entry bound. The
+            // name goes by handle from its opened parent, and only when
+            // this call made it new under `O_EXCL`, so no other run's
+            // file can stand in its place; a file that already stood
+            // keeps its bytes, truncated, as it does today. It goes
+            // before the undo, so the undo's walk finds the directories
+            // empty as it does after a remove.
+            if made_file {
+                let _ = rfs::unlinkat(parent, last, AtFlags::empty());
+            }
             undo_made(&root, parents, &opened, first_made);
             return Err(e);
         }
@@ -2475,6 +2520,54 @@ mod tests {
         files
             .write(&path("/state/a/b/c"), b"1".to_vec())
             .expect("the entries the failed writes did not keep are free");
+    }
+
+    #[test]
+    fn a_state_write_the_disk_refuses_after_the_file_stands_leaves_no_file() {
+        // The bounds answer before a write makes anything, and a write
+        // that fails after making its directories takes them back. A
+        // disk that refused the bytes after the file stood once left
+        // the file itself: the answer was failure, yet the empty husk
+        // stood in `/state` and counted against the totals for good.
+        let (keep, _top, state) = plugin_state();
+        fs::create_dir_all(&state).expect("the state");
+        let roots = Roots {
+            state: Some(state.clone()),
+            ..Roots::new(keep.path().join("once/out"))
+        };
+        let refused = port(roots.clone())
+            .with_fail_bytes(true)
+            .write(&path("/state/g/k1"), b"1".to_vec());
+        assert!(
+            matches!(refused, Err(Error::Unavailable(_))),
+            "a disk that refuses its bytes was answered {refused:?}"
+        );
+        assert_eq!(
+            tree(&state),
+            Vec::<String>::new(),
+            "the refused write left its file or its directories"
+        );
+        // What stood before the write stands still, truncated as a cut
+        // write leaves it today: only the file this call made new goes
+        // back with the failure.
+        port(roots.clone())
+            .write(&path("/state/r/old"), b"old".to_vec())
+            .expect("a first write");
+        let rewrote = port(roots.clone())
+            .with_fail_bytes(true)
+            .write(&path("/state/r/old"), b"new".to_vec());
+        assert!(
+            matches!(rewrote, Err(Error::Unavailable(_))),
+            "a refused rewrite was answered {rewrote:?}"
+        );
+        assert!(
+            state.join("r/old").exists(),
+            "a refused rewrite took a file that stood before it"
+        );
+        // The refusal wedges nothing: the state takes writes after it.
+        port(roots)
+            .write(&path("/state/after/f"), b"1".to_vec())
+            .expect("a later write");
     }
 
     fn names(dir: &Path) -> Vec<String> {
