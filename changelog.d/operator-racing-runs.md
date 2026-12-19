@@ -6,4 +6,4 @@
   made new too, so a write that answered failure keeps nothing under
   `/state`: no husks of failed writes stand there, and their bytes and
   entries do not spend the plugin's totals for good. A file that stood
-  before the write stands still, as it did.
+  before the write stays there, but its old contents are gone, as before.

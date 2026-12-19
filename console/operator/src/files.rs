@@ -796,7 +796,7 @@ impl Files {
             // name goes by handle from its opened parent, and only when
             // this call made it new under `O_EXCL`, so no other run's
             // file can stand in its place; a file that already stood
-            // keeps its bytes, truncated, as it does today. It goes
+            // stays, emptied by the truncation as it is today. It goes
             // before the undo, so the undo's walk finds the directories
             // empty as it does after a remove.
             if made_file {
