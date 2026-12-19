@@ -32,6 +32,8 @@ use tehas_operator::ask::ask;
 use tehas_operator::service::{Ask, Peer, Service, Stopped};
 use tehas_operator::{Operator, LINE_MAX};
 
+mod door_keeper;
+
 /// The probe: it calls `model.chat` once through the canonical ABI and
 /// answers the run with the model's own text.
 const PROBE: &str = include_str!("tool_laws/probe.wat");
@@ -77,23 +79,25 @@ fn op_dir(keep: &Path) -> PathBuf {
 
 /// A door serving its own socket in a thread of its own, with the
 /// operator's own directory ready under the keeper's place for it to
-/// build runs in; the keeper holds both.
-fn open_door(cap: usize) -> (Arc<Service>, PathBuf, PathBuf, tempfile::TempDir) {
+/// build runs in; the keeper holds both, and stands over the place
+/// until the door's threads have ended their writing: see
+/// `door_keeper`.
+fn open_door(cap: usize) -> (Arc<Service>, PathBuf, PathBuf, door_keeper::Keeper) {
     let keep = tempfile::tempdir().expect("the instance's place");
     let path = keep.path().join("op.sock");
     let listener = UnixListener::bind(&path).expect("the door's socket");
-    let op = op_dir(keep.path());
     let service = Arc::new(Service::new(
         Operator::new(cap).expect("an operator"),
         my_peer(),
         String::new(),
-        op.clone(),
+        op_dir(keep.path()),
     ));
     let door = service.clone();
     thread::spawn(move || {
         let _ = door.serve(&listener);
     });
-    (service, path, op, keep)
+    let keeper = door_keeper::Keeper::new(service.clone(), keep);
+    (service, path, op_dir(keeper.path()), keeper)
 }
 
 /// The probe's bytes: the audit reads binary and the door compiles

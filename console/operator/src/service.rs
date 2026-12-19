@@ -504,6 +504,10 @@ pub struct Service {
     /// it, so it stands only where the laws run.
     #[cfg(any(test, feature = "testing"))]
     started: AtomicUsize,
+    /// The connections the accept loop is serving now: only the laws'
+    /// keeper reads it, so it stands only where the laws run.
+    #[cfg(any(test, feature = "testing"))]
+    served: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
     /// The JavaScript engine, or why there is none. Unset while it is
     /// being compiled.
@@ -564,6 +568,8 @@ impl Service {
             made: AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
             started: AtomicUsize::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            served: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
             script: Arc::new(OnceLock::new()),
             component_max,
@@ -695,10 +701,44 @@ impl Service {
         self.started.load(Ordering::Relaxed)
     }
 
+    /// The connections the door's accept loop is serving right now: the
+    /// number the laws' keeper reads to see every door thread done
+    /// writing under the operator's directory, before it removes one.
+    /// Acquire, so the reading that sees the fall to none also sees
+    /// what each counted connection wrote before it gave its count
+    /// back.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn served(&self) -> usize {
+        self.served.load(Ordering::Acquire)
+    }
+
     /// Count one run that passed the door and started, for the laws.
     fn note_started(&self) {
         #[cfg(any(test, feature = "testing"))]
         self.started.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Count one accepted connection as standing at the door, and give
+    /// back the count when the returned guard is dropped: the door
+    /// writes under the operator's directory through the whole of a
+    /// connection, so a law standing on that directory's removal waits
+    /// for this count to fall to none. The count is taken in the accept
+    /// loop, before the connection's thread is spawned, and the guard
+    /// gives it back on every way out of the handling, a panic among
+    /// them. With the testing feature off there is no count and the
+    /// guard is nothing.
+    fn stand_connection(&self) -> Standing<'_> {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.served.fetch_add(1, Ordering::Relaxed);
+            Standing { service: self }
+        }
+        #[cfg(not(any(test, feature = "testing")))]
+        {
+            Standing {
+                door: std::marker::PhantomData,
+            }
+        }
     }
 
     /// The peer check of one accepted connection, before any frame of its
@@ -1083,6 +1123,13 @@ impl Service {
         let _ = write_answer(stream, key, id, &out);
     }
 
+    /// One connection of the accept loop's thread: `handle` runs whole
+    /// inside `standing`'s count, and gives it back on every way out,
+    /// a panic among them, as the guard drops with the thread.
+    fn handle_connection(&self, mut stream: UnixStream, _standing: Standing<'_>) {
+        self.handle(&mut stream);
+    }
+
     /// The accept loop: every connection gets a thread of its own, and
     /// nothing of one connection passes to another. The cap holds the
     /// runs; the threads only wait.
@@ -1100,9 +1147,15 @@ impl Service {
                 match accept() {
                     Ok(stream) => {
                         let service = self;
+                        // The connection stands from the accept, not
+                        // from its thread's first line: the count is
+                        // taken here, before the spawn, so the keeper
+                        // never reads "none served" while a connection
+                        // stands. The guard rides into the thread and
+                        // gives the count back on every way out.
+                        let standing = service.stand_connection();
                         scope.spawn(move || {
-                            let mut stream = stream;
-                            service.handle(&mut stream);
+                            service.handle_connection(stream, standing);
                         });
                     }
                     Err(e) => {
@@ -1163,6 +1216,27 @@ impl Drop for PluginGuard<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         running.remove(&self.plugin);
+    }
+}
+
+/// One connection's standing at the door: the count of
+/// [`Service::stand_connection`], held from the accept loop's spawn to
+/// the guard's drop, so it covers the whole handling, a panic among
+/// the ways out. With the testing feature off there is no count and
+/// the guard is nothing.
+struct Standing<'a> {
+    #[cfg(any(test, feature = "testing"))]
+    service: &'a Service,
+    #[cfg(not(any(test, feature = "testing")))]
+    door: std::marker::PhantomData<&'a Service>,
+}
+
+impl Drop for Standing<'_> {
+    fn drop(&mut self) {
+        // Release, so the keeper whose Acquire read sees this fall
+        // sees the writing the connection did before it.
+        #[cfg(any(test, feature = "testing"))]
+        self.service.served.fetch_sub(1, Ordering::Release);
     }
 }
 
