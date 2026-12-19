@@ -129,9 +129,12 @@ tag.
 `main` is the line that is released: every final and every release
 candidate is cut from it, and the release workflow publishes those only from
 `main`. An alpha or a beta of the next minor may also be cut from the branch
-where that minor is made, `v22_riphub` for 2.2: the workflow takes an alpha or
-a beta whose commit is on that branch, and `scripts/tag-release.sh --pre alpha
---branch v22_riphub` tags its head. Between minor releases two branches are open:
+where that minor is made, named for it, `v2.3` for 2.3 (2.2 alone is made on a
+branch of another name, `v22_riphub`): the workflow takes an alpha or a beta
+whose commit is on that branch, and `scripts/tag-release.sh --version v2.3.0
+--pre alpha --branch v2.3` tags its head. Before its first alpha a minor may
+have pre-alphas, `v2.3.0-alpha.0.1`: a git tag alone, which starts no release.
+Between minor releases two branches are open:
 
 - `main` takes the fixes of the current minor line, released as patches
   (`scripts/tag-release.sh --patch`: v1.0.1, v1.0.2, ...).
@@ -331,7 +334,7 @@ target, and musl-tools with apt: the static MCP server reaches wasmtime, whose
 build compiles C, so the musl build needs `musl-gcc`. The first step's jq is
 the image's. Before it runs anything of the
 tagged tree it checks that the tagged commit is on the default branch `main`,
-or, for an alpha or a beta, on `v22_riphub`, and that the account that pushed the tag is an admin of the repository, not a
+or, for an alpha or a beta, on the branch its minor is made on, and that the account that pushed the tag is an admin of the repository, not a
 bot; a tag that fails either check publishes nothing. It builds the console, the
 analytics program, the store, the attachment checker, `tehas-dispatch`,
 `tehas-cycle` and the MCP

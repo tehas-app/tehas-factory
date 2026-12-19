@@ -1,5 +1,5 @@
 # The release of a tag: check the tag is a commit on main, or an alpha's or a
-# beta's on v22_riphub, pushed by an admin,
+# beta's on the branch its minor is made on, pushed by an admin,
 # build the programs, pack the two tarballs, sign each, check each signature,
 # and publish them as the tag's GitHub Release.
 # Written by a person, not a work cycle: CI files are protected. This file is
@@ -91,18 +91,24 @@ jobs:
           # next step, and the tag before a prerelease for its notes.
           fetch-depth: 0
       # First, before any step runs code of the tagged tree.
-      - name: the tag is a commit on main, or an alpha or a beta on v22_riphub, pushed by an admin of the repository
+      - name: the tag is a commit on main, or an alpha or a beta on its minor's branch, pushed by an admin of the repository
         env:
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # An rc and a final stand on main. An alpha or a beta of 2.2 may
-          # stand on v22_riphub, the branch where 2.2 is made.
+          # An rc and a final stand on main. An alpha or a beta may stand on
+          # the branch where its minor is made, named vX.Y after it; 2.2 alone
+          # is made on a branch of another name, v22_riphub. A branch that is
+          # not there refuses the tag (prerelease_branch in
+          # console/xtask/src/tag.rs names the same one).
+          line=${TAG%%-*}
+          line=${line%.*}
+          [ "$line" != v2.2 ] || line=v22_riphub
           if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
             [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)\.[0-9]+$ ]] &&
-              git merge-base --is-ancestor HEAD refs/remotes/origin/v22_riphub || {
-              echo "$TAG is not on main, nor an alpha or a beta on v22_riphub: $(git rev-parse HEAD)" >&2
+              git merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || {
+              echo "$TAG is not on main, nor an alpha or a beta on $line: $(git rev-parse HEAD)" >&2
               exit 1
             }
           fi

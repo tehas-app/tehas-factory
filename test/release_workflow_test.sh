@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for .github/workflows/release.yml: its first step, that the tagged
-# commit is on main, or an alpha's or a beta's on v22_riphub, and the account that pushed the tag is an admin of the
+# commit is on main, or an alpha's or a beta's on its minor's branch, and the account that pushed the tag is an admin of the
 # repository, and the clean hosted runner it runs on, which gets every tool
 # from the job's own steps, the pi-rukas pin its pack step takes from the tag, and the
 # notes its publish step takes. The steps' own scripts run here against
@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 workflow=$T_ROOT/.github/workflows/release.yml
-name='the tag is a commit on main, or an alpha or a beta on v22_riphub, pushed by an admin of the repository'
+name="the tag is a commit on main, or an alpha or a beta on its minor's branch, pushed by an admin of the repository"
 
 t_case "the check is the first step after the checkout, which fetches all of history"
 steps=$(grep -E '^      - (name|uses):' "$workflow")
@@ -33,6 +33,7 @@ g "$T/origin" switch -q -c side
 g "$T/origin" commit -q --allow-empty -m three
 g "$T/origin" switch -q -c v22_riphub main
 g "$T/origin" commit -q --allow-empty -m four
+g "$T/origin" branch v2.3 "$(g "$T/origin" commit-tree -p main -m five 'main^{tree}')"
 g "$T/origin" switch -q main
 git clone -q "$T/origin" "$T/checkout"
 main=$(git -C "$T/origin" rev-parse main)
@@ -62,22 +63,19 @@ t_case "a commit that is not on main stops the release before the API is asked"
 t_stub curl 'echo "{\"permission\":\"admin\"}"'
 guard "$side" alice
 t_eq "$t_rc" 1
-t_contains "$t_out" "v1.2.3 is not on main, nor an alpha or a beta on v22_riphub: $side"
+t_contains "$t_out" "v1.2.3 is not on main, nor an alpha or a beta on v1.2: $side"
 t_eq "$(t_calls curl)" ""
 
-t_case "an alpha or a beta on v22_riphub passes; a final, an rc or another branch does not"
+t_case "an alpha or a beta passes on its minor's branch; a final, an rc, a pre-alpha or another branch does not"
 t_stub curl 'echo "{\"permission\":\"admin\"}"'
-for tag in v2.2.0-alpha.1 v2.2.0-beta.3; do
-  guard "$v22" alice "$tag"
-  t_eq "$t_rc" 0
+for c in "0 origin/v2.3 v2.3.0-alpha.1" "0 origin/v2.3 v2.3.0-beta.12" "1 origin/v2.3 v2.3.0-alpha.0.1" "1 origin/v2.3 v2.3.0" \
+  "1 origin/v2.3 v2.2.0-alpha.1" "1 origin/v2.3 v2.4.0-alpha.1" "1 $v22 v2.3.0-alpha.1" "1 $side v2.2.0-alpha.1" \
+  "0 $v22 v2.2.0-alpha.1" "0 $v22 v2.2.0-beta.3" "1 $v22 v2.2.0" "1 $v22 v2.2.0-alpha.1x" "1 $v22 v2.2.0-rc.1"; do
+  read -r want sha tag <<<"$c"
+  guard "$sha" alice "$tag"
+  t_eq "$tag at $sha: $t_rc" "$tag at $sha: $want"
 done
-for tag in v2.2.0 v2.2.0-rc.1 v2.2.0-alpha.1x; do
-  guard "$v22" alice "$tag"
-  t_eq "$t_rc" 1
-  t_contains "$t_out" "$tag is not on main, nor an alpha or a beta on v22_riphub: $v22"
-done
-guard "$side" alice v2.2.0-alpha.1
-t_eq "$t_rc" 1
+t_contains "$t_out" "v2.2.0-rc.1 is not on main, nor an alpha or a beta on v22_riphub: $v22"
 
 t_case "a tag pushed by a bot stops the release"
 t_stub curl 'echo "{\"permission\":\"admin\"}"'
