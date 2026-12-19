@@ -2061,4 +2061,83 @@ mod tests {
         assert!(fs::symlink_metadata(relay.join("res.3")).is_err());
         assert!(outside.join("keep").exists());
     }
+
+    /// The container's gh (`host/sandbox/gh-shim`) for a relay directory: it finds `tehas-ask` first on the sandbox `PATH`, and its gh is false.
+    fn gh_of_the_container(relay: &Path) -> std::process::Command {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut cmd =
+            std::process::Command::new(PathBuf::from(dir).join("../../host/sandbox/gh-shim"));
+        cmd.env("TEHAS_RELAY_DIR", relay)
+            .env("TEHAS_RELAY_WAIT", "20")
+            .env("TEHAS_GH_BIN", "/usr/bin/false")
+            .env("PATH", format!("{dir}/../../host/sandbox:{path}"));
+        cmd
+    }
+
+    /// The container's gh run to the end, answering 0: its standard output.
+    fn gh_ok(relay: &Path, args: &[&str]) -> String {
+        let out = gh_of_the_container(relay).args(args).output().expect("gh");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// One cycle's relay, served and stopped: what the world was asked to write, and what `run` left.
+    fn gh_served<T>(tag: &str, run: impl FnOnce(&Path) -> T) -> (Vec<Write>, T) {
+        let d = TestDir::new(tag);
+        let w = world();
+        let (relay, stop, t) = served(&d, &w);
+        let got = run(&relay);
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        (wrote(&w), got)
+    }
+
+    #[test]
+    fn the_gh_of_the_container_creates_through_the_readers_of_the_relay() {
+        // The gh words become the named files, the readers take them into the port, and the link comes back.
+        let (writes, out) = gh_served("relay-gh-create", |r| {
+            gh_ok(r, &["issue", "create", "-t", "T", "-b", "B"])
+        });
+        assert!(
+            out.starts_with("https://fake.test/") && out.ends_with('\n'),
+            "{out}"
+        );
+        assert!(matches!(writes.as_slice(), [Write::OpenBlueprint(n)]
+                if n.title == "T" && n.body == Body::Text("B".to_string())));
+    }
+
+    #[test]
+    fn the_gh_of_the_container_comments_on_its_cycle_issue() {
+        // A comment of the container's gh lands as one comment on its own issue.
+        let (writes, _) = gh_served("relay-gh-comment", |r| {
+            gh_ok(r, &["issue", "comment", "3", "--body", "hi"])
+        });
+        assert!(
+            matches!(writes.as_slice(), [Write::Comment { on, body, .. }]
+                if *on == no(3) && *body == Body::Text("hi".to_string()))
+        );
+    }
+
+    #[test]
+    fn the_gh_of_the_container_edits_the_issue_it_created() {
+        // The number on the link create printed names the issue the cycle edits.
+        let (writes, n) = gh_served("relay-gh-edit", |r| {
+            let made = gh_ok(r, &["issue", "create", "-t", "t", "-b", "b"]);
+            let n = made.trim_end().rsplit('/').next().unwrap().to_string();
+            gh_ok(r, &["issue", "edit", &n, "--title", "New"]);
+            n
+        });
+        let [Write::OpenBlueprint(o), Write::EditBlueprint {
+            no: e, title, body, ..
+        }] = writes.as_slice()
+        else {
+            panic!("an open then its edit: {writes:?}")
+        };
+        assert_eq!(o.title, "t");
+        assert_eq!(o.body, Body::Text("b".to_string()));
+        assert_eq!(e, &no(n.parse().unwrap()));
+        assert_eq!(title.as_deref(), Some("New"));
+        assert_eq!(body, &None);
+    }
 }
