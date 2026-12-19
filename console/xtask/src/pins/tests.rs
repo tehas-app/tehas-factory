@@ -130,7 +130,7 @@ fn the_changelog_takes_the_section_already_named_for_the_release() {
 
 /// A world of fixed answers. npm writes the lockfile it is given.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     bodies: HashMap<String, Vec<u8>>,
     /// The code host's answers of each public project, by `owner/name`.
     gh: HashMap<String, fake::World>,
@@ -1345,6 +1345,62 @@ fn sources() -> Fake {
         .json("https://registry.npmjs.org/@solidjs%2Fsignals", solid_doc("@solidjs/signals", &[("2.0.3", json!({}))]))
         .json("https://registry.npmjs.org/@solidjs%2Fweb", solid_doc("@solidjs/web", &[("2.0.3", json!({"solid-js": "^2.0.3"}))]))
         .json("https://registry.npmjs.org/@solidjs%2Fhtml", solid_doc("@solidjs/html", &[("2.0.1", json!({"@solidjs/web": "^2.0.3"}))]))
+}
+
+/// The head a tag law carries so the move of the pinned tools runs in the
+/// tag process for real, and the world it reads: every pin at the newest
+/// its source has, `jq` alone at `jq_from`, so `jq` is the only tool the
+/// move takes and no other source is asked for more than its one page. The
+/// kit's Solid stands at what npm has, so its bundle is not rebuilt. The
+/// files are relative to the tree root; the law writes them under its head.
+pub(crate) fn moving_rig(jq_from: &str) -> (Fake, Vec<(&'static str, String)>) {
+    let env = format!(
+        "# header\nNODE_VERSION=22.2.0\nGH_VERSION=2.1.0\nBUN_VERSION=1.1.0\nSHELLCHECK_VERSION=0.12.0\nJQ_VERSION={jq_from}\n\
+PI_VERSION=1.5.0\nCTX7_VERSION=0.8.2\nPARALLEL_CLI_VERSION=0.9.4\nPLAYWRIGHT_VERSION=1.64.1\nRUST_VERSION=1.99.1\n\
+RUSTUP_VERSION=1.29.2\nVIPUNE_VERSION=0.20.2\nVIPUNE_MODEL=BAAI/bge-small-en-v1.5\nVIPUNE_MODEL_REVISION={REV}\n\
+OO_VERSION=0.5.0\nCBM_VERSION=0.12.1\nOSV_SCANNER_VERSION=2.7.1\nNEXTEST_VERSION=0.9.2\nTSC_VERSION=7.0.3\n\
+CADDY_VERSION=2.11.8\nCADDY_DIGEST={DIGEST}\nJQ_SHA256=hh\n"
+    );
+    (
+        sources().with(
+            "https://github.com/jqlang/jq/releases/download/jq-1.8.2/sha256sum.txt",
+            format!("{H1}  jq-linux-amd64\n"),
+        ),
+        vec![
+            ("host/versions.env", env),
+            ("host/npm/pi/package.json", "{\n  \"dependencies\": {\n    \"@earendil-works/pi-coding-agent\": \"1.5.0\"\n  }\n}\n".to_string()),
+            (super::solid::MAIN_RS, SOLID_MAIN.to_string()),
+        ],
+    )
+}
+
+/// The same head at its full newest: no tool moves and none is held back,
+/// so the move writes nothing anywhere. The three sources that had a later
+/// major out in `sources` answer at their newest of the pinned major alone.
+pub(crate) fn newest_rig() -> (Fake, Vec<(&'static str, String)>) {
+    let (rig, files) = moving_rig("1.8.2");
+    let mut tsc = npm(&["7.0.2", "7.0.3"]);
+    tsc["versions"]["7.0.3"]["dist"] = json!({ "integrity": sha512(b"tsc tarball") });
+    let rig = rig
+        .json(
+            "https://nodejs.org/dist/index.json",
+            json!([{"version": "v22.1.0"}, {"version": "v22.2.0"}]),
+        )
+        .json(
+            "https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent",
+            npm(&["1.4.0", "1.5.0"]),
+        )
+        .json(
+            "https://registry.npmjs.org/@typescript%2Ftypescript-linux-x64",
+            tsc,
+        );
+    (rig, files)
+}
+
+/// A world that answers nothing: for a law whose run must never ask the
+/// site, every reading is an error of its own and every command a miss.
+pub(crate) fn mute_rig() -> Fake {
+    Fake::default()
 }
 
 fn tree() -> TestDir {

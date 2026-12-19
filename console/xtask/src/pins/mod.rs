@@ -43,9 +43,10 @@ mod text;
 mod tools;
 
 pub use curl::{AnonCurl, Page, Pages, PAGE};
+pub use tools::World;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use serde_json::Value;
 use std::fs;
@@ -55,7 +56,7 @@ use std::process::{Command, Stdio};
 use tehas_core::outln;
 use tehas_ports::{Outcome, Release, Sent, Tag};
 use text::{Held, Moved, Ver};
-use tools::{World, CADDY_FILES, TOOLS};
+use tools::{CADDY_FILES, TOOLS};
 
 pub fn main(given: &[String], pages: &Pages) -> u8 {
     let (cmd, rest) = match given.split_first() {
@@ -112,15 +113,19 @@ pub fn carries(mut present: impl FnMut(&str) -> bool) -> bool {
 /// tag-release calls this module itself and proposes a pull request with
 /// the moves; a failed move may have left the tree half moved, and its
 /// caller throws the tree away.
-pub fn move_release(root: &Path, release: &str, pages: &Pages) -> Result<Vec<String>, String> {
-    run(
-        root,
-        Some(release),
-        &Curl {
-            pages,
-            curl: "curl",
-        },
-    )
+pub fn move_release(root: &Path, release: &str, world: &dyn World) -> Result<Vec<String>, String> {
+    run(root, Some(release), world)
+}
+
+/// The world a shipped run reads through: the plain anonymous `curl` reads
+/// of [`AnonCurl::on_path`]'s pages, the same the pins command itself
+/// makes. A caller that runs the move over other pages hands its own world
+/// to [`move_release`] beside it; nothing here picks a world by itself.
+pub fn real_world(pages: &Pages) -> impl World + '_ {
+    Curl {
+        pages,
+        curl: "curl",
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {

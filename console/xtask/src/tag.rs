@@ -917,7 +917,13 @@ impl Drop for Scratch {
 
 /// The task: `root` is the checkout the script lives in. Returns the exit
 /// status; every line it says is on stderr, the tag on stdout.
-pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs) -> u8 {
+pub fn run(
+    a: &Args,
+    root: &Path,
+    code_host: &dyn CodeHost,
+    programs: &Programs,
+    pins_world: &dyn crate::pins::World,
+) -> u8 {
     let git = || {
         let mut c = Command::new("git");
         c.current_dir(root);
@@ -1208,6 +1214,7 @@ pub fn run(a: &Args, root: &Path, code_host: &dyn CodeHost, programs: &Programs)
         verify: a.verify,
         code_host,
         programs,
+        pins_world,
     };
 
     if let Some(code) = polyfills(&ctx, a, &scratch.dir.0, &head, &next) {
@@ -1291,6 +1298,10 @@ struct Ctx<'a> {
     verify: bool,
     code_host: &'a dyn CodeHost,
     programs: &'a Programs,
+    /// The world the pins move reads through, handed in by the caller: the
+    /// plain anonymous curl reads for a shipped run, a rig's answers for a
+    /// law that runs the move in process.
+    pins_world: &'a dyn crate::pins::World,
 }
 
 impl Ctx<'_> {
@@ -1952,8 +1963,7 @@ fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
         say!("tag-release: {open} moves the pinned tools; merge it, then tag. Nothing was tagged");
         return Some(2);
     }
-    let pages = crate::pins::AnonCurl::on_path().pages();
-    let moves = match crate::pins::move_release(ctx.tree, next, &pages) {
+    let moves = match crate::pins::move_release(ctx.tree, next, ctx.pins_world) {
         Ok(moves) => moves,
         Err(e) => {
             say!("tag-release: pins: {e}");

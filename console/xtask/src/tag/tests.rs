@@ -391,6 +391,9 @@ struct Remote {
     dir: TestDir,
     code: World,
     up_world: std::cell::RefCell<World>,
+    /// The world the pins move reads through: the pins module's own rig
+    /// when a law planted a moving head, a mute world otherwise.
+    pins: std::cell::RefCell<Option<crate::pins::tests::Fake>>,
 }
 
 /// The code host of a fixture: the ports' fake answering every question.
@@ -494,6 +497,7 @@ impl Remote {
             dir: TestDir::new("xtask-tag"),
             code: World::new().named(PROJECT),
             up_world: std::cell::RefCell::new(World::new().named(UP)),
+            pins: std::cell::RefCell::new(None),
         };
         r.git(&["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
         r.git(&["init", "--quiet", "-b", "main", "up"]);
@@ -557,11 +561,15 @@ impl Remote {
     /// in bin/ answers a green run with the proofs on the head, so a case
     /// reaches its decisions without naming the gate.
     fn run(&self, v: &[&str]) -> u8 {
+        let pins = self.pins.borrow();
+        let mute = crate::pins::tests::mute_rig();
+        let world: &dyn crate::pins::World = pins.as_ref().unwrap_or(&mute);
         run(
             &args(v),
             &self.dir.join("work"),
             &self.asks(),
             &self.programs(),
+            world,
         )
     }
 
@@ -1314,11 +1322,15 @@ impl Remote {
     /// gate before a pull request the task opens runs here, as it did.
     fn tag(&self, v: &[&str]) -> (u8, String) {
         listen();
+        let pins = self.pins.borrow();
+        let mute = crate::pins::tests::mute_rig();
+        let world: &dyn crate::pins::World = pins.as_ref().unwrap_or(&mute);
         let status = run(
             &args(v),
             &self.dir.join("work"),
             &self.asks(),
             &self.programs(),
+            world,
         );
         (status, heard())
     }
@@ -1701,6 +1713,95 @@ impl Remote {
         self.write("up/tools/vendor-solid/src/main.rs", "// the kit's pins\n");
         self.commit("carry pins");
     }
+
+    /// A head whose pinned tools the module really moves in process: every
+    /// pin at the newest its source has and `jq` alone at `jq_from`, so
+    /// `jq` is the one tool the move takes, over the pins module's own
+    /// world answering every read. This is the seam the three laws of the
+    /// moved flow run on: no stub of pins stands on the road.
+    fn pinned_moving(&self, jq_from: &str) {
+        self.planted(crate::pins::tests::moving_rig(jq_from));
+    }
+
+    /// A head where every pinned tool stands at the newest its source has
+    /// and none is held back: the move reads every source, writes nothing,
+    /// and the head goes on to its tag.
+    fn pinned_newest(&self) {
+        self.planted(crate::pins::tests::newest_rig());
+    }
+
+    fn planted(&self, (rig, files): (crate::pins::tests::Fake, Vec<(&'static str, String)>)) {
+        self.released();
+        for (path, text) in files {
+            self.write(&format!("up/{path}"), &text);
+        }
+        self.commit("carry pins");
+        *self.pins.borrow_mut() = Some(rig);
+    }
+}
+
+#[test]
+fn pinned_tools_that_move_go_to_a_pull_request_and_nothing_is_tagged() {
+    let r = Remote::new();
+    r.pinned_moving("1.8.1");
+    // The branch the task pushes, as the code host then has it.
+    r.code.push("pins-v0.1.1", "pushed", "t");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 2, "{heard}");
+    says(&heard, "tag-release: moved jq: 1.8.1 to 1.8.2");
+    let link = &r.opened_links()[0];
+    says(
+        &heard,
+        &format!("{link} moves them; merge it, then tag. Nothing was tagged"),
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+    assert_eq!(r.calls("verify"), "ran\n");
+    let opened = r.opened();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(
+        (opened[0].head.as_str(), opened[0].base.as_str()),
+        ("pins-v0.1.1", "main")
+    );
+    assert_eq!(
+        opened[0].title,
+        "Move the pinned tools to the newest minor and patch"
+    );
+    let Body::Text(body) = &opened[0].body else {
+        panic!("a body as text")
+    };
+    assert!(body.contains("- moved jq: 1.8.1 to 1.8.2"), "{body}");
+    let env = r.origin(&["show", "pins-v0.1.1:host/versions.env"]);
+    assert!(env.contains("JQ_VERSION=1.8.2\n"), "{env}");
+    assert_eq!(
+        r.origin(&["rev-parse", "pins-v0.1.1^"]),
+        r.origin(&["rev-parse", "main"])
+    );
+    assert_eq!(
+        r.git(&["-C", "work", "worktree", "list"]).lines().count(),
+        1
+    );
+}
+
+#[test]
+fn pinned_tools_that_are_all_at_their_newest_let_the_head_be_tagged() {
+    let r = Remote::new();
+    r.pinned_newest();
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 0, "{heard}");
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+    assert!(r.opened().is_empty());
+}
+
+#[test]
+fn a_gate_that_fails_with_the_pinned_tools_moved_pushes_nothing() {
+    let r = Remote::new();
+    r.pinned_moving("1.8.1");
+    r.write("verify_rc", "1");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "the gate failed with the pinned tools moved");
+    assert_eq!(r.origin(&["branch", "--list", "pins-*"]), "");
+    assert!(r.opened().is_empty());
 }
 
 #[test]
@@ -2169,7 +2270,12 @@ fn checkout_with_remote(dir: &TestDir, url: &str) -> PathBuf {
 }
 
 /// The release tool over the checkout at `root`, its code host `asks`.
-fn tool_over<'a>(root: &'a Path, asks: &'a Asks, programs: &'a Programs) -> Ctx<'a> {
+fn tool_over<'a>(
+    root: &'a Path,
+    asks: &'a Asks,
+    programs: &'a Programs,
+    pins_world: &'a dyn crate::pins::World,
+) -> Ctx<'a> {
     Ctx {
         root,
         tree: root,
@@ -2178,6 +2284,7 @@ fn tool_over<'a>(root: &'a Path, asks: &'a Asks, programs: &'a Programs) -> Ctx<
         verify: false,
         code_host: asks,
         programs,
+        pins_world,
     }
 }
 
@@ -2199,7 +2306,7 @@ fn a_plain_remote_line_names_the_project_with_no_call_to_the_code_host() {
         let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
         let programs = Programs::default();
         assert_eq!(
-            tool_over(&repo, &asks, &programs).project(),
+            tool_over(&repo, &asks, &programs, &crate::pins::tests::mute_rig()).project(),
             Ok(PROJECT.to_string()),
             "{url}"
         );
@@ -2222,7 +2329,7 @@ fn a_line_the_parse_cannot_read_still_asks_the_code_host_view() {
         let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
         let programs = Programs::default();
         assert_eq!(
-            tool_over(&repo, &asks, &programs).project(),
+            tool_over(&repo, &asks, &programs, &crate::pins::tests::mute_rig()).project(),
             Ok(PROJECT.to_string()),
             "{url}"
         );
@@ -2240,7 +2347,10 @@ fn a_view_that_names_no_project_still_refuses_with_78() {
         ..Asks::plain(World::new(), World::new())
     };
     let programs = Programs::default();
-    assert_eq!(tool_over(&repo, &asks, &programs).project(), Err(78));
+    assert_eq!(
+        tool_over(&repo, &asks, &programs, &crate::pins::tests::mute_rig()).project(),
+        Err(78)
+    );
     assert_eq!(
         heard(),
         "tag-release: the remote origin names no project of the code host; nothing was tagged\n"
