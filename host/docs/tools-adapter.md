@@ -179,7 +179,10 @@ A cycle's container is never given the app's own token, its directory or the
 key. `tehas work` makes the cycle's token with
 `tehasbot adapter-token --cycle` and gives the container
 `~/tehas/state/adapter-cycle` read-only at `/run/tehas/github` and at
-`/run/tehas/adapter`, and the token as its first `GH_TOKEN` (#1814). What a cycle pushes, opens and comments carries
+`/run/tehas/adapter` (#1814). The folder holds two files: the token, and the
+name git sends with it, kept fresh together and never apart: a reader never
+finds a token without its name, and a container starts at no folder that
+lacks either. No container is given a token as a variable. What a cycle pushes, opens and comments carries
 the app's `<slug>[bot]` login, the same as the host's. `tehas work` renews the
 cycle's token every 5 minutes while the cycle runs. If it cannot make the
 token, no cycle starts. `GH_CYCLE_TOKEN` and `TEHAS_CYCLE_LOGIN` are refused
@@ -213,12 +216,15 @@ host's answer.
 A planning turn's and a manual session's container is given
 `~/tehas/state/adapter-session` read-only at `/run/tehas/github` and at
 `/run/tehas/adapter`, never the key
-or the app's own token, and that token as its `GH_TOKEN`, minted
+or the app's own token, its token minted
 through the upstream when one is named. The
 image's `gh` (`host/sandbox/gh-shim`, before `/usr/bin/gh` on its `PATH`) reads
-the token there at every call, and git's helper asks that `gh`; without the
-directory it uses `GH_TOKEN`. A cycle's container reads the cycle's token
-directory the same way. A call GitHub refuses for a rate
+the token there at every call, and a container's git runs the installed helper
+`/usr/local/bin/tehas-git-credential` (`host/sandbox/tehas-git-credential`)
+asked with the one origin of the vetted entry; the helper answers from the two
+files of the adapter directory for that origin alone, and nothing otherwise.
+The push check before a cycle signs from the cycle's folder, mounted
+read-only the same way. A call GitHub refuses for a rate
 limit is tried once more after 60 seconds, and only that call; a call that
 reads standard input is not retried.
 

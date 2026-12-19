@@ -24,6 +24,8 @@ use tehas_adapter_api::http::wire::{
 use tehas_adapter_api::http::Gate;
 use tehas_ports::{At, Secret, Sent, Token};
 
+use crate::egress::direct::Direct;
+
 use super::*;
 
 /// A fixture of `tests/fixtures/upstream`, made by its `make.sh`.
@@ -2012,6 +2014,110 @@ fn sink_into(
         resolved: &spec.resolved,
     };
     up.send_into(&out, limit, into)
+}
+
+/// The direct wire of the package law: the entry's one host of no
+/// credential, the shared client's own pinned client (the local TLS
+/// server holds its certificate by pinned keys, which no compiled-in
+/// root store carries), and the port of that server, so `Direct`
+/// itself runs the streamed road end to end.
+fn direct_road(port: u16) -> Direct {
+    let name = ServerName::try_from(NAME).expect("the law's host is a name");
+    let chain = CertificateDer::pem_slice_iter(&fixture("client-long.pem"))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("the law's client certificate reads");
+    let key = PrivateKeyDer::from_pem_slice(&fixture("client-long-key.pem"))
+        .expect("the law's client key reads");
+    let tls = client(
+        Arc::new(provider()),
+        name,
+        vec![pin("upstream-a")],
+        chain,
+        key,
+        today,
+    )
+    .expect("the law's direct client builds");
+    Direct::for_laws(&[(NAME, false)], tls, port)
+}
+
+/// The streamed read the direct road runs brings a whole package into
+/// the writer, and the law judges it on the direct road itself: the
+/// request goes to `Direct` as the Wire it is, whose own locks, whose
+/// plain-encoding request and whose streamed read all stand tried
+/// against the local TLS server. An answer of sixty MiB, far past the
+/// sixteen the plain read holds itself to, arrives whole under the
+/// size the row expects; the request asks its bytes plain; and one
+/// byte over that size is refused with the bytes already written left
+/// written, never to be taken for the file
+/// (tehas-app/tehas-factory#5526).
+#[test]
+fn the_direct_road_streams_a_whole_package_past_the_answer_cap() {
+    const PACKAGE: usize = 60 << 20;
+    const ANSWER_CAP: u32 = 16 << 20;
+    let body = vec![b'p'; PACKAGE];
+    let answer = answer_bytes(FINE, &[("content-type", "application/octet-stream")], &body);
+    let url = "https://upstream.test/package.bin"
+        .parse()
+        .expect("the law's URL parses");
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let out = Outgoing {
+        origin: "api",
+        method: "GET",
+        url: &url,
+        headers: &[],
+        credential: None,
+        body: None,
+        deadline: Instant::now() + Duration::from_secs(120),
+        answer: ANSWER_CAP,
+        class: Credential::None,
+        call: "adapter.download",
+        until: SystemTime::now() + Duration::from_secs(120),
+        request: None,
+        bound: None,
+        resolved: &resolved,
+    };
+    // The whole package, under a row's size that holds it: it arrives
+    // entire through the direct wire, though the plain read would
+    // have refused it at the cap.
+    let f = fake(A, vec![Act::Answer(answer.clone())]);
+    let mut wire = direct_road(f.port);
+    let mut written: Vec<u8> = Vec::new();
+    match wire.send_into(&out, PACKAGE as u64 + (1 << 20), &mut written) {
+        Ok(answered) => assert_eq!(answered.status, FINE, "the package streams through"),
+        Err(why) => panic!("the package streams through: {why:?}"),
+    }
+    assert_eq!(written.len(), PACKAGE, "the whole of it reaches the writer");
+    assert!(
+        written.iter().all(|&b| b == b'p'),
+        "the bytes that came are the bytes written"
+    );
+    // The direct road asks its bytes plain, as the upstream's sink
+    // request does: the stream that reached the writer is the file's
+    // own, not a peer's compression of it.
+    let asked = String::from_utf8_lossy(&f.plain()).to_ascii_lowercase();
+    assert!(
+        asked.contains("accept-encoding: identity"),
+        "the request asked its bytes plain"
+    );
+    drop(f);
+    // One byte over the size the row expects is refused, and what the
+    // stream had already written stays written: the answer never said
+    // it was whole, and those bytes are the caller's to throw away.
+    let f = fake(A, vec![Act::Answer(answer)]);
+    let mut wire = direct_road(f.port);
+    let mut partial: Vec<u8> = Vec::new();
+    assert_eq!(
+        wire.send_into(&out, PACKAGE as u64 - 1, &mut partial)
+            .map(|_| ()),
+        Err(Fault::TooLarge),
+        "one byte over the row's size is refused"
+    );
+    assert!(
+        !partial.is_empty() && (partial.len() as u64) < PACKAGE as u64,
+        "the bytes the stream wrote stay written: {}",
+        partial.len()
+    );
+    drop(f);
 }
 
 /// A sink's gzipped 200 inflates under the gate's own answer cap, never

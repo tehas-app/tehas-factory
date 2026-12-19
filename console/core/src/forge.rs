@@ -160,78 +160,6 @@ impl GhRunner for Bounded {
     }
 }
 
-/// A runner that tries a read again on a bad minute under the rule of
-/// `tehas_core::retry`, for a handle over an adapter that tries nothing
-/// twice of its own: `tehas tidy` and `tehasbot status` read the tickets
-/// port through it. A write is never tried again: only `run` and
-/// `run_answer` of a read go through the rule.
-#[cfg(feature = "mask")]
-pub struct Retried<R> {
-    pub inner: R,
-    pub budget: crate::retry::Budget,
-    pub sleep: fn(u64),
-}
-
-#[cfg(feature = "mask")]
-impl<R: GhRunner> GhRunner for Retried<R> {
-    fn run(&mut self, args: &[&str]) -> Result<String, String> {
-        self.run_answer(args).map_err(|f| f.why)
-    }
-
-    fn run_input(&mut self, args: &[&str], input: &str) -> Result<String, String> {
-        self.inner.run_input(args, input)
-    }
-
-    fn run_answer(&mut self, args: &[&str]) -> Result<String, Failed> {
-        use crate::call::Ran;
-        use crate::retry::retry_with;
-        let Retried {
-            inner,
-            budget,
-            sleep,
-        } = self;
-        let mut last = None;
-        let outcome = retry_with(
-            &mut || match inner.run_answer(args) {
-                Ok(out) => Ran {
-                    status: Some(0),
-                    out,
-                    err: String::new(),
-                    truncated: false,
-                    unread: false,
-                },
-                Err(f) => {
-                    let ran = Ran {
-                        status: (!f.why.contains("ran out of its")).then_some(1),
-                        out: String::new(),
-                        err: f.why.clone(),
-                        truncated: false,
-                        unread: false,
-                    };
-                    last = Some(f);
-                    ran
-                }
-            },
-            budget,
-            retried_now,
-            &mut |secs| (*sleep)(secs),
-        );
-        if outcome.ran.ok() {
-            return Ok(outcome.ran.out);
-        }
-        Err(last.unwrap_or(Failed {
-            why: outcome.ran.err,
-            answer: None,
-        }))
-    }
-}
-
-/// The clock the retry of a read measures its waits against.
-#[cfg(feature = "mask")]
-fn retried_now() -> Option<u64> {
-    u64::try_from(crate::time::now()).ok()
-}
-
 #[cfg(feature = "mask")]
 impl Bounded {
     fn call(&mut self, args: &[&str], input: Option<&str>) -> Result<String, Failed> {
@@ -658,8 +586,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "0\n");
     }
 
-    use super::{Bounded, Counted, Failed, GhRunner, Retried};
-    use crate::retry::Budget;
+    use super::{Bounded, Counted, Failed, GhRunner};
     use std::time::{Duration, Instant};
 
     /// A runner whose program writes each argument on a line of `args` and
@@ -1051,68 +978,5 @@ mod tests {
             Err("this runner takes no input".to_string())
         );
         assert_eq!(plain.0, 0);
-    }
-
-    /// gh for the tickets handle: the answers in order, then the last
-    /// again, each call counted.
-    struct Answers {
-        answers: Vec<Result<String, Failed>>,
-        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl GhRunner for Answers {
-        fn run(&mut self, args: &[&str]) -> Result<String, String> {
-            self.run_answer(args).map_err(|f| f.why)
-        }
-
-        fn run_answer(&mut self, _: &[&str]) -> Result<String, Failed> {
-            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.answers[n.min(self.answers.len() - 1)].clone()
-        }
-    }
-
-    fn retried(
-        answers: Vec<Result<String, Failed>>,
-    ) -> (
-        Retried<Answers>,
-        std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let r = Retried {
-            inner: Answers {
-                answers,
-                calls: calls.clone(),
-            },
-            budget: Budget::new(),
-            sleep: |_| {},
-        };
-        (r, calls)
-    }
-
-    fn failed(why: &str, answer: Option<&str>) -> Result<String, Failed> {
-        Err(Failed {
-            why: why.to_string(),
-            answer: answer.map(str::to_string),
-        })
-    }
-
-    #[test]
-    fn the_read_of_the_closers_is_asked_again_on_a_bad_minute() {
-        let bound = "gh ran out of its 1s bound";
-        let (mut r, calls) = retried(vec![failed(bound, None), Ok("{}".to_string())]);
-        assert_eq!(r.run_answer(&[]), Ok("{}".to_string()));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-
-        let (mut r, calls) = retried(vec![failed(bound, None)]);
-        assert_eq!(r.run(&[]), Err(bound.to_string()));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn a_failure_that_is_no_bad_minute_is_asked_once_and_keeps_its_answer() {
-        let answer = "{\"data\":{\"repository\":{\"i3\":null}}}";
-        let (mut r, calls) = retried(vec![failed(": exit 1", Some(answer))]);
-        assert_eq!(r.run_answer(&[]), failed(": exit 1", Some(answer)));
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

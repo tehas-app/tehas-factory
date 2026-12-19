@@ -735,7 +735,14 @@ esac"####,
     esac ;;
   image) [ -e "$T/fx/image.label" ] || exit 1; cat "$T/fx/image.label" ;;
   rm) [ ! -e "$T/fx/orphan-$3" ] || echo "$3" ;;
-  run) [ -e "$T/fx/caps.json" ] || exit 1; cat "$T/fx/caps.json" ;;
+  run) case "$*" in
+      # The poll's question whether the image carries the credential helper
+      # of a container's git: it does, as every image built with this host,
+      # unless the case takes it away with $T/fx/image.old. Every other
+      # run is the capability probe, answered from fx/caps.json.
+      *"-x /usr/local/bin/tehas-git-credential"*) [ ! -e "$T/fx/image.old" ] || exit 1 ;;
+      *) [ -e "$T/fx/caps.json" ] || exit 1; cat "$T/fx/caps.json" ;;
+    esac ;;
 esac"####,
     ),
     // df of the file system its second argument names: fx/free, or
@@ -1595,6 +1602,7 @@ impl World {
         ] {
             let d = home.token_dir(dir);
             fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("user"), "tehas-bot[bot]\n").unwrap();
             fs::write(d.join("token"), format!("ghs_{token}\n")).unwrap();
             fs::write(d.join("token.expires"), format!("{until}\n")).unwrap();
         }

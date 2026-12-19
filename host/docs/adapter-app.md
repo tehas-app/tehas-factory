@@ -229,8 +229,11 @@ named stops every command with exit 78; take them out too.
 - A cycle's container is never given the app's own token. It gets a second
   token from the same app, narrowed to the product repository with Contents
   and Pull requests write and Issues read (#1814): `tehasbot adapter-token --cycle`
-  makes it and keeps it in `~/tehas/state/adapter-cycle`. The container is
-  given that directory read-only, and the token as its first `GH_TOKEN`. The
+  makes it and keeps it in `~/tehas/state/adapter-cycle`, beside the name git
+  sends with it. The container is given that directory read-only, at
+  `/run/tehas/github` and at `/run/tehas/adapter`, and no token as a variable:
+  its git asks the installed helper of the image, which answers from those two
+  files alone. The
   cycle's pull request and comments carry the app's `<slug>[bot]` login, so no
   user account is behind a cycle and none can be suspended. Without the
   narrowed token no cycle starts. A planning turn's and a manual session's container is given a token

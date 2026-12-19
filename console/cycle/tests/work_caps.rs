@@ -880,9 +880,19 @@ fn the_push_checks_container_gets_the_workspace_the_same_variables_and_the_secur
     assert_eq!(sorted(security_of(&pa, "--cap-add")), ["CHOWN", "FOWNER"]);
     // The whole line is counted, not just the block security_line matches.
     assert_eq!(count_of(&pa, "--tmpfs"), 1);
+    // The workspace, and the cycle's credential folder read-only beside it:
+    // the check's git signs from the two files there, as a cycle's does.
     assert_eq!(
         security_of(&pa, "-v"),
-        [format!("{}:{}", w.ws.display(), w.inside.display())]
+        [
+            format!("{}:{}", w.ws.display(), w.inside.display()),
+            format!(
+                "{}:/run/tehas/adapter:ro",
+                Home::new(&w.home)
+                    .token_dir(tehas_core::home::TokenDir::Cycle)
+                    .display()
+            ),
+        ]
     );
     assert_eq!(names(security_of(&pa, "-e")), want_with(&["HOME"]));
     assert_eq!(
@@ -1143,7 +1153,10 @@ fn the_helper_a_containers_git_runs_is_the_one_key_and_the_one_command() {
     );
     assert_eq!(
         env_values(&w, "GIT_CONFIG_VALUE_1"),
-        ["!gh auth git-credential"]
+        [format!(
+            "{} https://github.com",
+            tehas_core::sandbox::CREDENTIAL_HELPER
+        )]
     );
     // The first value is empty on purpose: it ends any list an operator's file
     // left before it.

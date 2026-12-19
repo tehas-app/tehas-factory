@@ -37,6 +37,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's file the law child writes what it said to",
     ),
     (
+        "TEHAS_PINWORLD_DIR",
+        "a test's folder with the files of the published plugin package, read by the laws of the adapter host over them",
+    ),
+    (
         "TEHAS_WORK_LAW_SERVED",
         "a test's mark that the law child answers through the served path",
     ),

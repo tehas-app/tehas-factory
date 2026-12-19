@@ -137,7 +137,7 @@ fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
     has(
         &w.calls("fake-finish"),
         &format!(
-            "finish 7 --home {} --repo acme/widget --default main --reason The cycle stopped because its push failed on GitHub's side (HTTP 502). The poll finished it from the kept workspace on its own, try 1 of 3.",
+            "finish 7 --home {} --repo acme/widget --default main --reason The cycle stopped because its push failed on the code host's side (HTTP 502). The poll finished it from the kept workspace on its own, try 1 of 3.",
             w.home.display()
         ),
     );
@@ -147,7 +147,7 @@ fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
         "{:?}",
         said_of(&world, 7)
     );
-    has(&r.out, "auto-finish #7: opened https://github.com/acme/widget/pull/90, try 1 of 3: its push failed on GitHub's side (HTTP 502)");
+    has(&r.out, "auto-finish #7: opened https://github.com/acme/widget/pull/90, try 1 of 3: its push failed on the code host's side (HTTP 502)");
     assert!(!record(&w).exists());
     assert_eq!(w.calls("fake-start"), "");
     // The wiring: one note of the ports, done, and no gh ran. What the
@@ -163,19 +163,23 @@ fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
 }
 
 #[test]
-fn a_pull_request_that_fails_429_three_times_stops_after_3_tries_and_is_left_for_the_ask() {
+fn a_pull_request_the_finish_times_out_on_three_times_stops_after_3_tries_and_is_left_for_the_ask()
+{
     let (w, served, world) = stopped("pr", true, "HTTP 429", true);
     // The finished cycle ran on alice's proven approval: what the poll's
     // own finish now rests on.
     w.t_ended(7, "alice", "approved", &[]);
+    // The stub stands in for a finish the bound ended: the line a timed-out
+    // finish leaves, so the poll counts the try and asks again. The words a
+    // refusal says name nothing.
     w.fx(
         "finish-says",
-        "could not open the draft: HTTP 429: Too Many Requests\n",
+        "tehas-cycle finish did not end within 600 seconds\n",
     );
     let r = w.poll();
     has(
         &r.out,
-        "auto-finish #7: try 1 of 3 failed on GitHub's side: could not open the draft: HTTP 429",
+        "auto-finish #7: try 1 of 3 failed on the code host's side: tehas-cycle finish did not end within 600 seconds",
     );
     assert_eq!(read_record(&w)["tries"].as_array().unwrap().len(), 1);
     // Too soon for the second.

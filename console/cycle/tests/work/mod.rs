@@ -78,8 +78,7 @@ pub const PUSH_SAYS: &str = "fatal: could not read from remote repository";
 /// What the cycle's container is given (AGENTS.md rule 4): its variables, by
 /// name, in the order the shell tests list them.
 #[allow(dead_code)] // each test file uses a part of this module
-pub const WANT: &str = "GH_TOKEN
-GIT_CONFIG_COUNT
+pub const WANT: &str = "GIT_CONFIG_COUNT
 GIT_CONFIG_KEY_0
 GIT_CONFIG_KEY_1
 GIT_CONFIG_KEY_2
@@ -280,7 +279,18 @@ if [ "$1" = image ]; then
   exit
 fi
 printf "%s\n" "$@" >"$T/calls/docker.args.$$"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token"
+printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
+# The same line beside the call it belongs to, so a law can ask what one
+# named client carried (tehas-app/tehas-factory#5087).
+printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env.$$"
+# The start's question to the image about its credential helper: recorded,
+# and $T/helper.absent makes the image answer that it lacks the file
+# (tehas-app/tehas-factory#5087).
+case " $* " in
+  *"-x /usr/local/bin/tehas-git-credential "*)
+    [ ! -e "$T/helper.absent" ] || exit 1
+    exit 0 ;;
+esac
 prev=""
 for a in "$@"; do
   if [ "$prev" = --cidfile ]; then
@@ -1034,6 +1044,7 @@ impl World {
             (TokenDir::Session, "session"),
         ] {
             let dir = home.token_dir(dir);
+            self.home_file(dir.join("user"), "tehas-bot[bot]\n");
             self.home_file(dir.join("token"), format!("ghs_{token}\n"));
             self.home_file(dir.join("token.expires"), format!("{until}\n"));
         }
@@ -1277,9 +1288,13 @@ impl World {
         self.docker_call(&["set -e"])
     }
 
-    /// The words of the docker call that checks the push before the cycle.
+    /// The words of the docker call that checks the push before the cycle:
+    /// the one that pushes the preflight refspec, found by what it is, not
+    /// by its place. The helper question of the start asks the image with
+    /// its own `--entrypoint test` run (tehas-app/tehas-factory#5087), and
+    /// stands before the check; the refspec line belongs to the check alone.
     pub fn preflight_args(&self) -> Vec<String> {
-        self.docker_call(&["--entrypoint"])
+        self.docker_call(&["HEAD:refs/heads/tehas-preflight"])
     }
 
     /// The values that follow `flag` in the cycle's words, e.g. every -v.
