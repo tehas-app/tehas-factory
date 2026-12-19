@@ -489,6 +489,31 @@ const DROPPED: [(&str, &str); 4] = [
     ),
 ];
 
+/// Every dropped name must still name a `key=` line of a shipped unit,
+/// or the list above has quietly gone stale. Its own test runs the check
+/// where no service manager stands: the four laws below skip where the
+/// sandbox hides their place, and the guard must not skip with them.
+fn check_dropped_name_keys() {
+    let shipped = [
+        include_str!("../../../host/plugins/tehas-op.socket"),
+        include_str!("../../../host/plugins/tehas-op.service"),
+    ];
+    for (key, why) in DROPPED {
+        assert!(
+            shipped.iter().any(|t| t.lines().any(|l| l
+                .trim_start()
+                .split_once('=')
+                .is_some_and(|(k, _)| k.trim_end() == key))),
+            "{key} ({why}) names no line of the shipped units any more"
+        );
+    }
+}
+
+#[test]
+fn the_dropped_lines_still_name_shipped_lines() {
+    check_dropped_name_keys();
+}
+
 fn unit(words: &[&str]) -> bool {
     Command::new(SYSTEMCTL_BIN)
         .arg("--user")
@@ -515,7 +540,11 @@ impl Units {
     /// or no place the sandbox leaves in sight. `cap` is the text of the
     /// instance's `TEHAS_PLUGIN_COMPONENT_MAX`; None gives the default.
     fn load(nth: u8, cap: Option<&str>) -> Option<Units> {
-        let run = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+            eprintln!("skipped: this session gives no runtime directory to the manager");
+            return None;
+        };
+        let run = PathBuf::from(runtime);
         if !unit(&["show-environment"]) {
             eprintln!("skipped: no service manager of this user's answers here");
             return None;
@@ -552,13 +581,15 @@ impl Units {
             .map(str::to_string)
             .unwrap_or_else(|| tehas_core::plugin::door::COMPONENT_MAX.to_string());
         // plugin_unit_text gives a tmpfs to a home outside the places
-        // ProtectHome empties.
+        // ProtectHome empties: the same case it uses, /home/* | /root |
+        // /root/*, so the two renderers cannot drift.
         let tmpfs = match home.to_str() {
-            Some(h) if !(h.starts_with("/home/") || h.starts_with("/root")) => {
+            Some(h) if !(h.starts_with("/home/") || h == "/root" || h.starts_with("/root/")) => {
                 format!("TemporaryFileSystem={h}:ro")
             }
             _ => String::new(),
         };
+        check_dropped_name_keys();
         let shipped = [
             (
                 "socket",
@@ -569,21 +600,14 @@ impl Units {
                 include_str!("../../../host/plugins/tehas-op.service"),
             ),
         ];
-        for (key, why) in DROPPED {
-            assert!(
-                shipped.iter().any(|(_, t)| t
-                    .lines()
-                    .any(|l| l.split_once('=').is_some_and(|(k, _)| k == key))),
-                "{key} ({why}) names no line of the shipped units any more"
-            );
-        }
         let mut files = Vec::new();
         for (kind, text) in shipped {
             let text: String = text
                 .lines()
                 .filter(|l| {
-                    !l.split_once('=')
-                        .is_some_and(|(k, _)| DROPPED.iter().any(|(key, _)| *key == k))
+                    !l.trim_start()
+                        .split_once('=')
+                        .is_some_and(|(k, _)| DROPPED.iter().any(|(key, _)| *key == k.trim_end()))
                 })
                 .map(|l| format!("{l}\n"))
                 .collect::<String>()
