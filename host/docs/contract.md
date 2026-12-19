@@ -2082,14 +2082,17 @@ Shipped in 2.1. Nothing of the adapter is in 2.0 save the fields of its
 route table, which are on the surface list now and ship in 2.1
 ([plugins](#plugins)). `api/surface-2.1.txt` freezes the setting
 `TEHAS_ADAPTER` and the field `flags.adapter`, which is `true` on every
-release while the selector is unset or empty.
+release while the selector is unset, empty, or names that default.
 
 The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
-role: unset or empty selects the adapter the release names as its
-default. This release takes no other value: any value,
+role: unset, empty, or the one plugin name the release's default entries
+carry selects the adapter the release names as its default, and choosing
+that default by its name does what the line taken out does. The name is
+the entry's own word, never the label it shows a screen. This release takes
+no other value: any value,
 `on`, `off`, `1` and `0` among them, and any `plugin:` form, stops every
-command with exit 78 and names `TEHAS_ADAPTER` with the reason, before any
-call or write. Values are only added within 2.x: a value refused today may
+command with exit 78 and names `TEHAS_ADAPTER` with the reason, a line
+naming the one value it takes, before any call or write. Values are only added within 2.x: a value refused today may
 be accepted by a later 2.x release, and a value once accepted never changes
 its meaning. `plugin:<name>@<40 lower hex>` is the planned admin pin, the
 full commit of a blessed plugin: it is not accepted yet, and its form is
