@@ -1052,7 +1052,10 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     let read_at = sr(&w, ".queueAt");
     fs::remove_file(w.live_file("health.json")).unwrap();
     // The read of the list of issues in work asks the site, which does not
-    // answer: the lists rest on the file before.
+    // answer: the lists rest on the file before. A server failure is one the
+    // retry rule passes and the answer comes at once, so the run has the
+    // time and asks the list once more; the answer is no better and both
+    // asks are counted.
     let st2 = serve_faults(&w, open_site(), |f| {
         f.on(
             Op::Tickets(TicketsOp::List),
@@ -1065,7 +1068,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     );
     let r = w.status();
     ok(&r);
-    assert_eq!(st2.calls(Op::Tickets(TicketsOp::List)), 1);
+    assert_eq!(st2.calls(Op::Tickets(TicketsOp::List)), 2);
     has(&r.out, "WARN status: the list of issues was not read");
     assert_eq!(lists(&w), lists_before);
     assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
