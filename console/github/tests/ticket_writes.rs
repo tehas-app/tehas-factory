@@ -960,6 +960,45 @@ fn a_marker_dropped_takes_its_line_or_its_words_and_one_space() {
         .unwrap(),
         Some("A.\r\n".into())
     );
+    // A marker alone between two blank lined paragraphs goes with one of
+    // the blank lines, in either line ending.
+    assert_eq!(
+        edit_of(
+            "Do it.\n\n<!-- tehas:blocked by=3 -->\n\nMore.",
+            None,
+            &drop(MarkerKind::Blocked)
+        )
+        .unwrap(),
+        Some("Do it.\n\nMore.".into())
+    );
+    assert_eq!(
+        edit_of(
+            "Do it.\r\n\r\n<!-- tehas:blocked by=3 -->\r\n\r\nMore.",
+            None,
+            &drop(MarkerKind::Blocked)
+        )
+        .unwrap(),
+        Some("Do it.\r\n\r\nMore.".into())
+    );
+    // A run of blank lines beside the marker is read as one, and the
+    // bytes of the text itself stay as they were.
+    assert_eq!(
+        edit_of(
+            "Do it.\n\n\n<!-- tehas:blocked by=3 -->\n\nMore.",
+            None,
+            &drop(MarkerKind::Blocked)
+        )
+        .unwrap(),
+        Some("Do it.\n\n\nMore.".into())
+    );
+    // The check after the edit still refuses an edit whose text is not
+    // the item's own.
+    assert!(edit_of(
+        "Do it.\n\n<!-- tehas:blocked by=3 -->\n\nMore.",
+        Some("Not it."),
+        &drop(MarkerKind::Blocked)
+    )
+    .is_err());
 }
 
 #[test]
