@@ -81,6 +81,82 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     assert!(!fits(&word, &s), "a serial that is text");
 }
 
+/// `external`, beside `vetted_serial` in every row: a required boolean.
+/// The schema refuses a row without it and a row where it is no boolean.
+/// The schema as it stood, this one with the field taken out of a copy,
+/// refuses the new output: a script that checks against 2.1 and refuses
+/// unknown fields must take the new schema with the field.
+#[test]
+fn the_schema_holds_external_and_the_old_one_refuses_the_new_output() {
+    let s = api("plugin.schema.json");
+    let items = &s["properties"]["plugins"]["items"];
+    assert_eq!(
+        items["properties"]["external"],
+        json!({ "type": "boolean" })
+    );
+    let required = items["required"].as_array().unwrap();
+    assert!(
+        required.contains(&json!("external")),
+        "required: {required:?}"
+    );
+    let serial = required
+        .iter()
+        .position(|f| f == &json!("vetted_serial"))
+        .unwrap();
+    assert_eq!(
+        required[serial + 1],
+        json!("external"),
+        "beside vetted_serial"
+    );
+    let mut missing = api("plugin.sample.json");
+    missing["plugins"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("external")
+        .expect("the sample prints the field");
+    assert!(!fits(&missing, &s), "a row without the field");
+    let mut word = api("plugin.sample.json");
+    word["plugins"][0]["external"] = json!("yes");
+    assert!(!fits(&word, &s), "a field that is no boolean");
+    let mut num = api("plugin.sample.json");
+    num["plugins"][0]["external"] = json!(0);
+    assert!(!fits(&num, &s), "a field that is no boolean");
+    // One row of the samples says true: a plugin an accepted external
+    // entry covers, and no other row does.
+    let ready = api("plugin.ready.json");
+    assert_eq!(
+        ready["plugins"][0]["external"],
+        json!(true),
+        "the external row"
+    );
+    for (i, p) in ready["plugins"].as_array().unwrap()[1..].iter().enumerate() {
+        assert_eq!(
+            p["external"],
+            json!(false),
+            "row {} of the ready sample",
+            i + 1
+        );
+    }
+    // The schema as it stood: a copy with the field taken out. Every
+    // sample now fails it, so the changelog's warning is true.
+    let mut old = s;
+    let items = &mut old["properties"]["plugins"]["items"];
+    items["required"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f != &json!("external"));
+    items["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("external");
+    for name in ["sample", "empty", "refused", "ready", "off", "adapter"] {
+        assert!(
+            !fits(&api(&format!("plugin.{name}.json")), &old),
+            "{name} against the old schema: the new output must not fit it"
+        );
+    }
+}
+
 /// The adapter's row: the kind adapter, the pin's tag, commit and digests,
 /// no URL and no package digest; a plugin's row has none of the pin's
 /// fields. The top level names the adapter. The list has no bound of its

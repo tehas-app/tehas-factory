@@ -294,3 +294,4 @@ setting TEHAS_PLUGIN_COMPONENT_MAX
 field vetted-list.plugins[].vetted.external
 field vetted-list.plugins[].vetted.external.source
 field vetted-list.plugins[].vetted.external.wasm
+field plugin.plugins[].external

@@ -403,6 +403,12 @@ fn adapter_row(
         Some(why) => State::refused(&commit, why),
     };
     let vetted_serial = shown_serial(accepted, RELEASE_DEFAULTS, DEFAULT_ADAPTER, &commit);
+    // A list's row of the adapter's plugin is an ordinary plugin row: its
+    // standing entry can flag an external package at the pinned commit,
+    // and then this row says so like any other.
+    let external = accepted
+        .and_then(|l| vetted_entry(l, DEFAULT_ADAPTER, &commit))
+        .is_some_and(|e| e.external.is_some());
     Row {
         pin: Pin {
             name: DEFAULT_ADAPTER.to_string(),
@@ -415,7 +421,7 @@ fn adapter_row(
         tokens_today: 0,
         package_sha256: None,
         vetted_serial,
-        external: false,
+        external,
         off: None,
         annex: None,
         standing_why: Some(RUN_BY_THE_HOST.to_string()),
@@ -657,6 +663,19 @@ fn vetted_entry<'a>(
         .filter(|e| e.state == tehas_core::plugin::vetted::Word::Vetted && e.commit == commit)
 }
 
+/// What the accepted signed vetted list answers of each row: external
+/// when the list's standing entry of its plugin at its commit flags a
+/// package built outside tehas, false everywhere else. An entry without
+/// the flag and no entry at all cover nothing. One lookup per row.
+fn mark_external(rows: &mut [Row], accepted: Option<&VettedList>) {
+    for row in rows {
+        row.external = accepted
+            .as_ref()
+            .and_then(|l| vetted_entry(l, &row.pin.name, &row.pin.commit))
+            .is_some_and(|e| e.external.is_some());
+    }
+}
+
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
 /// record keeps it. The words of the listing and of the update step. A
 /// record that still reads as enabled means the next `tehas update` has
@@ -772,6 +791,7 @@ pub fn json(rows: &[Row]) -> J {
                 ("manifest_sha256", text_or_null(&r.state.manifest_sha256)),
                 ("package_sha256", text_or_null(&r.package_sha256)),
                 ("vetted_serial", r.vetted_serial.map_or(J::Null, J::int)),
+                ("external", J::bool(r.external)),
                 (
                     "standing",
                     J::str(match &r.standing_why {
@@ -999,16 +1019,7 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             // The adapter's row reads its serial from the list the update
             // stored, through the same reader, when the host has one.
             let accepted = stored_list(&home);
-            // A row whose standing vetted entry flags a package built
-            // outside tehas says so: the listing shows `external`
-            // beside the name. An entry at another commit, or no list,
-            // marks nothing.
-            for row in &mut rows {
-                row.external = accepted
-                    .as_ref()
-                    .and_then(|l| vetted_entry(l, &row.pin.name, &row.pin.commit))
-                    .is_some_and(|e| e.external.is_some());
-            }
+            mark_external(&mut rows, accepted.as_ref());
             rows.push(adapter_row(&home, &get, RELEASE_PIN, accepted.as_ref()));
             if json_out {
                 outln!("{}", json(&rows).dump());
@@ -1999,7 +2010,7 @@ mod tests {
         let bytes = b"\0asm the component";
         let sum = tehas_core::sum::sha256_hex(bytes);
         let (home, pin) = adapter_home("adapter-builtin-bytes", Some(bytes), &sum);
-        let want = "{\"api\":1,\"adapter\":\"github\",\"plugins\":[{\"name\":\"github\",\"kind\":\"adapter\",\"url\":null,\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"tag\":\"v1.0.0-rc.5\",\"asset_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"component_sha256\":\"ca58606aaa70d3a19ee787de5b8a93483818d28feb9ceb2af86f64deab0d24c1\",\"grants\":[],\"state\":\"ready\",\"refusal\":null,\"manifest_sha256\":null,\"package_sha256\":null,\"vetted_serial\":null,\"standing\":\"none\",\"standing_why\":\"the adapter this release pins, which the adapter host runs\",\"last_run\":null,\"tokens_today\":0}]}";
+        let want = "{\"api\":1,\"adapter\":\"github\",\"plugins\":[{\"name\":\"github\",\"kind\":\"adapter\",\"url\":null,\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"tag\":\"v1.0.0-rc.5\",\"asset_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"component_sha256\":\"ca58606aaa70d3a19ee787de5b8a93483818d28feb9ceb2af86f64deab0d24c1\",\"grants\":[],\"state\":\"ready\",\"refusal\":null,\"manifest_sha256\":null,\"package_sha256\":null,\"vetted_serial\":null,\"external\":false,\"standing\":\"none\",\"standing_why\":\"the adapter this release pins, which the adapter host runs\",\"last_run\":null,\"tokens_today\":0}]}";
         for get in [vars(&[]), vars(&[("TEHAS_ADAPTER", "")])] {
             assert_eq!(
                 adapter_dump(adapter_row(home.path(), &get, &pin, None)),
@@ -2008,7 +2019,7 @@ mod tests {
         }
         // A home short of the component: the refused row's answer too.
         let (bare, pin) = adapter_home("adapter-builtin-bytes-bare", None, &sum);
-        let want_refused = "{\"api\":1,\"adapter\":\"github\",\"plugins\":[{\"name\":\"github\",\"kind\":\"adapter\",\"url\":null,\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"tag\":\"v1.0.0-rc.5\",\"asset_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"component_sha256\":\"ca58606aaa70d3a19ee787de5b8a93483818d28feb9ceb2af86f64deab0d24c1\",\"grants\":[],\"state\":\"refused\",\"refusal\":\"the component is missing: libexec has no adapter/adapter.wasm\",\"manifest_sha256\":null,\"package_sha256\":null,\"vetted_serial\":null,\"standing\":\"none\",\"standing_why\":\"the adapter this release pins, which the adapter host runs\",\"last_run\":null,\"tokens_today\":0}]}";
+        let want_refused = "{\"api\":1,\"adapter\":\"github\",\"plugins\":[{\"name\":\"github\",\"kind\":\"adapter\",\"url\":null,\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"tag\":\"v1.0.0-rc.5\",\"asset_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"component_sha256\":\"ca58606aaa70d3a19ee787de5b8a93483818d28feb9ceb2af86f64deab0d24c1\",\"grants\":[],\"state\":\"refused\",\"refusal\":\"the component is missing: libexec has no adapter/adapter.wasm\",\"manifest_sha256\":null,\"package_sha256\":null,\"vetted_serial\":null,\"external\":false,\"standing\":\"none\",\"standing_why\":\"the adapter this release pins, which the adapter host runs\",\"last_run\":null,\"tokens_today\":0}]}";
         assert_eq!(
             adapter_dump(adapter_row(bare.path(), &vars(&[]), &pin, None)),
             want_refused
@@ -2387,10 +2398,14 @@ mod tests {
             let last = serde_json::json!({"kind": "refresh", "trigger": "timer", "start": 1763700000, "end": 1763700600, "result": "done", "tokens": 120000});
             (Some(last), 120000)
         };
-        assert_eq!(
-            json(&with_adapter(rows(&get, &ready, &ran, &no_record))),
-            sample("ready")
-        );
+        // The list the host accepted covers this row with an external
+        // entry: the row reads ready and says external, as the sample
+        // beside it does.
+        let mut list = signed_list(3, "floorplan", PIN);
+        flag_external(&mut list);
+        let mut external = rows(&get, &ready, &ran, &no_record);
+        mark_external(&mut external, Some(&list));
+        assert_eq!(json(&with_adapter(external)), sample("ready"));
         assert!(text(&rows(&get, &ready, &ran, &no_record))[0]
             .ends_with("\tlast run: refresh timer, done\ttokens today: 120000"));
         let refused = |_: &str| Some(State::refused(PIN, "view is asked and not granted"));
@@ -2448,7 +2463,7 @@ mod tests {
             kind: Kind::Plugin,
         };
         let want = format!(
-            r#"{{"api":1,"adapter":"github","plugins":[{{"name":"floorplan","kind":"plugin","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
+            r#"{{"api":1,"adapter":"github","plugins":[{{"name":"floorplan","kind":"plugin","url":"{URL}","commit":"{PIN}","grants":["view"],"state":"ready","refusal":null,"manifest_sha256":null,"package_sha256":"{}","vetted_serial":7,"external":false,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
             "a".repeat(64)
         );
         assert_eq!(json(std::slice::from_ref(&r)), J::parse(&want).unwrap());
@@ -2483,6 +2498,106 @@ mod tests {
         assert!(lines[0].starts_with("floorplan\t"), "{lines:?}");
     }
 
+    /// The entry of `list`'s plugin flags a package built outside tehas,
+    /// unblessed as such an entry is: the same lookup the listing uses.
+    fn flag_external(list: &mut VettedList) {
+        let e = list.plugins[0].vetted.as_mut().unwrap();
+        e.blessed = false;
+        e.external = Some(tehas_core::plugin::vetted::External {
+            wasm: std::collections::BTreeMap::from([(
+                "floorplan.wasm".to_string(),
+                tehas_core::plugin::vetted::ExternalWasm {
+                    sha256: "e".repeat(64),
+                },
+            )]),
+            source: format!("acme/tehas-plugin-floorplan@{}", e.commit),
+        });
+    }
+
+    /// `--json` prints `external` beside `vetted_serial` in every row, of
+    /// the same answer the listing gives beside the name: true where the
+    /// accepted list's standing entry carries the external flag, false
+    /// where the entry lacks it and where no entry covers the row.
+    #[test]
+    fn the_json_prints_external_beside_the_vetted_serial() {
+        let get = vars(&[("TEHAS_PLUGINS", &floorplan())]);
+        let dumped =
+            |rows: &[Row]| serde_json::from_str::<serde_json::Value>(&json(rows).dump()).unwrap();
+        // The accepted entry flags a package built outside tehas.
+        let mut list = signed_list(4, "floorplan", PIN);
+        flag_external(&mut list);
+        let mut marked = rows(&get, &none, &never, &no_record);
+        mark_external(&mut marked, Some(&list));
+        assert_eq!(
+            dumped(&marked)["plugins"][0]["external"],
+            serde_json::json!(true)
+        );
+        assert!(
+            json(&marked)
+                .dump()
+                .contains("\"vetted_serial\":null,\"external\":true"),
+            "beside vetted_serial: {}",
+            json(&marked).dump()
+        );
+        assert!(
+            text(&marked)[0].starts_with("floorplan external\t"),
+            "{:?}",
+            text(&marked)
+        );
+        // A standing entry without the flag: false, and the name plain.
+        let mut plain = rows(&get, &none, &never, &no_record);
+        mark_external(&mut plain, Some(&signed_list(4, "floorplan", PIN)));
+        assert_eq!(
+            dumped(&plain)["plugins"][0]["external"],
+            serde_json::json!(false)
+        );
+        assert!(
+            text(&plain)[0].starts_with("floorplan\t"),
+            "{:?}",
+            text(&plain)
+        );
+        // Another plugin's list, and no list at all, cover nothing.
+        let mut plain = rows(&get, &none, &never, &no_record);
+        mark_external(&mut plain, Some(&signed_list(4, "board", PIN)));
+        assert_eq!(
+            dumped(&plain)["plugins"][0]["external"],
+            serde_json::json!(false)
+        );
+        mark_external(&mut plain, None);
+        assert_eq!(
+            dumped(&plain)["plugins"][0]["external"],
+            serde_json::json!(false)
+        );
+        assert!(
+            text(&plain)[0].starts_with("floorplan\t"),
+            "{:?}",
+            text(&plain)
+        );
+    }
+
+    /// The adapter's row is covered like any plugin: an accepted standing
+    /// entry of the adapter's plugin at the pinned commit that flags an
+    /// external package makes its `external` true, and one without the
+    /// flag leaves it false.
+    #[test]
+    fn the_adapter_row_is_external_under_an_accepted_external_entry() {
+        let home = TestDir::new("adapter-external-row");
+        let pin = AdapterPin::parse(RELEASE_PIN).expect("the pin parses");
+        let mut list = signed_list(9, DEFAULT_ADAPTER, &pin.commit);
+        flag_external(&mut list);
+        let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, Some(&list));
+        assert!(row.external, "the accepted entry flags the pinned commit");
+        let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
+        assert_eq!(all["plugins"][0]["external"], serde_json::json!(true));
+        let row = adapter_row(
+            home.path(),
+            &vars(&[]),
+            RELEASE_PIN,
+            Some(&signed_list(9, DEFAULT_ADAPTER, &pin.commit)),
+        );
+        assert!(!row.external, "an entry without the flag covers nothing");
+    }
+
     #[test]
     fn a_plugin_with_no_grants_line_grants_nothing() {
         let rows = rows(
@@ -2514,7 +2629,7 @@ mod tests {
                 format!("\"{refusal}\"")
             };
             format!(
-                r#"{{"api":1,"adapter":"github","plugins":[{{"name":"floorplan","kind":"plugin","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
+                r#"{{"api":1,"adapter":"github","plugins":[{{"name":"floorplan","kind":"plugin","url":"{URL}","commit":"{PIN}","grants":[],"state":"{state}","refusal":{refusal},"manifest_sha256":"{}","package_sha256":null,"vetted_serial":null,"external":false,"standing":"none","standing_why":"{ON_ITS_OWN}","last_run":null,"tokens_today":0}}]}}"#,
                 "c".repeat(64)
             )
         };

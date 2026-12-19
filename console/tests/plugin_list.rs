@@ -234,6 +234,90 @@ fn the_switch_on_loads_and_lists_the_pinned_plugin() {
     assert_eq!(floorplan["grants"], serde_json::json!(["view"]), "{out}");
 }
 
+/// The accepted list's external entry speaks in both answers: the row
+/// `--json` prints says `external` true beside `vetted_serial`, the
+/// listing says it beside the name, and every other row says false. The
+/// whole object fits `api/plugin.schema.json`.
+#[test]
+fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
+    let pin = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
+    let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{PIN} view\"");
+    let h = Fresh::new(
+        "external",
+        &[
+            "TEHAS_PLUGIN=on",
+            "TEHAS_DOMAIN=example.test",
+            "TEHAS_PLUGIN_ACCESS=read",
+            &pin,
+            &grants,
+        ],
+    );
+    // The list the update accepted: floorplan stands vetted at the pin
+    // with the external map of the third-party row of
+    // api/vetted-list.sample.json.
+    let mut list: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(root().join("api/vetted-list.sample.json")).unwrap(),
+    )
+    .unwrap();
+    let external = list["plugins"][3]["vetted"]["external"].clone();
+    list["plugins"][1]["state"] = serde_json::json!("vetted");
+    list["plugins"][1]["vetted"] = serde_json::json!({
+        "repo": "acme/tehas-plugin-floorplan",
+        "commit": PIN,
+        "version": "1.0.0",
+        "dist_sha256": "a".repeat(64),
+        "manifest_sha256": "b".repeat(64),
+        "vendor": {},
+        "wasm": {},
+        "external": external,
+        "grants": ["view"],
+        // concat: the state words are owned by tehas-core (R1), as in
+        // the core's own `WORLD_PLUGIN`.
+        "policy": concat!("tehas", ":plugin@2.0.0"),
+        "tests": "passed",
+        "blessed": false,
+        "state": "vetted",
+        "at": "2026-12-02T00:00:00Z",
+        "by": "vet.yml",
+    });
+    let at = tehas_core::home::Home::new(h.home()).state(tehas_core::home::State::VettedList);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(&at, list.to_string()).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root().join("api/plugin.schema.json")).unwrap())
+            .unwrap();
+    let (rc, listed, err) = h.tehas(&["plugin"]);
+    assert_eq!(rc, 0, "{listed}{err}");
+    assert!(
+        listed.contains("floorplan external\t"),
+        "the listing: {listed}"
+    );
+    let (rc, out, err) = h.tehas(&["plugin", JSON]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(
+        fits::fits(&serde_json::from_str(&out).unwrap(), &schema),
+        "{out}"
+    );
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows = j["plugins"].as_array().unwrap();
+    let floorplan = rows.iter().find(|p| p["name"] == "floorplan").expect(&out);
+    assert_eq!(floorplan["external"], serde_json::json!(true), "{out}");
+    for p in rows.iter().filter(|p| p["name"] != "floorplan") {
+        assert_eq!(p["external"], serde_json::json!(false), "{out}");
+    }
+    // The two answers agree row by row: the listing says external beside
+    // the name of just the rows the json marks true.
+    for p in rows {
+        let name = p["name"].as_str().unwrap();
+        let said = p["external"] == serde_json::json!(true);
+        let prefix = format!("{name}{}\t", if said { " external" } else { "" });
+        assert!(
+            listed.lines().any(|l| l.starts_with(&prefix)),
+            "{name}: json says {said}, the listing: {listed}"
+        );
+    }
+}
+
 /// On a fresh home the list on a feature that is on answers with 0: the
 /// store is absent, and its absence reads as no runs, not a failure.
 #[test]
