@@ -1,5 +1,5 @@
-//! The public surface of 2.x, held to api/surface-2.0.txt, closed, then
-//! api/surface-2.1.txt.
+//! The public surface of 2.x, held to api/surface-2.0.txt and
+//! api/surface-2.1.txt, both closed, then the open api/surface-2.2.txt.
 //!
 //! The surface is read from the files that already pin each part:
 //! api/commands.txt for commands and flags, api/settings-rules.json for
@@ -15,7 +15,8 @@
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
-//! not fails until it is appended to api/surface-2.1.txt. A second test holds
+//! not fails until it is appended to the open baseline api/surface-2.2.txt.
+//! A second test holds
 //! every public command to an exit table in host/docs/contract.md.
 
 use std::collections::BTreeSet;
@@ -25,8 +26,9 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
-/// The baselines of 2.x in order: surface-2.0.txt is closed, and a name 2.1
-/// adds goes at the end of surface-2.1.txt.
+/// The baselines of 2.x in order: surface-2.0.txt and surface-2.1.txt are
+/// closed with their releases, and a name a later release brings goes at
+/// the end of surface-2.2.txt.
 const BASELINES: [&str; 3] = [
     "api/surface-2.0.txt",
     "api/surface-2.1.txt",

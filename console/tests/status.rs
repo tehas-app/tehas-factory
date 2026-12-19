@@ -1391,7 +1391,7 @@ fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
             &(at - 30).to_string(),
             "--cpu-ms",
             "3100",
-            "--gh",
+            "--calls",
             "3",
             "--adapter",
             "1",
@@ -1406,7 +1406,7 @@ fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
     has(lines[1], "poll      last 3");
     has(
         &r.out,
-        " s wall, 3.1 s CPU, 3 gh; last hour 1 poll, 3.1 s CPU",
+        " s wall, 3.1 s CPU, 3 calls; last hour 1 poll, 3.1 s CPU",
     );
     has(lines[2], "queue     ");
 }

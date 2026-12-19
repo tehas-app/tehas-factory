@@ -11,9 +11,9 @@ use tehas_core::time::iso;
 /// The CPU of every poll these tests record.
 const CPU_MS: i64 = 1500;
 
-/// A poll of `gh` calls, none of them through the adapter, and 1.5 s of
+/// A poll of `calls` site calls, none of them through the adapter, and 1.5 s of
 /// CPU, and its write log when `log` is given.
-fn files(home: &Path, gh: i64, log: Option<&str>) -> Record {
+fn files(home: &Path, calls: i64, log: Option<&str>) -> Record {
     let state = Home::new(home).state_dir();
     let writes_log = state.join("adapter-writes.log");
     if let Some(l) = log {
@@ -22,7 +22,7 @@ fn files(home: &Path, gh: i64, log: Option<&str>) -> Record {
     Record {
         started_ms: 0,
         cpu_ms: CPU_MS,
-        gh,
+        calls,
         adapter: 0,
         writes_log,
         starts: None,
@@ -62,7 +62,7 @@ fn record(
     let r = Record {
         started_ms,
         cpu_ms: r.cpu_ms,
-        gh: r.gh,
+        calls: r.calls,
         adapter: r.adapter,
         writes_log: r.writes_log.clone(),
         starts,
@@ -84,7 +84,7 @@ fn record_verb(home: &Path, at: i64, started: &str, starts: &str) -> Value {
             started,
             "--cpu-ms",
             "1500",
-            "--gh",
+            "--calls",
             "2",
             "--adapter",
             "1",
@@ -103,15 +103,17 @@ fn the_arguments_are_strict() {
     assert_eq!(started("1792000000,5"), Some(1_792_000_000_500));
     assert_eq!(started("17920x"), None);
     assert_eq!(started("-1"), None);
-    assert!(usage(&["poll-record", "--started", "1"]).contains("--cpu-ms is required"));
-    assert!(usage(&["poll-record", "--started", "1", "--cpu-ms", "1"]).contains("--gh is required"));
+    assert!(usage(&["poll-record", "--started", "1"]).contains("--calls is required"));
+    assert!(
+        usage(&["poll-record", "--started", "1", "--calls", "1"]).contains("--cpu-ms is required")
+    );
     assert!(usage(&[
         "poll-record",
         "--started",
         "1",
         "--cpu-ms",
         "1",
-        "--gh",
+        "--calls",
         "1"
     ])
     .contains("--writes-log is required"));
@@ -121,17 +123,17 @@ fn the_arguments_are_strict() {
         "1",
         "--cpu-ms",
         "1",
-        "--gh",
+        "--calls",
         "1",
         "--writes-log",
         "/l"
     ])
     .contains("--adapter is required"));
-    for (cpu, gh, why) in [
+    for (cpu, calls, why) in [
         ("0m1.2s", "1", "--cpu-ms is not a number of milliseconds"),
         ("-1", "1", "--cpu-ms is not a number of milliseconds"),
-        ("1", "\n\n", "--gh is not a number of calls"),
-        ("1", "1.5", "--gh is not a number of calls"),
+        ("1", "\n\n", "--calls is not a number of calls"),
+        ("1", "1.5", "--calls is not a number of calls"),
     ] {
         assert!(usage(&[
             "poll-record",
@@ -139,8 +141,8 @@ fn the_arguments_are_strict() {
             "1",
             "--cpu-ms",
             cpu,
-            "--gh",
-            gh,
+            "--calls",
+            calls,
             "--writes-log",
             "/l"
         ])
@@ -152,7 +154,7 @@ fn the_arguments_are_strict() {
         "x",
         "--cpu-ms",
         "1",
-        "--gh",
+        "--calls",
         "1",
         "--writes-log",
         "/l"
@@ -164,7 +166,7 @@ fn the_arguments_are_strict() {
         "1",
         "--cpu-ms",
         "1",
-        "--gh",
+        "--calls",
         "1",
         "--writes-log",
         "l"
@@ -179,7 +181,7 @@ fn the_arguments_are_strict() {
         "1",
         "--cpu-ms",
         "1",
-        "--gh",
+        "--calls",
         "1",
         "--adapter",
         "1",
@@ -195,7 +197,7 @@ fn the_arguments_are_strict() {
         "1",
         "--cpu-ms",
         "1",
-        "--gh",
+        "--calls",
         "1",
         "--adapter",
         "1.5",
@@ -286,8 +288,8 @@ fn a_poll_records_wall_cpu_calls_and_writes() {
     assert_eq!(v["wall_ms"], 24_400);
     assert_eq!(v["cpu_ms"], 1500);
     // The two figures are two different counts, so a swap of the two keys
-    // cannot pass: the total under gh, as in 2.1, the part under adapter.
-    assert_eq!(v["gh"], 12);
+    // cannot pass: the total under calls, the part under adapter.
+    assert_eq!(v["calls"], 12);
     assert_eq!(v["adapter"], 4);
     // The line of 101 is after the end, and one before 075 is not given.
     assert_eq!(v["writes"], 2);
@@ -297,7 +299,7 @@ fn a_poll_records_wall_cpu_calls_and_writes() {
     assert_eq!(s["last"]["kinds"]["label"], 0);
     assert_eq!(
         s["line"],
-        "poll      last 24 s wall, 1.5 s CPU, 12 gh (2 writes); last hour 1 poll, 1.5 s CPU, 2 writes"
+        "poll      last 24 s wall, 1.5 s CPU, 12 calls (2 writes); last hour 1 poll, 1.5 s CPU, 2 writes"
     );
 }
 
@@ -307,13 +309,13 @@ fn no_write_log_is_no_writes_on_record() {
     let mut r = files(&home, 0, None);
     r.adapter = 3;
     let v = record(&home, NOW, &r, 1_000, 3_000, None);
-    assert_eq!(v["gh"].as_i64(), Some(0));
+    assert_eq!(v["calls"].as_i64(), Some(0));
     assert_eq!(v["adapter"].as_i64(), Some(3));
     assert!(v["writes"].is_null());
     let s = ok_at(&home, NOW, &["poll-show"]);
     assert_eq!(
         s["line"],
-        "poll      last 2.0 s wall, 1.5 s CPU, 0 gh; last hour 1 poll, 1.5 s CPU"
+        "poll      last 2.0 s wall, 1.5 s CPU, 0 calls; last hour 1 poll, 1.5 s CPU"
     );
 }
 
@@ -330,13 +332,13 @@ fn the_hour_sums_the_last_hour_and_ignores_older_polls() {
     record(&home, NOW - 60, &r, real - 2000, real, None);
     let s = ok_at(&home, NOW, &["poll-show"]);
     assert_eq!(s["last"]["at"], NOW - 60);
-    assert_eq!(s["last"]["gh"], 1);
+    assert_eq!(s["last"]["calls"], 1);
     assert_eq!(s["hour"]["polls"], 2);
     assert_eq!(s["hour"]["cpu_ms"], 3000);
     assert_eq!(s["hour"]["writes"], 2);
     assert_eq!(
         s["line"],
-        "poll      last 2.0 s wall, 1.5 s CPU, 1 gh (1 write); last hour 2 polls, 3.0 s CPU, 2 writes"
+        "poll      last 2.0 s wall, 1.5 s CPU, 1 calls (1 write); last hour 2 polls, 3.0 s CPU, 2 writes"
     );
     // Pruned with the other records of the poll.
     ok_at(&home, NOW + 2 * 86_400, &["prune", "--days", "1"]);
@@ -376,6 +378,7 @@ fn the_api_shape_names_the_figures_the_api_carries() {
             "at": NOW - 120,
             "wallMs": 24_400,
             "cpuMs": 1500,
+            "calls": 12,
             "gh": 12,
             "adapter": 0,
             "writes": 5,
@@ -398,26 +401,46 @@ fn the_api_shape_names_the_figures_the_api_carries() {
 }
 
 #[test]
-fn the_api_shape_carries_the_adapter_figure_beside_gh() {
+fn both_words_of_the_count_are_there_and_alike_in_every_answer() {
+    let home = home("poll-api-both-words");
+    let r = files(&home, 9, None);
+    let real = 1_792_000_000_000;
+    // The answer that records the row prints both keys with the same figure.
+    let v = record(&home, NOW - 60, &r, real - 2000, real, Some(0));
+    assert_eq!(v["calls"], 9);
+    assert_eq!(v["gh"], v["calls"], "{v}");
+    // The api shape and the plain reading print them alike too: the old
+    // word was promised for all of 2.x and a reader of either key gets
+    // the one figure.
+    let v = api(&home, NOW);
+    assert_eq!(v["last"]["calls"], 9);
+    assert_eq!(v["last"]["gh"], v["last"]["calls"], "{v}");
+    let s = ok_at(&home, NOW, &["poll-show"]);
+    assert_eq!(s["last"]["calls"], 9);
+    assert_eq!(s["last"]["gh"], s["last"]["calls"], "{s}");
+}
+
+#[test]
+fn the_api_shape_carries_the_adapter_figure_beside_calls() {
     let home = home("poll-api-adapter");
     // The last poll made seven of its twelve site calls through the
-    // adapter. The two figures say them apart: `gh` holds the calls of
+    // adapter. The two figures say them apart: `calls` holds the calls of
     // both ways, `adapter` the calls of one of them.
-    let (gh, ad) = (12, 7);
-    let mut r = files(&home, gh, None);
+    let (calls, ad) = (12, 7);
+    let mut r = files(&home, calls, None);
     r.adapter = ad;
     let real = 1_792_000_000_000;
     let v = record(&home, NOW - 60, &r, real - 2000, real, Some(0));
     assert_eq!(
-        (v.pointer("/gh"), v.pointer("/adapter")),
-        (Some(&json!(gh)), Some(&json!(ad))),
+        (v.pointer("/calls"), v.pointer("/adapter")),
+        (Some(&json!(calls)), Some(&json!(ad))),
         "{v}"
     );
     let v = api(&home, NOW);
-    assert_eq!(v.pointer("/last/gh"), Some(&json!(gh)));
+    assert_eq!(v.pointer("/last/calls"), Some(&json!(calls)));
     assert_eq!(v.pointer("/last/adapter"), Some(&json!(ad)));
-    // The name travels beside gh: on the line as the verb writes it, the
-    // figure sits between the hour sums and the writes, next to the gh it
+    // The name travels beside calls: on the line as the verb writes it, the
+    // figure sits between the hour sums and the writes, next to the calls it
     // shares its shape with.
     let raw = crate::execute(
         &home,
@@ -430,7 +453,9 @@ fn the_api_shape_carries_the_adapter_figure_beside_gh() {
     )
     .unwrap();
     assert!(
-        raw.contains(&format!("\"gh\":{gh},\"adapter\":{ad},\"writes\":null")),
+        raw.contains(&format!(
+            "\"calls\":{calls},\"gh\":{calls},\"adapter\":{ad},\"writes\":null"
+        )),
         "{raw}"
     );
     // The plain reading keeps its own names: the adapter figure is the
@@ -438,7 +463,7 @@ fn the_api_shape_carries_the_adapter_figure_beside_gh() {
     let s = ok_at(&home, NOW, &["poll-show"]);
     assert!(s["last"].get("adapter").is_none(), "{s}");
     // A row from before the column says no adapter call of its own, which
-    // is 0 and not a null: its site calls stand in the gh figure alone.
+    // is 0 and not a null: its site calls stand in the calls figure alone.
     conn(&home)
         .execute(
             "INSERT INTO poll_cost (at, wall_ms, cpu_ms, gh, writes, label,
@@ -448,7 +473,7 @@ fn the_api_shape_carries_the_adapter_figure_beside_gh() {
         )
         .unwrap();
     let v = api(&home, NOW);
-    assert_eq!(v.pointer("/last/gh"), Some(&json!(4)));
+    assert_eq!(v.pointer("/last/calls"), Some(&json!(4)));
     assert_eq!(v.pointer("/last/adapter"), Some(&json!(0)));
 }
 
@@ -700,4 +725,53 @@ fn poll_idle_prunes_with_the_other_records_of_the_poll() {
     assert_eq!(idle(&home, NOW, "3600")["polls"], 1);
     ok_at(&home, NOW + 2 * 86_400, &["prune", "--days", "1"]);
     assert_eq!(idle(&home, NOW + 2 * 86_400, "86400")["polls"], 0);
+}
+
+#[test]
+fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
+    // 2.2 renamed the count's word from gh to calls. The store still answers
+    // the old one and records the same row; given both, it asks for one
+    // answer; and the notice says what went, what stands, and when it goes.
+    let home = home("poll-oldword");
+    let log = Home::new(home.path())
+        .state_dir()
+        .join("adapter-writes.log");
+    fs::write(&log, "").unwrap();
+    let v = ok_at(
+        &home,
+        NOW,
+        &[
+            "poll-record",
+            "--started",
+            "1792000000",
+            "--cpu-ms",
+            "1500",
+            "--gh",
+            "3",
+            "--adapter",
+            "1",
+            "--writes-log",
+            &log.to_string_lossy(),
+        ],
+    );
+    assert_eq!(v["calls"], 3, "{v}");
+    assert!(usage(&[
+        "poll-record",
+        "--started",
+        "1",
+        "--cpu-ms",
+        "1",
+        "--calls",
+        "2",
+        "--gh",
+        "3",
+        "--adapter",
+        "1",
+        "--writes-log",
+        "/l"
+    ])
+    .contains("must answer alike"));
+    let notice = poll::CALLS_KEY.notice();
+    assert!(notice.contains("gh is deprecated in tehas 2.2"), "{notice}");
+    assert!(notice.contains("renamed calls"), "{notice}");
 }

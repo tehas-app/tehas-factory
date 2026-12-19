@@ -1,10 +1,10 @@
 //! What a poll cost: poll-record, which tehas-dispatch calls as each poll
 //! that held the lock ends, and poll-show, which `tehas status` reads.
 //!
-//!   store poll-record --started <unix[.frac]> --cpu-ms <n> --gh <n>
+//!   store poll-record --started <unix[.frac]> --cpu-ms <n> --calls <n>
 //!                     --adapter <n> --writes-log <file> [--starts <n>]
 //!     One row of poll_cost. The wall time is from --started to now. --cpu-ms
-//!     is the poll's CPU time and its children's, in milliseconds, --gh
+//!     is the poll's CPU time and its children's, in milliseconds, --calls
 //!     the site calls it made and --adapter the ones of those it made through
 //!     the adapter. The writes are the lines of the host shim's write
 //!     log (host/shim/gh) dated from the second of --started to now, by kind.
@@ -34,10 +34,16 @@
 //!     is not empty, `"over_polls": {name: n}` says for each of its names how
 //!     many of those polls were over that budget on their own.
 
+//! The count of all calls took its neutral key `calls` with the public
+//! names unit, and the answers print both keys with the same figure: `gh`
+//! was promised for all of 2.x and goes in 3.0. The store still answers the
+//! old word `--gh` and shows the row's notice, which reads until 2.3.
+
 use crate::verbs::{self, j, line, obj, Args, Fail, Kind, Q};
 use rusqlite::{params, OptionalExtension};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use tehas_core::carry::Row;
 use tehas_core::time::{from_iso, now_ms};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,8 +66,8 @@ pub struct Show {
 pub struct Record {
     pub started_ms: i64,
     pub cpu_ms: i64,
-    pub gh: i64,
-    /// The calls the poll made through the adapter; `gh` holds them too.
+    pub calls: i64,
+    /// The calls the poll made through the adapter; `calls` holds them too.
     pub adapter: i64,
     pub writes_log: PathBuf,
     /// The cycles this poll started; None when the caller said nothing.
@@ -134,6 +140,18 @@ fn budget(s: &str) -> Option<Budget> {
 const LOG_TAIL: u64 = tehas_core::file::READ_BOUND;
 const HOUR: i64 = 3600;
 
+/// The record's key for the poll's count of all calls. 2.2 renamed it under
+/// the public names unit, as the end fault's word was. The answers print
+/// both keys with the same figure: the old one was promised for all of 2.x
+/// and goes in 3.0, while the old word of the flag is read with notice
+/// until 2.3.
+pub(crate) const CALLS_KEY: Row = Row {
+    old: "gh",
+    new: "calls",
+    kind: "state",
+    note: "the poll record's count of all calls",
+};
+
 pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
     Some(match name {
         "poll-record" => Args::parse(
@@ -142,6 +160,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
             &[
                 ("--started", Kind::Value),
                 ("--cpu-ms", Kind::Value),
+                ("--calls", Kind::Value),
                 ("--gh", Kind::Value),
                 ("--adapter", Kind::Value),
                 ("--writes-log", Kind::Value),
@@ -150,10 +169,32 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
             false,
         )
         .and_then(|a| {
+            // The old word reads with notice, as the end fault's word does;
+            // given both, they must answer alike.
+            let asked = a.strict("--calls", "a number of calls", verbs::count)?;
+            let old = a.strict("--gh", "a number of calls", verbs::count)?;
+            let calls = match (asked, old) {
+                (Some(c), None) => c,
+                (None, Some(o)) => {
+                    eprintln!("{}", CALLS_KEY.notice());
+                    o
+                }
+                (Some(c), Some(o)) => {
+                    if c != o {
+                        return Err(
+                            "the same count given twice: --calls and --gh must answer alike"
+                                .to_string(),
+                        );
+                    }
+                    eprintln!("{}", CALLS_KEY.notice());
+                    c
+                }
+                (None, None) => return Err("--calls is required".to_string()),
+            };
             Ok(Call::Record(Record {
                 started_ms: a.strict_need("--started", "a Unix time", started)?,
                 cpu_ms: a.strict_need("--cpu-ms", "a number of milliseconds", verbs::count)?,
-                gh: a.strict_need("--gh", "a number of calls", verbs::count)?,
+                calls,
                 writes_log: a
                     .path("--writes-log")?
                     .ok_or_else(|| a.usage("--writes-log", "is required"))?,
@@ -278,10 +319,10 @@ fn plural(n: i64, one: &str) -> String {
 pub fn status_line(last: &Last, polls: i64, cpu: i64, writes: Option<i64>) -> String {
     let w = |n: Option<i64>| n.map(|n| plural(n, "write"));
     let mut s = format!(
-        "poll      last {} s wall, {} s CPU, {} gh",
+        "poll      last {} s wall, {} s CPU, {} calls",
         secs(last.wall_ms),
         secs(last.cpu_ms),
-        last.gh
+        last.calls
     );
     if let Some(n) = w(last.writes) {
         s += &format!(" ({n})");
@@ -298,8 +339,8 @@ pub struct Last {
     pub at: i64,
     pub wall_ms: i64,
     pub cpu_ms: i64,
-    pub gh: i64,
-    /// The calls that poll made through the adapter; `gh` holds them too.
+    pub calls: i64,
+    /// The calls that poll made through the adapter; `calls` holds them too.
     pub adapter: i64,
     pub writes: Option<i64>,
     /// The cycles that poll started; None when the row keeps no answer.
@@ -318,7 +359,7 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
 /// `now` dates the row; `real_ms` is the clock the wall time and the write
 /// log are read against, which a test cannot set.
 pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String, Fail> {
-    let (cpu, gh, adapter) = (r.cpu_ms, r.gh, r.adapter);
+    let (cpu, calls, adapter) = (r.cpu_ms, r.calls, r.adapter);
     let wall = (real_ms - r.started_ms).max(0);
     let writes = log_tail(&r.writes_log).map(|log| {
         count_writes(
@@ -337,7 +378,7 @@ pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String,
                 now,
                 wall,
                 cpu,
-                gh,
+                calls,
                 total,
                 k(|w| w.label),
                 k(|w| w.comment),
@@ -355,7 +396,8 @@ pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String,
             ("at", j(now)),
             ("wall_ms", j(wall)),
             ("cpu_ms", j(cpu)),
-            ("gh", j(gh)),
+            ("calls", j(calls)),
+            ("gh", j(calls)),
             ("adapter", j(adapter)),
             ("writes", j(total)),
             ("starts", j(r.starts)),
@@ -498,7 +540,7 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
                         at: r.get(0)?,
                         wall_ms: r.get(1)?,
                         cpu_ms: r.get(2)?,
-                        gh: r.get(3)?,
+                        calls: r.get(3)?,
                         adapter: r.get(10)?,
                         writes: r.get(4)?,
                         starts: r.get(9)?,
@@ -543,7 +585,8 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
                                     ("at", j(l.at)),
                                     ("wallMs", j(l.wall_ms)),
                                     ("cpuMs", j(l.cpu_ms)),
-                                    ("gh", j(l.gh)),
+                                    ("calls", j(l.calls)),
+                                    ("gh", j(l.calls)),
                                     ("adapter", j(l.adapter)),
                                     ("writes", j(l.writes)),
                                     ("starts", j(l.starts)),
@@ -606,7 +649,8 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
             ("at", j(last.at)),
             ("wall_ms", j(last.wall_ms)),
             ("cpu_ms", j(last.cpu_ms)),
-            ("gh", j(last.gh)),
+            ("calls", j(last.calls)),
+            ("gh", j(last.calls)),
             ("writes", j(last.writes)),
             ("starts", j(last.starts)),
             ("kinds", kinds),
