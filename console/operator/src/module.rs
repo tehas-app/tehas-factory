@@ -50,7 +50,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -143,6 +145,20 @@ pub(crate) const MODULE_COMPILES_MAX: usize = 2;
 pub(crate) struct ModuleCompiles {
     at: Mutex<usize>,
     freed: Condvar,
+    /// The counters of the laws, one cell of each: the run writes them
+    /// and reads nothing. With the feature off the cells are gone and
+    /// the notes below are nothing.
+    #[cfg(any(test, feature = "testing"))]
+    laws: ModuleLawCounters,
+}
+
+/// What the laws read of the module compiles: the compiles begun and
+/// the compiles that ended well, the most seen in flight at one
+/// moment, and the law's wait before `Module::new` (the stand-in for a
+/// slow machine). The door of an instance sets none of them.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+struct ModuleLawCounters {
     attempted: AtomicUsize,
     compiled: AtomicUsize,
     peak: AtomicUsize,
@@ -193,7 +209,7 @@ impl ModuleCompiles {
             return None;
         }
         *at += 1;
-        self.peak.fetch_max(*at, Ordering::Relaxed);
+        self.note_peak(*at);
         Some(ModulePlace { set: self })
     }
 
@@ -201,50 +217,72 @@ impl ModuleCompiles {
     /// to count attempts, refused ones among them, not only the
     /// compiles that ended well.
     pub(crate) fn note_attempted(&self) {
-        self.attempted.fetch_add(1, Ordering::Relaxed);
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.attempted.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many compiles have begun, refused ones among them.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn attempted(&self) -> usize {
-        self.attempted.load(Ordering::Relaxed)
+        self.laws.attempted.load(Ordering::Relaxed)
     }
 
     /// A compile of these places has ended well.
     pub(crate) fn note_compiled(&self) {
-        self.compiled.fetch_add(1, Ordering::Relaxed);
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.compiled.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many compiles have ended well: the number the laws read to
     /// see a repeated load compiled nothing.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn compiled(&self) -> usize {
-        self.compiled.load(Ordering::Relaxed)
+        self.laws.compiled.load(Ordering::Relaxed)
     }
 
     /// How many compiles stand in flight now: the number the laws of
     /// the cap read.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn in_flight(&self) -> usize {
         *self.at.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The most compiles ever seen in flight at one moment: the counter
     /// the law of the cap reads, so no sleep is its proof.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn peak(&self) -> usize {
-        self.peak.load(Ordering::Relaxed)
+        self.laws.peak.load(Ordering::Relaxed)
+    }
+
+    /// One place more stands in flight: the peak the law of the cap
+    /// reads, so no sleep is its proof.
+    fn note_peak(&self, at: usize) {
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.peak.fetch_max(at, Ordering::Relaxed);
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = at;
     }
 
     /// The law's stand-in for a slow machine: every fresh compile waits
     /// this long before `Module::new`, holding its place the while. No
-    /// row of an instance waits: a door of an instance carries no delay.
+    /// row of an instance waits: a door of an instance carries no delay,
+    /// and with the feature off nothing to wait on.
     pub(crate) fn stand_in(&self) {
-        let wait = self.delay.load(Ordering::Relaxed);
-        if wait > 0 {
-            std::thread::sleep(Duration::from_nanos(wait));
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let wait = self.laws.delay.load(Ordering::Relaxed);
+            if wait > 0 {
+                std::thread::sleep(Duration::from_nanos(wait));
+            }
         }
     }
 
     /// Set the stand-in delay, for a law.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_delay(&self, at: Duration) {
-        self.delay.store(at.as_nanos() as u64, Ordering::Relaxed);
+        self.laws
+            .delay
+            .store(at.as_nanos() as u64, Ordering::Relaxed);
     }
 }
 
@@ -268,8 +306,21 @@ pub struct Sink {
     pending: Arc<Mutex<Pending>>,
     clock: Arc<Mutex<u64>>,
     kept: Arc<AtomicUsize>,
-    scanned: Arc<AtomicUsize>,
-    moved: Arc<AtomicUsize>,
+    /// The counters of the laws, one cell of each: the run writes them
+    /// and reads nothing. With the feature off the cells are gone and
+    /// the notes below are nothing.
+    #[cfg(any(test, feature = "testing"))]
+    laws: Arc<SinkLaws>,
+}
+
+/// What the laws read of one sink's search: the bytes it has looked at
+/// for line ends, and the bytes it has moved through the host's
+/// memory. Nothing of the run reads them.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+struct SinkLaws {
+    scanned: AtomicUsize,
+    moved: AtomicUsize,
 }
 
 /// The waiting tail, and how far of it the line search has already seen:
@@ -290,13 +341,16 @@ impl Sink {
             })),
             clock: Arc::new(Mutex::new(0)),
             kept: Arc::new(AtomicUsize::new(0)),
-            scanned: Arc::new(AtomicUsize::new(0)),
-            moved: Arc::new(AtomicUsize::new(0)),
+            #[cfg(any(test, feature = "testing"))]
+            laws: Arc::new(SinkLaws::default()),
         }
     }
 
     /// The bytes the sink holds in host memory right now: the whole
-    /// lines waiting for the log and the tail that is no line yet.
+    /// lines waiting for the log and the tail that is no line yet. The
+    /// bound the search keeps itself by is read from this cell; a law
+    /// reads it to see what the run does not.
+    #[cfg(any(test, feature = "testing"))]
     pub fn held(&self) -> usize {
         self.kept.load(Ordering::Relaxed)
     }
@@ -304,8 +358,9 @@ impl Sink {
     /// The bytes the sink has looked at for line ends, all told: what a
     /// run writes is looked at once, so this grows with the bytes
     /// written and never with their square.
+    #[cfg(any(test, feature = "testing"))]
     pub fn scanned(&self) -> usize {
-        self.scanned.load(Ordering::Relaxed)
+        self.laws.scanned.load(Ordering::Relaxed)
     }
 
     /// The bytes the sink has moved through the host's memory: the
@@ -313,8 +368,25 @@ impl Sink {
     /// shifted. A line that leaves takes its own bytes once and shifts
     /// nothing, so this grows with the bytes written and never with
     /// their square.
+    #[cfg(any(test, feature = "testing"))]
     pub fn moved(&self) -> usize {
-        self.moved.load(Ordering::Relaxed)
+        self.laws.moved.load(Ordering::Relaxed)
+    }
+
+    /// The line search looked at `bytes` more, for the laws.
+    fn note_scanned(&self, bytes: usize) {
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.scanned.fetch_add(bytes, Ordering::Relaxed);
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = bytes;
+    }
+
+    /// `bytes` more went through the host's memory, for the laws.
+    fn note_moved(&self, bytes: usize) {
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.moved.fetch_add(bytes, Ordering::Relaxed);
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = bytes;
     }
 
     /// The sink has let go of `bytes` worth of what it held.
@@ -1152,12 +1224,12 @@ fn emit(sink: &Sink, bytes: &[u8]) -> usize {
     sink.kept.fetch_add(take, Ordering::Relaxed);
     let mut lines = sink.lines.lock().unwrap_or_else(PoisonError::into_inner);
     held.bytes.extend_from_slice(&bytes[..take]);
-    sink.moved.fetch_add(take, Ordering::Relaxed);
+    sink.note_moved(take);
     let mut at = held.seen.min(held.bytes.len());
     let mut consumed = 0usize;
     let mut rest = &held.bytes[at..];
     while let Some(rel) = rest.iter().position(|b| *b == b'\n') {
-        sink.scanned.fetch_add(rel + 1, Ordering::Relaxed);
+        sink.note_scanned(rel + 1);
         let end = at + rel;
         lines.push(String::from_utf8_lossy(&held.bytes[consumed..end]).into_owned());
         consumed = end + 1;
@@ -1167,13 +1239,11 @@ fn emit(sink: &Sink, bytes: &[u8]) -> usize {
     // The tail from here to the end has no line end either: the whole
     // of it is now seen, and the next write starts its search at its
     // own first byte.
-    sink.scanned
-        .fetch_add(held.bytes.len() - at, Ordering::Relaxed);
+    sink.note_scanned(held.bytes.len() - at);
     if consumed > 0 {
         // The one shift of the write: only what stands behind the last
         // line end moves, and it moves once.
-        sink.moved
-            .fetch_add(held.bytes.len() - consumed, Ordering::Relaxed);
+        sink.note_moved(held.bytes.len() - consumed);
         held.bytes.drain(..consumed);
     }
     held.seen = held.bytes.len();

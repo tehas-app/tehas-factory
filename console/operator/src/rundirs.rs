@@ -195,7 +195,9 @@ impl RunDirs {
         self.roots.clone()
     }
 
-    /// Where the set stands.
+    /// Where the set stands: the number a law reads to watch the place
+    /// the door is about to clean.
+    #[cfg(any(test, feature = "testing"))]
     pub fn path(&self) -> &Path {
         &self.base
     }
