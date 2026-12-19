@@ -188,6 +188,7 @@ of a manifest changes the table in the same commit.
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-operator, tehas-plugin-api |
 | tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-dispatch | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-gh | tehas-core, tehas-github | |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |

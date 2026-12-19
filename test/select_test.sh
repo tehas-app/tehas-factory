@@ -85,10 +85,10 @@ t_case "the real workspace: an MCP change selects the crates that read its tools
 # analytics/tests/sessions_contract.rs reads the snapshot with the MCP
 # server's tools and the console's surface test reads the tool table, so an
 # MCP change selects the server, the console package and their dependents.
-t_eq "$(real_pick console/mcp/src/tools.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-github tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+t_eq "$(real_pick console/mcp/src/tools.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-gh tehas-github tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a store change selects the crates that run the store"
-t_eq "$(real_pick console/store/src/db.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-github tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+t_eq "$(real_pick console/store/src/db.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-gh tehas-github tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a core change selects the whole workspace"
 t_eq "$(real_pick console/core/src/lib.rs)" "cargo"
@@ -136,7 +136,8 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
 # session laws run their own test binary again as a child that holds the site
 # and reads the environment, no sibling's program. The entry's package laws
 # run their own test binary again as a child that holds the staged package and
-# stubs the host's reads, no sibling's program.
+# stubs the host's reads, no sibling's program. The operator's one call finds
+# the JavaScript engine beside its program, no program either.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -161,8 +162,10 @@ own_session=$T_ROOT/console/ops/src/github/tests/served_session_tests.rs
 t_contains "$(grep -A3 current_exe "$own_session")" 'github::tests::served_session_tests::the_child_gives_a_served_session'
 own_entry=$T_ROOT/console/ops/src/update/entry.rs
 t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
+own_engine=$T_ROOT/console/operator/src/main.rs
+t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").join("engine.wasm")'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_session" -e "$own_entry" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_session" -e "$own_entry" -e "$own_engine" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

@@ -193,7 +193,7 @@ installed
 rm -f "$T/home/tehas/libexec/console"
 t_run "TEHAS_READ_ONLY=1 GH_TOKEN=ghp_user $T/home/tehas/shim/gh issue view 7"
 t_eq "$t_rc" 1
-t_contains "$t_out" "TEHAS_READ_ONLY=1 and no console"
+t_contains "$t_out" "TEHAS_READ_ONLY=1 and no tehas-gh at"
 t_lacks "$t_out" "gh issue view 7 token"
 
 t_case "env.sh on a read-only instance puts the shim first, once"

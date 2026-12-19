@@ -127,44 +127,16 @@ list=$(tar -tzf "$dist/$tar_gz" | LC_ALL=C sort)
 # Every file of the two lists, and one real file of each directory: a release
 # missing any of them stops on the adopter's host, so the list checked here is
 # the one the script read rather than a copy of it kept in this file.
-for f in "${want_plain[@]}"; do
-  case $list in
-    *"tehas-v9.9.9/$f"*) ;;
-    *) t_bad "tehas-v9.9.9/$f is not in the tarball" ;;
-  esac
-done
+wants=("${want_plain[@]}")
 for d in "${want_dirs[@]}"; do
-  for f in "$T_ROOT/$d"/*; do
-    [ -f "$f" ] || continue
-    case $list in
-      *"tehas-v9.9.9/${f#"$T_ROOT/"}"*) ;;
-      *) t_bad "tehas-v9.9.9/${f#"$T_ROOT/"} is not in the tarball" ;;
-    esac
-  done
+  for f in "$T_ROOT/$d"/*; do [ ! -f "$f" ] || wants+=("${f#"$T_ROOT/"}"); done
 done
 # Named by hand: the files an adopter's install and its host depend on.
-for want in tehas-v9.9.9/bin/tehas tehas-v9.9.9/bin/tehasbot \
-  tehas-v9.9.9/libexec/setup tehas-v9.9.9/libexec/console tehas-v9.9.9/lib/config.sh \
-  tehas-v9.9.9/VERSION tehas-v9.9.9/host/versions.env \
-  tehas-v9.9.9/host/sandbox/build.sh tehas-v9.9.9/host/docs/tools.md \
-  tehas-v9.9.9/host/docs/tools-dispatch.md \
-  tehas-v9.9.9/host/docs/tools-work.md \
-  tehas-v9.9.9/host/docs/tools-plan.md \
-  tehas-v9.9.9/host/docs/tools-dev.md \
-  tehas-v9.9.9/host/docs/tools-setup.md \
-  tehas-v9.9.9/host/docs/tools-control.md \
-  tehas-v9.9.9/host/docs/tools-status.md \
-  tehas-v9.9.9/host/docs/tools-tehasbot.md \
-  tehas-v9.9.9/host/docs/tools-health.md \
-  tehas-v9.9.9/host/docs/tools-github.md \
-  tehas-v9.9.9/host/docs/tools-clean.md \
-  tehas-v9.9.9/host/docs/tools-update.md \
-  tehas-v9.9.9/host/docs/tools-releases.md \
-  tehas-v9.9.9/host/release/minisign.pub; do
-  case $list in
-    *"$want"*) ;;
-    *) t_bad "$want is not in the tarball" ;;
-  esac
+wants+=(bin/tehas bin/tehasbot libexec/setup libexec/console lib/config.sh VERSION \
+  host/versions.env host/sandbox/build.sh host/docs/tools.md host/release/minisign.pub \
+  host/docs/tools-{dispatch,work,plan,dev,setup,control,status,tehasbot,health,github,clean,update,releases}.md)
+for want in "${wants[@]}"; do
+  case $list in *"tehas-v9.9.9/$want"*) ;; *) t_bad "tehas-v9.9.9/$want is not in the tarball" ;; esac
 done
 # One top directory, so unpacking leaves tehas-v9.9.9/ and nothing beside it.
 t_eq "$(cut -d/ -f1 <<<"$list" | LC_ALL=C sort -u | tr '\n' ' ')" "tehas-v9.9.9 "
