@@ -8,9 +8,9 @@
 //!
 //! Every read of the run goes on the tickets port: the adapter answers
 //! GitHub, the port speaks tehas, and the list of issues and the count are
-//! the site's search. Each call runs bounded, and a read that failed on a
-//! bad minute is tried again in the runner (tehas_core::retry through
-//! `Retried`), from one budget, as the poll's reads are.
+//! the site's search. Each call runs bounded, and the runner tries nothing
+//! again of its own: the port answers each read once, and a read that failed
+//! is told as it came.
 //!
 //! The run also writes live/platform.json (src/platform.rs), live/rukas.json
 //! (ops/src/rukas.rs), live/epics.json
@@ -1153,15 +1153,15 @@ mod tests {
                     pool: Pool::Calls,
                     until: At::new(NOW),
                 },
-                "GitHub's rate limit was reached",
+                "the adapter's rate limit was reached",
             ),
             (
                 Fault::Server { applied: false },
-                "GitHub failed with a server error",
+                "the adapter failed with a server error",
             ),
-            (Fault::Timeout, "GitHub did not answer in time"),
-            (Fault::Forbidden, "GitHub refused the call"),
-            (Fault::Malformed, "GitHub's answer could not be read"),
+            (Fault::Timeout, "the adapter did not answer in time"),
+            (Fault::Forbidden, "the adapter refused the call"),
+            (Fault::Malformed, "the adapter's answer could not be read"),
         ];
         for (fault, _) in &faults {
             let site = Faulty::new(FakeSite::new(&World::new()))

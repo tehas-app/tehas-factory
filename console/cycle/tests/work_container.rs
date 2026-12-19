@@ -1125,24 +1125,35 @@ fn no_token_to_be_had_starts_no_container() {
 }
 
 #[test]
-fn the_cycles_containers_are_given_the_cycle_token_and_the_hosts_token_is_nowhere_in_them() {
+fn the_cycles_containers_sign_from_the_cycle_credential_folder_and_the_hosts_token_is_nowhere_in_them(
+) {
     let w = World::new("cycle-token");
     w.clear_calls();
     w.work7();
-    assert_eq!(out(&w.calls("docker.token")), "ghs_cycle");
     has(&w.cycle_args().join("\n"), "pi-rukas-headless");
     let args = cat_calls(&w, "docker.args.");
     lacks(&args, "ghs_app");
     lacks(&args, "ghs_cycle");
-    has(&w.preflight_args().join("\n"), "GH_TOKEN");
+    // Neither the container's list nor the check's names the variable that
+    // once carried a token; both are given the cycle's credential folder,
+    // read-only, for their git to sign from.
+    let folder = Home::new(&w.home).token_dir(TokenDir::Cycle);
+    for args in [w.cycle_args(), w.preflight_args()] {
+        let line = args.join("\n");
+        lacks(&line, "GH_TOKEN");
+        has(
+            &line,
+            &format!("{}:/run/tehas/adapter:ro", folder.display()),
+        );
+    }
 }
 
 #[test]
-fn with_a_github_app_the_container_is_given_the_apps_narrowed_cycle_token_never_the_apps_own() {
+fn with_a_github_app_the_container_is_given_the_apps_narrowed_cycle_credentials_never_the_apps_own()
+{
     let w = World::new("app-token");
     w.clear_calls();
     w.work7();
-    assert_eq!(out(&w.calls("docker.token")), "ghs_cycle");
     let run_args = w.cycle_args().join("\n");
     has(&run_args, "pi-rukas-headless");
     has(

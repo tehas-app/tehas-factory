@@ -1240,6 +1240,17 @@ impl wh::Host for Data {
         if self.late {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
+        // A download row is never a parsed answer: the row the table
+        // plans as bytes goes out on the streaming path alone, and a
+        // parsed request that fits one is refused here, before its first
+        // byte and before anything is asked of the wire or the keys.
+        if self
+            .table
+            .as_ref()
+            .is_some_and(|t| t.download(&req.origin, &req.method, &req.path).is_some())
+        {
+            return Err(wh::Error::Refused(wh::Rule::Route));
+        }
         let before = self.gate.records().len();
         // The carried send's law comes before the gate: a write that
         // carries a figure the call's own readings do not hold is
@@ -1343,6 +1354,24 @@ impl shim::Sinks for Data {
         if self.late {
             return Err(wh::Error::Timeout(w::Sent::No));
         }
+        // The class of the row walls the stream: only a row the table
+        // plans as a download goes out as bytes, the row's expect size
+        // holds those bytes so a longer answer ends the call and leaves
+        // no file, and the row's own accept is the accept that goes out
+        // (10.2, tehas-app/tehas-factory#5557). A request of no such row
+        // is refused as one off the call's routes, before its first byte.
+        let Some((accept, size)) = self
+            .table
+            .as_ref()
+            .and_then(|t| t.download(&req.origin, &req.method, &req.path))
+        else {
+            return Err(wh::Error::Refused(wh::Rule::Route));
+        };
+        let limit = limit.min(size);
+        let mut req = req;
+        req.headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
+        req.headers.push(("accept".to_string(), accept));
         let before = self.gate.records().len();
         let out = self.gate.request_sink(req, limit, into);
         if self.gate.records()[before..]
@@ -2403,6 +2432,9 @@ mod plugin_laws_tests;
 mod credential_laws;
 
 #[cfg(test)]
+mod pinworld_downloads;
+
+#[cfg(test)]
 mod end_laws;
 
 #[cfg(test)]
@@ -3390,9 +3422,29 @@ mod tests {
         // Where the site does not know the install the component says
         // so with its here of none, and the call ends installed
         // nowhere: not a fault (tehas-app/tehas-factory#5533).
-        let account = cred_taken(
+        // The account still carries its id: a login alone is unread there
+        // too.
+        let login_alone = cred_taken(
             r#"{"account-login":"tehas-bot"}"#,
             &[("account-login", &["account-login"])],
+        );
+        assert_eq!(
+            credential_item(
+                Method::App,
+                Some(Ok(app_answer(&[], &[], false))),
+                Some(&login_alone),
+                "acme/widgets",
+                None
+            ),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "an account without its id is no account, installed nowhere or not"
+        );
+        let account = cred_taken(
+            r#"{"account-login":"tehas-bot","account-id":7}"#,
+            &[
+                ("account-login", &["account-login"]),
+                ("account-id", &["account-id"]),
+            ],
         );
         let got = credential_item(
             Method::App,

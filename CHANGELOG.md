@@ -19,6 +19,37 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.14 (2026-12-19)
+
+The fourteenth alpha of the 2.2 line. The adapter host answers the calls that make tokens and sign people in, `tehas update` downloads the next release through the adapter host, and no container holds a GitHub token in its environment any more. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- The adapter host answers the five credential calls: it makes a token for exactly one project, reads the App and its groups, completes a sign in and takes over a new App. The plugin names the request and never sees a token, a key or a code. Each request of a call leaves once, and an answer that proves less than it should is refused whole. This was run against recorded answers of GitHub and not yet against GitHub itself (tehas-app/tehas-factory#5533)
+- The release runs on the github plugin v2.0.0-alpha.12 (tehas-app/tehas-factory#5182)
+- `tehas update` can download a release through the adapter host again, behind an industry and without one, whatever the size of the package up to its limit. From this alpha on a host brings itself to the next one (tehas-app/tehas-factory#5557, tehas-app/tehas-factory#5526)
+- The adapter host follows the signed address that GitHub's file store gives for a download. Only the rows for downloads may do so, the address is held to a size, and no record or log shows its key (tehas-app/tehas-factory#5526)
+- No container is given a GitHub token in its environment. Git signs from two files that are mounted read-only, the token and the name that goes with it, and the helper in the image answers for the project's own site alone (tehas-app/tehas-factory#5203)
+- A start asks the sandbox image first whether it carries that helper. With an older image it stops before anything begins and names the command that builds a new one (tehas-app/tehas-factory#5203)
+- `tehas setup` asks the adapter host whether the person in `TEHAS_ASSIGNEE` can be assigned issues, before it clones anything. Without an adapter host it stops and says what to do (tehas-app/tehas-factory#5560)
+- On a first install from a release package, the labels are made with the factory's own token. The setup found none before (tehas-app/tehas-factory#5566)
+- What tehas says about a failed call comes from the kind of the failure and no longer from GitHub's own words: a limit and until when, a refusal, a site that does not answer (tehas-app/tehas-factory#5232)
+
+### Known issues
+
+- Signing in on the page of the plugin gate asks the adapter host again; the alphas before refused it. It was run against recorded answers of GitHub alone, so please try it on a test host first (tehas-app/tehas-factory#5533).
+- `tehas login` with a token of your own, and making the App in `tehas setup` through the adapter host, do not work on the new calls yet (tehas-app/tehas-factory#5239, tehas-app/tehas-factory#5240).
+- An agent in the container of a cycle cannot file, edit or comment on an issue with `gh`: the host refuses the request. `tehas-ask` in the container does it. This is so since the sixth alpha (tehas-app/tehas-factory#5569).
+- The program that hands an agent the files attached to a text does not ask the adapter host for them yet (tehas-app/tehas-factory#5486).
+- `tehas status` asks each part once. When GitHub does not answer for a moment, that part stays old until the next run (tehas-app/tehas-factory#5176).
+- `TEHAS_ADAPTER` takes no value yet, not even the name of the default adapter (tehas-app/tehas-factory#5094).
+
+### Adopter action
+
+- Upgrade a test host only. A host that runs the tenth alpha or a later one installs this one from its package by hand, for its own version cannot download it yet. From 2.1 use `tehas update --to v2.2.0-alpha.14`. `latest` never points at a pre-release.
+- If a start says that the sandbox image is older than the host, build it with `~/tehas/sandbox/build.sh`. Until then no cycle, planning turn or `tehas dev` session starts. An image of your own needs the helper `tehas-git-credential` too.
+- A factory behind an industry needs tehas-industry v2.2.0-alpha.10. Upgrade the industry first.
+
 ## v2.2.0-alpha.13 (2026-12-18)
 
 The thirteenth alpha of the 2.2 line. A sandbox that could not push no longer stops the factory for good, the dispatcher and a running cycle have no `gh` road left, and a token is asked for exactly one project. For test hosts only: interfaces may still change between alphas.

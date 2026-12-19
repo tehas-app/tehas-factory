@@ -121,8 +121,16 @@ for bad in 'http://github.com' 'ssh://github.com' 'https://' 'https://bot@github
   cred_get "$bad" protocol=https host=github.com
   t_eq "$t_rc" 64 "$bad"
   t_eq "$(cat "$T/out")" ""
-  t_eq "$(cat "$T/err")" "tehas-git-credential: the origin it was given is no https host of a name: $bad"
+  t_eq "$(cat "$T/err")" "tehas-git-credential: the origin it was given is not the shape https with one host of a name, the port kept whole, no userinfo and no path"
 done
+
+t_case "a userinfo origin is refused with the shape, and its secret seeks every output in vain"
+cred_reset
+cred_get 'https://user:sekret@github.com' protocol=https host=github.com
+t_eq "$t_rc" 64
+t_eq "$(cat "$T/out")" ""
+t_eq "$(cat "$T/err")" "tehas-git-credential: the origin it was given is not the shape https with one host of a name, the port kept whole, no userinfo and no path"
+if grep -q 'sekret' "$T/out" "$T/err"; then t_bad 'a line of the helper holds the userinfo secret'; fi
 
 t_case "a git_root with a path answers nothing"
 cred_reset
