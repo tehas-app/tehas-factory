@@ -285,6 +285,10 @@ impl<T: 'static> Exports<'_, T> {
         f.call(&mut *store, params)
     }
 
+    /// The run's data, as the laws read what a run wrote: the rows of
+    /// the run take their own data through the host functions, and no
+    /// production body reads it whole.
+    #[cfg(any(test, feature = "testing"))]
     pub fn data(&self) -> &T {
         &self.store.data().data
     }
@@ -370,7 +374,9 @@ impl Operator {
     }
 
     /// The slots taken now: the runs running, and those whose host calls,
-    /// abandoned at their deadline, have not ended.
+    /// abandoned at their deadline, have not ended. The number the laws
+    /// read to see a run hold its slot and give it back.
+    #[cfg(any(test, feature = "testing"))]
     pub fn running(&self) -> usize {
         self.slots.taken()
     }
@@ -378,6 +384,7 @@ impl Operator {
     /// How many modules this operator has compiled, not kept from a
     /// run's earlier load: the number the laws read to see a repeated
     /// load compiled nothing.
+    #[cfg(any(test, feature = "testing"))]
     pub fn module_compiles(&self) -> usize {
         self.module_compiles.compiled()
     }
@@ -385,6 +392,7 @@ impl Operator {
     /// How many module compiles this operator has begun, the refused
     /// ones among them: the number the laws read to see refused bytes
     /// compiled once and the loads since then compiled nothing.
+    #[cfg(any(test, feature = "testing"))]
     pub fn module_compile_attempts(&self) -> usize {
         self.module_compiles.attempted()
     }
@@ -392,12 +400,14 @@ impl Operator {
     /// How many module compiles stand in flight now, each holding one
     /// of the places: the number the laws of the cap read. A run that
     /// waits for a place holds none and is not counted here.
+    #[cfg(any(test, feature = "testing"))]
     pub fn module_compiling(&self) -> usize {
         self.module_compiles.in_flight()
     }
 
     /// The most module compiles ever seen in flight at one moment: the
     /// counter the law of the cap reads, so no sleep is its proof.
+    #[cfg(any(test, feature = "testing"))]
     pub fn module_compiles_peak(&self) -> usize {
         self.module_compiles.peak()
     }
@@ -405,6 +415,7 @@ impl Operator {
     /// The law's stand-in for a slow machine: every fresh module
     /// compile of this operator waits `at` before `Module::new`,
     /// holding its place the while. No row of an instance sets it.
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_module_compile_delay(&self, at: Duration) {
         self.module_compiles.set_delay(at);
     }

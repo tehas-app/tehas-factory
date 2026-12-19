@@ -74,7 +74,9 @@ use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -168,30 +170,27 @@ pub(crate) fn cut_words(why: &str) -> String {
 }
 
 /// The cache of one operator: the directory it stands in under the
-/// operator's own data, the tag of the engine's precompile
-/// compatibility, and the count of compiles it has done — the number a
-/// law reads to see whether an ask deserialized or compiled.
+/// operator's own data and the tag of the engine's precompile
+/// compatibility. What a law reads of it — the counts of compiles and
+/// the slow-compile wait — stands in [`CacheLawCounters`], which only
+/// the laws build.
 pub(crate) struct Cache {
     dir: PathBuf,
     compat: String,
     bound: u64,
-    compiled: AtomicUsize,
     made: AtomicU64,
-    /// The laws' stand-in for a slow machine: whole nanoseconds this
-    /// cache waits before each fresh compile. No door of an instance
-    /// sets it; a law of the cold compile sets it and watches the
-    /// ask's patience around it.
-    delay: AtomicU64,
+    /// The counters of the laws, one cell of each: the cache writes the
+    /// two counts and reads nothing, and the wait is the laws' stand-in
+    /// for a slow machine. With the feature off the cells are gone and
+    /// the notes below are nothing.
+    #[cfg(any(test, feature = "testing"))]
+    laws: CacheLawCounters,
     /// Compiles now in flight, counted by the sha256 of the component
     /// bytes and by the plugin name of the ask that started them. One
     /// per sha, one per plugin, at most [`COMPILES_ALL_MAX`] in all: an
     /// ask whose bytes are already compiling, or whose plugin already
     /// has a compile standing, is answered busy and starts nothing.
     compiling: Mutex<Compiling>,
-    /// Compiles this cache has begun: every call of `Component::new`,
-    /// the number the laws read to see a failed component compiled
-    /// once and its asks since then compiled nothing.
-    tried: AtomicUsize,
     /// Compiles `Component::new` refused, where the refusal belonged
     /// to the bytes: component sha256 → the words the ask answers with
     /// and the number that says when they were remembered. The next
@@ -210,6 +209,19 @@ pub(crate) struct Cache {
     /// would have done had its asker still been reading, and core
     /// binds it to that ask's bytes as it binds every report (G2).
     late: Mutex<BTreeMap<String, door::CacheEntry>>,
+}
+
+/// What the laws read of one cache: the compiles it has run and the
+/// compiles it has begun, refused ones among them, and the whole
+/// nanoseconds it waits before each fresh compile (the stand-in for a
+/// slow machine). No door of an instance sets the wait or reads a
+/// count; the laws of the cold compile and of the failure memory do.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+struct CacheLawCounters {
+    compiled: AtomicUsize,
+    tried: AtomicUsize,
+    delay: AtomicU64,
 }
 
 impl Cache {
@@ -239,11 +251,10 @@ impl Cache {
             dir: op.join("cache"),
             compat: sha256_hex(&words)[..16].to_string(),
             bound,
-            compiled: AtomicUsize::new(0),
             made: AtomicU64::new(0),
-            delay: AtomicU64::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            laws: CacheLawCounters::default(),
             compiling: Mutex::new(Compiling::default()),
-            tried: AtomicUsize::new(0),
             failed: Mutex::new(BTreeMap::new()),
             failed_seq: AtomicU64::new(0),
             late: Mutex::new(BTreeMap::new()),
@@ -252,19 +263,51 @@ impl Cache {
 
     /// The law's slow-compile stand-in: every fresh compile of this
     /// cache waits `at` first. The door of an instance never sets it.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_delay(&self, at: Duration) {
-        self.delay.store(at.as_nanos() as u64, Ordering::Relaxed);
+        self.laws
+            .delay
+            .store(at.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// A fresh compile of these bytes has run well: the count a law
+    /// reads to see whether an ask deserialized or compiled.
+    fn note_compiled(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.compiled.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A fresh compile has been asked of `Component::new`, refused
+    /// ones among them.
+    fn note_tried(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.tried.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The law's stand-in for a slow machine, before the compile
+    /// proper: a door of an instance carries no delay, and sleeps
+    /// nothing — with the feature off, nothing to wait on either.
+    fn stand_in(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let wait = self.laws.delay.load(Ordering::Relaxed);
+            if wait > 0 {
+                std::thread::sleep(Duration::from_nanos(wait));
+            }
+        }
     }
 
     /// How many components this cache has compiled, not deserialized.
     /// A law drives one component twice and reads this once between the
     /// asks to see the second one went the fast way.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn compiled(&self) -> usize {
-        self.compiled.load(Ordering::Relaxed)
+        self.laws.compiled.load(Ordering::Relaxed)
     }
 
     /// How many compiles stand in flight now, held or abandoned: the
     /// number the laws of the compile caps read.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn compiling(&self) -> usize {
         self.compiling
             .lock()
@@ -278,12 +321,14 @@ impl Cache {
     /// `Component::new`, refused ones among them. A law drives one
     /// component twice and reads this between the asks to see a failed
     /// component compiled once and its memory answered the second ask.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn tried(&self) -> usize {
-        self.tried.load(Ordering::Relaxed)
+        self.laws.tried.load(Ordering::Relaxed)
     }
 
     /// How many failed compiles this cache remembers: the number the
     /// law of the failure memory's bound reads.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn failed_len(&self) -> usize {
         self.failed
             .lock()
@@ -399,6 +444,7 @@ impl Cache {
     /// How many entries stand stored and not yet reported: the number
     /// the law of the late list reads to see a word has landed before
     /// the ask that is to carry it is sent.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn late_len(&self) -> usize {
         self.late
             .lock()
@@ -496,14 +542,8 @@ impl Cache {
         // bytes; the compile road takes its place here and frees it
         // when it ends, however far past its ask's bound it runs.
         let _place = self.take_compile(plugin, bytes).ok_or(Compile::Busy)?;
-        // The law's stand-in for a slow machine, before the compile
-        // proper: a door of an instance carries no delay, and sleeps
-        // nothing.
-        let wait = self.delay.load(Ordering::Relaxed);
-        if wait > 0 {
-            std::thread::sleep(Duration::from_nanos(wait));
-        }
-        self.tried.fetch_add(1, Ordering::Relaxed);
+        self.stand_in();
+        self.note_tried();
         let component = Component::new(engine, bytes).map_err(|e| {
             let why = format!("the plugin's gate component does not compile: {e}");
             // Remembered where the compile ran, not where its ask
@@ -519,7 +559,7 @@ impl Cache {
             }
             Compile::Failed(why)
         })?;
-        self.compiled.fetch_add(1, Ordering::Relaxed);
+        self.note_compiled();
         // The cache never stops an ask: what cannot be kept is simply
         // not kept, and the next ask of these bytes compiles again.
         if let Ok(cwasm) = component.serialize() {

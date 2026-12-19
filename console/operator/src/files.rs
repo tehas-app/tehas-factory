@@ -127,7 +127,10 @@ pub struct Roots {
 
 impl Roots {
     /// Roots with nothing but the run's own `/out`: every other root
-    /// answers `missing` until core places it.
+    /// answers `missing` until core places it. The door's roots come
+    /// whole from [`RunDirs::fresh`](crate::rundirs::RunDirs::fresh);
+    /// only the laws stand a lone `/out` this way.
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(out: impl Into<PathBuf>) -> Roots {
         Roots {
             product: None,
@@ -262,7 +265,10 @@ impl Files {
     /// The laws' switch: with it on, every open under a root takes the
     /// walk one part at a time, as it does on a kernel without openat2.
     /// Nothing else turns it, and it is read again at each open, so a
-    /// law may set it for one table of cases and let it go after.
+    /// law may set it for one table of cases and let it go after. The
+    /// door of an instance has no way to turn it: the walk takes the
+    /// fallback only where the kernel lacks openat2.
+    #[cfg(any(test, feature = "testing"))]
     pub fn force_fallback_walk(on: bool) {
         FORCE_WALK.store(on, Ordering::Relaxed);
     }

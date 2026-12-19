@@ -37,7 +37,9 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -498,6 +500,9 @@ pub struct Service {
     op: std::path::PathBuf,
     /// The number the next run's directories are named by.
     made: AtomicU64,
+    /// The runs that passed the door and started: only the laws read
+    /// it, so it stands only where the laws run.
+    #[cfg(any(test, feature = "testing"))]
     started: AtomicUsize,
     running: Mutex<BTreeSet<String>>,
     /// The JavaScript engine, or why there is none. Unset while it is
@@ -515,7 +520,10 @@ pub struct Service {
     /// held, as it always did; a compile that runs past it finishes on
     /// its thread alone, and the plugin's place is freed at the bound.
     /// The default is the asker's own compile bound: the door is no
-    /// less patient of its own than the asker is of the door.
+    /// less patient of its own than the asker is of the door. Only a
+    /// law moves it from that bound, so the cell stands only where the
+    /// laws run; elsewhere [`Service::compile_wait`] is the constant.
+    #[cfg(any(test, feature = "testing"))]
     compile_wait: AtomicU64,
 }
 
@@ -524,7 +532,10 @@ impl Service {
     /// peer every ask's connection must show, the `/etc/group` text read
     /// once at the door's start for that check, and the operator's own
     /// directory `op`, where each run's directories are built and its
-    /// kept files stand.
+    /// kept files stand. The door of an instance comes from
+    /// [`door_from_env`] at its own cap; only the laws ask for one this
+    /// way.
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(
         operator: Operator,
         peer: Peer,
@@ -551,16 +562,20 @@ impl Service {
             group_text,
             op,
             made: AtomicU64::new(0),
+            #[cfg(any(test, feature = "testing"))]
             started: AtomicUsize::new(0),
             running: Mutex::new(BTreeSet::new()),
             script: Arc::new(OnceLock::new()),
             component_max,
             compiles,
+            #[cfg(any(test, feature = "testing"))]
             compile_wait: AtomicU64::new(door::COMPILE_MAX.as_nanos() as u64),
         }
     }
 
-    /// The component cap this door reads asks at.
+    /// The component cap this door reads asks at: the number a law
+    /// checks the door kept, beside the cap its asker wrote at.
+    #[cfg(any(test, feature = "testing"))]
     pub fn component_max(&self) -> usize {
         self.component_max
     }
@@ -568,6 +583,7 @@ impl Service {
     /// How many components this door has compiled rather than read from
     /// its cache. A law drives one component twice and reads this
     /// between the asks to see the second one deserialized.
+    #[cfg(any(test, feature = "testing"))]
     pub fn compiles(&self) -> usize {
         self.compiles.compiled()
     }
@@ -575,12 +591,14 @@ impl Service {
     /// How many compiles this door has in flight now, held or
     /// abandoned — the number the laws of the compile caps read to see
     /// it never pass the bounds of `crate::compile`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn compiling(&self) -> usize {
         self.compiles.compiling()
     }
 
     /// How many entries this door has stored and not yet reported: the
     /// list the next ask of those bytes carries home.
+    #[cfg(any(test, feature = "testing"))]
     pub fn late(&self) -> usize {
         self.compiles.late_len()
     }
@@ -588,12 +606,14 @@ impl Service {
     /// How many compiles this door has begun, refused ones among them:
     /// the number the laws read to see a failing component compiled
     /// once and the asks since then compiled nothing.
+    #[cfg(any(test, feature = "testing"))]
     pub fn attempts(&self) -> usize {
         self.compiles.tried()
     }
 
     /// How many failed compiles this door remembers: the bound the law
     /// of the failure memory reads.
+    #[cfg(any(test, feature = "testing"))]
     pub fn failures(&self) -> usize {
         self.compiles.failed_len()
     }
@@ -602,20 +622,37 @@ impl Service {
     /// door's cache waits `at` first, so a law can stand a compile
     /// longer than a run's time and read what the ask does around it.
     /// The door of an instance never sets it.
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_compile_delay(&self, at: Duration) {
         self.compiles.set_delay(at);
     }
 
-    /// The door's own bound on one fresh compile: within it the
-    /// plugin's place at the door stands held and the answer follows
-    /// the compile; past it the place is freed, the ask answered as
-    /// timed out, and the compile finished on its thread alone — still
+    /// The law's bound on one fresh compile: within it the plugin's
+    /// place at the door stands held and the answer follows the
+    /// compile; past it the place is freed, the ask answered as timed
+    /// out, and the compile finished on its thread alone — still
     /// storing its entry, still saying the door's word if the asker
     /// can hear it. The law that stands a slow compile sets it; the
-    /// door of an instance waits the asker's compile bound.
+    /// door of an instance waits the asker's compile bound, the
+    /// constant below.
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_compile_wait(&self, at: Duration) {
         self.compile_wait
             .store(at.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// The door's own bound on one fresh compile: the asker's compile
+    /// bound, which a law of the cold compile may move (see
+    /// [`Service::set_compile_wait`]).
+    fn compile_wait(&self) -> Duration {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            Duration::from_nanos(self.compile_wait.load(Ordering::Relaxed))
+        }
+        #[cfg(not(any(test, feature = "testing")))]
+        {
+            door::COMPILE_MAX
+        }
     }
 
     /// Opens the JavaScript engine at `path` and compiles it. Asks of a
@@ -644,14 +681,24 @@ impl Service {
     }
 
     /// The runs the operator holds right now: the door keeps no count of
-    /// its own, the cap has one owner.
+    /// its own, the cap has one owner. The number the laws read to see a
+    /// held run go when its place frees.
+    #[cfg(any(test, feature = "testing"))]
     pub fn running(&self) -> usize {
         self.operator.running()
     }
 
-    /// The runs that passed the door and started.
+    /// The runs that passed the door and started: the number the laws
+    /// read to see a run start once, or both of two asks.
+    #[cfg(any(test, feature = "testing"))]
     pub fn started(&self) -> usize {
         self.started.load(Ordering::Relaxed)
+    }
+
+    /// Count one run that passed the door and started, for the laws.
+    fn note_started(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        self.started.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The peer check of one accepted connection, before any frame of its
@@ -796,7 +843,7 @@ impl Service {
                 // ends. The connection thread waits the compile out all
                 // the same, but holds nothing of the door's while it
                 // does.
-                let bound = Duration::from_nanos(self.compile_wait.load(Ordering::Relaxed));
+                let bound = self.compile_wait();
                 let (tx, rx) = mpsc::channel();
                 let overrun = Arc::new(AtomicBool::new(false));
                 let (entry_component, report) = thread::scope(|scope| {
@@ -889,7 +936,7 @@ impl Service {
         module::add_wasm(&mut imports, entries.clone()).map_err(failed)?;
         module::add_run(&mut imports, entries).map_err(failed)?;
         let limits = Limits::for_timeout(Duration::from_millis(ask.timeout_ms));
-        self.started.fetch_add(1, Ordering::Relaxed);
+        self.note_started();
         let op = self.op.clone();
         let plugin = ask.plugin.clone();
         let feed = ask.feed.clone();
