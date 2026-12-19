@@ -219,161 +219,201 @@ fi
 # A cycle's issue writes go through the host (console/cycle/src/relay.rs): its
 # token reads issues and cannot write them. The ask is made by tehas-ask, the
 # neutral client found on PATH: the shim reads the gh arguments — the options
-# --title (-t), --body (-b), --body-file (-F) and --repo (-R), each joined to
-# its value by = or not, and the issue number as a bare word, with a hash
-# sign before it, or as the whole address of an issue (the address gives the
-# number and the project) — and asks tehas-ask, which leaves the named files
-# in the relay directory and waits for the host. Whether the project is the
-# cycle's own the host judges: the shim judges nothing. A word the host
-# cannot carry is refused here, in one line that names tehas-ask; nothing
-# opens an editor and nothing waits for a terminal. Standard input is read
-# by the body file alone (-F - or --body-file=-), once, by tehas-ask; a
-# body or a title is text, bytes it ends in notwithstanding. A word that is
-# none of the fields, a bare - among it, is refused: while the relay folder
-# stands these three commands never reach the real gh. The host's answer
-# goes to standard output and its status is the status of the command, so a
-# script can still read the address of a new issue. TEHAS_RELAY_DIR names
-# the relay directory and is the tests' seam; without it the write goes to
-# gh.
+# --title (-t), --body (-b), --body-file (-F) and --repo (-R): a long option
+# may be joined to its value by an equals sign, while a short flag takes the
+# word that follows it only, so -tTitle is refused — and the issue number as
+# a bare word, with a hash sign before it, or as the whole address of an
+# issue (the address gives the number and the project). The project may stand
+# before issue and before the verb too, where it is carried like the one
+# after it: twice is refused. Nothing else of gh before the verb is read: any
+# other option standing there beside one of these verbs is refused, and new
+# is create. tehas-ask leaves the named files in the relay directory and
+# waits for the host. Whether the project is the cycle's own the host judges:
+# the shim judges nothing. A word the host cannot carry is refused here, in
+# one line that names tehas-ask; nothing opens an editor and nothing waits
+# for a terminal. Standard input is read by the body file alone (-F - or
+# --body-file=-), once, by tehas-ask; a body or a title is text, bytes it
+# ends in notwithstanding. A word that is none of the fields, a bare - among
+# it, is refused: while the relay folder stands these commands never reach
+# the real gh. The host's answer goes to standard output and its status is
+# the status of the command, so a script can still read the address of a new
+# issue. TEHAS_RELAY_DIR names the relay directory and is the tests' seam;
+# without it the write goes to gh.
 relay=${TEHAS_RELAY_DIR:-/run/tehas/relay}
-if [ -d "$relay" ] && [ "$1" = issue ]; then
-  case ${2:-} in
-  create | edit | comment)
-      verb=$2
-      shift 2
-      title='' body='' body_file='' repo='' no=''
-      have_title='' have_body='' have_body_file='' have_repo='' have_no=''
-      while [ $# -gt 0 ]; do
-        a=$1
-        shift
-        value=''
+if [ -d "$relay" ]; then
+  # The one line of every refusal of this block names tehas-ask, as the tools
+  # page says. It prints no value: a word shows only as its flag name, and
+  # only while that name could not hide a line of its own in it.
+  refuse() { # <the words that say it>
+    w=$relay_word
+    case $w in -*) w=${w%%=*} ;; esac
+    case $w in '' | *[!-A-Za-z0-9_]*) w='the word' ;; esac
+    printf 'gh-shim: %s: %s; tehas-ask writes those fields for the host\n' "$w" "$1" >&2
+    exit 64
+  }
+  carry_repo() { # <the project>
+    if [ -n "$have_repo" ]; then
+      refuse "an issue write of a cycle takes one project"
+    fi
+    have_repo=1 repo=$1
+  }
+  # One walk of the words: the command word issue, the verb, then the fields.
+  # A walk that ends without one of these verbs is no relay write: the call
+  # goes on to gh as any other.
+  state=pre verb='' other='' pend='' pend_word='' relay_word=''
+  title='' body='' body_file='' repo='' no=''
+  have_title='' have_body='' have_body_file='' have_repo='' have_no=''
+  for a in "$@"; do
+    relay_word=$a
+    if [ -n "$pend" ]; then
+      case $pend in
+      repo) carry_repo "$a" ;;
+      -t | --title)
+        if [ -n "$have_title" ]; then refuse "an issue write of a cycle carries one title"; fi
+        have_title=1 title=$a
+        ;;
+      -b | --body)
+        if [ -n "$have_body" ] || [ -n "$have_body_file" ]; then
+          refuse "a body is given once, by --body (-b) or --body-file (-F)"
+        fi
+        have_body=1 body=$a
+        ;;
+      -F | --body-file)
+        if [ -n "$have_body" ] || [ -n "$have_body_file" ]; then
+          refuse "a body is given once, by --body (-b) or --body-file (-F)"
+        fi
+        have_body_file=1 body_file=$a
+        ;;
+      esac
+      pend=''
+      continue
+    fi
+    case $state in
+    pre)
+      case $a in
+      issue) state=preverb ;;
+      -R | --repo) pend=repo pend_word=$a ;;
+      --repo=*) carry_repo "${a#--repo=}" ;;
+      -*) other=1 ;;
+      *)
+        # Without an unread option before it, the first bare word is the
+        # command and nothing else: no issue, no relay. With one, a bare
+        # word may be that option's value, so the walk keeps going and gh
+        # itself answers a call that never carries issue and a verb.
+        if [ -z "$other" ]; then state=; break; fi
+        ;;
+      esac
+      ;;
+    preverb)
+      case $a in
+      create | edit | comment | new)
+        case $a in new) verb=create ;; *) verb=$a ;; esac
+        if [ -n "$other" ]; then refuse "only the project flag may stand before the verb"; fi
+        state=args
+        ;;
+      -R | --repo) pend=repo pend_word=$a ;;
+      --repo=*) carry_repo "${a#--repo=}" ;;
+      -*) other=1 ;;
+      *)
+        # The verb stands at the first bare word after issue, unless an
+        # unread option took it: with one the walk keeps going for a verb
+        # still to come, and the verbs are refused when it comes.
+        if [ -z "$other" ]; then state=; break; fi
+        ;;
+      esac
+      ;;
+    args)
+      case $a in
+      --title=*)
+        if [ -n "$have_title" ]; then refuse "an issue write of a cycle carries one title"; fi
+        have_title=1 title=${a#--title=}
+        ;;
+      --body-file=*)
+        if [ -n "$have_body" ] || [ -n "$have_body_file" ]; then
+          refuse "a body is given once, by --body (-b) or --body-file (-F)"
+        fi
+        have_body_file=1 body_file=${a#--body-file=}
+        ;;
+      --body=*)
+        if [ -n "$have_body" ] || [ -n "$have_body_file" ]; then
+          refuse "a body is given once, by --body (-b) or --body-file (-F)"
+        fi
+        have_body=1 body=${a#--body=}
+        ;;
+      --repo=*) carry_repo "${a#--repo=}" ;;
+      --title | --body | --body-file | --repo | -t | -b | -F | -R)
+        pend=$a pend_word=$a
+        ;;
+      -*)
+        refuse "an issue write of a cycle carries a title, a body, a number and a project only"
+        ;;
+      *)
+        if [ "$verb" = create ]; then
+          refuse "create takes no issue number"
+        fi
+        if [ -n "$have_no" ]; then refuse "an issue write of a cycle takes one issue number"; fi
+        word=$a repo_from_word=''
         case $a in
-        --title=*) value=${a#--title=} ;;
-        --body=*) value=${a#--body=} ;;
-        --body-file=*) value=${a#--body-file=} ;;
-        --repo=*) value=${a#--repo=} ;;
-        --title | --body | --body-file | --repo | -t | -b | -F | -R)
-          if [ $# = 0 ]; then
-            echo "gh-shim: $a needs a value" >&2
-            exit 64
+        https://github.com/*)
+          rest=${a#https://github.com/}
+          o=${rest%%/*}
+          rest=${rest#*/}
+          r=${rest%%/*}
+          rest=${rest#*/}
+          w=${rest%%/*}
+          word=${rest#*/}
+          if [ "$w" != issues ] || [ "$word" = "$rest" ] || [ -z "$o" ] || [ -z "$r" ]; then
+            refuse "an issue address is https://github.com/<owner>/<name>/issues/<number>"
           fi
-          value=$1
-          shift
-          ;;
-        -*)
-          echo "gh-shim: $a: an issue write of a cycle carries a title, a body, a number and a project only; tehas-ask writes those fields for the host" >&2
-          exit 64
-          ;;
-        *)
-          if [ "$verb" = create ]; then
-            echo "gh-shim: $a: create takes no issue number: an issue write of a cycle carries a title, a body, a number and a project only; tehas-ask writes those fields for the host" >&2
-            exit 64
-          fi
-          if [ -n "$have_no" ]; then
-            echo "gh-shim: $a: an issue write of a cycle takes one issue number" >&2
-            exit 64
-          fi
-          word=$a repo_from_word=''
-          case $a in
-          https://github.com/*)
-            rest=${a#https://github.com/}
-            o=${rest%%/*}
-            rest=${rest#*/}
-            r=${rest%%/*}
-            rest=${rest#*/}
-            w=${rest%%/*}
-            word=${rest#*/}
-            if [ "$w" != issues ] || [ "$word" = "$rest" ] || [ -z "$o" ] || [ -z "$r" ]; then
-              echo "gh-shim: $a: an issue address is https://github.com/<owner>/<name>/issues/<number>" >&2
-              exit 64
-            fi
-            case $word in */*)
-              echo "gh-shim: $a: an issue address is https://github.com/<owner>/<name>/issues/<number>" >&2
-              exit 64
-              ;;
-            esac
-            repo_from_word=$o/$r
-            ;;
-          '#'[0-9]*) word=${a#\#} ;;
-          esac
-          case $word in
-          '' | *[!0-9]*)
-            echo "gh-shim: $a: an issue number is 1 to 20 digits, a hash sign before the digits, or the whole address of an issue" >&2
-            exit 64
+          case $word in */*)
+            refuse "an issue address is https://github.com/<owner>/<name>/issues/<number>"
             ;;
           esac
-          if [ ${#word} -gt 20 ]; then
-            echo "gh-shim: $a: an issue number is 1 to 20 digits, a hash sign before the digits, or the whole address of an issue" >&2
-            exit 64
-          fi
-          if [ -n "$repo_from_word" ]; then
-            if [ -n "$have_repo" ]; then
-              echo "gh-shim: $a: an issue write of a cycle takes one project" >&2
-              exit 64
-            fi
-            have_repo=1 repo=$repo_from_word
-          fi
-          no=$word
-          have_no=1
-          continue
+          repo_from_word=$o/$r
+          ;;
+        '#'[0-9]*) word=${a#\#} ;;
+        esac
+        case $word in
+        '' | *[!0-9]*)
+          refuse "an issue number is 1 to 20 digits, a hash sign before the digits, or the whole address of an issue"
           ;;
         esac
-        case $a in
-        --title* | -t)
-          if [ -n "$have_title" ]; then
-            echo "gh-shim: $a is given twice: an issue write of a cycle carries one title; tehas-ask writes those fields for the host" >&2
-            exit 64
-          fi
-          have_title=1
-          title=$value
-          ;;
-        --body-file* | -F)
-          if [ -n "$have_body_file" ] || [ -n "$have_body" ]; then
-            echo "gh-shim: $a: a body is given once, by --body (-b) or --body-file (-F)" >&2
-            exit 64
-          fi
-          have_body_file=1
-          body_file=$value
-          ;;
-        --body* | -b)
-          if [ -n "$have_body" ] || [ -n "$have_body_file" ]; then
-            echo "gh-shim: $a: a body is given once, by --body (-b) or --body-file (-F)" >&2
-            exit 64
-          fi
-          have_body=1
-          body=$value
-          ;;
-        *)
-          if [ -n "$have_repo" ]; then
-            echo "gh-shim: $a is given twice: an issue write of a cycle carries one project" >&2
-            exit 64
-          fi
-          have_repo=1
-          repo=$value
-          ;;
-        esac
-      done
-      case $verb in
-      create) op=open ;; *) op=$verb ;; esac
-      set -- "$op"
-      if [ -n "$have_no" ]; then set -- "$@" "$no"; fi
-      if [ -n "$have_title" ]; then set -- "$@" --title "$title"; fi
-      if [ -n "$have_repo" ]; then set -- "$@" --project "$repo"; fi
-      if [ -n "$have_body_file" ]; then
-        set -- "$@" --body-file "$body_file"
-        exec tehas-ask "$@"
-      fi
-      if [ -n "$have_body" ]; then
-        set -- "$@" --body-file -
-        # The exec sits in the pipe's own subshell, so the status it ends
-        # with is the pipeline's and the exit ends the shim with it: one
-        # tehas-ask per call, with the body on its standard input.
-        printf '%s' "$body" | exec tehas-ask "$@"
-        exit
-      fi
+        if [ ${#word} -gt 20 ]; then
+          refuse "an issue number is 1 to 20 digits, a hash sign before the digits, or the whole address of an issue"
+        fi
+        if [ -n "$repo_from_word" ]; then carry_repo "$repo_from_word"; fi
+        no=$word
+        have_no=1
+        ;;
+      esac
+      ;;
+    esac
+  done
+  if [ "$state" = args ]; then
+    if [ -n "$pend" ]; then
+      relay_word=$pend_word
+      refuse "needs a value"
+    fi
+    case $verb in
+    create) op=open ;; *) op=$verb ;; esac
+    set -- "$op"
+    if [ -n "$have_no" ]; then set -- "$@" "$no"; fi
+    if [ -n "$have_title" ]; then set -- "$@" --title "$title"; fi
+    if [ -n "$have_repo" ]; then set -- "$@" --project "$repo"; fi
+    if [ -n "$have_body_file" ]; then
+      set -- "$@" --body-file "$body_file"
       exec tehas-ask "$@"
-    ;;
-  esac
+    fi
+    if [ -n "$have_body" ]; then
+      set -- "$@" --body-file -
+      # The exec sits in the pipe's own subshell, so the status it ends
+      # with is the pipeline's and the exit ends the shim with it: one
+      # tehas-ask per call, with the body on its standard input.
+      printf '%s' "$body" | exec tehas-ask "$@"
+      exit
+    fi
+    exec tehas-ask "$@"
+  fi
 fi
 for a in "$@"; do
   case $a in - | *@- | *=-) exec "$real" "$@" ;; esac
