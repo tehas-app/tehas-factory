@@ -226,31 +226,19 @@ fi
 # in the relay directory and waits for the host. Whether the project is the
 # cycle's own the host judges: the shim judges nothing. A word the host
 # cannot carry is refused here, in one line that names tehas-ask; nothing
-# opens an editor and nothing waits for a terminal. A body from standard
-# input (-F - or --body-file=-) rides the ask whole, and any other call that
-# reads standard input (a bare -, a word ending in @-, or one ending in =-)
-# is not relayed: the kept tail runs it at once. The host's answer goes to
-# standard output and its status is the status of the command, so a script
-# can still read the address of a new issue. TEHAS_RELAY_DIR names the relay
-# directory and is the tests' seam; without it the write goes to gh.
+# opens an editor and nothing waits for a terminal. Standard input is read
+# by the body file alone (-F - or --body-file=-), once, by tehas-ask; a
+# body or a title is text, bytes it ends in notwithstanding. A word that is
+# none of the fields, a bare - among it, is refused: while the relay folder
+# stands these three commands never reach the real gh. The host's answer
+# goes to standard output and its status is the status of the command, so a
+# script can still read the address of a new issue. TEHAS_RELAY_DIR names
+# the relay directory and is the tests' seam; without it the write goes to
+# gh.
 relay=${TEHAS_RELAY_DIR:-/run/tehas/relay}
 if [ -d "$relay" ] && [ "$1" = issue ]; then
   case ${2:-} in
   create | edit | comment)
-    # A call that reads standard input anywhere but as the body file's value
-    # is not relayed: its input cannot be read twice, so the kept tail runs
-    # it at once. The body file's own standard input is read by tehas-ask,
-    # so the shapes that name it do not count here.
-    stdin_call=''
-    prev=''
-    for a in "$@"; do
-      carry=''
-      case $prev in -F | --body-file) [ "$a" = - ] && carry=1 ;; esac
-      case $a in --body-file=-) carry=1 ;; esac
-      [ -n "$carry" ] || { case $a in - | *@- | *=-) stdin_call=1 ;; esac; }
-      prev=$a
-    done
-    if [ -z "$stdin_call" ]; then
       verb=$2
       shift 2
       title='' body='' body_file='' repo='' no=''
@@ -384,7 +372,6 @@ if [ -d "$relay" ] && [ "$1" = issue ]; then
         exit
       fi
       exec tehas-ask "$@"
-    fi
     ;;
   esac
 fi
