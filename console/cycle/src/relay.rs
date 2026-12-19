@@ -2077,7 +2077,10 @@ mod tests {
 
     /// The container's gh run to the end, answering 0: its standard output.
     fn gh_ok(relay: &Path, args: &[&str]) -> String {
-        let out = gh_of_the_container(relay).args(args).output().expect("gh");
+        let out = gh_of_the_container(relay)
+            .args(args)
+            .output()
+            .expect("the program of the container answers");
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap()
     }
