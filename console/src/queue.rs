@@ -8,8 +8,12 @@
 //!
 //! Every read of the run goes on the tickets port: the adapter answers
 //! GitHub, the port speaks tehas, and the list of issues and the count are
-//! the site's search. Each call runs bounded, and the runner tries nothing
-//! again of its own: the port answers each read once, and a read that failed
+//! the site's search. Each call runs bounded. The snapshot's own reads go
+//! through `attempt` below, which asks a read that failed on a passing
+//! outcome once more, as the poll's reads are (tehas_core::retry): one
+//! counter shared by all the snapshot reads of the run holds its retries,
+//! and it holds what the poll's bound pays for, not the whole core budget.
+//! A read that failed otherwise, and every read once the budget is spent,
 //! is told as it came.
 //!
 //! The run also writes live/platform.json (src/platform.rs), live/rukas.json
@@ -40,8 +44,11 @@
 //! merged and closed in the factory's analytics by comparing the snapshot with
 //! the one it replaces (`events` below).
 //!
-//! A read that failed on a bad minute is tried once more, as the poll's reads
-//! are (tehas_core::retry, in the runner the handle reads through). One that
+//! A read of the snapshot that failed on a bad minute is asked once more
+//! from the same call (tehas_core::retry, in `attempt` below). A second ask
+//! may wait READ_WAIT again: the poll runs the status under a bound of 120
+//! seconds against a READ_WAIT of 60, so the run pays for two second asks
+//! at most, fewer than the six the core budget holds. One that
 //! still failed says so with the outcome's own words in
 //! a WARN line and goes on the host's record of failed GitHub calls
 //! (tehas_core::github_fails). The snapshot is written with what was read: when
@@ -92,6 +99,7 @@ use tehas_core::home::{Home, State as HomeState};
 use tehas_core::queue_lists::{
     listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,
 };
+use tehas_core::retry::{again, passing, Budget};
 use tehas_core::time;
 use tehas_ports::{
     Act, At, Bound, ClosedTicket, Filter, Got, Mark, Outcome, State, TicketDigest, TicketKey,
@@ -142,7 +150,19 @@ const WATCHED: [Mark; 6] = [
 /// the slowest of them. The poll bounds the whole run as well.
 const READ_WAIT: Duration = SEARCH_WAIT;
 
-/// One read of the run on the tickets port: its answer, or None when it
+/// The second asks one status run pays for, whatever the order of its reads:
+/// a second ask may wait [`READ_WAIT`] again, and the poll runs the status
+/// under a bound of 120 seconds (`Term::HOST` in the dispatch's
+/// `apply/start.rs`). Six such waits of 60 seconds are more than that bound
+/// holds, so the run spends two of the retries the core budget holds and
+/// gives up the rest: once it is spent, every later read is asked once.
+const STATUS_RETRIES: u32 = 2;
+
+/// One read of the run on the tickets port, asked once more on a passing
+/// failure while the run's shared `budget` holds the retry (core's `again`
+/// and `passing`: a server error or a timeout, never a refusal and never a
+/// spent pool). The second ask spends the budget; once it is spent, and on
+/// any other failure, the read is asked once. Its answer, or None when it
 /// failed. A failure says itself with the outcome's own words and goes on
 /// the host's record of failed GitHub calls, as the read of what closed
 /// the issues does; `part` names the part of the snapshot the file before
@@ -152,9 +172,31 @@ fn attempt<T>(
     what: &str,
     part: Option<&str>,
     tickets: &mut dyn Tickets,
-    read: impl FnOnce(&mut dyn Tickets) -> Got<T>,
+    budget: &mut Budget,
+    read: impl Fn(&mut dyn Tickets) -> Got<T>,
 ) -> Option<T> {
-    match read(tickets) {
+    // `again` asks the same closure twice at most, the second time only
+    // when the first failure passes. The second ask is made only while the
+    // budget holds it: when it is spent the held outcome answers in place
+    // of a new request, which is what one ask leaves.
+    let mut asks = 0;
+    let mut held: Option<Outcome> = None;
+    let got = again(|| {
+        asks += 1;
+        if let Some(o) = held.take() {
+            return Err(o);
+        }
+        let got = read(&mut *tickets);
+        if asks == 1 {
+            if let Err(o) = &got {
+                if passing(o) && !budget.spend() {
+                    held = Some(o.clone());
+                }
+            }
+        }
+        got
+    });
+    match got {
         Ok(got) => Some(got),
         Err(outcome) => {
             let mut line = format!("WARN status: {what} was not read: {}", outcome.line());
@@ -899,12 +941,20 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         }
     };
     let mut stale: Vec<&str> = Vec::new();
+    // The retries of the run, shared by its snapshot reads: the core budget
+    // holds six, the poll's bound of the status pays for two (see
+    // STATUS_RETRIES), so the other four are given up before the first ask.
+    let mut budget = Budget::new();
+    while budget.left() > STATUS_RETRIES {
+        budget.spend();
+    }
     let watched = WATCHED.to_vec();
     let open = attempt(
         home,
         "the list of issues",
         Some("queue"),
         &mut *reads,
+        &mut budget,
         |t| {
             t.list(
                 &Filter {
@@ -975,6 +1025,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         "the count of the shipped issues",
         None,
         &mut *reads,
+        &mut budget,
         |t| {
             t.count(&Filter {
                 open: Some(false),
@@ -1164,16 +1215,29 @@ mod tests {
             (Fault::Malformed, "the adapter's answer could not be read"),
         ];
         for (fault, _) in &faults {
+            // A passing fault must hold for the second ask as well, so the
+            // read fails as a whole and records its kind.
+            let asks = if matches!(fault, Fault::Server { .. } | Fault::Timeout) {
+                2
+            } else {
+                1
+            };
             let site = Faulty::new(FakeSite::new(&World::new()))
                 .on(Op::Tickets(TicketsOp::Count), *fault)
-                .times(1);
+                .times(asks);
             let mut tickets = site
                 .tickets(&Actor::Operator, Caller::new("status"))
                 .unwrap();
-            let got: Option<u64> = attempt(h, "the queue", None, &mut *tickets, |t| {
-                t.count(&Filter::default())
-            });
+            let got: Option<u64> = attempt(
+                h,
+                "the queue",
+                None,
+                &mut *tickets,
+                &mut Budget::new(),
+                |t| t.count(&Filter::default()),
+            );
             assert_eq!(got, None, "{fault:?} was read");
+            assert_eq!(site.requests(), asks, "{fault:?} asks");
         }
         let text = fs::read_to_string(github_fails::path(h)).unwrap();
         let kept: Vec<&str> = text
@@ -1184,6 +1248,103 @@ mod tests {
             kept,
             faults.iter().map(|(_, want)| *want).collect::<Vec<_>>()
         );
+    }
+
+    /// The laws of the retry, all counted on the served fake: a passing
+    /// failure is asked twice on one part while the budget holds.
+    #[test]
+    fn a_passing_failure_is_asked_twice_on_one_part_while_the_budget_holds() {
+        for fault in [Fault::Server { applied: false }, Fault::Timeout] {
+            let d = temp("retry-passing");
+            let h = d.path();
+            fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+            let site =
+                Faulty::new(FakeSite::new(&World::new())).on(Op::Tickets(TicketsOp::Count), fault);
+            let mut t = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let got: Option<u64> =
+                attempt(h, "the count", None, &mut *t, &mut Budget::new(), |t| {
+                    t.count(&Filter::default())
+                });
+            assert_eq!(got, None, "{fault:?} was read");
+            assert_eq!(site.requests(), 2, "{fault:?} owed no second ask");
+        }
+    }
+
+    /// A refusal, a spent pool, an unreachable host and an unread answer
+    /// are each asked once: the second ask belongs to a passing failure
+    /// alone.
+    #[test]
+    fn a_refused_or_unread_read_is_asked_once() {
+        use tehas_ports::Pool;
+        let faults = [
+            Fault::Forbidden,
+            Fault::Malformed,
+            Fault::Unreachable,
+            Fault::Spent {
+                pool: Pool::Calls,
+                until: At::new(NOW),
+            },
+        ];
+        for fault in faults {
+            let d = temp("retry-held");
+            let h = d.path();
+            fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+            let site =
+                Faulty::new(FakeSite::new(&World::new())).on(Op::Tickets(TicketsOp::Count), fault);
+            let mut t = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let got: Option<u64> =
+                attempt(h, "the count", None, &mut *t, &mut Budget::new(), |t| {
+                    t.count(&Filter::default())
+                });
+            assert_eq!(got, None, "{fault:?} was read");
+            assert_eq!(site.requests(), 1, "{fault:?} was asked again");
+        }
+    }
+
+    /// The budget of the run is one counter shared by all its snapshot
+    /// reads: the second ask spends it, and once it is spent each later
+    /// read asks once, as it did before the retry stood.
+    #[test]
+    fn once_the_budget_is_spent_each_later_read_asks_once() {
+        use tehas_core::retry::RETRIES_PER_CALLS;
+        let d = temp("retry-budget");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        let site = Faulty::new(FakeSite::new(&World::new())).on(
+            Op::Tickets(TicketsOp::Count),
+            Fault::Server { applied: false },
+        );
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let mut budget = Budget::new();
+        for paid in 1..=RETRIES_PER_CALLS {
+            let got: Option<u64> = attempt(h, "the count", None, &mut *t, &mut budget, |t| {
+                t.count(&Filter::default())
+            });
+            assert_eq!(got, None);
+            assert_eq!(
+                site.requests(),
+                2 * paid,
+                "read {paid} owed a second ask while the budget held"
+            );
+        }
+        assert_eq!(budget.left(), 0);
+        for extra in 1..=2 {
+            let got: Option<u64> = attempt(h, "the count", None, &mut *t, &mut budget, |t| {
+                t.count(&Filter::default())
+            });
+            assert_eq!(got, None);
+            assert_eq!(
+                site.requests(),
+                2 * RETRIES_PER_CALLS + extra,
+                "a read asked again after the budget was spent"
+            );
+        }
     }
 
     #[test]
@@ -1931,9 +2092,14 @@ mod tests {
             carrying_any: WATCHED.to_vec(),
             ..Default::default()
         };
-        let got = attempt(h, "the list of issues", Some("queue"), &mut *t, |t| {
-            t.list(&filter, Bound::from(MOST))
-        });
+        let got = attempt(
+            h,
+            "the list of issues",
+            Some("queue"),
+            &mut *t,
+            &mut Budget::new(),
+            |t| t.list(&filter, Bound::from(MOST)),
+        );
         assert_eq!(got, None);
         let text = fs::read_to_string(github_fails::path(h)).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
@@ -1964,6 +2130,7 @@ mod tests {
             "the list of issues",
             Some("queue"),
             &mut *t,
+            &mut Budget::new(),
             |t| t.list(&filter, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");
@@ -2000,6 +2167,7 @@ mod tests {
             "the list of issues",
             Some("queue"),
             &mut *t,
+            &mut Budget::new(),
             |t| t.list(&filter, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");
