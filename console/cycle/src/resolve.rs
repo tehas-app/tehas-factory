@@ -81,11 +81,13 @@ pub fn entries(text: &str) -> Option<BTreeMap<String, String>> {
 fn gate_file(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or("");
     let name = path.rsplit('/').next().unwrap_or("");
-    matches!(first, ".pi" | ".github" | ".gitlab-ci.yml" | ".gitmodules")
-        || matches!(
-            name,
-            "AGENTS.md" | "CLAUDE.md" | "agents.json" | ".gitattributes"
-        )
+    matches!(
+        first,
+        ".pi" | ".tehas" | ".github" | ".gitlab-ci.yml" | ".gitmodules"
+    ) || matches!(
+        name,
+        "AGENTS.md" | "CLAUDE.md" | "agents.json" | ".gitattributes"
+    )
 }
 
 /// Whether a path is a changelog. Two of the thirty conflicts the resolver was
@@ -243,6 +245,12 @@ mod tests {
             (".pi/work.json", "100644", &[1, 2, 3][..], "judged by"),
             (
                 ".github/workflows/ci.yml",
+                "100644",
+                &[1, 2, 3],
+                "judged by",
+            ),
+            (
+                ".tehas/architecture.toml",
                 "100644",
                 &[1, 2, 3],
                 "judged by",
