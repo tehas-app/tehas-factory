@@ -2220,6 +2220,49 @@ fn a_commit_moves_the_progress_a_waiter_reads_and_stillness_does_not() {
     );
 }
 
+/// A write waits a busy database out as the open waits its turn: while the
+/// holder moves the file, up to the write's wait (`db::WRITE_WAIT`,
+/// injected through `db::open_inner_waits` as the open's laws inject their
+/// waits). A holder that hangs, moving nothing, is bounded: the insert
+/// answers as locked once the wait is spent, and its row reaches nothing.
+#[test]
+fn a_write_behind_a_holder_that_moves_nothing_is_bounded_and_says_locked() {
+    let home = scratch("write-stuck-holder");
+    let now = 1_792_000_000;
+    execute(&home, &Cmd::Event(1, "ready".into(), None), now).unwrap();
+    let file = db::path(&home);
+    let holder = Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (conn, _) = db::open_inner_waits(
+        &home,
+        now,
+        std::time::Duration::from_secs(30),
+        db::BUSY_TIMEOUT,
+        std::time::Duration::from_millis(300),
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    let e = db::event(&conn, 2, "ready", now).unwrap_err();
+    let waited = start.elapsed();
+    assert!(db::is_busy(&e), "{e}");
+    assert!(
+        waited >= std::time::Duration::from_millis(200),
+        "gave up after {waited:?}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(10),
+        "kept waiting past its wait: {waited:?}"
+    );
+    drop(conn);
+    drop(holder);
+    let read = Connection::open(&file).unwrap();
+    assert_eq!(
+        one::<String>(&read, "SELECT group_concat(issue) FROM issue_events"),
+        "1",
+        "a write refused its wait still reached the file"
+    );
+}
+
 /// v0.30.0 wrote schema 4 already, so a database of an older schema is no
 /// 0.30 host's: it is kept aside under its version, as a newer one is.
 #[test]
