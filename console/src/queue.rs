@@ -891,6 +891,10 @@ fn status_reads(
 }
 
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
+    // The run's start, which `attempt` measures a second ask from. Taken
+    // first, before the handles open: the poll's bound counts from the start
+    // of the program, and opening a handle can wait on the adapter host.
+    let start = Instant::now();
     let stopped = || stop.load(Ordering::Relaxed);
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let repo = repo.as_str();
@@ -931,8 +935,6 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         }
     };
     let mut stale: Vec<&str> = Vec::new();
-    // The run's start, which `attempt` measures a second ask from.
-    let start = Instant::now();
     let mut budget = Budget::new();
     let watched = WATCHED.to_vec();
     let open = attempt(
