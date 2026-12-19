@@ -58,15 +58,17 @@
 # it is not released yet, or came under another name.
 #
 # Before it tags, the pinned tools move to the newest release of the major
-# version each has (scripts/pins.sh, console pins): every pin in
+# version each has (the pins module of the xtask crate, the same move its
+# pins command makes for that release): every pin in
 # host/versions.env, host/npm/ and host/sandbox/npm/, with its checksum, digest
 # or lockfile, and the release's section of CHANGELOG.md names each move and
 # each later major held back for a person. When anything moved, it runs the
 # gate there, pushes a branch pins-<tag>, opens a pull request, and tags
 # nothing: verify.yml runs on that commit, and the tag waits for a person to
 # merge it. An open pull request from such a branch holds the tag the same
-# way. A move that fails stops the release. A head without scripts/pins.sh
-# moves nothing.
+# way. A move that fails stops the release. A head that carries no pinned
+# tool moves nothing, and a run that asked for the pinned tools says the step
+# was skipped in one line.
 #
 # The gate before the tag is the release gate on the speed lane
 # (.github/workflows/release-gate.yml, on a [self-hosted, speedlane] runner):

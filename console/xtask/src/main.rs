@@ -406,7 +406,10 @@ fn tag_release(args: &[String]) -> ExitCode {
         console: std::env::var_os("TEHAS_CONSOLE"),
         path: None,
     };
-    ExitCode::from(tag::run(&a, &root, &hosts, &programs))
+    let curl = pins::AnonCurl::on_path();
+    let pages = curl.pages();
+    let pins_world = pins::real_world(&pages);
+    ExitCode::from(tag::run(&a, &root, &hosts, &programs, &pins_world))
 }
 
 fn tag_deploy(args: &[String]) -> ExitCode {
