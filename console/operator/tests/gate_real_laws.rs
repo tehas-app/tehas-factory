@@ -472,25 +472,21 @@ fn past_the_polls_bound_the_standing_door_is_asked_nothing() {
     );
 }
 
-/// The keys of the templates that a user's own service manager can hold.
-/// The rest name accounts or a sandbox that only the system manager makes.
-const KEPT: [&str; 16] = [
-    "Description",
-    "ConditionFileIsExecutable",
-    "Requires",
-    "After",
-    "StartLimitIntervalSec",
-    "StartLimitBurst",
-    "Type",
-    "ExecStart",
-    "Restart",
-    "RestartPreventExitStatus",
-    "StandardInput",
-    "StandardOutput",
-    "StandardError",
-    "Environment",
-    "ListenStream",
-    "RemoveOnStop",
+/// The lines of the two shipped units a user's own service manager cannot
+/// honour: they name accounts, and a user manager runs every unit as its
+/// own. Every other line stays as shipped, the whole sandbox with it. A
+/// name here that no longer names a line of a shipped unit fails the load.
+const DROPPED: [(&str, &str); 4] = [
+    ("User", "a user manager starts a service as its own account"),
+    ("Group", "and with that account's own group"),
+    (
+        "SocketUser",
+        "a user manager makes the socket file as itself",
+    ),
+    (
+        "SocketGroup",
+        "nor can it hand the file to another account's group",
+    ),
 ];
 
 fn unit(words: &[&str]) -> bool {
@@ -515,29 +511,55 @@ struct Units {
 }
 
 impl Units {
-    /// None where this host gives the test no service manager of its own.
-    fn load(nth: u8) -> Option<Units> {
+    /// None where this host gives the test no service manager of its own,
+    /// or no place the sandbox leaves in sight. `cap` is the text of the
+    /// instance's `TEHAS_PLUGIN_COMPONENT_MAX`; None gives the default.
+    fn load(nth: u8, cap: Option<&str>) -> Option<Units> {
         let run = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
         if !unit(&["show-environment"]) {
+            eprintln!("skipped: no service manager of this user's answers here");
             return None;
         }
         let id = format!("{:07x}{nth:x}", std::process::id());
         let keep = tempfile::tempdir().expect("the instance's place");
+        // The sandbox hides /tmp, /var/tmp, the homes and /run/user from
+        // its units: a law whose place stood there would test the hiding,
+        // not the units. Skip there, as a missing manager is skipped.
+        if ["/tmp", "/var/tmp", "/home", "/root", "/run/user"]
+            .iter()
+            .any(|m| keep.path().starts_with(m))
+        {
+            eprintln!("skipped: the sandbox hides the law's place; run with TMPDIR elsewhere");
+            return None;
+        }
+        let home = keep.path().join("home");
         let var = keep.path().join("var");
-        let libexec = keep.path().join("tehas/libexec");
-        for dir in [&var.join("door"), &var.join("op"), &libexec] {
+        let inst = keep.path().join("instance");
+        let libexec = home.join("tehas/libexec");
+        for dir in [&var.join("door"), &var.join("op"), &libexec, &inst] {
             fs::create_dir_all(dir).expect("a directory of the instance");
         }
         fs::set_permissions(var.join("op"), fs::Permissions::from_mode(0o700)).expect("0700");
-        std::os::unix::fs::symlink(
-            env!("CARGO_BIN_EXE_tehas-operator"),
-            libexec.join("tehas-operator"),
-        )
-        .expect("the program is in its place");
+        // A copy, not a symlink: a program reached through a link out of
+        // the folders the sandbox leaves in sight ends 203/EXEC.
+        let program = libexec.join("tehas-operator");
+        fs::copy(env!("CARGO_BIN_EXE_tehas-operator"), &program)
+            .expect("the program is in its place");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the copy runs");
         let dir = run.join("systemd/user");
         fs::create_dir_all(&dir).expect("the manager's runtime units");
-        let mut files = Vec::new();
-        for (kind, text) in [
+        let cap = cap
+            .map(str::to_string)
+            .unwrap_or_else(|| tehas_core::plugin::door::COMPONENT_MAX.to_string());
+        // plugin_unit_text gives a tmpfs to a home outside the places
+        // ProtectHome empties.
+        let tmpfs = match home.to_str() {
+            Some(h) if !(h.starts_with("/home/") || h.starts_with("/root")) => {
+                format!("TemporaryFileSystem={h}:ro")
+            }
+            _ => String::new(),
+        };
+        let shipped = [
             (
                 "socket",
                 include_str!("../../../host/plugins/tehas-op.socket"),
@@ -546,24 +568,32 @@ impl Units {
                 "service",
                 include_str!("../../../host/plugins/tehas-op.service"),
             ),
-        ] {
+        ];
+        for (key, why) in DROPPED {
+            assert!(
+                shipped.iter().any(|(_, t)| t
+                    .lines()
+                    .any(|l| l.split_once('=').is_some_and(|(k, _)| k == key))),
+                "{key} ({why}) names no line of the shipped units any more"
+            );
+        }
+        let mut files = Vec::new();
+        for (kind, text) in shipped {
             let text: String = text
                 .lines()
                 .filter(|l| {
-                    l.starts_with('[') || l.split_once('=').is_some_and(|(k, _)| KEPT.contains(&k))
+                    !l.split_once('=')
+                        .is_some_and(|(k, _)| DROPPED.iter().any(|(key, _)| *key == k))
                 })
                 .map(|l| format!("{l}\n"))
                 .collect::<String>()
                 .replace("@ID@", &id)
                 .replace("@UID@", &me().0.to_string())
-                .replace("@HOME@", &keep.path().display().to_string())
+                .replace("@HOME@", &home.display().to_string())
                 .replace("@VAR@", &var.display().to_string())
-                // bootstrap.sh renders this one from the setting of the
-                // same name; the law gives the door the default.
-                .replace(
-                    "@COMPONENT_MAX@",
-                    &tehas_core::plugin::door::COMPONENT_MAX.to_string(),
-                );
+                .replace("@INSTANCE@", &inst.display().to_string())
+                .replace("@HOMETMPFS@", &tmpfs)
+                .replace("@COMPONENT_MAX@", &cap);
             assert!(!text.contains('@'), "a placeholder is left: {text}");
             let file = dir.join(format!("tehas-op-{id}.{kind}"));
             fs::write(&file, text).expect("the unit is written");
@@ -599,8 +629,7 @@ impl Drop for Units {
 /// install.sh do, brings the socket back after both were stopped.
 #[test]
 fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
-    let Some(units) = Units::load(1) else {
-        eprintln!("skipped: no service manager of this user's answers here");
+    let Some(units) = Units::load(1, None) else {
         return;
     };
     let allowed = |name: &str| {
@@ -637,11 +666,10 @@ fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
 /// that works again ends both, once the unit's start limit lets it start.
 #[test]
 fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
-    let Some(units) = Units::load(3) else {
-        eprintln!("skipped: no service manager of this user's answers here");
+    let Some(units) = Units::load(3, None) else {
         return;
     };
-    let program = units.keep.path().join("tehas/libexec/tehas-operator");
+    let program = units.keep.path().join("home/tehas/libexec/tehas-operator");
     let ask = units.keep.path().join(SYSTEMCTL_BIN);
     script(&ask, &format!("exec {SYSTEMCTL_BIN} --user \"$@\""));
     let looping = || {
@@ -665,7 +693,8 @@ fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
     }
 
     fs::remove_file(&program).expect("the broken program goes");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_tehas-operator"), &program).expect("a good one");
+    fs::copy(env!("CARGO_BIN_EXE_tehas-operator"), &program).expect("a good one");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("it runs");
     assert!(
         !unit(&["restart", &units.service]),
         "inside the unit's interval systemd starts it no more"
@@ -689,11 +718,58 @@ fn script(file: &Path, body: &str) {
 /// so nothing listens and the gate is told at once that no door is there.
 #[test]
 fn with_no_program_installed_nothing_listens() {
-    let Some(units) = Units::load(2) else {
-        eprintln!("skipped: no service manager of this user's answers here");
+    let Some(units) = Units::load(2, None) else {
         return;
     };
-    fs::remove_file(units.keep.path().join("tehas/libexec/tehas-operator")).expect("it goes");
+    fs::remove_file(units.keep.path().join("home/tehas/libexec/tehas-operator")).expect("it goes");
     unit(&["start", &units.socket]);
     assert!(!units.sock.exists(), "a door with no program listens");
+}
+
+/// A setting the door cannot read stops it before it listens, and the
+/// unit's `RestartPreventExitStatus=78` keeps it stopped: the unit ends
+/// `failed` with the settings exit still on it, no restart stands named,
+/// and the gate lets nothing through meanwhile. Only a person with the
+/// setting right starts it again. Take that line out of
+/// `host/plugins/tehas-op.service` and this law is red: the unit then
+/// restarts on its own until its start limit gives up.
+#[test]
+fn an_unreadable_component_cap_ends_the_door_failed_and_unrestarted() {
+    let Some(units) = Units::load(4, Some("nonsense")) else {
+        return;
+    };
+    assert!(unit(&["start", &units.service]), "the door starts");
+    let ask = units.keep.path().join(SYSTEMCTL_BIN);
+    script(&ask, &format!("exec {SYSTEMCTL_BIN} --user \"$@\""));
+    let report = || supervise::unit_status(&ask, &units.service).expect("systemd reports");
+    let until = Instant::now() + Duration::from_secs(20);
+    while !report().failed {
+        assert!(
+            Instant::now() < until,
+            "the failed door is never found failed"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        report().restarts,
+        0,
+        "78 prevents a restart, so none is named"
+    );
+    let main = Command::new(SYSTEMCTL_BIN)
+        .args(["--user", "show", &units.service, "-p", "ExecMainStatus"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .expect("systemd answers");
+    assert_eq!(
+        String::from_utf8_lossy(&main.stdout).trim(),
+        "ExecMainStatus=78",
+        "the door ended on the exit for a setting it cannot read"
+    );
+    let home = TestDir::new("gate-unit-badcap");
+    let step = the_gate_at(home.path(), &units.sock, &mut a_fake(PROBE), &no_elapsed);
+    assert!(
+        step.proceed.is_empty(),
+        "a door stopped on its settings lets nothing by"
+    );
 }
