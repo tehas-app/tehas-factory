@@ -694,6 +694,26 @@ impl Service {
         self.operator.running()
     }
 
+    /// The law's step for the engine's steady clock, for every run this
+    /// door starts from here on: what `now` moves on by at each read and
+    /// `resolution` answers, where production moves by
+    /// [`STEP`](crate::engine::STEP). The law of the stepped clock lowers
+    /// it to hold the step past its knee, as the L43 and L44 laws of
+    /// `tools/engine/laws.mjs` do for the harness's own face.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_steady_step(&self, step: u64) {
+        self.operator.set_steady_step(step);
+    }
+
+    /// The bytes the last finished run's memory limiter had counted: the
+    /// peak of linear memory the run's own limiter saw, which the law of
+    /// the stepped clock reads after the run's ask (a linear memory never
+    /// shrinks, so the count at the end is the peak).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn run_memory_peak(&self) -> usize {
+        self.operator.run_memory_peak()
+    }
+
     /// The runs that passed the door and started: the number the laws
     /// read to see a run start once, or both of two asks.
     #[cfg(any(test, feature = "testing"))]

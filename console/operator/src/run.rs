@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -81,6 +83,11 @@ pub(crate) struct Run<T> {
     host_calls: u32,
     /// Where the engine's steady clock stands, in nanoseconds.
     steady: u64,
+    /// What the engine's steady clock moves on by at a read, copied from
+    /// the operator when the run is made so no clock moves mid-run. Only a
+    /// law moves the operator's step; production runs the constant.
+    #[cfg(any(test, feature = "testing"))]
+    step: u64,
     /// The modules this run has compiled, by the name the ask gave
     /// each: a repeated `wasm.load` or `run.module` of one name compiles
     /// nothing, and the run's children share the set. The set ends with
@@ -115,6 +122,21 @@ impl<T> Run<T> {
     pub(crate) fn steady(&mut self, step: u64) -> u64 {
         self.steady = self.steady.saturating_add(step);
         self.steady
+    }
+
+    /// What the run's engine clock moves on by at a read: the constant in
+    /// production, the operator's step where a law runs, so the operator's
+    /// answer to `wasi:clocks/monotonic-clock` stands under the step a law
+    /// sets with `Operator::set_steady_step`.
+    pub(crate) fn steady_step(&self) -> u64 {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.step
+        }
+        #[cfg(not(any(test, feature = "testing")))]
+        {
+            crate::engine::STEP
+        }
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
@@ -340,6 +362,18 @@ pub struct Operator {
     slots: Slots,
     module_compiles: Arc<ModuleCompiles>,
     _ticker: Ticker,
+    /// What the engine's steady clock moves on by at a read. A law lowers
+    /// it to hold the step past its knee, as the L43 and L44 laws of
+    /// `tools/engine/laws.mjs` do for the harness's own face; every
+    /// production run moves by [`STEP`](crate::engine::STEP). Each run
+    /// copies it when it is made.
+    #[cfg(any(test, feature = "testing"))]
+    step: AtomicU64,
+    /// The bytes the last finished run's memory limiter had counted: the
+    /// peak of linear memory the law of the stepped clock reads (a linear
+    /// memory never shrinks). Each run that ends writes it.
+    #[cfg(any(test, feature = "testing"))]
+    last_memory: AtomicUsize,
 }
 
 impl Operator {
@@ -365,6 +399,10 @@ impl Operator {
             slots: Slots::new(cap),
             module_compiles: Arc::new(ModuleCompiles::default()),
             _ticker: ticker,
+            #[cfg(any(test, feature = "testing"))]
+            step: AtomicU64::new(crate::engine::STEP),
+            #[cfg(any(test, feature = "testing"))]
+            last_memory: AtomicUsize::new(0),
         })
     }
 
@@ -420,6 +458,37 @@ impl Operator {
         self.module_compiles.set_delay(at);
     }
 
+    /// The law's step for the engine's steady clock: what `now` moves on
+    /// by at each read, where `resolution` answers the same, for every
+    /// run made after this word. A production build stands no setter and
+    /// no step to move: the clock runs
+    /// [`STEP`](crate::engine::STEP) alone.
+    /// A step of zero would freeze the clock: the law's loads would spin
+    /// against their time bound instead of pacing, which is a broken
+    /// test, not a law.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_steady_step(&self, step: u64) {
+        debug_assert!(step > 0, "a step of zero freezes the clock");
+        self.step.store(step, Ordering::Relaxed);
+    }
+
+    /// The bytes the last finished run's memory limiter had counted: the
+    /// peak of linear memory the run's own limiter saw. Read it after
+    /// your own ask's run has ended, on an operator that runs nothing
+    /// else the while: the counter names the last run, whoever's it was.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn run_memory_peak(&self) -> usize {
+        self.last_memory.load(Ordering::Relaxed)
+    }
+
+    /// Note the bytes the run's limiter has counted, for
+    /// [`run_memory_peak`](Self::run_memory_peak) to read after the run.
+    #[cfg(any(test, feature = "testing"))]
+    fn note_memory<T: 'static>(&self, store: &Store<Run<T>>) {
+        self.last_memory
+            .store(store.data().memory.used(), Ordering::Relaxed);
+    }
+
     /// Runs `component` once under `limits`: a fresh store holding `data`,
     /// one instance linked to `imports`, then `body` on its exports. The
     /// store and the instance end with the run.
@@ -470,6 +539,8 @@ impl Operator {
             calls: 0,
             host_calls: limits.host_calls,
             steady: 0,
+            #[cfg(any(test, feature = "testing"))]
+            step: self.step.load(Ordering::Relaxed),
             kept: BTreeMap::new(),
             refused: BTreeMap::new(),
             compiles: self.module_compiles.clone(),
@@ -482,11 +553,17 @@ impl Operator {
         let instance = imports
             .linker()
             .instantiate(&mut store, component)
-            .map_err(|e| not_instantiated(e, store.data().memory.over))?;
+            .map_err(|e| {
+                #[cfg(any(test, feature = "testing"))]
+                self.note_memory(&store);
+                not_instantiated(e, store.data().memory.over)
+            })?;
         let answer = body(&mut Exports {
             store: &mut store,
             instance: &instance,
         });
+        #[cfg(any(test, feature = "testing"))]
+        self.note_memory(&store);
         answer.map_err(|e| ended(e, store.data().memory.over))
     }
 }
