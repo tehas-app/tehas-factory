@@ -201,6 +201,18 @@ did not change while the host read it (see [the relay](/adapter-app#the-relay-is
 What it posts is masked as the console masks a log, and its `@` mentions
 notify nobody.
 
+What an agent can use today in a cycle's container is `gh issue create`,
+`gh issue edit` and `gh issue comment`: these write through the host, which
+posts with the App's token. The fields an issue write carries are a title
+(`-t`, `--title`), a body (`-b`, `--body`, a body file with `-F` or
+`--body-file`, also from standard input with `-`), an issue number (plain,
+with a hash sign, or the whole address of the issue, which gives the number
+and the project) and a project (`-R`, `--repo`). The host judges whether a
+project is the cycle's own. Everything else is refused in the container with
+one line that names `tehas-ask`. `tehas-ask` is the same ask without gh: the
+client that leaves the fields of one write in the relay and waits for the
+host's answer.
+
 A planning turn's and a manual session's container is given
 `~/tehas/state/adapter-session` read-only at `/run/tehas/github` and at
 `/run/tehas/adapter`, never the key

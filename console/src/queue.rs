@@ -8,9 +8,13 @@
 //!
 //! Every read of the run goes on the tickets port: the adapter answers
 //! GitHub, the port speaks tehas, and the list of issues and the count are
-//! the site's search. Each call runs bounded, and the runner tries nothing
-//! again of its own: the port answers each read once, and a read that failed
-//! is told as it came.
+//! the site's search. Each call runs bounded. The snapshot's own reads go
+//! through `attempt` below, which asks a read that failed on a passing
+//! outcome once more when the run has the time for it (tehas_core::retry):
+//! a second ask waits `READ_WAIT` again and is made only with room for it
+//! under the status's bound, and one counter shared by the snapshot reads
+//! of the run holds its retries. A read that failed otherwise, and every
+//! read once the budget is spent, is told as it came.
 //!
 //! The run also writes live/platform.json (src/platform.rs), live/rukas.json
 //! (ops/src/rukas.rs), live/epics.json
@@ -40,8 +44,12 @@
 //! merged and closed in the factory's analytics by comparing the snapshot with
 //! the one it replaces (`events` below).
 //!
-//! A read that failed on a bad minute is tried once more, as the poll's reads
-//! are (tehas_core::retry, in the runner the handle reads through). One that
+//! A read of the snapshot that failed on a bad minute is asked once more
+//! from the same call, when the run has the time for it
+//! (tehas_core::retry, in `attempt` below): the time since the start of the
+//! run plus READ_WAIT must stay under the status's bound with a ten second
+//! margin to write the file. A read that timed out took that time and is
+//! not asked again; one that failed at once is. One that
 //! still failed says so with the outcome's own words in
 //! a WARN line and goes on the host's record of failed GitHub calls
 //! (tehas_core::github_fails). The snapshot is written with what was read: when
@@ -92,6 +100,7 @@ use tehas_core::home::{Home, State as HomeState};
 use tehas_core::queue_lists::{
     listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,
 };
+use tehas_core::retry::{passing, Budget};
 use tehas_core::time;
 use tehas_ports::{
     Act, At, Bound, ClosedTicket, Filter, Got, Mark, Outcome, State, TicketDigest, TicketKey,
@@ -142,19 +151,42 @@ const WATCHED: [Mark; 6] = [
 /// the slowest of them. The poll bounds the whole run as well.
 const READ_WAIT: Duration = SEARCH_WAIT;
 
-/// One read of the run on the tickets port: its answer, or None when it
+/// The bound the poll runs the status under (`Term::HOST` in the dispatch's
+/// `apply/start.rs`) and the time kept off it for the write of the file: a
+/// second ask is made only with room for [`READ_WAIT`] inside the margin.
+const STATUS_BOUND: Duration = Duration::from_secs(120);
+const WRITE_MARGIN: Duration = Duration::from_secs(10);
+
+/// One read of the run on the tickets port, asked once more on a passing
+/// failure (core's `passing`: a server error or a timeout, never a refusal
+/// and never a spent pool) when the run has the time for it and `budget`
+/// holds the retry. `start` is the start of the run: a second ask waits
+/// `READ_WAIT` again and is made only with room for it under the status's
+/// bound, so a read that timed out is asked once. Its answer, or None when it
 /// failed. A failure says itself with the outcome's own words and goes on
 /// the host's record of failed GitHub calls, as the read of what closed
 /// the issues does; `part` names the part of the snapshot the file before
 /// keeps for it, which the line then says.
 fn attempt<T>(
     home: &Path,
+    start: Instant,
     what: &str,
     part: Option<&str>,
     tickets: &mut dyn Tickets,
-    read: impl FnOnce(&mut dyn Tickets) -> Got<T>,
+    budget: &mut Budget,
+    read: impl Fn(&mut dyn Tickets) -> Got<T>,
 ) -> Option<T> {
-    match read(tickets) {
+    let mut got = read(&mut *tickets);
+    // The time is asked of before the budget: a timed-out read spends nothing.
+    if let Err(outcome) = &got {
+        if passing(outcome)
+            && start.elapsed() + READ_WAIT + WRITE_MARGIN <= STATUS_BOUND
+            && budget.spend()
+        {
+            got = read(&mut *tickets);
+        }
+    }
+    match got {
         Ok(got) => Some(got),
         Err(outcome) => {
             let mut line = format!("WARN status: {what} was not read: {}", outcome.line());
@@ -859,6 +891,10 @@ fn status_reads(
 }
 
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
+    // The run's start, which `attempt` measures a second ask from. Taken
+    // first, before the handles open: the poll's bound counts from the start
+    // of the program, and opening a handle can wait on the adapter host.
+    let start = Instant::now();
     let stopped = || stop.load(Ordering::Relaxed);
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let repo = repo.as_str();
@@ -899,12 +935,15 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         }
     };
     let mut stale: Vec<&str> = Vec::new();
+    let mut budget = Budget::new();
     let watched = WATCHED.to_vec();
     let open = attempt(
         home,
+        start,
         "the list of issues",
         Some("queue"),
         &mut *reads,
+        &mut budget,
         |t| {
             t.list(
                 &Filter {
@@ -972,9 +1011,11 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let shipped_query = format!("is:issue is:closed label:{}", shipped::SHIPPED);
     let completed = attempt(
         home,
+        start,
         "the count of the shipped issues",
         None,
         &mut *reads,
+        &mut budget,
         |t| {
             t.count(&Filter {
                 open: Some(false),
@@ -1164,16 +1205,22 @@ mod tests {
             (Fault::Malformed, "the adapter's answer could not be read"),
         ];
         for (fault, _) in &faults {
+            // The passing faults hold for every ask. The timed-out read is
+            // handed the time its wait took: the second ask does not fit it.
+            let (asks, ago) = match fault {
+                Fault::Server { .. } => (2, Duration::ZERO),
+                Fault::Timeout => (1, READ_WAIT),
+                _ => (1, Duration::ZERO),
+            };
             let site = Faulty::new(FakeSite::new(&World::new()))
                 .on(Op::Tickets(TicketsOp::Count), *fault)
-                .times(1);
+                .times(asks);
             let mut tickets = site
                 .tickets(&Actor::Operator, Caller::new("status"))
                 .unwrap();
-            let got: Option<u64> = attempt(h, "the queue", None, &mut *tickets, |t| {
-                t.count(&Filter::default())
-            });
+            let got = ask_count(h, &mut *tickets, &mut Budget::new(), ago);
             assert_eq!(got, None, "{fault:?} was read");
+            assert_eq!(site.requests(), asks, "{fault:?} asks");
         }
         let text = fs::read_to_string(github_fails::path(h)).unwrap();
         let kept: Vec<&str> = text
@@ -1184,6 +1231,116 @@ mod tests {
             kept,
             faults.iter().map(|(_, want)| *want).collect::<Vec<_>>()
         );
+    }
+
+    /// Ask the count through `attempt`, of a run that started `ago`: the
+    /// laws hand the time in, so none of them waits.
+    fn ask_count(h: &Path, t: &mut dyn Tickets, budget: &mut Budget, ago: Duration) -> Option<u64> {
+        attempt(h, Instant::now() - ago, "the count", None, t, budget, |t| {
+            t.count(&Filter::default())
+        })
+    }
+
+    /// Ask the count on a served fake faulty with `fault`: the read must
+    /// fail, and the site must have been asked `want` times.
+    fn count_asks(fault: Fault, ago: Duration, want: u32) {
+        let d = temp("retry-law");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        let site =
+            Faulty::new(FakeSite::new(&World::new())).on(Op::Tickets(TicketsOp::Count), fault);
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let got = ask_count(h, &mut *t, &mut Budget::new(), ago);
+        assert_eq!(got, None, "{fault:?} was read");
+        assert_eq!(site.requests(), want, "{fault:?} asks");
+    }
+
+    #[test]
+    fn a_passing_failure_with_time_left_is_asked_twice() {
+        for fault in [Fault::Server { applied: false }, Fault::Timeout] {
+            count_asks(fault, Duration::ZERO, 2);
+        }
+    }
+
+    #[test]
+    fn a_passing_failure_without_time_left_is_asked_once() {
+        for fault in [Fault::Server { applied: false }, Fault::Timeout] {
+            count_asks(fault, STATUS_BOUND - WRITE_MARGIN, 1);
+        }
+    }
+
+    #[test]
+    fn a_refused_or_unread_read_is_asked_once() {
+        use tehas_ports::Pool;
+        let faults = [
+            Fault::Forbidden,
+            Fault::Malformed,
+            Fault::Unreachable,
+            Fault::Spent {
+                pool: Pool::Calls,
+                until: At::new(NOW),
+            },
+        ];
+        for fault in faults {
+            count_asks(fault, Duration::ZERO, 1);
+        }
+    }
+
+    /// A first read that timed out is not asked again: it leaves the later
+    /// reads their time, and the file is written with what was read.
+    #[test]
+    fn a_first_read_that_timed_out_leaves_the_later_reads_their_time() {
+        let site = Faulty::new(FakeSite::new(&issues(&[12])))
+            .on(Op::Tickets(TicketsOp::Count), Fault::Timeout)
+            .times(1);
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let d = temp("timed-out");
+        let mut budget = Budget::new();
+        let first = ask_count(d.path(), &mut *t, &mut budget, READ_WAIT);
+        assert_eq!(first, None, "a read that timed out was asked again");
+        let later = ask_count(d.path(), &mut *t, &mut budget, READ_WAIT);
+        assert_eq!(later, Some(1), "the file was not written with what it read");
+        assert_eq!(site.requests(), 2, "the asks after a timed-out first read");
+    }
+
+    /// The budget of the run is one counter shared by all its snapshot
+    /// reads: the second ask spends it, and once it is spent each later
+    /// read asks once, as it did before the retry stood.
+    #[test]
+    fn once_the_budget_is_spent_each_later_read_asks_once() {
+        use tehas_core::retry::RETRIES_PER_CALLS;
+        let d = temp("retry-budget");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        let site = Faulty::new(FakeSite::new(&World::new())).on(
+            Op::Tickets(TicketsOp::Count),
+            Fault::Server { applied: false },
+        );
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let mut budget = Budget::new();
+        for paid in 1..=RETRIES_PER_CALLS {
+            assert_eq!(ask_count(h, &mut *t, &mut budget, Duration::ZERO), None);
+            assert_eq!(
+                site.requests(),
+                2 * paid,
+                "read {paid} owed a second ask while the budget held"
+            );
+        }
+        assert_eq!(budget.left(), 0);
+        for extra in 1..=2 {
+            assert_eq!(ask_count(h, &mut *t, &mut budget, Duration::ZERO), None);
+            assert_eq!(
+                site.requests(),
+                2 * RETRIES_PER_CALLS + extra,
+                "a read asked again after the budget was spent"
+            );
+        }
     }
 
     #[test]
@@ -1931,9 +2088,15 @@ mod tests {
             carrying_any: WATCHED.to_vec(),
             ..Default::default()
         };
-        let got = attempt(h, "the list of issues", Some("queue"), &mut *t, |t| {
-            t.list(&filter, Bound::from(MOST))
-        });
+        let got = attempt(
+            h,
+            Instant::now(),
+            "the list of issues",
+            Some("queue"),
+            &mut *t,
+            &mut Budget::new(),
+            |t| t.list(&filter, Bound::from(MOST)),
+        );
         assert_eq!(got, None);
         let text = fs::read_to_string(github_fails::path(h)).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
@@ -1961,9 +2124,11 @@ mod tests {
         };
         let took = attempt(
             d.path(),
+            Instant::now(),
             "the list of issues",
             Some("queue"),
             &mut *t,
+            &mut Budget::new(),
             |t| t.list(&filter, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");
@@ -1997,9 +2162,11 @@ mod tests {
         };
         let open = attempt(
             d.path(),
+            Instant::now(),
             "the list of issues",
             Some("queue"),
             &mut *t,
+            &mut Budget::new(),
             |t| t.list(&filter, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");

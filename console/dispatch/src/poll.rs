@@ -489,8 +489,8 @@ pub struct End<'a> {
     dry: bool,
     tidy: bool,
     started: f64,
-    gh: u32,
-    /// The calls the poll made through the adapter; `gh` holds them too.
+    calls: u32,
+    /// The calls the poll made through the adapter; `calls` holds them too.
     adapter: u32,
     starts: u32,
     changed: Changed,
@@ -518,7 +518,7 @@ impl End<'_> {
             dry,
             tidy: true,
             started: 0.0,
-            gh: 0,
+            calls: 0,
             adapter: 0,
             starts: 0,
             changed: Changed::default(),
@@ -555,7 +555,7 @@ impl End<'_> {
         let started = format!("{:.6}", self.started);
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
         let cpu = cpu_ms(&stat, clock_ticks()).to_string();
-        let gh = self.gh.to_string();
+        let calls = self.calls.to_string();
         let adapter = self.adapter.to_string();
         // The writes log the cost record counts: the file the setting names,
         // else the home's state file, its 2.1 name answering under the notice.
@@ -570,7 +570,7 @@ impl End<'_> {
         if let Err(f) = w.calls.store(&Verb::PollRecord {
             started,
             cpu_ms: cpu,
-            gh,
+            calls,
             adapter,
             writes_log: writes,
             starts: self.starts.to_string(),
@@ -749,7 +749,7 @@ pub fn run_poll(
         dry,
         tidy: false,
         started,
-        gh: 0,
+        calls: 0,
         adapter: 0,
         starts: 0,
         changed: Changed::default(),
@@ -766,9 +766,9 @@ pub fn run_poll(
         wiring.marker_text,
     );
     let ports = w.port_calls.load(std::sync::atomic::Ordering::Relaxed) as u32;
-    // The gh figure holds the site calls whichever way they went; the adapter
-    // figure says how many of them went through the adapter.
-    end.gh = ports;
+    // The calls figure holds the site calls whichever way they went; the
+    // adapter figure says how many of them went through the adapter.
+    end.calls = ports;
     end.adapter = ports;
     end.starts = w.starts;
     end.changed.queue = w.changed;

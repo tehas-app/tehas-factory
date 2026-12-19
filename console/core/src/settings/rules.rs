@@ -162,8 +162,9 @@ pub enum Rule {
     /// router's.
     GateAddress,
     /// A selector (`features::Shape::Selector`): unset or empty runs the
-    /// default the release names, and this release takes no value. Values
-    /// are only added within 2.x, and one taken never changes meaning.
+    /// default the release names, and the one name of that default, read
+    /// from the release's default entries, is the only value it takes.
+    /// Values are only added within 2.x, and one taken never changes meaning.
     Selector,
     /// The adapter's upstream: `https://`, a host name in lower case and an
     /// optional port, nothing after them and no IP address. The word it
@@ -394,8 +395,8 @@ pub const TABLE: &[Setting] = &[
     always("TEHAS_PREVIEWS", SWITCH, "0"),
     always("TEHAS_EGRESS", SWITCH, "0"),
     given_or("TEHAS_EGRESS_HOSTS", Rule::EgressHosts, ""),
-    // The adapter's selector (core/src/features.rs): unset or empty, and no
-    // default, for the adapter the release names as its default.
+    // The adapter's selector (core/src/features.rs): unset or empty, or the
+    // one name of the adapter the release names as its default.
     given("TEHAS_ADAPTER", Rule::Selector),
     // The adapter's upstream, shipped (core/src/features.rs): its four rows
     // are public. The upstream is an https address, unset, empty or `direct`
@@ -978,19 +979,28 @@ fn clean_dirs(v: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What a selector says to each value it refuses: none is taken yet, and
-/// the reason names why the line has to go.
+/// The release's default entries and its adapter pin, compiled in so the
+/// selector's rule can name its one value: the bytes arrive with the
+/// binary, no load opens a file for them.
+const SELECTED_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+const SELECTED_PIN: &str = include_str!("../../../../api/adapter/component.pin");
+
+/// What a selector says to each value it refuses: the one plugin name of
+/// the default it runs is taken, any other text refuses with a line naming
+/// it. The name is the entry's own, not its label for the screen. Empty is
+/// taken before the entries are read, so a load of an empty setting never
+/// reaches them.
 fn selector(v: &str) -> Result<(), String> {
-    let why = if v.is_empty() {
+    if v.is_empty() {
         return Ok(());
-    } else if switch(v).is_some() {
-        "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out"
-    } else if v.starts_with("plugin:") {
-        "expected no value: this release takes no plugin here yet; take the line out to run the default this release names"
-    } else {
-        "expected no value: this release takes none yet; take the line out to run the default this release names"
-    };
-    Err(why.to_string())
+    }
+    let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)?;
+    if v == name {
+        return Ok(());
+    }
+    Err(format!(
+        "expected no value or the one this release names, {name}; take the line out to run the default this release names"
+    ))
 }
 
 fn follow(v: &str) -> Result<(), String> {
@@ -1353,33 +1363,42 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_selector_takes_nothing_but_unset_or_empty() {
+    fn the_adapter_selector_takes_empty_and_the_default_name_alone() {
         let row = TABLE.iter().find(|s| s.name == "TEHAS_ADAPTER").unwrap();
         assert!(row.when == When::Given && row.default.is_none());
         assert_eq!(words("TEHAS_ADAPTER"), None);
         takes("TEHAS_ADAPTER", "");
-        let switch = "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out";
-        let plugin = "expected no value: this release takes no plugin here yet; take the line out to run the default this release names";
-        let other = "expected no value: this release takes none yet; take the line out to run the default this release names";
-        for (value, why) in [
-            ("on", switch),
-            ("off", switch),
-            ("1", switch),
-            ("0", switch),
-            ("builtin", other),
-            ("default", other),
-            (" ", other),
-            ("plugin:github", plugin),
-            (
-                "plugin:github@0123456789abcdef0123456789abcdef01234567",
-                plugin,
-            ),
-            ("plugin:", plugin),
+        // The one value is the plugin name the release's default entries
+        // carry, the entry's own word, never the label it shows a screen.
+        let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)
+            .expect("the shipped entries name their one adapter");
+        assert_eq!(
+            name,
+            name.to_ascii_lowercase(),
+            "the entry's name, not its label"
+        );
+        takes("TEHAS_ADAPTER", &name);
+        // Any other text refuses, and every refusal names the one value the
+        // setting takes. Choosing the default is empty: both run it.
+        for value in [
+            "on",
+            "off",
+            "1",
+            "0",
+            "builtin",
+            "built-in",
+            "default",
+            " ",
+            "GitHub",
+            "GitHub ",
+            " github",
+            " GitHub",
+            "plugin:github",
+            "plugin:github@0123456789abcdef0123456789abcdef01234567",
+            "plugin:",
         ] {
-            refuses("TEHAS_ADAPTER", value, why);
-        }
-        // No reason says what a later release may take.
-        for why in [switch, plugin, other] {
+            let why = verdict(Rule::Selector, value).unwrap_err();
+            assert!(why.contains(&name), "{value} says {why}");
             assert!(
                 !why.contains("builtin") && !why.contains("built-in"),
                 "{why}"

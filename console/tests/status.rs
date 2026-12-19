@@ -1052,7 +1052,10 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     let read_at = sr(&w, ".queueAt");
     fs::remove_file(w.live_file("health.json")).unwrap();
     // The read of the list of issues in work asks the site, which does not
-    // answer: the lists rest on the file before.
+    // answer: the lists rest on the file before. A server failure is one the
+    // retry rule passes and the answer comes at once, so the run has the
+    // time and asks the list once more; the answer is no better and both
+    // asks are counted.
     let st2 = serve_faults(&w, open_site(), |f| {
         f.on(
             Op::Tickets(TicketsOp::List),
@@ -1065,7 +1068,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     );
     let r = w.status();
     ok(&r);
-    assert_eq!(st2.calls(Op::Tickets(TicketsOp::List)), 1);
+    assert_eq!(st2.calls(Op::Tickets(TicketsOp::List)), 2);
     has(&r.out, "WARN status: the list of issues was not read");
     assert_eq!(lists(&w), lists_before);
     assert_eq!(sc(&w, ".stale"), r#"["queue"]"#);
@@ -1391,7 +1394,7 @@ fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
             &(at - 30).to_string(),
             "--cpu-ms",
             "3100",
-            "--gh",
+            "--calls",
             "3",
             "--adapter",
             "1",
@@ -1406,7 +1409,7 @@ fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
     has(lines[1], "poll      last 3");
     has(
         &r.out,
-        " s wall, 3.1 s CPU, 3 gh; last hour 1 poll, 3.1 s CPU",
+        " s wall, 3.1 s CPU, 3 calls; last hour 1 poll, 3.1 s CPU",
     );
     has(lines[2], "queue     ");
 }

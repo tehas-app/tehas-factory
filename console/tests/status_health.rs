@@ -994,7 +994,7 @@ fn poll_record(w: &World, cpu: i64, wall: i64, writes: Option<u32>, starts: u32)
             &(now - wall).to_string(),
             "--cpu-ms",
             &(cpu * 1000).to_string(),
-            "--gh",
+            "--calls",
             "0",
             "--adapter",
             "0",

@@ -19,6 +19,34 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-alpha.15 (2026-12-19)
+
+The fifteenth alpha of the 2.2 line. Agents can file, edit and comment on issues with `gh` again, and an issue that is updated from a plan keeps its whole text. For test hosts only: interfaces may still change between alphas.
+
+### Changes
+
+- `gh issue create`, `edit` and `comment` work again in the container of a cycle: they go to the host, which writes for the agent. The project may be named in any place, and `gh issue new` is `create`. What the host cannot carry, a label for example, is refused in one line that names `tehas-ask`. Needs a new sandbox image, see below (tehas-app/tehas-factory#5569)
+- Updating an issue from a drafted plan keeps the whole old text in its comment, and a `pi-spec v1` block that a person wrote stays in the issue. The fourteenth alpha read the first 200 characters alone (tehas-app/tehas-factory#5577)
+- `TEHAS_ADAPTER` takes the plugin name of the default adapter, `github`, which does what leaving the line out does. Every other value is refused with a line that names this one (tehas-app/tehas-factory#5094)
+- `tehas status` asks for a part of the queue once more when GitHub does not answer for a moment, as long as the time of the run allows it (tehas-app/tehas-factory#5176)
+- `tehas status` shows the number of calls of the last poll as `calls`, and `tehas api` prints it under that name. The old name `gh` stays beside it there with the same figure for all of 2.x (tehas-app/tehas-factory#5251)
+- A start without the attachment checker asks the adapter host for the issue's whole text when it looks for images, so a file that is linked at the end of a long text is seen (tehas-app/tehas-factory#5191)
+- The analytics program waits while another one that writes makes progress, up to thirty seconds without any. The programs that run it stop it after five seconds as before, so on a slow disk an event can still be lost, with a WARN line in the log (tehas-app/tehas-factory#5573)
+- The tool that tags a release moves the pinned tools again. It had skipped that step without a word (tehas-app/tehas-factory#5195)
+
+### Known issues
+
+- Signing in on the page of the plugin gate was run against recorded answers of GitHub alone, so please try it on a test host first (tehas-app/tehas-factory#5533).
+- `tehas login` with a token of your own, and making the App in `tehas setup` through the adapter host, do not work on the new calls yet (tehas-app/tehas-factory#5239, tehas-app/tehas-factory#5240).
+- The program that hands an agent the files attached to a text does not ask the adapter host for them yet (tehas-app/tehas-factory#5486).
+- An issue that has a comment somebody edited is held wherever a rule needs its comments, such as a question that waits for an answer: the plugin cannot say yet who made the edit and refuses the read (tehas-app/tehas-factory#5100).
+
+### Adopter action
+
+- Upgrade a test host only: `tehas update --to v2.2.0-alpha.15`. A host on the tenth to the thirteenth alpha installs this one from its package by hand. `latest` never points at a pre-release.
+- Build the sandbox image anew after the update, with `~/tehas/sandbox/build.sh`. The update does not do it by itself this time, and until then `gh` in the container is the old one.
+- A factory behind an industry needs tehas-industry v2.2.0-alpha.10. Upgrade the industry first.
+
 ## v2.2.0-alpha.14 (2026-12-19)
 
 The fourteenth alpha of the 2.2 line. The adapter host answers the calls that make tokens and sign people in, `tehas update` downloads the next release through the adapter host, and no container holds a GitHub token in its environment any more. For test hosts only: interfaces may still change between alphas.

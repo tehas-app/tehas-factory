@@ -455,11 +455,17 @@ fn adapter_refusal(
 /// None when it names it: the row serves the plugin the release's default
 /// entries name, so only that plugin at the commit the pin holds is named
 /// here, and the words of a refusal name the setting and what it accepts.
-/// The selector's rule still refuses every value at the load: this is the
-/// row's half of the expand wiring, the path the load opens beside the
-/// rule when the contract step names the value.
+/// The selector's rule takes the line unset, empty, or naming the release's
+/// default adapter with its one plugin name, the entry's own word and never
+/// its label, and choosing that default does what empty does
+/// (tehas-app/tehas-factory#5094): the name answers as if the line were not
+/// there. This is the row's half of the expand wiring, the path the load
+/// opens beside the rule when the contract step names the value.
 fn named_refusal(named: &str, name: &str, pin: &AdapterPin) -> Option<String> {
-    if named.is_empty() {
+    if named.is_empty()
+        || tehas_core::features::release_adapter_plugin(RELEASE_DEFAULTS.as_bytes(), RELEASE_PIN)
+            .is_ok_and(|plugin| plugin == named)
+    {
         return None;
     }
     match features::adapter_named(named) {
@@ -1892,9 +1898,7 @@ mod tests {
     }
 
     /// A run whose setting names the host's installed adapter plugin goes
-    /// to the plugin: the row serves the name, and the choice over the
-    /// row's own answer puts the run on the plugin
-    /// (tehas-app/tehas-factory#3327).
+    /// to the plugin: the row serves the name (tehas-app/tehas-factory#3327).
     #[test]
     fn a_run_naming_the_installed_adapter_plugin_goes_to_the_plugin() {
         let bytes = b"\0asm the component";
@@ -1911,35 +1915,13 @@ mod tests {
             row.state
         );
         assert_eq!(row.state.refusal, None);
-        let host = features::InstalledAdapter {
-            name: &row.pin.name,
-            commit: &row.pin.commit,
-        };
-        let lookup = |name: &str| (name == "TEHAS_ADAPTER").then(|| named.clone());
-        assert_eq!(
-            features::adapter_run_in(&lookup, Some(&host)),
-            features::AdapterRun::Plugin
-        );
-        // The release's own pin names itself: the value its pin builds
-        // reaches the plugin on the host that holds the release.
-        let rel = AdapterPin::parse(RELEASE_PIN).unwrap();
-        let rel_named = format!("plugin:{name}@{}", rel.commit);
-        let rel_lookup = |name: &str| (name == "TEHAS_ADAPTER").then(|| rel_named.clone());
-        let rel_host = features::InstalledAdapter {
-            name: &name,
-            commit: &rel.commit,
-        };
-        assert_eq!(
-            features::adapter_run_in(&rel_lookup, Some(&rel_host)),
-            features::AdapterRun::Plugin
-        );
     }
 
     /// A run whose setting names an adapter the host does not hold is
     /// refused with words naming the setting and what it accepts: another
-    /// commit of the adapter plugin, another plugin's name, and a host
-    /// that holds none. An unset run of the same home answers as its
-    /// empty line does: naming changes no behaviour of an unset run
+    /// commit of the adapter plugin and another plugin's name. An unset
+    /// run of the same home answers as its empty line does: naming
+    /// changes no behaviour of an unset run
     /// (tehas-app/tehas-factory#3327).
     #[test]
     fn naming_an_adapter_that_is_not_installed_refuses_and_names_the_setting() {
@@ -1970,26 +1952,6 @@ mod tests {
             assert!(why.contains("TEHAS_ADAPTER"), "{why}");
             assert!(why.contains(&accepted), "names what is accepted: {why}");
         }
-        // The choice over the row's answer refuses the same value, naming
-        // the setting and what the host accepts.
-        let host = features::InstalledAdapter {
-            name: &name,
-            commit: PIN,
-        };
-        let at =
-            |value: String| move |name: &str| (name == "TEHAS_ADAPTER").then_some(value.clone());
-        let why = match features::adapter_run_in(&at(format!("plugin:stats@{PIN}")), Some(&host)) {
-            features::AdapterRun::Refused(why) => why,
-            other => panic!("named a plugin the host does not hold: {other:?}"),
-        };
-        assert!(why.contains("TEHAS_ADAPTER"), "{why}");
-        assert!(why.contains(&accepted), "names what is accepted: {why}");
-        // A host that holds no adapter plugin has nothing to name.
-        let why = match features::adapter_run_in(&at(format!("plugin:{name}@{other}")), None) {
-            features::AdapterRun::Refused(why) => why,
-            other => panic!("named a plugin on a host that holds none: {other:?}"),
-        };
-        assert!(why.contains("TEHAS_ADAPTER"), "{why}");
         // An unset run of the same home changes nothing: it answers as the
         // same home's empty line does, and both stay ready.
         let unset = adapter_dump(adapter_row(home.path(), &vars(&[]), &pin, None));
@@ -2005,17 +1967,24 @@ mod tests {
     }
 
     /// The built-in answer, byte for byte: an unset or empty selector is
-    /// the row of today's release, every field in place, and the choice
-    /// leaves the run on the branch the caller's rules already give it.
-    /// This is the law over the answer itself, not only over the choice
-    /// (tehas-app/tehas-factory#3327).
+    /// the row of today's release, every field in place, and choosing the
+    /// release's default by its one name is the line taken out, the very
+    /// same bytes (tehas-app/tehas-factory#3327, tehas-app/tehas-factory#5094).
     #[test]
     fn the_builtin_answer_of_an_unset_run_is_byte_identical_to_today() {
         let bytes = b"\0asm the component";
         let sum = tehas_core::sum::sha256_hex(bytes);
         let (home, pin) = adapter_home("adapter-builtin-bytes", Some(bytes), &sum);
         let want = "{\"api\":1,\"adapter\":\"github\",\"plugins\":[{\"name\":\"github\",\"kind\":\"adapter\",\"url\":null,\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"tag\":\"v1.0.0-rc.5\",\"asset_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"component_sha256\":\"ca58606aaa70d3a19ee787de5b8a93483818d28feb9ceb2af86f64deab0d24c1\",\"grants\":[],\"state\":\"ready\",\"refusal\":null,\"manifest_sha256\":null,\"package_sha256\":null,\"vetted_serial\":null,\"standing\":\"none\",\"standing_why\":\"the adapter this release pins, which the adapter host runs\",\"last_run\":null,\"tokens_today\":0}]}";
-        for get in [vars(&[]), vars(&[("TEHAS_ADAPTER", "")])] {
+        // Choosing the default does what empty does: the one plugin name
+        // of the default answers byte for byte as if the line were not
+        // there.
+        let chosen = default_adapter().expect("the release's default entries name their adapter");
+        for get in [
+            vars(&[]),
+            vars(&[("TEHAS_ADAPTER", "")]),
+            vars(&[("TEHAS_ADAPTER", chosen.as_str())]),
+        ] {
             assert_eq!(
                 adapter_dump(adapter_row(home.path(), &get, &pin, None)),
                 want
@@ -2028,14 +1997,9 @@ mod tests {
             adapter_dump(adapter_row(bare.path(), &vars(&[]), &pin, None)),
             want_refused
         );
-        // The choice leaves an unset run on the built-in answer either
-        // way, and the branch is still the caller's own: with the program
-        // and the socket directory named it is the adapter host, without
-        // it the run reads GitHub directly.
-        assert_eq!(
-            features::adapter_run_in(&|_| None, None),
-            features::AdapterRun::BuiltIn
-        );
+        // The branch is still the caller's own: with the program and the
+        // socket directory named it is the adapter host, without it the
+        // run reads GitHub directly.
         let with_sock =
             |name: &str| (name == features::ADAPTER_SOCK_VAR).then(|| "/run/x".to_string());
         assert!(features::adapter_host_in(&with_sock, Some(home.path())));
