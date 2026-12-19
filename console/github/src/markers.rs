@@ -457,18 +457,23 @@ pub fn edit(
         None => before.text.clone(),
     };
     // The text as read, its words compared: where a marker shared a line,
-    // the space beside it went with it.
+    // the space beside it went with it, and where a marker stood alone
+    // between blank lines, `take_out` took one of them with it, so a run
+    // of blank lines reads as one.
     let one = |s: &str| {
-        kept(s)
-            .lines()
-            .map(|l| {
-                l.split([' ', '\t'])
-                    .filter(|w| !w.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut lines: Vec<String> = Vec::new();
+        for l in kept(s).lines() {
+            let words = l
+                .split([' ', '\t'])
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if words.is_empty() && lines.last().is_some_and(|p| p.is_empty()) {
+                continue;
+            }
+            lines.push(words);
+        }
+        lines.join("\n")
     };
     if after.markers != want || one(&after.text) != one(&wanted) {
         return Err(unsupported);
