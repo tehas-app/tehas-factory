@@ -344,13 +344,17 @@ fn read_turn(lock_file: &Path) -> Option<Vec<u8>> {
     fs::read(lock_file).ok()
 }
 
+/// What one reading of [`progress`] holds: the size and mtime of the
+/// database and of its -wal and -shm, three of them.
+type Progress = [(Option<u64>, Option<u128>); 3];
+
 /// What a holder of the database is doing, as far as a waiter sees it
 /// without a connection: the size and mtime of the file and of its -wal and
 /// -shm. A commit moves at least one of them; a holder that hangs moves
 /// none. Two readings that differ say the holder works, and the waiter's
 /// deadline restarts on that. The other half of what a turn waiter reads is
 /// the holder's word in the lock file ([`stamp_turn`], [`read_turn`]).
-pub(crate) fn progress(file: &Path) -> [(Option<u64>, Option<u128>); 3] {
+pub(crate) fn progress(file: &Path) -> Progress {
     let one = |path: &Path| match fs::metadata(path) {
         Ok(meta) => (
             Some(meta.len()),
@@ -433,7 +437,7 @@ fn try_open(
 /// ever, which main's db_err reports.
 fn arm_writes(conn: &mut Connection, file: &Path, write: Duration) -> Result<(), rusqlite::Error> {
     let file = file.to_path_buf();
-    let mut restart: Option<Restart<[(Option<u64>, Option<u128>); 3]>> = None;
+    let mut restart: Option<Restart<Progress>> = None;
     conn.busy_handler(Some(move |count: i32| {
         if count == 0 || restart.is_none() {
             restart = Some(Restart::new(progress(&file), write));
