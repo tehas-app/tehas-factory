@@ -352,7 +352,13 @@ fn issue_text(issue: &str, branch: &Branch<'_>) -> Result<String, String> {
         .tickets(&Actor::Ours(Scope::Full), Caller::new("plan"))
         .map_err(|o| o.line().to_string())?;
     let got = read
-        .ticket(&TicketKey::Number(no), Depth::Cut { notes: 0 }, None)
+        .ticket(
+            &TicketKey::Number(no),
+            Depth::Last {
+                notes: std::num::NonZeroU32::MIN,
+            },
+            None,
+        )
         .map_err(|o| o.line().to_string())?;
     Ok(serde_json::json!({"title": got.digest.title, "body": got.text}).to_string())
 }
@@ -1492,6 +1498,57 @@ mod tests {
             SETTLES.with(std::cell::Cell::get),
             0,
             "a run that writes nothing settles no site"
+        );
+    }
+
+    /// Law 6: the update a person chose reads the issue whole. A body of
+    /// some five thousand characters whose `pi-spec v1` block sits past the
+    /// first two hundred is kept whole: the block's JSON line and the
+    /// person's last line both stand in the document written out, where a
+    /// cut read of two hundred characters loses both.
+    #[test]
+    fn an_update_keeps_the_whole_person_body_and_its_spec_block() {
+        let filler = "The widget has many parts, and each is counted once.\n".repeat(45);
+        let tail = "The person's last line asks to count every part of the widget twice.";
+        let body = format!(
+            "{filler}\n```pi-spec v1\n---\n{{\"intent\":\"count the parts\"}}\n```\n\n{filler}\n{tail}"
+        );
+        let world = tehas_ports::fake::World::new().ticket(7, |t| t.title(LAW_TITLE).body(&body));
+        reset_law_counters();
+        LAW_WORLD.with(|w| *w.borrow_mut() = Some(world));
+        let dir = tehas_core::testdir::TestDir::new("plan-writes-whole");
+        let spec = "## Outcome\n\nThe p95 is under 100 ms.";
+        let draft = serde_json::json!({"title": "feat: faster search", "spec": spec,
+            "shown": {"title": "feat: faster search",
+                      "body": format!("{spec}\n\n<!-- pi-rukas:provenance v1 plan-session={LAW_PLAN_SESSION} -->")}});
+        fs::write(dir.join("draft.json"), draft.to_string()).unwrap();
+        let out = dir.join("out.json");
+        let words = law_words(dir.path(), &out);
+        let branch = branch_over(&|_| None, None);
+        assert_eq!(
+            update_issue(&words, &branch),
+            0,
+            "the update writes its document"
+        );
+        let said: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&out).expect("the document is written"))
+                .expect("the document is JSON");
+        let kept = said["update"]["body"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            kept.contains("```pi-spec v1"),
+            "the person's block is kept: {kept}"
+        );
+        assert!(
+            kept.contains(r#"{"intent":"count the parts"}"#),
+            "the block's JSON line is kept: {kept}"
+        );
+        let text = said["text"].as_str().unwrap_or_default().to_string();
+        assert!(
+            text.contains("count every part of the widget twice"),
+            "the person's text past the first two hundred characters is kept: {text}"
         );
     }
 }
