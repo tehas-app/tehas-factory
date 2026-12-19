@@ -33,7 +33,6 @@ const RUNNER: &str = plan_world::RUNNER;
 /// The variables a work cycle's container gets, by name: a turn is given
 /// exactly these, and its own two more where it has images or an issue.
 const CYCLE_VARS: &[&str] = &[
-    "GH_TOKEN",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
     "GIT_CONFIG_KEY_1",
@@ -771,6 +770,41 @@ fn without_pis_settings_no_turn_starts_and_nothing_is_written() {
     }
 }
 
+/// An image of an older release carries no credential helper: the turn is
+/// refused before the agent begins, the line names the command that builds
+/// the image, and no runner container starts (tehas-app/tehas-factory#5087).
+#[test]
+fn a_turn_is_refused_when_the_image_lacks_the_helper_and_the_agent_never_begins() {
+    let p = Plan::new("old-image");
+    p.w.fx("fx/helper.absent", "");
+    let r = p.plan(&p.turn());
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is older than this host");
+    has(&r.out, "/usr/local/bin/tehas-git-credential");
+    has(&r.out, "sandbox/build.sh");
+    has(&r.out, "not starting a turn");
+    assert!(
+        p.turn_args().is_empty(),
+        "the agent container never started"
+    );
+}
+
+/// The host's own token stands in no docker client of a turn: neither the
+/// image's helper question nor the turn's client is given a GH_TOKEN
+/// (tehas-app/tehas-factory#5087). The world sets one as the host's own.
+#[test]
+fn no_docker_client_of_a_turn_is_given_the_hosts_token() {
+    let p = Plan::new("no-host-token");
+    p.runner_keeps("{\"turn\":1}");
+    let r = p.plan(&p.turn());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let env = std::fs::read_to_string(p.t().join("calls/docker.env")).unwrap_or_default();
+    assert!(!env.is_empty(), "the clients recorded their environment");
+    for line in env.lines() {
+        assert_eq!(line, "GH_TOKEN=none", "a client was given the host token");
+    }
+}
+
 #[test]
 fn without_the_console_beside_it_no_turn_starts_and_it_is_named() {
     let p = Plan::new("no-console");
@@ -966,19 +1000,18 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
     assert_eq!(sorted(p.after("-v")), want);
     assert_eq!(count_of(&p.turn_args(), "-v"), want.len());
 
-    // The narrowed token, never the app's: the call that started the turn.
-    let token = (1..)
-        .map(|n| {
-            (
-                p.t().join(format!("calls/docker.args.{n}")),
-                p.t().join(format!("calls/docker.token.{n}")),
-            )
-        })
-        .take_while(|(a, _)| a.exists())
-        .find(|(a, _)| read(a.clone()).lines().any(|l| l == RUNNER))
-        .expect("no turn ran")
-        .1;
-    assert_eq!(read(token), "ghs_session\n");
+    // No token by name: the name that once carried one stands in no -e
+    // option of the turn, and no token value is in its arguments. The
+    // container signs from the session's credential folder, mounted above.
+    let turn = p.turn_args().join("\n");
+    for (i, w) in p.turn_args().iter().enumerate() {
+        if w == "-e" {
+            let name = p.turn_args()[i + 1].split('=').next().unwrap().to_string();
+            assert_ne!(name, "GH_TOKEN", "{turn}");
+        }
+    }
+    lacks(&turn, "ghs_session");
+    lacks(&turn, "ghs_app");
 
     // Its own cache, memory and sessions, and no shared one.
     let mounts = p.after("-v").join("\n");

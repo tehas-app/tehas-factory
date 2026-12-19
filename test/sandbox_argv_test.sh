@@ -132,24 +132,43 @@ normalised() { # <file of one call>
     -e 's/^(PI_ENSEMBLE_CYCLE_DEADLINE=)[0-9]+$/\1@MS@/' "$1" | sort_env_block
 }
 
+# The start's question to the image about its credential helper (tehas-app/
+# tehas-factory#5087), found by what it is and not by its place: the one
+# docker run that carries no mounts and no variables and asks test -x at the
+# helper's installed place. It gets its own golden, <case>.ask.<k>, so the
+# runs beside it keep their numbers.
+is_helper_ask() { # <file of one normalised call>
+  grep -qxF -- '-x' "$1" && grep -qxF -- '/usr/local/bin/tehas-git-credential' "$1"
+}
+
 # compare <case>: each call of the run against its golden, and no golden left
-# over. With TEHAS_TEST_ARGV_RECORD set the run writes them instead.
+# over. The image question of the start is routed to its own goldens by what
+# it is; every other call keeps its place in order. With TEHAS_TEST_ARGV_RECORD
+# set the run writes them instead.
 compare() {
-  local name=$1 n=0 got=$T/argv.got
-  [ -z "${TEHAS_TEST_ARGV_RECORD:-}" ] || rm -f "$goldens/$name".[0-9]*
+  local name=$1 n=0 m=0 k=0 got=$T/argv.got g
+  [ -z "${TEHAS_TEST_ARGV_RECORD:-}" ] || rm -f "$goldens/$name".[0-9]* "$goldens/$name".ask.[0-9]*
   while [ -e "$T/calls/argv.$((n + 1))" ]; do
     n=$((n + 1))
     normalised "$T/calls/argv.$n" >"$got"
-    if [ -n "${TEHAS_TEST_ARGV_RECORD:-}" ]; then
-      cp "$got" "$goldens/$name.$n"
-    elif [ ! -e "$goldens/$name.$n" ]; then
-      t_bad "a call more than the goldens hold: $name.$n: $(tr '\n' ' ' <"$got")"
+    if is_helper_ask "$got"; then
+      k=$((k + 1))
+      g=$goldens/$name.ask.$k
     else
-      diff -u "$goldens/$name.$n" "$got" >"$T/argv.diff" || t_bad "$name.$n differs: $(cat "$T/argv.diff")"
+      m=$((m + 1))
+      g=$goldens/$name.$m
+    fi
+    if [ -n "${TEHAS_TEST_ARGV_RECORD:-}" ]; then
+      cp "$got" "$g"
+    elif [ ! -e "$g" ]; then
+      t_bad "a call more than the goldens hold: $(basename "$g"): $(tr '\n' ' ' <"$got")"
+    else
+      diff -u "$g" "$got" >"$T/argv.diff" || t_bad "$(basename "$g") differs: $(cat "$T/argv.diff")"
     fi
   done
-  t_eq "$([ "$n" -gt 0 ] && echo called)" called
-  [ ! -e "$goldens/$name.$((n + 1))" ] || t_bad "a call fewer than the goldens hold: $name.$((n + 1))"
+  t_eq "$([ "$m" -gt 0 ] && echo called)" called
+  [ ! -e "$goldens/$name.$((m + 1))" ] || t_bad "a call fewer than the goldens hold: $name.$((m + 1))"
+  [ ! -e "$goldens/$name.ask.$((k + 1))" ] || t_bad "a call fewer than the goldens hold: $name.ask.$((k + 1))"
 }
 
 t_case "a cycle: the image's probe, the push check and the cycle's container"

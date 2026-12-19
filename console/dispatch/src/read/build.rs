@@ -2323,8 +2323,8 @@ esac"#,
         let dir = host(&world());
         let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
         for (fault, kind) in [
-            (Fault::Forbidden, "GitHub refused the call"),
-            (Fault::Unreachable, "GitHub could not be reached"),
+            (Fault::Forbidden, "the adapter refused the call"),
+            (Fault::Unreachable, "the adapter could not be reached"),
         ] {
             let mut src = sources(&dir);
             src.tickets = Some(

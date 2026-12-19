@@ -196,7 +196,15 @@ fn the_push_checks_container_is_given_no_image_and_not_the_variable() {
     let pre = w.preflight_args();
     assert_eq!(
         security_of(&pre, "-v"),
-        vec![format!("{}:{}", w.ws.display(), w.inside.display())]
+        vec![
+            format!("{}:{}", w.ws.display(), w.inside.display()),
+            format!(
+                "{}:/run/tehas/adapter:ro",
+                tehas_core::home::Home::new(&w.home)
+                    .token_dir(tehas_core::home::TokenDir::Cycle)
+                    .display()
+            ),
+        ]
     );
     assert_eq!(sorted(names(security_of(&pre, "-e"))), want(&["HOME"]));
 }

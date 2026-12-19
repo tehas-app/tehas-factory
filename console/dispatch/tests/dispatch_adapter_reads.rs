@@ -241,7 +241,15 @@ fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
     });
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&w.calls("tehasbot"), "adapter-token");
-    lacks(&w.calls(tehas_core::testing::DOCKER_BIN), "run");
+    // No push is tried in the sandbox. The one run there is the question
+    // every start puts to its image, whether it carries git's helper.
+    let docker = w.calls(tehas_core::testing::DOCKER_BIN);
+    let runs: Vec<&str> = docker.lines().filter(|l| l.starts_with("run ")).collect();
+    assert_eq!(runs.len(), 1, "{docker}");
+    assert!(
+        runs[0].ends_with(&format!("-x {}", tehas_core::sandbox::CREDENTIAL_HELPER)),
+        "{docker}"
+    );
     has(
         &r.out,
         &format!(

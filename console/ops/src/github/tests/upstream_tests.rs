@@ -566,6 +566,7 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
         // could answer a path that fell back: none may.
         let cycle = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&cycle).unwrap();
+        fs::write(cycle.join("user"), "acme-factory[bot]\n").unwrap();
         fs::write(cycle.join("token"), "ghs_kept_app_token\n").unwrap();
         fs::write(
             cycle.join("token.expires"),
@@ -574,6 +575,7 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
         .unwrap();
         let app = kept_dir(&d, TokenDir::App);
         fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("user"), "acme-factory[bot]\n").unwrap();
         fs::write(app.join("token"), "ghs_app_kept\n").unwrap();
         fs::write(
             app.join("token.expires"),

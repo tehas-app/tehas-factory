@@ -506,12 +506,16 @@ fn put_answer(tree: &str, answer: Vec<u8>, new: &str) -> io::Result<()> {
     fs::write(format!("{tree}/.tehas/answer.md"), message)
 }
 
-/// `docker stop`, its output dropped.
+/// `docker stop`, its output dropped. Like the turn's other docker clients
+/// it carries no GH_TOKEN of the host environment: the session's token
+/// stands in the process for the fetches that need it, and no client of the
+/// container's life needs it (tehas-app/tehas-factory#5087).
 fn docker_stop(docker: &str, name: &str, seconds: u32) {
     let _ = Command::new(docker)
         .args(["stop", "-t", &seconds.to_string(), name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .env_remove("GH_TOKEN")
         .status();
 }
 
@@ -525,12 +529,16 @@ fn start(argv: &[&str], doc: &str, log: &str) -> Result<Child, i32> {
         })
     };
     let (out, err) = (open(doc)?, open(log)?);
-    // The container takes GH_TOKEN by name: the narrowed token, never the app's.
-    tehas_core::sandbox::give_cycle_token(&mut Command::new(argv[0]))
+    Command::new(argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
+        // The client of a turn carries no GH_TOKEN of the host's own
+        // environment: the container's git signs from its credential
+        // folder, as the push check's does
+        // (tehas-app/tehas-factory#5087).
+        .env_remove("GH_TOKEN")
         .spawn()
         .map_err(|e| {
             warn(&format!("tehas plan: {}: {e}", argv[0]));
@@ -598,6 +606,7 @@ pub(super) fn run(turn: &Turn, limit: u64, name: &str, argv: &[&str]) -> u8 {
         .args(["rm", "-f", name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .env_remove("GH_TOKEN")
         .status();
     let doc = format!(
         "{}.json",

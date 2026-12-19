@@ -125,6 +125,7 @@ fn key(w: &World) -> PathBuf {
 
 /// A kept token, `word`, that runs out `left` seconds from now.
 fn keep(w: &World, left: i64, word: &str) {
+    fs::write(app_dir(w).join("user"), "tehas-bot[bot]\n").unwrap();
     fs::write(kept_file(w), format!("{word}\n")).unwrap();
     fs::write(
         app_dir(w).join("token.expires"),
