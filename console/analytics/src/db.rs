@@ -418,25 +418,36 @@ fn try_open(
     stamp();
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(classify)?;
-    arm_writes(&mut conn, file, write);
+    arm_writes(&mut conn, file, write).map_err(classify)?;
     Ok(conn)
 }
 
 /// Puts the write's wait on a connection the open hands over: SQLite asks
 /// this handler before it answers a statement busy, and the handler waits
 /// the file moving ([`progress`]) up to `write`, replacing the open's busy
-/// timeout for the statements that follow. A statement still refused when
-/// the wait is spent answers busy as ever, which main's db_err reports.
-fn arm_writes(conn: &mut Connection, file: &Path, write: Duration) {
+/// timeout for the statements that follow. The wait belongs to one
+/// statement: SQLite counts the handler's calls for the statement at hand
+/// and the handler begins anew at the count of zero, so an open that has
+/// stood idle longer than the wait costs its first write nothing. A
+/// statement still refused when its own wait is spent answers busy as
+/// ever, which main's db_err reports.
+fn arm_writes(
+    conn: &mut Connection,
+    file: &Path,
+    write: Duration,
+) -> Result<(), rusqlite::Error> {
     let file = file.to_path_buf();
-    let mut restart = Restart::new(progress(&file), write);
-    let _ = conn.busy_handler(Some(move |_count: i32| {
-        if restart.expired(progress(&file)) {
+    let mut restart: Option<Restart<[(Option<u64>, Option<u128>); 3]>> = None;
+    conn.busy_handler(Some(move |count: i32| {
+        if count == 0 || restart.is_none() {
+            restart = Some(Restart::new(progress(&file), write));
+        }
+        if restart.as_mut().unwrap().expired(progress(&file)) {
             return false;
         }
         std::thread::sleep(OPEN_RETRY);
         true
-    }));
+    }))
 }
 
 /// Puts the database in WAL mode. Reading it first leaves a database that
