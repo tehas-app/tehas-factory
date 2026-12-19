@@ -48,6 +48,10 @@
 //! the door places, and in `tests/service_laws.rs` and `tests/ask_laws.rs`
 //! for the door and the gate's reading of one ask.
 
+// The chain names these of core's door from one place; today only the
+// crate's own laws name them, and with the testing feature off the
+// module stands no code of its own worth a release program's bytes.
+#[cfg(any(test, feature = "testing"))]
 pub mod ask;
 pub mod cases;
 mod channel;

@@ -28,6 +28,15 @@ path = "src/main.rs"
 # crate's own, and the scratch dirs come from `std::env::temp_dir`. A
 # production build gains no new surface.
 fuzzing = []
+# The test hooks of the door and the operator: the slow-compile
+# stand-ins, the door's compile-bound setter, and the counters the laws
+# read (src/service.rs, src/run.rs, src/compile.rs, src/module.rs). The
+# convention of core, plugin-api and ops: a crate reaches them by
+# enabling this in its dev-dependencies. This crate's own laws are
+# crates of their own (tests/), so they reach them through the self
+# dev-dependency below and `cargo test -p tehas-operator` needs no
+# flag. A build for shipping leaves them out (#4018).
+testing = []
 
 [dependencies]
 # What a gate makes of a run that ended with no answer (part 1.2).
@@ -53,6 +62,12 @@ wasmparser = "0.263"
 rustix = { version = "1", default-features = false, features = ["fs", "net", "process", "rand", "std"] }
 
 [dev-dependencies]
+# The crate's own test hooks, for the laws in tests/: an integration
+# law is a crate of its own, where cfg(test) does not reach, so the
+# hooks come through this self dev-dependency instead of a flag. The
+# program builds without it: no ordinary or build dependency may turn
+# `testing` on, and the law lives in console/xtask/tests/.
+tehas-operator = { path = ".", features = ["testing"] }
 # The WAT text of the module laws: the audit reads bytes, so the laws
 # parse their text here, beside the `wat` the workspace already holds.
 wat = "1"

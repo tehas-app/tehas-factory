@@ -4354,6 +4354,7 @@ dependencies = [
  "serde_json",
  "tehas-core",
  "tehas-dispatch",
+ "tehas-operator",
  "tehas-plugin-api",
  "tempfile",
  "wasm-encoder 0.263.0",
