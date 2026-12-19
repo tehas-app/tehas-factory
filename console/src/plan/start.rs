@@ -1513,7 +1513,7 @@ mod tests {
         let body = format!(
             "{filler}\n```pi-spec v1\n---\n{{\"intent\":\"count the parts\"}}\n```\n\n{filler}\n{tail}"
         );
-        let world = tehas_ports::fake::World::new().ticket(7, |t| t.title(LAW_TITLE).body(&body));
+        let world = tehas_ports::fake::World::new().ticket(7, |t| t.title(LAW_TITLE).text(&body));
         reset_law_counters();
         LAW_WORLD.with(|w| *w.borrow_mut() = Some(world));
         let dir = tehas_core::testdir::TestDir::new("plan-writes-whole");
