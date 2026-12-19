@@ -602,16 +602,54 @@ same_bytes "$T/asked/body" "line one.
 line two.
 "
 t_eq "$(seen)" ""
+# The project may stand after the verb too, in every spelling: the host is
+# told which project a write names, whichever side of the verb it stood on.
+relay_host 0 posted ""
+relay_shim "issue create -t T -b B -R other/repo"
+asked_is 0 "body op project ready title" op open title T body B project other/repo
+relay_host 0 posted ""
+relay_shim "issue edit 3 --repo other/repo -b t"
+asked_is 0 "body no op project ready" op edit no 3 project other/repo body t
+relay_host 0 posted ""
+relay_shim "issue edit 3 --repo=other/repo -b t"
+asked_is 0 "body no op project ready" op edit no 3 project other/repo body t
+# And the same before the issue word and between it and the verb: gh reads
+# the flag from anywhere, so the shim carries it from anywhere.
+relay_host 0 posted ""
+relay_shim "-R other/repo issue comment 7 -b t"
+asked_is 0 "body no op project ready" op comment no 7 project other/repo body t
+relay_host 0 posted ""
+relay_shim "issue -R other/repo comment 7 -b t"
+asked_is 0 "body no op project ready" op comment no 7 project other/repo body t
+# new files the issue as create does.
+relay_host 0 posted ""
+relay_shim "issue new -t T -b B"
+asked_is 0 "body op ready title" op open title T body B
+# An empty title is handed on as written: the field stands empty and the
+# host decides what an empty title means.
+relay_host 0 posted ""
+relay_shim "issue create --title= -b B"
+asked_is 0 "body op ready title" op open title '' body B
+# A title or a body ending in a line feed rides its field whole.
+relay_host 0 posted ""
+relay_shim "issue edit 6 -t 'T
+' -b 'B
+'"
+asked_is 0 "body no op ready title" op edit no 6 title "T
+" body "B
+"
 
 t_case "relay: a word the host cannot carry, or a write missing its text, is refused in one line"
-n=0
 for call in "issue comment 3 --assignee bob" "issue comment 3 --label x" "issue create 7 --title T --body B" "issue edit abc" "issue edit '#x'" \
   "issue edit https://github.com/acme/widget/8 --title T" "issue edit https://github.com/acme/widget/issues/9 -R other/thing --title T" \
   "issue edit 3 -t A --title B" "issue edit 3 -t" "issue create --title T" "issue create --body B" "issue comment 3" \
-  "issue edit 3 --label tehas:ready" "issue comment 3 -b x -"; do
+  "issue edit 3 --label tehas:ready" "issue comment 3 -b x -" "issue edit 3 -b one -b two" "issue edit 3 -F x -F y" \
+  "issue edit 3 4" "issue edit https://github.com/acme/widget/issues/9/comments" "issue edit 123456789012345678901" \
+  "issue --json title create -t T" "--paginate issue create -t T" "-R a/b issue -R c/d create -t T" \
+  "issue edit https://github.com/acme/widget/issues/9 --repo other/thing -t T" \
+  "issue create -t T -b B -R other/repo -R more/repo"; do
   relay_refused "$call"
-  [ "$n" -lt 9 ] || t_contains "$(cat "$T/shim.err")" "tehas-ask"
-  n=$((n + 1))
+  t_contains "$(cat "$T/shim.err")" "tehas-ask"
 done
 
 t_case "relay: a read is not relayed, and without the relay directory a write goes to gh"
@@ -620,6 +658,32 @@ answer 1 "the issue" "" 0
 relay_shim "issue view 3"
 t_eq "$t_rc" 0
 t_eq "$(cat "$T/shim.out")" "the issue"
+t_eq "$(calls)" 1
+t_eq "$(ls -A "$relay")" ""
+stub_reset
+answer 1 "the issue" "" 0
+relay_shim "issue -R acme/widget view 3"
+t_eq "$t_rc" 0
+t_eq "$(cat "$T/shim.out")" "the issue"
+t_eq "$(calls)" 1
+t_eq "$(ls -A "$relay")" ""
+# A command that is none of the three writes keeps every word gh had, even
+# one carrying the project flag twice: the counting of projects speaks only
+# once the verb is known to be a cycle write.
+stub_reset
+answer 1 "the prs" "" 0
+relay_shim "-R a/b -R c/d pr list"
+t_eq "$t_rc" 0
+t_eq "$(cat "$T/shim.out")" "the prs"
+t_eq "$(seen)" "-R a/b -R c/d pr list "
+t_eq "$(calls)" 1
+t_eq "$(ls -A "$relay")" ""
+stub_reset
+answer 1 "the prs" "" 0
+relay_shim "pr list -R a/b -R c/d"
+t_eq "$t_rc" 0
+t_eq "$(cat "$T/shim.out")" "the prs"
+t_eq "$(seen)" "pr list -R a/b -R c/d "
 t_eq "$(calls)" 1
 t_eq "$(ls -A "$relay")" ""
 stub_reset
