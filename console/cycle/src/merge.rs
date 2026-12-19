@@ -51,10 +51,22 @@ pub struct Laid {
     files: BTreeMap<String, u64>,
 }
 
+/// The verb of a git command, past the settings it is given.
+fn verb<'a>(args: &[&'a str]) -> &'a str {
+    let mut args = args.iter().copied();
+    while let Some(word) = args.next() {
+        if word != "-c" {
+            return word;
+        }
+        args.next();
+    }
+    ""
+}
+
 /// git in `repo`, with an index of its own when given one: what it printed and
 /// its exit status, which the caller judges.
 fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>), No> {
-    let verb = args.first().copied().unwrap_or("");
+    let verb = verb(args);
     let mut cmd = Command::new("timeout");
     cmd.args(["-k", "10", GIT_WAIT, "git", "--literal-pathspecs", "-C"])
         .arg(repo)
@@ -82,11 +94,12 @@ fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>
 fn said(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, No> {
     match git(repo, index, args)? {
         (0, out) => Ok(out),
-        (rc, _) => {
-            let verb = args.first().copied().unwrap_or("");
-            Err(No::Host(format!("git {verb} ended with {rc}")))
-        }
+        (rc, _) => Err(ended(args, rc)),
     }
+}
+
+fn ended(args: &[&str], rc: i32) -> No {
+    No::Host(format!("git {} ended with {rc}", verb(args)))
 }
 
 fn text(bytes: Vec<u8>) -> Option<String> {
@@ -132,7 +145,7 @@ fn marked(repo: &Path, dir: &Path, sides: &Sides) -> Result<Option<String>, No> 
         (0..=123, out) => Ok(text(out)),
         (124..=127, out) if !out.is_empty() => Ok(text(out)),
         (255, _) => Ok(None),
-        (rc, _) => Err(No::Host(format!("git merge-file ended with {rc}"))),
+        (rc, _) => Err(ended(&words, rc)),
     }
 }
 
@@ -147,11 +160,10 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
     }
     let words = ["merge-tree", "--write-tree", "-z", "--no-messages"];
     let (rc, out) = git(repo, None, &[&words[..], &[ours, theirs]].concat())?;
-    if rc != 1 {
-        return Err(No::Host(match rc {
-            0 => "the two merge without a conflict".into(),
-            _ => format!("git merge-tree ended with {rc}"),
-        }));
+    match rc {
+        1 => {}
+        0 => return Err(No::Host("the two merge without a conflict".into())),
+        rc => return Err(ended(&words, rc)),
     }
     let Ok(out) = String::from_utf8(out) else {
         return Err(No::Person("a file whose name is no text conflicts".into()));
@@ -159,7 +171,7 @@ pub fn lay(repo: &Path, ours: &str, theirs: &str, dir: &Path) -> Result<Laid, No
     let (tree, rest) = out.split_once('\0').unwrap_or((&out, ""));
     let tree = id(tree.as_bytes())?;
     let files = resolve::unmerged(rest)
-        .ok_or_else(|| No::Host("git merge-tree printed a list of another shape".into()))?;
+        .ok_or_else(|| No::Host("the list of what conflicts has another shape".into()))?;
 
     fs::create_dir(dir).map_err(io("the directory of the merge could not be made"))?;
     let mut texts = BTreeMap::new();
@@ -237,9 +249,10 @@ How to decide:
 - Work out from the base what each side changed, and keep both changes. Do not drop one side's change because the other is longer or newer.
 - When one side deleted or moved text the other side edited, follow the deletion or the move, and carry the edit over if its subject still exists.
 - When both sides say the same thing in other words, keep one of them, not both.
+- When both sides changed the same count, total or ceiling, apply both changes to the number of the base: base 100, ours 90 and theirs 95 give 85.
 - Read other files of the project when you need to know whether a name still exists.
 - Change nothing outside the places that conflict, unless the merge is wrong without it, and never another file.
-- Leave no marker behind.
+- Leave no marker behind. Then read each place you edited once more, with the lines around it: nothing may stand there twice.
 
 What the pull request did to these files:
 {ours}
@@ -354,21 +367,27 @@ When you are done, say in one or two sentences what you kept.",
             "A model resolved the conflicts of this merge in {} file(s).",
             files.len()
         );
-        let parents = ["-p", &self.ours, "-p", &self.theirs];
-        let message = ["-m", "Merge the branch into the pull request", "-m", &body];
-        let made = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["-c", &name, "-c", &mail, "commit-tree", &tree])
-            .args(parents)
-            .args(message)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(io("git commit-tree could not be started"))?;
-        if !made.status.success() {
-            return Err(No::Host("git commit-tree made no commit".into()));
-        }
-        id(&made.stdout)
+        let made = said(
+            repo,
+            None,
+            &[
+                "-c",
+                &name,
+                "-c",
+                &mail,
+                "commit-tree",
+                &tree,
+                "-p",
+                &self.ours,
+                "-p",
+                &self.theirs,
+                "-m",
+                "Merge the branch into the pull request",
+                "-m",
+                &body,
+            ],
+        )?;
+        id(&made)
     }
 }
 
@@ -408,12 +427,13 @@ pub fn model(env: impl Fn(&str) -> String) -> Option<(String, String)> {
 mod tests {
     use super::*;
     use tehas_core::testdir::TestDir;
+    use tehas_core::testing::GIT_BIN;
 
     const WHO: (&str, &str) = ("bot", "bot@example.invalid");
 
     fn run(dir: &Path, args: &[&str]) -> String {
         let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
-        let out = Command::new("git")
+        let out = Command::new(GIT_BIN)
             .arg("-C")
             .arg(dir)
             .args(who)

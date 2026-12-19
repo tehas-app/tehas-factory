@@ -1420,9 +1420,10 @@ mod tests {
             model: "m",
             brief: "--do it",
         });
+        assert_eq!(run[0], crate::testing::DOCKER_BIN);
         assert_eq!(
-            run.join(" "),
-            "docker run --pull=never --rm --init --memory=1g --user 1:1 \
+            run[1..].join(" "),
+            "run --pull=never --rm --init --memory=1g --user 1:1 \
              -e HOME=/home/vscode -e TEHAS_MODEL_KEY_MAIN --network=n -w /w \
              --mount type=bind,src=/h,dst=/w,readonly \
              --mount type=bind,src=/h/src/a b.rs,dst=/w/src/a b.rs \
