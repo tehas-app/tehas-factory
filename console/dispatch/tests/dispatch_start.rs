@@ -91,7 +91,8 @@ fn lock_held(w: &World, ago: u64) -> File {
 
 #[test]
 fn a_poll_that_finds_the_lock_held_for_longer_than_a_turn_may_take_says_so_once_and_exits_0() {
-    let (w, served) = served_world(&tehas_ports::fake::World::new(), "st-stuck", 1);
+    let w = World::new("st-stuck");
+    let s = w.serve(tehas_ports::fake::World::new());
     let _lock = lock_held(&w, 6000);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -100,13 +101,20 @@ fn a_poll_that_finds_the_lock_held_for_longer_than_a_turn_may_take_says_so_once_
         &r.out,
         "more than 1800s: a poll hangs, and no poll runs until it ends",
     );
-    assert_eq!(w.gh(), "");
+    // Nothing ran: no denied tool was called, and the site was never asked,
+    // as the poll found the lock held and left before its first read.
+    no_gh_ran(&w);
+    assert!(
+        s.asked().is_empty(),
+        "the held poll called the site: {:?}",
+        s.asked()
+    );
     assert_eq!(
         w.read_home(Home::new(&w.home).state(home::State::DispatchStuck)),
         w.read_home(Home::new(&w.home).state(home::State::DispatchTaken))
     );
     let r = w.poll();
-    drop(served);
+    drop(s);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(r.out, "");
 }

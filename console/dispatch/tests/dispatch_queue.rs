@@ -1,81 +1,60 @@
 //! tehas:blocked, the demand and the fault of a sandbox that cannot push,
-//! where the poll's process says more than its decision: what gh is asked,
-//! the store's record of a start, the files the poll writes, and the console
-//! that reads them. The fault of a host that cannot push is told where every
-//! production host of 2.2 stands: on the operator's site, served from the
-//! ports' fake.
+//! where the poll's process says more than its decision: what the site is
+//! asked, the store's record of a start, the files the poll writes, and the
+//! console that reads them. The fault of a host that cannot push is told
+//! where every production host of 2.2 stands: on the operator's site, served
+//! from the ports' fake.
 
 mod common;
 
 use common::*;
-use serde_json::{json, Value};
 use std::fs;
 use tehas_core::home::{Home, State};
 
-/// One comment, written at second `id` (10-59), edited by `editor` when
-/// one is named (bnote).
-fn bnote(id: u64, author: &str, body: &str, editor: &str) -> Value {
-    let ed = !editor.is_empty();
-    json!({"databaseId": id, "author": {"login": author}, "body": body,
-        "createdAt": format!("2026-10-01T01:00:{id}Z"),
-        "lastEditedAt": if ed { json!("2026-10-01T02:00:00Z") } else { Value::Null },
-        "editor": if ed { json!({"login": editor}) } else { Value::Null }})
-}
-
-fn notes(w: &World, n: u64, list: &[Value]) {
-    w.fx_json(
-        &format!("comments-{n}.json"),
-        &json!({"data": {"repository": {"issue": {"comments": {"nodes": list}}}}}),
-    );
-}
-
-/// The blockers as GitHub gives them, each in its slot, in the order the
-/// question asks them; an empty state is a number it does not know.
-fn states(w: &World, list: &[(u64, &str)]) {
-    let mut repo = serde_json::Map::new();
-    for (k, (n, s)) in list.iter().enumerate() {
-        let v = if s.is_empty() {
-            Value::Null
-        } else {
-            json!({"__typename": "Issue", "number": n, "state": s})
-        };
-        repo.insert(format!("s{k}"), v);
-    }
-    w.fx_json("blockers.json", &json!({"data": {"repository": repo}}));
-}
-
-/// The issue carries tehas:blocked and these labels, and no tehas:ready.
-fn alone(w: &World, n: u64, labels: &[&str]) {
-    w.fx("ready.json", "[]");
-    let mut all = vec![json!({"name": "tehas:blocked"})];
-    all.extend(labels.iter().map(|l| json!({"name": l})));
-    w.fx_json("blocked.json", &json!([{"number": n, "labels": all}]));
-}
-
-/// tehas:blocked by `login` is the issue's only label event.
-fn blocked_by(w: &World, n: u64, login: &str) {
-    w.fx_json(
-        &format!("events-{n}.json"),
-        &json!([{"event": "labeled", "label": {"name": "tehas:blocked"},
-            "actor": {"login": login}, "created_at": "2026-10-01T00:01:00Z"}]),
-    );
-}
-
 #[test]
 fn tehas_blocked_alone_from_the_millwright_holds_the_issue_but_does_not_start_it() {
+    // The block mark of the millwright's tool, applied by the factory's bot,
+    // its marker naming #12 as the blocker, and #12 closed on the site: the
+    // issue is held, starts nothing, and no poll edits it.
+    let site = tehas_ports::fake::World::new();
+    let blocked = tehas_ports::Mark::Act(tehas_ports::Act::Block);
+    site.board_id(&blocked, "LA_act_blocked");
+    let key12 = site.key(12);
+    let world = site
+        .ticket(7, |t| {
+            t.title("Seven")
+                .text("Words.")
+                .marked(blocked.clone(), "tehas-bot")
+                .note(
+                    10,
+                    "tehas-bot",
+                    tehas_ports::At::new(tehas_core::time::now() - 120),
+                    "<!-- tehas:blocked by=12 -->",
+                )
+                .blocker(tehas_ports::Item::Ticket(key12))
+        })
+        .ticket(12, |t| {
+            t.title("Twelve")
+                .text("Words.")
+                .closed(tehas_ports::CloseReason::Done)
+        });
     let w = World::new("queue-alone-millwright");
-    w.slots(1, &[]);
-    alone(&w, 7, &[]);
-    blocked_by(&w, 7, "tehas-bot");
-    notes(
-        &w,
-        7,
-        &[bnote(10, "tehas-bot", "<!-- tehas:blocked by=12 -->", "")],
-    );
-    states(&w, &[(12, "CLOSED")]);
+    let s = w.serve(world);
+    // The board answers the block mark by this id, and the pin spells it,
+    // as the ready laws do theirs.
+    pins_saved(&w, &[("tehas:blocked", "LA_act_blocked")]);
     w.poll();
+    // Nothing ran, and the site took no edit of issue 7: the hold of the
+    // mark left the issue as the bot's marker wrote it.
     assert_eq!(w.started(), "");
-    lacks(&w.gh(), "issue edit 7 ");
+    no_gh_ran(&w);
+    assert!(
+        s.writes_on(7)
+            .into_iter()
+            .all(|wt| !matches!(wt, tehas_ports::Write::EditTicket { .. })),
+        "the poll edited issue 7: {:?}",
+        s.writes()
+    );
 }
 
 // The fault of a minute ago is well inside the ten minutes the poll holds
