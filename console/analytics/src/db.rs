@@ -431,11 +431,7 @@ fn try_open(
 /// stood idle longer than the wait costs its first write nothing. A
 /// statement still refused when its own wait is spent answers busy as
 /// ever, which main's db_err reports.
-fn arm_writes(
-    conn: &mut Connection,
-    file: &Path,
-    write: Duration,
-) -> Result<(), rusqlite::Error> {
+fn arm_writes(conn: &mut Connection, file: &Path, write: Duration) -> Result<(), rusqlite::Error> {
     let file = file.to_path_buf();
     let mut restart: Option<Restart<[(Option<u64>, Option<u128>); 3]>> = None;
     conn.busy_handler(Some(move |count: i32| {
