@@ -5,6 +5,7 @@
 //! functions get the run's data (`Imports`), and the body its exports
 //! (`Exports`), so neither can change the run's limits.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -16,11 +17,12 @@ use tehas_core::plugin::gate::NoAnswer;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::ctx::Ctx;
 use wasmtime::component::{Component, ComponentNamedList, Instance, Lift, Lower};
-use wasmtime::{Config, Engine, Store, Trap};
+use wasmtime::{Config, Engine, Module, Store, Trap};
 
 use crate::deadline;
 use crate::imports::{interface, Imports};
 use crate::limits::{over_count, Limits, Memory, MAX_TIME};
+use crate::module::ModuleCompiles;
 use crate::slots::{Slot, Slots};
 
 /// Runs at once by default: 8 runs at the 128 MiB cap are 1 GiB, half of
@@ -79,6 +81,28 @@ pub(crate) struct Run<T> {
     host_calls: u32,
     /// Where the engine's steady clock stands, in nanoseconds.
     steady: u64,
+    /// The modules this run has compiled, by the name the ask gave
+    /// each: a repeated `wasm.load` or `run.module` of one name compiles
+    /// nothing, and the run's children share the set. The set ends with
+    /// the run; its whole is bounded by the modules one ask can carry
+    /// (the door's `MODULES_MAX` names of `MODULE_BYTES_MAX` bytes), and
+    /// the compile places of `MODULE_COMPILES_MAX` hold the operator's
+    /// memory against any number of runs.
+    kept: BTreeMap<String, Module>,
+    /// The modules this run tried to compile and the engine refused,
+    /// by name, with the words of the refusal kept to
+    /// [`FAILED_WORDS_MAX`](crate::compile::FAILED_WORDS_MAX): the next
+    /// load or program of that name answers the same refusal from here,
+    /// takes no compile place and starts no compile, so refused bytes
+    /// cannot make a run compile them again and again. Only a refusal
+    /// that belongs to the bytes stands
+    /// ([`belongs_to_the_bytes`](crate::compile::belongs_to_the_bytes));
+    /// a shortage of the host is tried again. The set ends with the
+    /// run and holds at most the ask's names.
+    refused: BTreeMap<String, String>,
+    /// The operator's module compile places, for the rows of
+    /// `crate::module`.
+    compiles: Arc<ModuleCompiles>,
 }
 
 impl<T> Run<T> {
@@ -151,6 +175,45 @@ impl<T> Run<T> {
     /// runs on a store of its own and is cut by the same end (`crate::module`).
     pub(crate) fn ticks_left(&self) -> u64 {
         ticks(self.end.saturating_duration_since(Instant::now()))
+    }
+
+    /// The module this run already compiled under this name, if its kept
+    /// set holds one: the rows of `crate::module` reuse it and compile
+    /// nothing.
+    pub(crate) fn held_module(&self, name: &str) -> Option<Module> {
+        self.kept.get(name).cloned()
+    }
+
+    /// Keep one newly compiled module of the run, by the name the ask
+    /// gave it.
+    pub(crate) fn keep_module(&mut self, name: &str, module: &Module) {
+        self.kept.insert(name.to_string(), module.clone());
+    }
+
+    /// The words the run answered last for a module of this name the
+    /// engine refused, if it holds one: the rows of `crate::module`
+    /// answer it again and start no compile.
+    pub(crate) fn held_refusal(&self, name: &str) -> Option<String> {
+        self.refused.get(name).cloned()
+    }
+
+    /// Keep the words of one refusal of these bytes the run met, by
+    /// the name the ask gave them, within the refusal memory's bound.
+    pub(crate) fn keep_refusal(&mut self, name: &str, why: &str) {
+        self.refused
+            .insert(name.to_string(), crate::compile::cut_words(why));
+    }
+
+    /// The operator's module compile places, for the rows of
+    /// `crate::module`.
+    pub(crate) fn module_compiles(&self) -> Arc<ModuleCompiles> {
+        self.compiles.clone()
+    }
+
+    /// The time left to the run: the rows of `crate::module` read it
+    /// before a compile starts, and start none with none left.
+    pub(crate) fn time_left(&self) -> Duration {
+        self.end.saturating_duration_since(Instant::now())
     }
 }
 
@@ -265,10 +328,13 @@ impl Drop for Ticker {
     }
 }
 
-/// The engine every run shares, and the runs' slots.
+/// The engine every run shares, the runs' slots, and the module compile
+/// places every run shares: [`MODULE_COMPILES_MAX`](crate::module::MODULE_COMPILES_MAX)
+/// compiles run at once across all runs.
 pub struct Operator {
     engine: Engine,
     slots: Slots,
+    module_compiles: Arc<ModuleCompiles>,
     _ticker: Ticker,
 }
 
@@ -293,6 +359,7 @@ impl Operator {
         Ok(Operator {
             engine,
             slots: Slots::new(cap),
+            module_compiles: Arc::new(ModuleCompiles::default()),
             _ticker: ticker,
         })
     }
@@ -306,6 +373,40 @@ impl Operator {
     /// abandoned at their deadline, have not ended.
     pub fn running(&self) -> usize {
         self.slots.taken()
+    }
+
+    /// How many modules this operator has compiled, not kept from a
+    /// run's earlier load: the number the laws read to see a repeated
+    /// load compiled nothing.
+    pub fn module_compiles(&self) -> usize {
+        self.module_compiles.compiled()
+    }
+
+    /// How many module compiles this operator has begun, the refused
+    /// ones among them: the number the laws read to see refused bytes
+    /// compiled once and the loads since then compiled nothing.
+    pub fn module_compile_attempts(&self) -> usize {
+        self.module_compiles.attempted()
+    }
+
+    /// How many module compiles stand in flight now, each holding one
+    /// of the places: the number the laws of the cap read. A run that
+    /// waits for a place holds none and is not counted here.
+    pub fn module_compiling(&self) -> usize {
+        self.module_compiles.in_flight()
+    }
+
+    /// The most module compiles ever seen in flight at one moment: the
+    /// counter the law of the cap reads, so no sleep is its proof.
+    pub fn module_compiles_peak(&self) -> usize {
+        self.module_compiles.peak()
+    }
+
+    /// The law's stand-in for a slow machine: every fresh module
+    /// compile of this operator waits `at` before `Module::new`,
+    /// holding its place the while. No row of an instance sets it.
+    pub fn set_module_compile_delay(&self, at: Duration) {
+        self.module_compiles.set_delay(at);
     }
 
     /// Runs `component` once under `limits`: a fresh store holding `data`,
@@ -358,6 +459,9 @@ impl Operator {
             calls: 0,
             host_calls: limits.host_calls,
             steady: 0,
+            kept: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            compiles: self.module_compiles.clone(),
         };
         let mut store = Store::new(&self.engine, run);
         store.limiter(|run| &mut run.memory);
