@@ -29,7 +29,6 @@ use std::time::{Duration, Instant};
 use tehas_core::cycle_notes::Note;
 use tehas_core::exit::work;
 use tehas_core::home::Home;
-use tehas_core::sandbox;
 use tehas_core::verb::Verb;
 use tehas_core::{call, time};
 
@@ -1013,7 +1012,7 @@ fn start_container(g: &Given, files: &Files) -> Running {
         return Running::gone(127);
     };
     let keep = err.try_clone();
-    let child = sandbox::give_cycle_token(&mut Command::new(program))
+    let child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(out)

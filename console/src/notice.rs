@@ -46,14 +46,15 @@ const TAIL: &str =
 pub fn tell(
     n: &str,
     stamp: &str,
-    repo: &str,
+    // The repository of the sweep: the notice's own roads name no repo now,
+    // every one of them a port call on the settled site.
+    _repo: &str,
     root: &Path,
     address: &str,
     host: &mut Option<Box<dyn CodeHost + Send>>,
 ) {
     Tell {
         n,
-        repo,
         dir: root.join(n),
         address,
     }
@@ -183,8 +184,6 @@ fn plan(answer: &ChangeDigest, block: &str, create: bool) -> Result<(Plan, Strin
 
 struct Tell<'a> {
     n: &'a str,
-    /// The repository, for the one write this command still makes with gh.
-    repo: &'a str,
     dir: PathBuf,
     address: &'a str,
 }
@@ -230,19 +229,10 @@ impl Tell<'_> {
         }
     }
 
-    fn gh(&self, args: &[&str]) -> Result<String, String> {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let out = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-        if out.ok() {
-            Ok(out.out)
-        } else {
-            Err(out.err)
-        }
-    }
-
-    /// The edit of the description, on the writes port where the operator's
-    /// site answers and on the host's own command where none does; Ok is the
-    /// site's time for the change read once after it, empty when none.
+    /// The edit of the description, on the operator's site alone: an answer
+    /// that gives no site is refused as the site's own refusal is, and the
+    /// host's own command starts for none of it; Ok is the site's time for
+    /// the change read once after it, empty when none.
     fn edit(
         &self,
         new: &str,
@@ -256,20 +246,7 @@ impl Tell<'_> {
         let lookup = tehas_core::features::env_lookup;
         match crate::wiring::settle(&lookup, home.as_deref(), pin, operator_site_in) {
             crate::wiring::Settled::Site(mut site) => edit_on_site(&mut *site, no, new)?,
-            crate::wiring::Settled::Direct => {
-                let path = format!("repos/{}/pulls/{}", self.repo, self.n);
-                let body = format!("body={new}");
-                match self.gh(&["api", "-X", "PATCH", &path, "-f", &body]) {
-                    Ok(_) => {}
-                    Err(_) => {
-                        return Err(Outcome::Unavailable {
-                            why: Passing::Unreachable,
-                            sent: Sent::No,
-                        });
-                    }
-                }
-            }
-            crate::wiring::Settled::Refused(_) => {
+            crate::wiring::Settled::Direct | crate::wiring::Settled::Refused(_) => {
                 return Err(Outcome::Unavailable {
                     why: Passing::Unreachable,
                     sent: Sent::No,

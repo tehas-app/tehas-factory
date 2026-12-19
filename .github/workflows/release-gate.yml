@@ -199,6 +199,22 @@ jobs:
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
             adapter-component --root . --component "$dir/dist/wasm/adapter.wasm" \
             --routes "$dir/dist/routes.json" --operations "$dir/dist/operations.json"
+          # The laws of the rig ride the fetched package, on every gated
+          # cut: with the staged release the component starts the host
+          # for real and every law ends at a final answer, the credential
+          # calls of the port among them. The component stands at the
+          # stage root with the route table and the operations in the
+          # dist beside it, as the release carries them; the entry is the
+          # vetted one that stands beside the checkout, the same bytes
+          # the hold read above. One script runs them for both gates and
+          # names the five laws of the credential calls, so a law absent
+          # from the run is a fault, not a pass
+          # (tehas-app/tehas-factory#5533).
+          stage=$dir/host-start
+          mkdir -p "$stage/dist"
+          cp "$dir/dist/wasm/adapter.wasm" "$stage/adapter.wasm"
+          cp "$dir/dist/routes.json" "$dir/dist/operations.json" "$stage/dist/"
+          bash scripts/pinworld-laws.sh "$stage"
       - name: the sandbox base and image, built by host/sandbox/build.sh
         run: |
           . host/versions.env

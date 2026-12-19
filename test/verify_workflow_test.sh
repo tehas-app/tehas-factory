@@ -45,6 +45,7 @@ gate=$T/gate
 mkdir -p "$gate/scripts"
 cat >"$gate/scripts/verify.sh" <<'STUB'
 #!/usr/bin/env bash
+if [ -n "${TEHAS_VERIFY_STOP:-}" ]; then printf 'stop=%s\n' "$TEHAS_VERIFY_STOP" >&2; fi
 printf '%s\n' ran "$@"
 STUB
 chmod 755 "$gate/scripts/verify.sh"

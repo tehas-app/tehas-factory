@@ -59,12 +59,19 @@ pub fn status_due(home: &Path, now: i64) -> bool {
     made.is_none_or(|made| now.saturating_sub(made) >= STATUS_AGE)
 }
 
-/// A GitHub read the poll could not make: its line in the log, and on the
-/// host's record of failed calls that health counts (tehas_core::github_fails).
+/// An adapter read the poll could not make: its line in the log, and on the
+/// host's record of failed calls that health counts (tehas_core::github_fails)
+/// as the answer that could not be read. A read that cannot be typed has no
+/// class to name: the record holds the one fixed line for what could not be
+/// read, so health keeps its window; the words of the log line name no class.
 fn failed_read(home: &Path, dry: bool, line: &str) {
     say(line);
     if !dry {
-        tehas_core::github_fails::note(home, tehas_core::time::now(), line);
+        tehas_core::github_fails::note_label(
+            home,
+            tehas_core::time::now(),
+            "the adapter's answer could not be read",
+        );
     }
 }
 
@@ -909,6 +916,20 @@ fn body(
         snap["push_fault"] = Value::Null;
         w.one_start = Some(at);
     }
+    // Beside the one start the aged fault frees: before its first start, and
+    // only when one stands ready to be made, the poll asks the image once
+    // whether it carries the credential helper a container's git signs with
+    // (tehas-app/tehas-factory#5087). An image older than the host carries
+    // none; a start that signs with it takes the missing file for a refused
+    // push, so without this question every ready issue the poll tried would
+    // lose tehas:running and gain needs-human-attention in turn, for a fault
+    // of the host that builds itself well. None asks nothing yet; the answer,
+    // once taken, stands for the whole poll, and the next poll asks again, so
+    // the starts go on by themselves the moment the image is built. A docker
+    // that cannot answer is no answer and holds nothing, as ever: the
+    // question inside the cycle is the second wall. A dry poll asks nothing.
+    let mut helper_ok: Option<bool> = None;
+    let mut said_helper = false;
     let (said, refused, pins) = crate::pins::settle(home, &snap);
     for l in &said {
         say(l);
@@ -1011,6 +1032,31 @@ fn body(
                 say("wait: an update still owes the sandbox image: the starts wait for the next poll");
             }
             Vec::new()
+        } else {
+            keep
+        };
+        // And a run of starts drops out whole when the image carries no
+        // helper: asked once here, before the first start is applied, the
+        // poll then marks no label and spends no approval, and one line
+        // each poll names the host's cure (tehas-app/tehas-factory#5087).
+        let keep = if starts(a) && !keep.is_empty() && !dry && !settings.image.is_empty() {
+            let holds = *helper_ok.get_or_insert_with(|| {
+                tehas_core::sandbox::image_holds_helper(&settings.image).unwrap_or(true)
+            });
+            if !holds {
+                if !said_helper {
+                    said_helper = true;
+                    say(&format!(
+                        "holding: the sandbox image {} carries no {}: build it with {} or, for an image of your own, put the helper into it: the starts wait for the next poll",
+                        settings.image,
+                        tehas_core::sandbox::CREDENTIAL_HELPER,
+                        home.join("sandbox/build.sh").display()
+                    ));
+                }
+                Vec::new()
+            } else {
+                keep
+            }
         } else {
             keep
         };
@@ -2076,9 +2122,13 @@ mod tests {
         // A GitHub-side failure the host saw, untried and inside its hour:
         // the step wants this issue.
         let at = tehas_core::time::now() - 60;
+        let site_failed = tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        };
         let rec = tehas_core::end_fault::EndFault {
             host: true,
-            ..tehas_core::end_fault::EndFault::new(7, 1, "push", "connection reset", at)
+            ..tehas_core::end_fault::EndFault::of_outcome(7, 1, "push", &site_failed, at)
         };
         tehas_core::end_fault::write(&home, &rec).unwrap();
         let settings = Settings::parse(&json!({}));

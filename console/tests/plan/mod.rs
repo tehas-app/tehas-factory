@@ -237,11 +237,17 @@ pub fn turn_args(w: &World) -> Vec<String> {
     vec![]
 }
 
-/// How many containers were recorded.
+/// How many containers were started. A start first asks its image whether it
+/// carries git's helper, and that question is no container of a turn.
 pub fn containers(w: &World) -> usize {
-    names(&w.t().join("calls"))
+    docker_calls(w)
         .into_iter()
-        .filter(|n| n.starts_with("docker.args."))
+        .filter(|f| {
+            let text = fs::read_to_string(f).unwrap();
+            !text
+                .lines()
+                .any(|l| l == tehas_core::sandbox::CREDENTIAL_HELPER)
+        })
         .count()
 }
 

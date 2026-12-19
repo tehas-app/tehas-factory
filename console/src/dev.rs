@@ -754,13 +754,15 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         name: &who.name,
         email: &who.email,
     };
-    let envs = sandbox::env_options_with(
+    let envs = match sandbox::env_options(
         Kind::Session,
         &who_git,
         &sandbox::ensemble(Kind::Session),
         &sandbox::tokens(),
-        Token::App,
-    );
+    ) {
+        Ok(envs) => envs,
+        Err(why) => return undone(format!("tehas dev: {why}, not starting a session")),
+    };
     let paths = Paths {
         tree: &tree,
         host: &tree,
@@ -815,10 +817,22 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         image: &image,
         pi: &given.pi,
     };
+    // The session's Pi signs its git with the helper the image must carry:
+    // an image of an older release lacks the file and the person would sit
+    // at a mute git (tehas-app/tehas-factory#5087). Ask before the agent
+    // begins, as the cycle's start does; a docker that cannot ask is the
+    // session's own question to answer. And the client carries no
+    // GH_TOKEN of the host's own environment: the container's git signs
+    // from its credential folder, as the push check's does
+    // (tehas-app/tehas-factory#5087).
+    if tehas_core::sandbox::image_holds_helper(&image) == Ok(false) {
+        return undone(format!(
+            "tehas dev: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh or, for an image of your own, put the helper into it, no session",
+            tehas_core::sandbox::CREDENTIAL_HELPER
+        ));
+    }
     let mut run = docker();
-    let status = sandbox::give_token(&mut run, Token::App)
-        .args(line.words())
-        .status();
+    let status = run.args(line.words()).env_remove("GH_TOKEN").status();
     let rc = status.map_or(127, |s| {
         s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
     });
@@ -1018,6 +1032,7 @@ mod tests {
     fn plant(home: &Path, which: tehas_core::home::TokenDir, token: &str, upstream: bool) {
         let dir = tehas_core::home::Home::new(home.to_path_buf()).token_dir(which);
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "tehas-bot[bot]\n").unwrap();
         fs::write(dir.join("token"), format!("{token}\n")).unwrap();
         let until = tehas_core::time::now() + 3600;
         fs::write(dir.join("token.expires"), until.to_string()).unwrap();

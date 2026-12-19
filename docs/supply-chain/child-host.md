@@ -57,6 +57,25 @@ pulls only `proc-macro2`, `quote` and `syn`, all already in the lock),
 the optional `serde` of `enumflags2` stays off, and neither opens a
 network or touches a setting.
 
+## Added crate of the direct wire
+
+| Crate | Version | License | Source | Checksum |
+| --- | --- | --- | --- | --- |
+| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | registry+https://github.com/rust-lang/crates.io-index | 7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297 |
+
+### webpki-roots
+
+It comes in with the direct wire of F-WIRE: where no upstream proxy is
+named, the host opens its own HTTPS wire, and `tokio-rustls` needs roots
+to judge the server it reaches. The crate is generated data and nothing
+else, the Mozilla root program's certificates handed over as
+`rustls-pki-types` trust anchors. Its one dependency, `rustls-pki-types`,
+was already in the lock for `rustls` and `tokio-rustls`, so it brings no
+new code. It runs no logic of its own, opens no network and reads no
+setting: it is a table of anchors the TLS layer asks once. The adapter
+manifest pins it to `=1.0.12`, beside the other pinned crates of this
+record.
+
 ## Feature flags on crates already in the lock
 
 - `rustix` 1.1.6 gained the `thread` feature, next to the `std`, `net`

@@ -17,12 +17,13 @@ use std::sync::{Arc, Mutex};
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
+use tehas_adapter_api::shim::Sinks;
 use tehas_ports::{At, Filter, Site};
 
 use super::sent_tests::common::{component, full, shim, temp, Kind, C};
 use super::table_tests::{
-    corpus_reach, given, held, load, loaded, operations_file, persisted, sample, table_file, Op,
-    ENDPOINT, REPO,
+    corpus_reach, given, held, load, loaded, operations_file, persisted, sample, sink_row,
+    table_file, Op, ENDPOINT, REPO,
 };
 use super::{
     instance, laws_release, limits, now_secs, release_routes_sha256, Data, Held, Runtime, Table,
@@ -1324,4 +1325,210 @@ fn the_published_component_starts_the_adapter_host() {
         rt.table.is_some(),
         "the published table loads and the host starts on it"
     );
+}
+
+/// A wire answering 200 with each scripted body in turn, keeping the
+/// address of every request it was handed. It streams nothing itself:
+/// the host's path reaches it through the trait's default `send_into`,
+/// which reads the answer and checks it before any byte is passed on.
+struct Streaming {
+    answers: Mutex<VecDeque<Vec<u8>>>,
+    seen: Seen,
+}
+
+impl Wire for Streaming {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        self.seen
+            .0
+            .lock()
+            .expect("one lock")
+            .push((out.url.to_string(), Vec::new()));
+        let body = self
+            .answers
+            .lock()
+            .expect("one lock")
+            .pop_front()
+            .expect("the law scripted every answer");
+        Ok(Incoming {
+            status: 200,
+            headers: Vec::new(),
+            body,
+            peer: None,
+        })
+    }
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The row's expect size walls the stream, the port's limit above it
+/// doing nothing to widen that wall (10.2, tehas-app/tehas-factory#5557):
+/// an answer longer than the row expects ends the call; the answer the
+/// row expects of reaches the caller's writer whole, and the request
+/// left on the row's host and path. Where a wire reads the answer whole
+/// before passing any byte on, as this law's scripted one does, the
+/// writer stays empty: nothing is ever passed on of an answer too long.
+/// Where a wire streams, as the gateway and the direct road do, the
+/// bytes already written stay written, past the row's wall and all: the
+/// answer never said it was whole, and the caller throws those bytes
+/// away with the refused call, for a file stands only where the answer
+/// says the whole of it arrived. This law's wire is the whole-read one,
+/// so its writer may be read empty.
+#[test]
+fn a_download_answer_longer_than_the_row_expects_leaves_no_file() {
+    let seen = Seen::default();
+    let route = sink_row(
+        "BoardBlob",
+        Some("GET"),
+        Some("/files/blob.bin/{asset}"),
+        Some("application/octet-stream"),
+        Some("16"),
+    );
+    let table = load(
+        &table_file(&[route], &[("code-host.download", &["BoardBlob"])]),
+        None,
+        &corpus_reach(),
+        Some(REPO),
+    )
+    .expect("the row of all four words loads");
+    let wire = Streaming {
+        answers: Mutex::new(vec![vec![b'x'; 64], b"12345678".to_vec()].into()),
+        seen: seen.clone(),
+    };
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(table)),
+        Box::new(wire),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    let args = given(&[("asset", &["4711"])]);
+    d.enter(Some(("code-host.download", &args)), soon());
+    let ask = || wh::Outbound {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: "/files/blob.bin/{asset}".to_string(),
+        args: vec![("asset".to_string(), "4711".to_string())],
+        query: Vec::new(),
+        headers: Vec::new(),
+        body: None,
+    };
+    // The port's limit stands far above the row's sixteen: the row's own
+    // size is the wall, and the sixty-four-byte answer crosses it.
+    let mut have: Vec<u8> = Vec::new();
+    let out = Sinks::request_sink(&mut d, ask(), 1 << 20, &mut have);
+    assert!(
+        out.is_err(),
+        "the answer longer than the row expects ends the call: {out:?}"
+    );
+    assert!(
+        have.is_empty(),
+        "nothing stands where no file was earned: {} bytes written",
+        have.len()
+    );
+    // The answer the row expects of reaches the writer whole.
+    let out = Sinks::request_sink(&mut d, ask(), 1 << 20, &mut have);
+    assert!(out.is_ok(), "the row-sized answer arrives: {out:?}");
+    assert_eq!(have, b"12345678", "the bytes reach the caller's writer");
+    let sent = seen.all();
+    assert_eq!(
+        sent.len(),
+        2,
+        "two requests went out, the cut one and the whole one"
+    );
+    assert_eq!(
+        sent[0].0, "https://api.example.com/files/blob.bin/4711",
+        "the request went on the row's path with the word the component gave"
+    );
+}
+
+/// The five credential calls on the published entry, not a fixture: the
+/// host's desk asks each of the five over the entry the release ships,
+/// and none is refused at the entry for want of a row — the published
+/// entry carries the rows that name them, and the calls run on them.
+/// Without the plan from the rows every one of them dies refused, for
+/// the published table names no method of the five (tehas-app/tehas-factory#5533).
+#[test]
+fn the_published_entry_plans_the_five_credential_calls() {
+    use super::CredentialDesk;
+    use tehas_adapter_api::credential::{Args, CredentialHost, Method};
+    use tehas_adapter_api::sockets::Socket;
+    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
+        return;
+    };
+    let wasm = std::path::Path::new(&dir).join("adapter.wasm");
+    let rt = Runtime::open_held(
+        &wasm,
+        "i",
+        &[],
+        Some("tehas-app/tehas-factory"),
+        Held::Pinned {
+            pin: COMPONENT_PIN.to_string(),
+            defaults: DEFAULT_ENTRIES.to_vec(),
+        },
+    )
+    .expect("the engine starts");
+    assert!(
+        rt.held().is_none(),
+        "the published component starts the host"
+    );
+    let d = CredentialDesk::new(Arc::new(rt), None, false);
+    let args = Args {
+        scope: None,
+        name: None,
+        code: None,
+        back: None,
+    };
+    for method in [
+        Method::App,
+        Method::IsGroup,
+        Method::Mint,
+        Method::SignedIn,
+        Method::AppMade,
+    ] {
+        let ended = d.credential(
+            Socket::Cycle,
+            method,
+            &args,
+            None,
+            None,
+            &Desk::new(limits().renew),
+        );
+        assert!(
+            !matches!(
+                ended,
+                Err(tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported))
+            ),
+            "the published entry carries the rows of {}: it is planned, not refused at the entry. {ended:?}",
+            method.word()
+        );
+    }
+}
+
+/// The methods of the published table stay closed over the five: the
+/// installed routes file names no method of a credentials word, so the
+/// rows of the vetted entry answer the five to the host's desk alone,
+/// and nothing of the published component can plan one of them
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_published_table_names_no_credential_call() {
+    let Ok(dir) = std::env::var("TEHAS_PINWORLD_DIR") else {
+        return;
+    };
+    let bytes = std::fs::read(std::path::Path::new(&dir).join("dist/routes.json"))
+        .expect("the published routes file is staged");
+    let all: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("the published routes file reads");
+    let methods = all["methods"]
+        .as_object()
+        .expect("the table's methods stand as a map");
+    for name in methods.keys() {
+        assert!(
+            !name.starts_with("credentials."),
+            "the published table names a credential call: {name}"
+        );
+    }
 }
