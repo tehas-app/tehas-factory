@@ -58,6 +58,30 @@ pub(super) fn tree_reach() -> tehas_ports::Reach {
         .expect("the entry's reach reads as the ports' reach")
 }
 
+/// The rig's opening kept whole, for the law of the entry that lacks a
+/// row: an entry whose word and table stand apart holds the host at
+/// its opening, and that hold is the exit the law reads, so the law
+/// needs the opening without the rigs assertions upon it
+/// (tehas-app/tehas-factory#5533).
+pub(super) fn held_over(
+    dir: &std::path::Path,
+    reach: tehas_ports::Reach,
+    repo: &str,
+) -> Option<String> {
+    match Runtime::open_held(
+        &dir.join("adapter.wasm"),
+        "i",
+        &[],
+        Some(repo),
+        Held::Rig {
+            reach: Box::new(reach),
+        },
+    ) {
+        Ok(rt) => rt.held().map(str::to_string),
+        Err(why) => Some(why),
+    }
+}
+
 /// The requests the wire was handed, in order: the method, the URL and
 /// the body of each one the call sent.
 type Handed = Vec<(String, String, Vec<u8>)>;

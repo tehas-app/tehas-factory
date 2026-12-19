@@ -7,7 +7,6 @@
 //! and the held adapter's unsent end: an end other than Forbidden is
 //! the desk's own witness that the guard let the call through.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 
@@ -17,7 +16,9 @@ use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{At, Outcome, Passing, Scope, Secret, Sent};
 
-use super::pinworld_laws::{rig, rig_at, staged, tree_reach, Script, CODE, ORG, REPO as RIG_REPO};
+use super::pinworld_laws::{
+    held_over, rig, rig_at, staged, tree_reach, Script, CODE, ORG, REPO as RIG_REPO,
+};
 
 use super::sent_tests::common::{component, temp, Kind};
 use super::table_tests::{comments, corpus_reach, given, load, rest, rest_table, rest_vars, REPO};
@@ -103,228 +104,40 @@ fn the_cycle_socket_holds_no_forbidden_for_any_of_the_five() {
     }
 }
 
-/// One row of the credential ports, as the published entry gives them:
-/// the asked origin, the one place, the five bounds it needs, and the
-/// ports it answers alone.
-fn cred_row(
-    verb: &str,
-    path: &str,
-    credential: tehas_ports::Class,
-    methods: &[&str],
-    vars: &[(&str, tehas_ports::Var)],
-    body: Option<tehas_ports::Shape>,
-    answer: Option<tehas_ports::Answer>,
-) -> tehas_ports::Exact {
-    tehas_ports::Exact {
-        origin: "api".to_string(),
-        method: verb.to_string(),
-        path: path.to_string(),
-        vars: vars
-            .iter()
-            .map(|(n, v)| (n.to_string(), v.clone()))
-            .collect(),
-        keys: BTreeMap::new(),
-        body,
-        credential,
-        search: None,
-        methods: methods.iter().map(|m| m.to_string()).collect(),
-        at: None,
-        answer,
-        app: None,
-        grants: None,
-        needs: None,
-        pages: None,
-        form: None,
-    }
-}
-
-/// The two rows of the mint wear the App's shape, the scopes it may
-/// ask and the permissions it cannot do without: set together, for
-/// only they ask them.
-fn mint_pair(row: &mut tehas_ports::Exact) {
-    row.app = Some(mint_app());
-    row.grants = Some(mint_grants());
-    row.needs = Some(mint_needs());
-}
-
-/// One variable of a row: its kind and the source that fills it.
-fn cred_var(ty: &str, source: tehas_ports::Source) -> tehas_ports::Var {
-    tehas_ports::Var {
-        ty: ty.to_string(),
-        source,
-        after: None,
-    }
-}
-
-/// The path an answer takes one word by, member by member.
-fn taken(words: &[&str]) -> Vec<tehas_ports::Member> {
-    words
-        .iter()
-        .map(|w| tehas_ports::Member::Word(w.to_string()))
-        .collect()
-}
-
-/// The App's shape of the mint, and the scopes it may ask: the words of
-/// the published entry, `full` holding every other scope and `needs`
-/// the permissions `full` cannot do without.
-fn mint_app() -> tehas_ports::AppSpec {
-    tehas_ports::AppSpec {
-        assertion: "jwt-rs256".to_string(),
-        levels: ["read", "write", "admin"]
-            .iter()
-            .map(|w| w.to_string())
-            .collect(),
-        beside: [("metadata".to_string(), "read".to_string())]
-            .into_iter()
-            .collect(),
-    }
-}
-
-/// The scopes the mint may ask, each with its permissions.
-fn mint_grants() -> BTreeMap<String, BTreeMap<String, String>> {
-    let perms = |list: &[(&str, &str)]| {
-        list.iter()
-            .map(|(n, l)| (n.to_string(), l.to_string()))
-            .collect::<BTreeMap<_, _>>()
-    };
-    [
-        (
-            "full".to_string(),
-            perms(&[
-                ("contents", "write"),
-                ("issues", "write"),
-                ("pull_requests", "write"),
-            ]),
-        ),
-        ("read".to_string(), perms(&[("contents", "read")])),
-        ("files".to_string(), perms(&[("contents", "read")])),
-    ]
-    .into_iter()
-    .collect()
-}
-
-/// What `full` cannot do without, within it.
-fn mint_needs() -> BTreeMap<String, String> {
-    [
-        ("contents", "write"),
-        ("issues", "write"),
-        ("pull_requests", "write"),
-    ]
-    .iter()
-    .map(|(n, l)| (n.to_string(), l.to_string()))
-    .collect()
-}
-
-/// The rows of the five calls, the mint's with the read of the grant
-/// sent before the write of the token, as the published entry has them.
-/// With `group` false the row of the group question goes missing: the
-/// entry then answers four of the five and none the fifth.
+/// The rows of the five calls, read from the vetted entry that stands
+/// in the tree beside the crate: no row of the five is written by hand
+/// here any more, so the installation row reads the figure of the
+/// grant and the permissions, the token row takes its project out of
+/// the list of repositories the answer gives, and the entry alone says
+/// what each row reads, as the releases carry it
+/// (tehas-app/tehas-factory#5533). With `group` false the row of the
+/// group question goes missing: the entry then answers four of the
+/// five and none the fifth.
 fn five_rows(group: bool) -> Vec<tehas_ports::Exact> {
-    let mut installation = cred_row(
-        "GET",
-        "/repos/{owner}/{name}/installation",
-        tehas_ports::Class::App,
-        &["credentials.mint"],
-        &[
-            ("owner", cred_var("word", tehas_ports::Source::Instance)),
-            ("name", cred_var("word", tehas_ports::Source::Instance)),
-        ],
-        None,
-        Some(tehas_ports::Answer {
-            take: [("granted".to_string(), taken(&["permissions"]))]
-                .into_iter()
-                .collect(),
-            equal: [("repository_selection".to_string(), "selected".to_string())]
-                .into_iter()
-                .collect(),
-            standings: BTreeMap::new(),
-            show: None,
-        }),
-    );
-    mint_pair(&mut installation);
-    let mut token = cred_row(
-        "POST",
-        "/app/installations/{grant}/access_tokens",
-        tehas_ports::Class::App,
-        &["credentials.mint"],
-        &[
-            ("grant", cred_var("number", tehas_ports::Source::Taken)),
-            ("name", cred_var("text(100)", tehas_ports::Source::Instance)),
-        ],
-        Some(tehas_ports::Shape::Map(
-            [
-                (
-                    "repository".to_string(),
-                    tehas_ports::Shape::Text("{name}".to_string()),
-                ),
-                (
-                    "permissions".to_string(),
-                    tehas_ports::Shape::Text("{scope}".to_string()),
-                ),
-            ]
-            .into_iter()
-            .collect(),
-        )),
-        Some(tehas_ports::Answer {
-            take: [
-                ("token".to_string(), taken(&["token"])),
-                ("until".to_string(), taken(&["expires_at"])),
-                ("project".to_string(), taken(&["repository", "full_name"])),
-                ("project-id".to_string(), taken(&["repository", "id"])),
-                ("permissions".to_string(), taken(&["permissions"])),
-            ]
-            .into_iter()
-            .collect(),
-            equal: [("repository_selection".to_string(), "selected".to_string())]
-                .into_iter()
-                .collect(),
-            standings: BTreeMap::new(),
-            show: Some(vec!["expires_at".to_string()]),
-        }),
-    );
-    mint_pair(&mut token);
-    let mut rows = vec![
-        cred_row(
-            "GET",
-            "/app",
-            tehas_ports::Class::App,
-            &["credentials.app"],
-            &[],
-            None,
-            None,
-        ),
-        installation,
-        token,
-        cred_row(
-            "GET",
-            "/user",
-            tehas_ports::Class::Taken,
-            &["credentials.signed_in"],
-            &[],
-            None,
-            None,
-        ),
-        cred_row(
-            "POST",
-            "/app-manifests/{code}/conversions",
-            tehas_ports::Class::None,
-            &["credentials.app_made"],
-            &[("code", cred_var("code", tehas_ports::Source::Taken))],
-            None,
-            None,
-        ),
+    let mut wanted: Vec<(&str, &str)> = vec![
+        ("GET", "/app"),
+        ("GET", "/repos/{owner}/{name}/installation"),
+        ("POST", "/app/installations/{grant}/access_tokens"),
+        ("GET", "/user"),
+        ("POST", "/app-manifests/{code}/conversions"),
     ];
     if group {
-        rows.push(cred_row(
-            "GET",
-            "/users/{group}",
-            tehas_ports::Class::None,
-            &["credentials.is_group"],
-            &[("group", cred_var("login", tehas_ports::Source::Argument))],
-            None,
-            None,
-        ));
+        wanted.push(("GET", "/users/{group}"));
     }
+    let rows: Vec<tehas_ports::Exact> = tree_reach()
+        .exact
+        .into_iter()
+        .filter(|r| {
+            wanted
+                .iter()
+                .any(|(verb, path)| *verb == r.method.as_str() && *path == r.path)
+        })
+        .collect();
+    assert_eq!(
+        rows.len(),
+        wanted.len(),
+        "every row of the five stands in the vetted entry: {rows:?}",
+    );
     rows
 }
 
@@ -341,24 +154,64 @@ fn five_reach(group: bool) -> tehas_ports::Reach {
 /// entry's rows, and each call runs to the component and ends at its
 /// answer — the App's facts, the group bool, the mint's token, the
 /// person behind the exchange, the made App's figure. An unread end
-/// fails this law: the export the calls reach must be found, read and
+/// fails these laws: the export the call reaches must be found, read and
 /// answered, never asked of nothing (tehas-app/tehas-factory#5533).
+///
+/// Each of the five has a rig and a line of its own because the desk
+/// lends a credential once along a line, not once along a call: the
+/// assertion behind an App-credential row is carried out of the line on
+/// the first such row and no second row of the same line can be proved
+/// by it (the assertion of the host's `lend`), so five calls walking one
+/// rig would leave four of them asking of nothing.
+///
+/// The App call over the rig: the component answers its facts.
 #[test]
-fn the_five_calls_go_under_the_rows_of_the_vetted_entry() {
+fn the_app_call_ends_at_its_facts_over_the_rig() {
     let Some(dir) = staged() else { return };
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::App, None, None, None, None)
         .expect("the App ends at its facts, not unread");
     cred::of_app(&got).expect("the App's end is facts");
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
+/// The group question over the rig: the component answers its bool.
+#[test]
+fn the_group_call_ends_at_its_bool_over_the_rig() {
+    let Some(dir) = staged() else { return };
+    let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::IsGroup, None, Some(ORG.to_string()), None, None)
         .expect("the group question ends at the component's bool, not unread");
     assert_eq!(got, Item::Bool(true), "the organisation answers true");
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
+/// The mint over the rig: the component answers the minted token.
+#[test]
+fn the_mint_call_ends_at_its_token_over_the_rig() {
+    let Some(dir) = staged() else { return };
+    let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::Mint, Some(Scope::Files), None, None, None)
         .expect("the mint ends at its token, not unread");
     cred::of_mint(&got).expect("the mint's end is the minted token");
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
+/// The sign-in over the rig: the component answers the person behind
+/// the exchange.
+#[test]
+fn the_sign_in_call_ends_at_its_person_over_the_rig() {
+    let Some(dir) = staged() else { return };
+    let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
             Method::SignedIn,
@@ -369,6 +222,16 @@ fn the_five_calls_go_under_the_rows_of_the_vetted_entry() {
         )
         .expect("the sign-in ends at the person, not unread");
     cred::of_signed_in(&got).expect("the sign-in's end is the person");
+    drop(rig.d);
+    drop(rig.desk);
+    let _ = rig.caller.join();
+}
+
+/// The made App over the rig: the component answers its figure.
+#[test]
+fn the_made_app_call_ends_at_its_figure_over_the_rig() {
+    let Some(dir) = staged() else { return };
+    let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
             Method::AppMade,
@@ -427,52 +290,28 @@ fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
     let _ = rig.caller.join();
 }
 
-/// One call goes under its own row and no row answers for another: the
-/// entry whose rows name no group question refuses that one call at the
-/// entry, while each of the four its rows do name goes on running
-/// (tehas-app/tehas-factory#5533).
+/// An entry that lacks the row of one call, walked over the rig of the
+/// pinned release: this is not a refusal of that one call. The table
+/// the release carries holds the route of the group question beside the
+/// missing row, the host pairs the table with the entry at its opening,
+/// and the whole adapter is held before any call at all. The copy that
+/// lets the route leave with the row cannot walk the rig: the vetted
+/// entry pins the table by its sha256 and a written table is refused
+/// before the component starts. Where the table names no route either,
+/// the plan of the entry keeps the per-call rule: a call no row of the
+/// entry names is refused at the entry and sends nothing, held by the
+/// plan law beside this one (tehas-app/tehas-factory#5533).
 #[test]
-fn an_entry_that_lacks_the_row_of_one_call_refuses_that_call_alone() {
+fn an_entry_that_lacks_the_row_of_one_call_holds_the_adapter() {
     let Some(dir) = staged() else { return };
     let mut reach = tree_reach();
     reach.exact.retain(|r| r.path != "/users/{group}");
-    let rig = rig_at(&dir, Script::whole(), reach, RIG_REPO);
-    assert_eq!(
-        rig.call(Method::IsGroup, None, Some(ORG.to_string()), None, None),
-        Err(Outcome::Refused(tehas_ports::Refusal::Unsupported)),
-        "no row of the entry names the group question, so it is refused at the entry"
+    let why = held_over(&dir, reach, RIG_REPO)
+        .expect("with the row of the group question gone the host is held");
+    assert!(
+        why.contains("route"),
+        "the hold names the pairing of the route and its missing row: {why}"
     );
-    let got = rig
-        .call(Method::App, None, None, None, None)
-        .expect("the App still goes: one row's absence refuses its own call alone");
-    cred::of_app(&got).expect("the App's end is facts");
-    let got = rig
-        .call(Method::Mint, Some(Scope::Files), None, None, None)
-        .expect("the mint still goes");
-    cred::of_mint(&got).expect("the mint's end is the minted token");
-    let got = rig
-        .call(
-            Method::SignedIn,
-            None,
-            None,
-            Some(Secret::new(CODE.to_string())),
-            Some("https://tehas.app/back".to_string()),
-        )
-        .expect("the sign-in still goes");
-    cred::of_signed_in(&got).expect("the sign-in's end is the person");
-    let got = rig
-        .call(
-            Method::AppMade,
-            None,
-            None,
-            Some(Secret::new(CODE.to_string())),
-            None,
-        )
-        .expect("the made App still goes");
-    cred::of_app_made(&got).expect("the made App's end is the made record");
-    drop(rig.d);
-    drop(rig.desk);
-    let _ = rig.caller.join();
 }
 
 /// A component that asks by a credentials word begins no route, whatever
