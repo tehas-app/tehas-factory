@@ -101,25 +101,58 @@ fn empty_manifest(issue: &str) -> String {
     attach::manifest::nothing(issue, "null", false)
 }
 
-// With no program nothing can be checked, so a text that links a file stops and
-// one that links nothing goes on. Err is why.
-fn gives_nothing(issue: &str, dir: &str) -> Result<(), String> {
+/// The line of the issue read with no site standing, in the words the
+/// dispatcher's poll says: what failed, and that the cure is to stand up the
+/// operator site of the adapter host. The read of the issue's text goes
+/// through it and starts no process.
+const NO_SITE_READS: &str = "no site serves the ticket reads: stand up the \
+    operator site of the adapter host, the install of the plugin's host for \
+    this instance, and the read of the issue's text runs through it";
+
+/// The issue's text, asked of the operator's site: the one read the check of
+/// a start without the attachment program makes, through the tickets port
+/// alone. The settle answers in the caller's branch, so a law hands its own.
+/// An answer that gives no site refuses in the poll's words, a refusal keeps
+/// its own line, and a read that answers nothing is the unread issue. The
+/// body is asked whole, never at the cut depth: a link behind the cut would
+/// let a text that must refuse pass, and a body too large to give whole
+/// leaves the issue unread and the start stopped.
+fn issue_text(issue: &str, branch: &crate::plan::Branch<'_>) -> Result<String, String> {
+    use tehas_ports::{Actor, Caller, Depth, Scope, TicketKey};
+    let site = match crate::wiring::settle(
+        branch.lookup,
+        branch.home.as_deref(),
+        branch.pin.clone(),
+        branch.settle,
+    ) {
+        crate::wiring::Settled::Site(site) => site,
+        crate::wiring::Settled::Refused(why) => return Err(why),
+        crate::wiring::Settled::Direct => return Err(NO_SITE_READS.to_string()),
+    };
     let unread = "the issue could not be read for its images";
-    let args = [
-        "api".to_string(),
-        format!("repos/{}/issues/{issue}", var("TEHAS_REPO")),
-    ];
-    let ran = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-    if !ran.ok() {
+    let Ok(no) = issue.parse::<std::num::NonZeroU64>() else {
         return Err(unread.to_string());
-    }
-    let data = ran.out;
-    let doc: Value = serde_json::from_str(&data).map_err(|_| unread)?;
-    let body = doc.as_object().map(|o| o.get("body"));
-    if !matches!(body, Some(None | Some(Value::Null | Value::String(_)))) {
-        return Err(unread.to_string());
-    }
-    if may_link(&data) {
+    };
+    let mut read = site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new("attach"))
+        .map_err(|_| unread.to_string())?;
+    read.ticket(
+        &TicketKey::Number(no),
+        Depth::Last {
+            notes: std::num::NonZeroU32::MIN,
+        },
+        None,
+    )
+    .map(|got| got.text)
+    .map_err(|_| unread.to_string())
+}
+
+// With no program nothing can be checked, so a text that links a file stops and
+// one that links nothing goes on. Err is why. The text is read from the
+// operator's site, never from a command of the host.
+fn gives_nothing(issue: &str, dir: &str, branch: &crate::plan::Branch<'_>) -> Result<(), String> {
+    let text = issue_text(issue, branch)?;
+    if may_link(&text) {
         return Err(NOT_INSTALLED.to_string());
     }
     let manifest = Path::new(dir).join("manifest.json");
@@ -138,7 +171,10 @@ fn gives_nothing(issue: &str, dir: &str) -> Result<(), String> {
 pub fn issue_images(issue: &str, dir: &str, approved: &str) -> Result<(), String> {
     match program() {
         Some(bin) => take(&bin, issue, dir, approved),
-        None => gives_nothing(issue, dir),
+        None => {
+            let host_lookup = tehas_core::features::env_lookup;
+            gives_nothing(issue, dir, &crate::plan::Branch::of_the_host(&host_lookup))
+        }
     }
 }
 
@@ -450,5 +486,146 @@ fi
             "a fetch with no token did not stop on the private answer: {said}"
         );
         assert_eq!(seen, "", "a fetch with no token carried one");
+    }
+
+    // The read of the issue's text rides the operator's site: a law hands
+    // its branch its own lookup, home, pin and settle, and the world below.
+    // Nothing of the outside world is reached and no command of the host is
+    // started.
+
+    thread_local! {
+        /// The world the law's fake site answers from.
+        static LAW_WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn plant(world: Option<tehas_ports::fake::World>) {
+        LAW_WORLD.with(|w| *w.borrow_mut() = world);
+    }
+
+    /// A settle that answers with the law's fake site over its world, or
+    /// with the direct answer where the law planted none.
+    fn law_settle(
+        _lookup: &dyn Fn(&str) -> Option<String>,
+        _home: Option<&std::path::Path>,
+        _pin: Result<Option<tehas_ports::ProjectId>, String>,
+    ) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+        let world = LAW_WORLD.with(|w| w.borrow().clone());
+        Ok(world.map(|world| {
+            Box::new(tehas_ports::fake::FakeSite::new(&world)) as Box<dyn tehas_ports::Site>
+        }))
+    }
+
+    /// A settle that refuses with its own line.
+    fn refused_settle(
+        _lookup: &dyn Fn(&str) -> Option<String>,
+        _home: Option<&std::path::Path>,
+        _pin: Result<Option<tehas_ports::ProjectId>, String>,
+    ) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+        Err("the adapter host gives no socket to ask".to_string())
+    }
+
+    fn branch_over<'a>(
+        lookup: &'a dyn Fn(&str) -> Option<String>,
+        settle: crate::wiring::Settle,
+    ) -> crate::plan::Branch<'a> {
+        crate::plan::Branch {
+            lookup,
+            home: None,
+            pin: Ok(None),
+            settle,
+        }
+    }
+
+    #[test]
+    fn a_check_with_no_site_standing_refuses_in_the_polls_words() {
+        plant(None);
+        let d = tehas_core::testdir::TestDir::new("attach-no-site");
+        let why = gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, law_settle),
+        )
+        .unwrap_err();
+        assert!(why.contains("no site serves the ticket reads"), "{why}");
+        assert!(
+            why.contains("stand up the operator site of the adapter host"),
+            "{why}"
+        );
+        assert!(!d.path().join("manifest.json").exists(), "nothing is made");
+    }
+
+    #[test]
+    fn a_refused_settle_keeps_its_own_line_and_makes_nothing() {
+        let d = tehas_core::testdir::TestDir::new("attach-refused");
+        let why = gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, refused_settle),
+        )
+        .unwrap_err();
+        assert_eq!(why, "the adapter host gives no socket to ask");
+        assert!(!d.path().join("manifest.json").exists(), "nothing is made");
+    }
+
+    #[test]
+    fn an_issue_that_links_a_file_stops_and_one_that_links_nothing_gives_the_manifest() {
+        let linking = tehas_ports::fake::World::new().ticket(7, |t| {
+            t.text("see https://github.com/user-attachments/assets/1")
+        });
+        plant(Some(linking));
+        let d = tehas_core::testdir::TestDir::new("attach-links");
+        assert_eq!(
+            gives_nothing(
+                "7",
+                d.path().to_str().unwrap(),
+                &branch_over(&|_| None, law_settle)
+            ),
+            Err(NOT_INSTALLED.to_string()),
+            "a text that links a file went on with no checker"
+        );
+
+        let plain = tehas_ports::fake::World::new().ticket(7, |t| t.text("plain words only"));
+        plant(Some(plain));
+        let d = tehas_core::testdir::TestDir::new("attach-plain");
+        gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, law_settle),
+        )
+        .expect("a text that links nothing gives the manifest");
+        let doc: Value =
+            serde_json::from_str(&fs::read_to_string(d.path().join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(doc["issue"], 7);
+        assert_eq!(doc.get("files"), None);
+        plant(None);
+    }
+
+    #[test]
+    fn a_link_at_the_very_end_of_a_long_text_is_seen() {
+        let far = format!(
+            "{}https://github.com/user-attachments/assets/9",
+            "x".repeat(300)
+        );
+        let world = tehas_ports::fake::World::new().ticket(7, |t| t.text(&far));
+        plant(Some(world));
+        let text = issue_text("7", &branch_over(&|_| None, law_settle))
+            .expect("the long text is given whole, not cut short of its end");
+        assert!(
+            text.ends_with("user-attachments/assets/9"),
+            "the read cut the body before its link"
+        );
+        let d = tehas_core::testdir::TestDir::new("attach-far");
+        assert_eq!(
+            gives_nothing(
+                "7",
+                d.path().to_str().unwrap(),
+                &branch_over(&|_| None, law_settle)
+            ),
+            Err(NOT_INSTALLED.to_string()),
+            "a link behind the reach of the cut depth passed the check"
+        );
+        plant(None);
     }
 }
