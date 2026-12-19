@@ -252,15 +252,16 @@ if [ -d "$relay" ]; then
     exit 64
   }
   carry_repo() { # <the project>
-    if [ -n "$have_repo" ]; then
+    # The counting of projects speaks only once the verb is known.
+    if [ -n "$have_repo" ] && [ -n "$verb" ]; then
       refuse "an issue write of a cycle takes one project"
     fi
-    have_repo=1 repo=$1
+    have_repo=1 repo=$1 repo_count=$((repo_count + 1))
   }
   # One walk of the words: the command word issue, the verb, then the fields.
   # A walk that ends without one of these verbs is no relay write: the call
   # goes on to gh as any other.
-  state=pre verb='' other='' pend='' pend_word='' relay_word=''
+  state=pre verb='' other='' pend='' pend_word='' relay_word='' repo_count=0
   title='' body='' body_file='' repo='' no=''
   have_title='' have_body='' have_body_file='' have_repo='' have_no=''
   for a in "$@"; do
@@ -283,6 +284,10 @@ if [ -d "$relay" ]; then
           refuse "a body is given once, by --body (-b) or --body-file (-F)"
         fi
         have_body_file=1 body_file=$a
+        ;;
+      *)
+        relay_word=$pend_word
+        refuse "carries a field this walk does not know"
         ;;
       esac
       pend=''
@@ -309,6 +314,7 @@ if [ -d "$relay" ]; then
       create | edit | comment | new)
         case $a in new) verb=create ;; *) verb=$a ;; esac
         if [ -n "$other" ]; then refuse "only the project flag may stand before the verb"; fi
+        if [ "$repo_count" -gt 1 ]; then refuse "an issue write of a cycle takes one project"; fi
         state=args
         ;;
       -R | --repo) pend=repo pend_word=$a ;;
@@ -341,7 +347,10 @@ if [ -d "$relay" ]; then
         have_body=1 body=${a#--body=}
         ;;
       --repo=*) carry_repo "${a#--repo=}" ;;
-      --title | --body | --body-file | --repo | -t | -b | -F | -R)
+      --repo | -R)
+        pend=repo pend_word=$a
+        ;;
+      --title | --body | --body-file | -t | -b | -F)
         pend=$a pend_word=$a
         ;;
       -*)
