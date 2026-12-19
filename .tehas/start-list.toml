@@ -68,7 +68,7 @@
 "console/ops/src/update/run.rs" = { count = 2, why = "the console runs an update's calls, and the finisher closes it" }
 "console/ops/src/update/tree.rs" = { count = 1, why = "git reads and writes the update's tree" }
 "console/plugin/src/gate/catalog.rs" = { count = 1, why = "git reads the gate's catalog" }
-"console/src/attach.rs" = { count = 5, why = "the attach's child program, its docker and timeout roads, and the gh api read of the issue body: that read goes to the site in tehas-app/tehas-factory#5191" }
+"console/src/attach.rs" = { count = 4, why = "the attach's child program, its docker and timeout roads" }
 "console/src/commands.rs" = { count = 1, why = "a command runs its bin" }
 "console/src/dev.rs" = { count = 3, why = "docker stands a dev's sandbox" }
 "console/src/front.rs" = { count = 2, why = "the front execs the program it was given" }
