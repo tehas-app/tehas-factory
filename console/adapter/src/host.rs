@@ -3422,9 +3422,29 @@ mod tests {
         // Where the site does not know the install the component says
         // so with its here of none, and the call ends installed
         // nowhere: not a fault (tehas-app/tehas-factory#5533).
-        let account = cred_taken(
+        // The account still carries its id: a login alone is unread there
+        // too.
+        let login_alone = cred_taken(
             r#"{"account-login":"tehas-bot"}"#,
             &[("account-login", &["account-login"])],
+        );
+        assert_eq!(
+            credential_item(
+                Method::App,
+                Some(Ok(app_answer(&[], &[], false))),
+                Some(&login_alone),
+                "acme/widgets",
+                None
+            ),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+            "an account without its id is no account, installed nowhere or not"
+        );
+        let account = cred_taken(
+            r#"{"account-login":"tehas-bot","account-id":7}"#,
+            &[
+                ("account-login", &["account-login"]),
+                ("account-id", &["account-id"]),
+            ],
         );
         let got = credential_item(
             Method::App,
