@@ -750,10 +750,16 @@ impl Take<'_> {
         Ok(())
     }
 
+    /// One link's bytes into .part. What was written of a file that did not
+    /// come whole goes at once: nothing after this reads it as the file.
     fn fetch(&self, link: &str, most: i64) -> i32 {
         let part = self.part();
         rm_f(&part);
-        self.net.fetch(link, &part, most)
+        let rc = self.net.fetch(link, &part, most);
+        if rc != 0 {
+            rm_f(&part);
+        }
+        rc
     }
 
     /// The words of a fetch that gave no bytes: the host's own, where the

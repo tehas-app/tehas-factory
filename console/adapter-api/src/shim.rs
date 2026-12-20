@@ -372,8 +372,8 @@ fn refused_status(status: u16) -> Outcome {
 /// What a sink's request that came back with no answer is: the gate's
 /// error, in the ports' words. A refused request broke a rule of the
 /// host, as an input that does not keep its rule does. A body past the
-/// `limit` is a file cut short, not a read that got nothing: the bytes
-/// already passed on stay written and the answer says so.
+/// `limit` is the ports' too large: the bytes already passed on stay
+/// written, and the caller throws them away with the failed call.
 fn sink_error(e: wh::Error) -> Outcome {
     match e {
         wh::Error::Refused(_) | wh::Error::RefusedAfterSend(_) => {
@@ -387,10 +387,7 @@ fn sink_error(e: wh::Error) -> Outcome {
             why: Passing::Unreachable,
             sent: sent_of(sent),
         },
-        wh::Error::TooLarge => Outcome::Unavailable {
-            why: Passing::Broken,
-            sent: Sent::Maybe,
-        },
+        wh::Error::TooLarge => Outcome::Unread(Unread::TooLarge),
         wh::Error::Cut | wh::Error::Spent => CUT,
     }
 }
@@ -2749,10 +2746,10 @@ impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
     /// answer streamed into `into` as it comes (10.2: the component never
     /// holds the bytes, and now neither does the host). Only a 200 answer
     /// carries the file; any other status is read by `refused_status` and
-    /// writes nothing. A stream the `limit` or a fault cuts short answers
-    /// `Unavailable { Broken, Maybe }` and leaves what was written
-    /// written: the caller sees a file cut short, not a whole one and not
-    /// a lie of one. A writer that will not take the bytes is
+    /// writes nothing. A stream the `limit` cuts short is
+    /// `Unread(TooLarge)`, and one a fault cuts short is that fault
+    /// (`sink_error`). Either way what was written stays written, and no
+    /// answer but `Ok` says the file is whole. A writer that will not take the bytes is
     /// `Unread(Malformed)`, as the ports' fake answers. At or past the
     /// handle's deadline it is not sent. The store's data is told the
     /// sink's bound first, as at every entry: the earlier of the

@@ -1676,7 +1676,7 @@ fn a_sink_stream_is_written_as_it_is_read() {
 }
 
 /// A host that streams past the limit the call named is cut where the
-/// caller reads it: the answer is the file cut short, what was written
+/// caller reads it: the answer is the ports' too large, what was written
 /// stays written, and the connection ends with the call. A caller
 /// without the bound cannot stop: it would write the host's whole
 /// stream and call that the file.
@@ -1709,11 +1709,8 @@ fn a_sink_cut_at_the_calls_limit_keeps_what_was_written() {
     let got = caller.join().expect("the call returns");
     assert_eq!(
         got,
-        Err(Outcome::Unavailable {
-            why: Passing::Broken,
-            sent: Sent::Maybe,
-        }),
-        "a stream past the call's own limit is the file cut short: {got:?}"
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "a stream past the call's own limit is too large: {got:?}"
     );
     assert_eq!(
         *have.lock().expect("the tee"),

@@ -491,16 +491,13 @@ fn a_sinks_answer_is_read_by_the_host() {
         let answer = h.fetch(&id, limit, &mut into);
         (answer, into)
     };
-    // The host's own answer of more than the limit is a file cut short,
-    // written nowhere, though the adapter was asked for no more.
-    let cut = Outcome::Unavailable {
-        why: Passing::Broken,
-        sent: Sent::Maybe,
-    };
+    // The host's own answer of more than the limit is too large, though
+    // the adapter was asked for no more.
+    let over = Outcome::Unread(Unread::TooLarge);
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 1 << 20);
     assert_eq!((answer, into), (Ok(()), vec![7; 64]));
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 63);
-    assert_eq!(answer, Err(cut.clone()));
+    assert_eq!(answer, Err(over.clone()));
     assert!(into.is_empty());
     for (status, want) in [
         (404, Outcome::NotFound),
@@ -550,7 +547,7 @@ fn a_sinks_answer_is_read_by_the_host() {
                 sent: Sent::No,
             },
         ),
-        (HttpError::TooLarge, cut.clone()),
+        (HttpError::TooLarge, over.clone()),
         (HttpError::Cut, Outcome::Unread(Unread::Cut)),
         (HttpError::Spent, Outcome::Unread(Unread::Cut)),
     ] {

@@ -374,10 +374,9 @@ impl Connection {
     /// one, bytes past it end the read there; where the call gave a
     /// destination writer, each `chunk` frame's bytes are written through
     /// it as the frame is read and nothing is gathered here, and where it
-    /// gave none they are gathered. Gathered past the bound, the call
-    /// answers `Unread(TooLarge)`; written past it, the file cut short,
-    /// `Unavailable { Broken, Maybe }`, what was written staying written.
-    /// Either way the connection is left broken, never read on out of
+    /// gave none they are gathered. Past the bound the call answers
+    /// `Unread(TooLarge)` either way, what was written staying written.
+    /// The connection is left broken, never read on out of
     /// step (10.5: the caller holds the limit too, not only the host).
     /// One call of the credential port: the frames of [`Connection::call`]
     /// with the holder questions answered on the way, and the `for`
@@ -532,8 +531,8 @@ impl Connection {
     /// `end`: any error leaves the connection out of step. The stream's
     /// bytes go to `into` as they come where one is given, and are
     /// gathered where none is; either way only `max_bytes` of them are
-    /// taken: past it the call answers the ports' too large, or, of a
-    /// writer, the file cut short, and what went unsaid stays unread.
+    /// taken: past it the call answers the ports' too large, and what went
+    /// unsaid stays unread.
     fn answer(
         &mut self,
         call: u64,
@@ -600,13 +599,7 @@ impl Connection {
                                 > max
                         });
                         if past {
-                            return Err(match into {
-                                Some(_) => Outcome::Unavailable {
-                                    why: Passing::Broken,
-                                    sent: Sent::Maybe,
-                                },
-                                None => Outcome::Unread(Unread::TooLarge),
-                            });
+                            return Err(Outcome::Unread(Unread::TooLarge));
                         }
                         match &mut into {
                             Some(w) => w.write_all(chunk).map_err(|_| {

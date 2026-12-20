@@ -666,6 +666,10 @@ pub enum Lie {
     Sink(u16, Vec<u8>),
     /// The host's `http` answers a sink's request with this error.
     SinkError(HttpError),
+    /// `fetch` asks for the file whatever its length, as a component does
+    /// that cannot know it, and the host streams it to the limit of the
+    /// call and cuts it there, as the gate does.
+    Unmeasured,
     /// Each code host read and each code host write given no files first
     /// reads this file through the host's `blobs`, and traps unless that
     /// read is `refused(invalid)`: an adapter that reads a file outside a
@@ -772,9 +776,34 @@ pub type Ends = Arc<Mutex<Vec<At>>>;
 pub type Entered = Arc<Mutex<Vec<(Option<String>, Option<std::num::NonZeroU64>)>>>;
 
 /// A sink's request through the probe's store reads its answer whole, as
-/// the fake's does; the sink laws that want the streaming path drive the
-/// real gate instead.
-impl tehas_adapter_api::shim::Sinks for Host {}
+/// the fake's does, and writes what the limit lets through of one past it
+/// ([`Lie::Unmeasured`]); the sink laws that want the streaming path drive
+/// the real gate instead.
+impl tehas_adapter_api::shim::Sinks for Host {
+    fn request_sink(
+        &mut self,
+        req: Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Answer, HttpError> {
+        let mut answer = Http::request(self, req)?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        let body = std::mem::take(&mut answer.body);
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        let over = body.len() > most;
+        if over && !matches!(self.lie, Lie::Unmeasured) {
+            return Err(HttpError::TooLarge);
+        }
+        into.write_all(&body[..body.len().min(most)])
+            .map_err(|_| HttpError::Unavailable(w::Sent::Maybe))?;
+        if over {
+            return Err(HttpError::TooLarge);
+        }
+        Ok(answer)
+    }
+}
 
 /// The store's data holds the files the shim gives a write call.
 impl Given for Host {

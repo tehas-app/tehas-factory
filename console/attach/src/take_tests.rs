@@ -592,6 +592,38 @@ fn a_fetch_that_fails_stops_the_start_and_says_which_link() {
     );
 }
 
+/// A fetch that ends before the file is whole leaves nothing of it behind,
+/// whether it was cut at the limit or failed on its way.
+#[test]
+fn what_a_cut_fetch_wrote_is_taken_away() {
+    struct Cut(i32);
+    impl Net for Cut {
+        fn fetch(&self, _: &str, file: &str, _: i64) -> i32 {
+            fs::write(file, PNG).unwrap();
+            self.0
+        }
+        fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
+            unreachable!("a file cut short is judged by nobody")
+        }
+        fn unpack(&self, _: &[String]) -> Result<Vec<Unzipped>, Failure> {
+            unreachable!("a file cut short is judged by nobody")
+        }
+        fn listed(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+    for (rc, starts) in [(63, true), (1, false)] {
+        for name in ["a.png", "a.md", "a.zip"] {
+            let (_scratch, dir) = scratch();
+            let (fake, cut) = (Fake::default(), Cut(rc));
+            let mut t = take(&fake, &dir, ALL);
+            t.net = &cut;
+            assert_eq!(t.all(&[body(&file(1, name))]).is_ok(), starts, "{name}");
+            assert!(listing(&dir).is_empty(), "{name}: {:?}", listing(&dir));
+        }
+    }
+}
+
 // --- Archives ------------------------------------------------------------------
 
 #[test]

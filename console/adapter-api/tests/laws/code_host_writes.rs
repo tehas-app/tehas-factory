@@ -578,20 +578,10 @@ fn a_code_host_sinks_answer_is_read_by_the_host() {
         Lie::Sink(206, b"part".to_vec()),
         Lie::SinkError(tehas_adapter_api::bindings::tehas::adapter::http::Error::TooLarge),
     ] {
-        // Past its limit the file is cut short, not a read that got
-        // nothing: the answer names the break, and here the whole read
-        // had nothing to show for it.
         let want: Did = match &lie {
-            Lie::Sink(200, _) => Err(Outcome::Unavailable {
-                why: Passing::Broken,
-                sent: Sent::Maybe,
-            }),
             Lie::Sink(404, _) => Err(Outcome::NotFound),
-            Lie::Sink(_, _) => Err(Outcome::Unread(Unread::Malformed)),
-            _ => Err(Outcome::Unavailable {
-                why: Passing::Broken,
-                sent: Sent::Maybe,
-            }),
+            Lie::Sink(206, _) => Err(Outcome::Unread(Unread::Malformed)),
+            _ => Err(Outcome::Unread(Unread::TooLarge)),
         };
         let (_a, mut h) = reads(&w, &full(), lie);
         let mut into = Vec::new();

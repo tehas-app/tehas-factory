@@ -61,6 +61,9 @@ url = { version = "2", optional = true }
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"], optional = true }
 
 [dev-dependencies]
+# The attach program's own fetch is the caller in front of the shim, over
+# the sockets (tests/attach_laws.rs).
+attach = { path = "../attach" }
 # Compiles the probe component the laws run through (tests/probe): the
 # same wasmtime, with a compiler, for the tests only.
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
