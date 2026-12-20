@@ -4337,17 +4337,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tehas-items"
-version = "0.1.0"
-dependencies = [
- "attach",
- "serde_json",
- "sha2 0.10.9",
- "tehas-core",
- "tehas-ports",
-]
-
-[[package]]
 name = "tehas-mcp"
 version = "0.1.0"
 dependencies = [

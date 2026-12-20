@@ -192,7 +192,6 @@ of a manifest changes the table in the same commit.
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
 | tehas-host-feed | tehas-core | tehas-core |
-| tehas-items | attach, tehas-core, tehas-ports | |
 | tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-plugin-api |
 | tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
@@ -210,8 +209,7 @@ to outer as the rows are grouped above, and a normal edge points to an
 earlier layer. A pure crate, today tehas-ports alone, takes outside
 crates only from serde, serde_json, regex and sha2; the `ports-deps`
 check holds tehas-ports to serde alone. Only a program, a crate with a bin target, depends on
-A dev edge is held to the table, not to the layers: core's tests read
-links by attach's rule, which the issue feed takes as a parameter.
+A dev edge is held to the table, not to the layers.
 
 core is not pure yet: it mixes the rules with effects (`sandbox.rs`,
 `access.rs`, `call.rs`, `retry.rs`) and uses libc. T6 splits it, and
@@ -228,18 +226,12 @@ leaves them alone.
 
 | Crate | Kept for |
 | --- | --- |
-| `console/items` | the lab plugin's issue feed and page writer |
 | `console/attach` | the `files:` grant and the plugin mode of attachments; 2.0's cycles use it too |
 | `console/describe` | the `given` plugin's image descriptions |
 | `console/wiki-collect` | the `history:` grant's raw sources |
 | `console/wiki-render` | the `wiki` plugin's check, render and keep rules |
 | `console/mesh-feed` | the host-made `feed:mesh` |
 | `console/host-feed` | the host-made `feed:host` |
-
-A kept read may also sit inside a live crate. `console/core/src/issue_feed.rs`
-holds `tickets`, `texts` and `WHO`: the reading of an issue the lab plugin's
-`issues:` grant needs (the plugin-lab spec, "Kept in T14"). Nothing in core
-calls them yet, and a dead-code pass of 2.0.x leaves them alone.
 
 `console/xtask/tests/kept_for_plugins.rs` fails when one of them leaves the
 workspace or loses its tests, and when this table does not name it. A crate

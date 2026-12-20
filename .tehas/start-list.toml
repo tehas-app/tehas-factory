@@ -43,8 +43,6 @@
 "console/dispatch/src/poll.rs" = { count = 1, why = "the poll's gh on a run road, where no operator site answers: tehas-app/tehas-factory#5522" }
 "console/front/src/main.rs" = { count = 1, why = "the front execs the program it was given" }
 "console/host-feed/src/lib.rs" = { count = 1, why = "a host feed's program is asked, with grace, on a run road" }
-"console/items/src/store.rs" = { count = 1, why = "timeout guards a store's call" }
-"console/items/src/ziproad.rs" = { count = 1, why = "curl fetches a zip named by address, on the hosts the instance lists and no further, with no credential of any kind and its standard input closed: tehas-app/tehas-factory#5578" }
 "console/mesh-feed/src/lib.rs" = { count = 1, why = "curl fetches a mesh feed" }
 "console/ops/src/account.rs" = { count = 1, why = "id names the account's owner" }
 "console/ops/src/checkout.rs" = { count = 1, why = "git brings a checkout on a run road" }
