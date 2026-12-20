@@ -565,7 +565,10 @@ the poll lists the issue's comments and the bot's pull requests that name the
 issue, as `tehasbot cycle` finds a cycle's, and their comments: those an
 allowed account wrote between the park question and the answer and nobody
 edited after the answer. Their text, the first 20 cut at 4000 characters each, goes to
-`retry_context` as `{source, by, at, text}`. Pull requests or comments that
+`retry_context` as `{source, by, at, text}`. The pull requests asked for are
+those updated since the issue was created. Comments that
 cannot be read stop the retry: `ERROR: the comments on the pull request of
-#N could not be read`, exit 1, and the answer stands. Only conversation comments
+#N could not be read`, exit 1, and the answer stands. So does a list of pull
+requests that cannot be read: `ERROR: the list of the bot's pull requests for
+#N could not be read: <reason>`. Only conversation comments
 are read, not review comments or reviews.
