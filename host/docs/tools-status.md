@@ -94,9 +94,14 @@ adapter   tehas-adapter is not installed: the adapter is on, but this tree carri
 ```
 
 An `adapter` line of `on` says the adapter host is installed and the
-feature is selected, not that the callers use it: until the host's units
-give the dispatcher, the cycle supervisor, the MCP server and the plugins'
-gate their socket directory, they read GitHub directly.
+feature is selected, not that the callers reach it: until the host's units
+give the dispatcher, the cycle supervisor and the plugins' gate their socket
+directory, no factory program reads GitHub at all. A command stops with 78
+and names the cure, and the poll starts nothing. The cure is the
+`bootstrap.sh plugins` run that stands up the adapter host and writes the
+callers' drop ins (see [the plugins part](/bootstrap)). The MCP server is
+the one caller that goes on without the folder: it says so once and its
+answers carry no links.
 
 On a host that runs a release (`~/tehas/current`), the `platform` line names
 that release and the newest there is, instead of a commit:

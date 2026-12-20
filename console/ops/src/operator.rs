@@ -52,8 +52,9 @@ pub fn operator_site_in(
         // writes opens its handle on this site.
         Some(dir) => operator_site(lookup, home, &dir, pin)
             .map(|site| Some(tehas_core::read_only::held_site(lookup, site))),
-        // The plugin part never ran for this instance: the caller reads
-        // GitHub directly, as the poll's callers do.
+        // The plugin part never ran for this instance: no adapter host
+        // stands to ask, and the caller stops and says so, as the poll's
+        // callers do.
         None => Ok(None),
     }
 }

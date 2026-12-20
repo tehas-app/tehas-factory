@@ -23,9 +23,11 @@ port names no endpoint, no field and no JSON shape, so an adapter is free to
 answer a call from a label or from a native field of its site. A caller never
 names the site's own fields.
 
-The port does not yet hold every question tehas asks of GitHub. Blockers,
-priority, comments, pull requests and the dispatcher's own reads still go to
-GitHub directly; see [Outside the port today](#outside-the-port-today).
+Every question tehas asks of GitHub is asked through a port, and the
+operator's adapter host answers it. Where the adapter has no answer for a
+method yet, the host refuses the call; no factory program reads GitHub
+another way. What each question rides on today is in
+[Outside the port today](#outside-the-port-today).
 
 ## The tickets port today
 
@@ -152,20 +154,25 @@ it from labels alone.
 
 ## Outside the port today
 
-These still reach GitHub without the port, through `gh` in the bash or the
-dispatcher:
+Nothing reaches GitHub without the port. These are the questions that once
+stood outside it, and where each is asked now:
 
-- blockers: `tehas:blocked` and the `<!-- tehas:blocked by=... -->` comment
-  marker;
+- blockers: `tehas:blocked` is a mark of the tickets port, and the
+  `<!-- tehas:blocked by=... -->` marker rides in a comment or the body,
+  read on the same port;
 - the issue's text, its comments and the edits made to them, which the
-  approval of a changed text and the question flow read;
-- the pull requests of a cycle: opening, reading and refreshing them;
+  approval of a changed text and the question flow read, on the tickets
+  port;
+- the pull requests of a cycle: opening, reading and refreshing them, on
+  the code host ports;
 - the dispatcher's poll, which reads the queue and the open or closed state
   of each issue a hold's blockers names through the board, tickets and
-  code host ports (see [Operating](/operating)), answered by the GitHub
-  adapter in `console/github`;
+  code host ports (see [Operating](/operating));
 - the pins of `tehas labels`: each granting label's node id and when it was
-  made, which the port has no call for.
+  made, read from the same tickets port read that lists the marks.
+
+The operator's adapter host answers them all, as it answers every other
+call: where it gives no site, the caller stops and names the cure.
 
 ## The runner
 

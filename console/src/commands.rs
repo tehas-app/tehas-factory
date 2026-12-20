@@ -528,10 +528,11 @@ fn path_tickets(
 /// dispatcher's drop in, and only where the adapter host is installed and
 /// on for this home; a drop in that gives no usable directory is refused
 /// by name, and the start refuses on a refusal: it does not ask GitHub
-/// another way. With no directory named the start reads GitHub directly,
-/// as the poll does: the built-in handle asks with gh of `PATH`, where
-/// `host/env.sh` puts the GitHub App shim first, so the read asks as the
-/// factory's App. The bound of one call is the read's own READ_BOUND,
+/// another way. With no directory named no site stands: the start says the
+/// reason and records nothing, as the poll stops naming the cure, and asks
+/// GitHub no other way. The direct path left with the built-in code host
+/// crate, so no run of gh answers this read. The bound of one call is the
+/// read's own READ_BOUND,
 /// named in the opener a law drives; `bound` is the same constant as
 /// `start::main` hands.
 fn start_tickets(

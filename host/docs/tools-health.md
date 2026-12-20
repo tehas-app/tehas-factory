@@ -384,8 +384,11 @@ installed: the adapter is on, but this tree carries no adapter component,
 which only a release carries`. An install from a checkout leaves it out. It
 raises no warning and leaves the status as it was. A `checks.adapter` whose
 `installed` is true says the adapter host is installed and selected, not that
-the callers use it: until the host's units give them its socket directory
-they read GitHub directly.
+the callers reach it: until the host's units give them its socket directory
+no factory program reads GitHub at all. A command stops with 78 and names
+the cure, and the poll starts nothing. The cure is the `bootstrap.sh plugins`
+run that stands up the adapter host and writes the callers' drop ins (see
+[the plugins part](/bootstrap)).
 
 `checks.backup` is the newest daily copy of the state store, `{time,
 ageSeconds}`, or `null` when there is none (see [Backups and
