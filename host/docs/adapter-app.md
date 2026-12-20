@@ -217,9 +217,26 @@ named stops every command with exit 78; take them out too.
 
 ## What tehas does with it
 
-- `tehasbot adapter-token` signs a short JSON Web Token with the key, exchanges
-  it for an installation token, and keeps that in `~/tehas/state/github/token`
-  (mode 600) until fewer than 10 minutes are left. Each mint holds the
+- `tehasbot adapter-token` asks the adapter host for a new token, on the
+  cycle's socket, and keeps it in `~/tehas/state/github/token` (mode 600)
+  until fewer than 10 minutes are left. The host asks GitHub, and the
+  command signs the short JSON Web Token with the key for that one call
+  alone. The answer must be for the scope and the repository asked, with
+  its end ahead, and for the project's id on record; otherwise the token
+  is dropped and nothing is kept. The App mints the token in this
+  process, as in 2.1, with the project's id held, in two cases alone. In
+  the first no adapter host takes the call: no socket directory is set,
+  the release's list of hosts cannot be read, or nothing listens on the
+  cycle's socket. In the second the host answers that it does not serve
+  the credential port at all, as a host older than the port does. A host
+  updated from 2.1 before its adapter host is set up takes this road.
+  Either way one line on standard error says why, and that the App mints
+  in this process over every repository it is installed on. A host that
+  took the call and failed ends the command with exit 1 and the host's
+  line, nothing kept and nothing minted in this process: a plugin it
+  could not start, GitHub it could not reach, or any refusal of its own.
+  An App without Contents, Issues or Pull requests write is told so by
+  name. Each mint holds the
   project's id against the id on record in the state store: an answer that
   names the token's repository is held by that id; a narrowing's answer
   that names none is refused and kept by no hand; and the host's own bare
@@ -314,14 +331,29 @@ does not hold, so a container needs the app to hold that table before it
 starts.
 
 The host's own token, the one the gh shim, the dispatcher, the cycle
-supervisor and the console act with and `tehas setup` checks, asks
+supervisor and the console act with and `tehas setup` checks, is made
+in one of two ways, by who takes the call of `tehasbot adapter-token`.
+
+Without an upstream, when the adapter host takes it, the host asks
+GitHub with the mint row of the GitHub plugin. The ask names the repository of `TEHAS_REPO` alone,
+so the token reaches no other repository the App is installed on. It
+asks for the permissions of the plugin's `full` row: Contents, Issues and
+Pull requests write, and Actions, Checks, Metadata and Statuses read. Each
+is asked at no more than the installation was granted, and a permission
+the installation was not granted is left out, so an App made with fewer
+read permissions still gets a token. But when the installation lacks
+Contents, Issues or Pull requests write, the host does not send the mint
+and refuses it. The token command then stops with exit 1 and keeps
+nothing, and the App does not mint in this process instead.
+
+When no adapter host takes the call, as
+[What tehas does with it](#what-tehas-does-with-it) says, the App mints
+the token in this process, as in 2.1, and the host's own token asks
 nothing at the mint: its body is empty and GitHub gives it the
-permissions the installation holds. Its bound is the app itself: the
-manifest of `tehas setup --new-app` and the owner's acceptance of it,
-never a list pinned at the mint. A pinned list would make GitHub refuse
-even to mint a token for an app that was made with fewer permissions,
-and the factory would stop at setup saying only that the app's key could
-not make a token. A host token can still never reach more than the app
+permissions the installation holds, over every repository the App is
+installed on. Its bound is the app itself: the manifest of
+`tehas setup --new-app` and the owner's acceptance of it, never a list
+pinned at the mint. A host token can still never reach more than the app
 holds, because the installation's own permissions are what answer an
 empty ask.
 
@@ -344,8 +376,9 @@ requests write for those calls. So a container can rename a label, though it
 cannot apply one to an issue or comment on one with this token. The
 dispatcher does not take a label's name as proof of what it is: it pins each
 granting label, as the next section says. The host token, the app's own, is
-not narrowed like these container tokens: it also reaches every repository
-the App is installed on, so install the App only where the factory works.
+not narrowed like these container tokens. Where the App mints it in this
+process, it also reaches every repository the App is installed on, so
+install the App only where the factory works.
 
 ## Label pins
 

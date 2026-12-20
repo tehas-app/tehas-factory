@@ -1727,7 +1727,15 @@ impl Peer<'_> {
                             _ => false,
                         })
                         .map(|c| c.to_string());
-                    self.send(Kind::End, call, end_of(&outcome, cause.as_deref()))
+                    // A credential call's refusal says the host took it,
+                    // so its caller never reads it as a host that knows
+                    // no credential port (tehas-app/tehas-factory#5226).
+                    let end = if self.asked_credential {
+                        crate::caller::taken_end_of(&outcome, cause.as_deref())
+                    } else {
+                        end_of(&outcome, cause.as_deref())
+                    };
+                    self.send(Kind::End, call, end)
                 }
             };
             if sent.is_none() {
@@ -2638,6 +2646,29 @@ mod tests {
             ],
             "the frames name the method, and no `for` rides a nameless caller"
         );
+    }
+
+    /// The host's own refusal of a credential call says it took the
+    /// call, so its caller never reads it as a host with no credential
+    /// port and does the work itself (tehas-app/tehas-factory#5226).
+    #[test]
+    fn a_refused_credential_call_says_the_host_took_it() {
+        let desk = CredDesk::plain();
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 1, |dir| {
+            let mut creds = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                None,
+            );
+            assert_eq!(
+                creds.mint(p::Scope::Full).err(),
+                Some(p::Outcome::Refused(p::Refusal::Unsupported)),
+                "the desk's refusal"
+            );
+            assert_eq!(creds.untaken(), None, "the host took the call");
+        });
+        assert!(closed, "one call, one connection, closed");
     }
 
     #[test]

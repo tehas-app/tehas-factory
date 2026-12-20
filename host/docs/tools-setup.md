@@ -99,7 +99,8 @@ after the endpoint check:
   (`plugins-<sub>.<domain>` with `TEHAS_EDGE_ONE_LEVEL=on`). Without a
   domain it names none.
 - It prints the install link `https://github.com/apps/<slug>/installations/new`
-  and waits up to 10 minutes, asking `GET /app/installations` every 5 seconds,
+  and waits up to 10 minutes, asking the adapter host's credential port
+  where the app is installed every 5 seconds, the new key signing each ask,
   for the app to be installed. Then the run goes on as with `--app-id`.
 
 In order, stopping at the first step that fails:

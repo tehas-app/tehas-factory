@@ -2300,7 +2300,7 @@ const SCRIPTED_SECRET: &str = "scr3t0nly0123abcd";
 /// The child host's answers to the App asks: the group question says
 /// yes, the conversion hands back the scripted App (its key read from
 /// `key`, a real one the App's own road can then sign with), and the App
-/// call carries the bot's account. Each word is said to `record`; a
+/// call carries the bot's account and the owner it is installed on. Each word is said to `record`; a
 /// spent setup code answers `Forbidden`, as the port answers a spent code.
 struct AppFacts {
     record: Option<std::path::PathBuf>,
@@ -2361,7 +2361,7 @@ impl tehas_adapter_api::credential::CredentialHost for AppFacts {
                         tehas_ports::AccountKind::Bot,
                     ),
                     Vec::new(),
-                    Vec::new(),
+                    vec![tehas_ports::Login::new("acme")],
                 );
                 facts.account.id = Some(tehas_ports::AccountId::new("42"));
                 facts.here = true;
@@ -2686,8 +2686,8 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
 }
 
 /// The whole-way law: `tehas setup --new-app` from the program main, on
-/// the scripted world. The group question, the conversion and the owner
-/// read all ride the credential port: the answered key and the client
+/// the scripted world. The group question, the conversion, the wait for
+/// the installation and the owner read all ride the credential port: the answered key and the client
 /// stand at mode 600 with the answered bytes, the instance holds the ID,
 /// the port answered its three calls, and the roads behind them started
 /// nothing: no `gh`, no conversion, no user read.
@@ -2741,8 +2741,8 @@ fn the_new_app_made_through_the_port_never_touches_gh_or_the_curl_roads() {
             .unwrap()
             .lines()
             .count(),
-        3,
-        "the group question, the conversion and the owner read rode the port"
+        4,
+        "the group question, the conversion, the wait for the installation and the owner read rode the port"
     );
     let record = fs::read_to_string(run.d.join("stub-calls")).unwrap_or_default();
     assert!(
