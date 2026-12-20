@@ -1024,6 +1024,133 @@ mod tests {
         );
     }
 
+    /// The TLS floor of every download in the workflows: https only, TLS
+    /// 1.2 or newer. Each download is held to a sum as well; the floor is
+    /// a second guard.
+    const TLS_FLOOR: [&str; 3] = ["--proto", "=https", "--tlsv1.2"];
+
+    /// How many downloads the shell in `text` holds, and the line of each
+    /// one that does not keep [`TLS_FLOOR`]. A download is a curl that
+    /// follows redirects (`-L`, as a fetch does); a call of an API is not
+    /// one. Comment lines are skipped, and a command continued with `\`
+    /// is one command, named by its first line.
+    fn floor_gaps(text: &str) -> (usize, Vec<usize>) {
+        let mut commands: Vec<(usize, String)> = Vec::new();
+        let mut open = false;
+        for (at, line) in text.lines().enumerate() {
+            let (body, continued) = match line.strip_suffix('\\') {
+                Some(body) => (body, true),
+                None => (line, false),
+            };
+            match commands.last_mut() {
+                Some((_, command)) if open => {
+                    command.push(' ');
+                    command.push_str(body);
+                }
+                _ => commands.push((at + 1, body.to_owned())),
+            }
+            open = continued;
+        }
+        let mut downloads = 0;
+        let mut gaps = Vec::new();
+        for (line, command) in commands
+            .iter()
+            .filter(|(_, c)| !c.trim_start().starts_with('#'))
+        {
+            let words: Vec<&str> = command
+                .split_whitespace()
+                .map(|w| w.trim_start_matches(['$', '(']).trim_matches(['\'', '"']))
+                .collect();
+            for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "curl") {
+                let args: Vec<&str> = words[at + 1..]
+                    .iter()
+                    .take_while(|w| !matches!(**w, "|" | "||" | "&&" | ";"))
+                    .copied()
+                    .collect();
+                if !args.first().is_some_and(|a| a.starts_with('-')) {
+                    continue;
+                }
+                let follows = args.iter().any(|a| {
+                    *a == "--location"
+                        || (a.len() > 1
+                            && !a.starts_with("--")
+                            && a.starts_with('-')
+                            && a.contains('L'))
+                });
+                if !follows {
+                    continue;
+                }
+                downloads += 1;
+                let kept =
+                    args.windows(2).any(|w| w == &TLS_FLOOR[..2]) && args.contains(&TLS_FLOOR[2]);
+                if !kept {
+                    gaps.push(*line);
+                }
+            }
+        }
+        (downloads, gaps)
+    }
+
+    /// Every download of every workflow keeps the TLS floor; a gap is
+    /// named by its file and line.
+    #[test]
+    fn every_workflow_download_keeps_the_tls_floor() {
+        let dir = repo_root().join(".github/workflows");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("the workflows are in the tree")
+            .map(|e| e.expect("a workflow entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no workflow to read");
+        let mut downloads = 0;
+        let mut gaps = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).expect("a workflow reads");
+            let (n, lines) = floor_gaps(&text);
+            downloads += n;
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            gaps.extend(
+                lines
+                    .iter()
+                    .map(|l| format!(".github/workflows/{name}:{l}")),
+            );
+        }
+        assert!(downloads > 0, "the workflows hold no download to check");
+        assert!(
+            gaps.is_empty(),
+            "downloads without --proto '=https' --tlsv1.2: {}",
+            gaps.join(", ")
+        );
+    }
+
+    #[test]
+    fn a_workflow_download_without_the_tls_floor_is_found() {
+        let good = "          curl -fsSL --proto '=https' --tlsv1.2 -o x https://example.com/x\n";
+        assert_eq!(floor_gaps(good), (1, vec![]));
+        for half in ["--proto '=https' ", "--tlsv1.2 "] {
+            let (n, gaps) = floor_gaps(&good.replace(half, ""));
+            assert_eq!((n, gaps), (1, vec![1]), "a download without {half}");
+        }
+        // A command over three lines is one, named by its first line, and
+        // the floor may stand on a line after it.
+        let split =
+            "run: |\n  x=1\n  curl -fsSL --retry 5 \\\n    -o x \\\n    https://example.com/x\n";
+        assert_eq!(floor_gaps(split), (1, vec![3]));
+        let kept = "  curl -fsSL -o x \\\n    --proto '=https' --tlsv1.2 \\\n    https://e/x\n";
+        assert_eq!(floor_gaps(kept), (1, vec![]));
+        let after = format!("{split}  echo done\n  curl -fsSL -o y https://example.com/y\n");
+        assert_eq!(floor_gaps(&after), (2, vec![3, 7]));
+        // A call of an API, a comment and a word that only names curl are
+        // no download.
+        let api = "  role=$(curl -fsS -H \"Accept: x\" \\\n    \"https://api.example.com/x\")\n";
+        assert_eq!(floor_gaps(api), (0, vec![]));
+        assert_eq!(
+            floor_gaps("# curl -fsSL x\nfor tool in curl minisign; do\n"),
+            (0, vec![])
+        );
+    }
+
     #[test]
     fn the_bound_and_a_failed_answer_end_it() {
         let (out, calls) = lane(vec![Some(vec![])], true, 2);
