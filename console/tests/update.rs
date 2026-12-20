@@ -2033,7 +2033,7 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
     let r = h.update(&["--to", "v2.1.4"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     let pair = r.out.find(
-        "take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml",
+        "take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml and commit that",
     );
     let command = r
         .out

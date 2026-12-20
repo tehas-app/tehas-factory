@@ -2017,6 +2017,10 @@ commands above as far as `tehas state check`, run `tehas update --to <version>`
 again, and only then start the units. What was recorded after the copy was made
 is not in it, so there is no way back that keeps it.
 
+**A factory behind an upstream** is taken below 2.2 by its industry, and
+`tehas update --to` refuses to do it there: the steps are under
+[`tehas update`](/tools-update).
+
 **Going back from 2.2 to a 2.1** takes root once more, after `tehas update --to
 <version>` and before the units start. What root's step set up for 2.2 stays,
 and 2.1 cannot use it: until root has run the `plugins` part of the older

@@ -8,5 +8,6 @@
 - `tehas update --to` a version before 2.2 stops with 78 and changes nothing on
   a factory whose `instance.env` names an upstream. It names the way back:
   on the industry's host take `adapter_client_cert` and `adapter_client_key` out
-  of the project's `factory.toml`, then run `industry factory upgrade`. A
+  of the project's `factory.toml`, commit that, then run `industry factory
+  upgrade`. A
   factory that stands alone goes back as before (tehas-app/tehas-factory#5088).

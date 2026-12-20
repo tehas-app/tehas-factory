@@ -21,7 +21,7 @@ const WHOLE_SINCE: &str = "v2.2.0";
 
 /// What a person does about a release tree that is not whole.
 pub(super) const CURE: &str =
-    "; unpack this release anew from its tarball, or install another release";
+    "; remove this unpacked tree and unpack the release anew from its tarball, or install another release: tehas update does not download a version again that it finds in ~/tehas/versions";
 
 /// Whether `tag` is of a line before 2.2. A prerelease is of its release's line.
 fn below(tag: &str) -> bool {
@@ -103,7 +103,7 @@ pub(crate) fn whole(tree: &Path, target: &str) -> Result<(), (u8, String)> {
 /// upstream's lines before it for as long as its settings name the client
 /// pair, so the pair goes out first.
 pub(super) fn back(to: &str) -> Option<String> {
-    below(to).then(|| format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\ntehas update: on the host of the industry, first take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml, then run: industry factory upgrade <project> --tag {to}\ntehas update: with the two still there that command pushes the upstream again and ends here too, and leaves the factory drained; run it again once they are out"))
+    below(to).then(|| format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\ntehas update: on the host of the industry, first take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml and commit that, then run: industry factory upgrade <project> --tag {to}\ntehas update: with the two still there that command pushes the upstream again and ends here too, and leaves the factory drained; run it again once they are out. After this check the state store is asked, as at every way back"))
 }
 
 #[cfg(test)]

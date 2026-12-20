@@ -451,7 +451,7 @@ fn a_release_whose_adapter_lacks_its_component_installs_nothing_and_asks_nobody(
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "this release carries no adapter component, libexec/adapter/adapter.wasm; unpack this release anew from its tarball",
+        "this release carries no adapter component, libexec/adapter/adapter.wasm; remove this unpacked tree and unpack the release anew from its tarball",
     );
     has(&r.out, "nothing was installed");
     assert_eq!(asked(&h), "");

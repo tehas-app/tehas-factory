@@ -299,7 +299,7 @@ fresh
 instance
 t_run "'$tree/install.sh'"
 t_eq "$t_rc" 78
-t_contains "$t_out" "this release carries no adapter component, libexec/adapter/adapter.wasm; unpack this release anew"
+t_contains "$t_out" "this release carries no adapter component, libexec/adapter/adapter.wasm; remove this unpacked tree and unpack the release anew from its tarball"
 t_contains "$t_out" "nothing was installed"
 t_eq "$(host_files | wc -l)" 0
 
