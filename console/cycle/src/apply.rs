@@ -18,7 +18,7 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tehas_core::call::{store_try, GH_BOUND};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
@@ -37,6 +37,9 @@ pub const BOXES: &str = "A reply to the choices above does nothing: the label `t
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
+
+/// Seconds of a call to GitHub in the report of a stopped cycle.
+const STOP_GH_WAIT: u64 = 20;
 
 /// The bounds of the report's calls to GitHub. After a stop every call is one
 /// bounded try: the report ignores TERM, so the bound alone ends it.
@@ -78,15 +81,35 @@ impl Gh<'_> {
     }
 }
 
+/// What the next call of a stopped cycle's report is given, `spent` after the
+/// first began: its own bound, until they took four of it together. One after
+/// that is still made, with two seconds at most.
+fn stopped_left(bound: Duration, spent: Duration) -> Duration {
+    let least = Duration::from_secs(2);
+    bound.min((bound * 4).saturating_sub(spent).max(least))
+}
+
+/// The most the calls of a stopped cycle's report take at the default bound,
+/// each of the seven a refresh has hanging: the second begun and the two a
+/// caller waits for the host's word beside what it is given.
+#[cfg(test)]
+pub(crate) fn stopped_worst() -> Duration {
+    let mut spent = Duration::ZERO;
+    for _ in 0..7 {
+        spent += stopped_left(Duration::from_secs(STOP_GH_WAIT), spent) + Duration::from_secs(3);
+    }
+    spent
+}
+
 /// TEHAS_CYCLE_STOP_GH_WAIT, 20 when it is no number of one to four digits.
 fn stop_wait() -> u64 {
     let v = env("TEHAS_CYCLE_STOP_GH_WAIT");
     let digits =
         (1..=4).contains(&v.len()) && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit());
     if digits {
-        v.parse().unwrap_or(20)
+        v.parse().unwrap_or(STOP_GH_WAIT)
     } else {
-        20
+        STOP_GH_WAIT
     }
 }
 
@@ -1141,7 +1164,15 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     };
     let mut gh = Gh::of(s.signalled);
     let bound = gh.bound;
-    let make = || handles(home, &facts.repo, bound);
+    let began = Instant::now();
+    let make = || {
+        // After a stop the calls share one time too, however many a report has.
+        let left = match s.signalled {
+            true => stopped_left(bound, began.elapsed()),
+            false => bound,
+        };
+        handles(home, &facts.repo, left)
+    };
     if s.signalled {
         gh.again = Some(&make);
     }

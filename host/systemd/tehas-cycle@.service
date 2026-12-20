@@ -13,8 +13,8 @@ Environment=TEHAS_CYCLE_FROM=unit
 ExecStart=/bin/bash -c ". %h/tehas/env.sh && exec %h/tehas/libexec/tehas-cycle run \"$$1\" >> %h/tehas/logs/dispatch.log 2>&1" tehas-cycle %i
 # A stop reaches the command only. It passes it on to the cycle's container
 # and then reports on the issue, which takes a few calls to GitHub. The worst
-# stop: docker stop and docker kill at their bounds, 130 s, then five calls
-# to GitHub tried once at 20 s each.
+# stop, with both hanging, is about 282 s: docker stop and docker kill at their
+# bounds, 130 s, the rest of the cycle's end, 54 s, and the calls to GitHub, 98 s.
 KillMode=mixed
 TimeoutStopSec=300
 # The backstop for a cycle that hangs where no bound of its own reaches. Above
