@@ -64,7 +64,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_adapter_api::site::Lender;
 use tehas_core::accounts::{self, account, folded, key};
-use tehas_core::forge::{Bounded, GhRunner};
 use tehas_core::settings::rules::is_login;
 use tehas_ports::{Actor, Caller, Identity, Login, Outcome, RepoName, Scope, Site};
 
@@ -226,12 +225,11 @@ fn logins() -> Vec<String> {
 /// two names gh and the factory's shim read. With an upstream named the
 /// token is the one minted through the upstream, by `token_env` in this
 /// process: the record is not among the programs that ask the token
-/// command (plan, dev, the cycle, setup's git and pair, and the gate),
-/// and #5246 moves this mint to the command too. Neither the App's
-/// credential nor the person's is used, and a token the person left in
-/// the environment is replaced, so every ask answers as the factory's
-/// own. On the direct path the
-/// App's credential is given, and a token of the person's own stands.
+/// command (plan, dev, the cycle, setup's git and pair, and the gate).
+/// Neither the App's credential nor the person's is used, and a token the
+/// person left in the environment is replaced, so every ask answers as the
+/// factory's own. On the direct path the App's credential is given, and a
+/// token of the person's own stands.
 /// The error is the exit status the refusal deserves, whether an
 /// adapter host was reached, and the one line saying what could not be
 /// had: a mint stopped by the settings is 78, the stop every other
@@ -318,17 +316,29 @@ fn login_shaped(login: &str) -> bool {
     is_login(account(login))
 }
 
-fn ask_github(gh: &mut dyn GhRunner, login: &str) -> Asked {
+/// gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
+/// first, and an install from a checkout has the person's own.
+fn ask_github(login: &str) -> Asked {
     if !login_shaped(login) {
         return Asked::Missing;
     }
-    match gh.run(&["api", &format!("users/{login}"), "--jq", ".id"]) {
-        Ok(out) => match out.trim().parse::<u64>() {
+    let words = ["api", &format!("users/{login}"), "--jq", ".id"].map(str::to_string);
+    read_id(&tehas_core::call::run("gh", &words, CALL_BOUND))
+}
+
+/// What one call of gh said of a login. Its own text is never passed on: it
+/// may name a host or carry a token.
+fn read_id(ran: &tehas_core::call::Ran) -> Asked {
+    match ran.status {
+        Some(0) if ran.unread => Asked::Failed(": gh gave no answer".into()),
+        Some(0) => match ran.out.trim().parse::<u64>() {
             Ok(id) => Asked::Id(id),
             Err(_) => Asked::Failed(": its answer held no id".into()),
         },
-        Err(why) if why.contains("404") => Asked::Missing,
-        Err(why) => Asked::Failed(why),
+        // 137 is the kill of a call that outlived its bound.
+        None | Some(137) => Asked::Failed(": gh gave no answer".into()),
+        Some(_) if ran.err.contains("HTTP 404") => Asked::Missing,
+        Some(n) => Asked::Failed(format!(": gh exited {n}")),
     }
 }
 
@@ -452,9 +462,8 @@ impl Lender for ChildToken {
 
 /// The token the child host acts with, on the same two roads the record's
 /// gh was given its: with an upstream named the mint port of the host's
-/// service answers through `token_env`, in this process, until
-/// tehas-app/tehas-factory#5246 moves this ask to the token command, and
-/// the App is never entered; on the direct path a token the person left
+/// service answers through `token_env`, in this process, and the App is
+/// never entered; on the direct path a token the person left
 /// stands and the App's is made when they left none, given to the
 /// environment as `give_gh_the_app` gives it. The error is the ending the
 /// refusal deserves, of the same shape the gh road's `Missed` takes.
@@ -891,12 +900,12 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
     if rc != 0 {
         return Ended::Status(rc);
     }
-    // gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
-    // first, and an install from a checkout has the person's own.
-    let mut gh = Bounded::new("gh", CALL_BOUND);
-    Ended::Status(record_in(Path::new(&home), &logins, accept, &mut |l| {
-        ask_github(&mut gh, l)
-    }))
+    Ended::Status(record_in(
+        Path::new(&home),
+        &logins,
+        accept,
+        &mut ask_github,
+    ))
 }
 
 /// The pairs of `home`, or 78 said when its file cannot be read.
@@ -2207,6 +2216,44 @@ mod tests {
             tehas_core::exit::SETTINGS,
             "an App that gives no token stays 78"
         );
+    }
+
+    fn ran(status: Option<i32>, out: &str, err: &str) -> tehas_core::call::Ran {
+        tehas_core::call::Ran {
+            status,
+            out: out.to_string(),
+            err: err.to_string(),
+            truncated: false,
+            unread: false,
+        }
+    }
+
+    #[test]
+    fn a_login_gh_does_not_find_is_missing() {
+        let gone = ran(Some(1), "", "gh: Not Found (HTTP 404)\n");
+        assert_eq!(read_id(&gone), Asked::Missing);
+        assert_eq!(read_id(&ran(Some(0), "510\n", "")), Asked::Id(510));
+    }
+
+    #[test]
+    fn a_failed_call_of_gh_is_named_by_its_exit_and_not_by_its_words() {
+        let said = "gh: could not reach proxy.example.test with ghs_secret";
+        for (status, why) in [
+            (Some(1), ": gh exited 1"),
+            (Some(137), ": gh gave no answer"),
+            (None, ": gh gave no answer"),
+        ] {
+            assert_eq!(
+                read_id(&ran(status, "", said)),
+                Asked::Failed(why.to_string()),
+                "{status:?}"
+            );
+        }
+        let cut = tehas_core::call::Ran {
+            unread: true,
+            ..ran(Some(0), "51", "")
+        };
+        assert_eq!(read_id(&cut), Asked::Failed(": gh gave no answer".into()));
     }
 
     #[test]
