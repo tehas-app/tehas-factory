@@ -1373,7 +1373,7 @@ pub(crate) mod tests {
             .and_then(|v| v.parse::<u64>().ok())
             .expect("the unit bounds its stop");
         assert!(worst < bound, "{worst} s of {bound}");
-        let said = format!("The worst stop within the bounds above is about {worst} s");
+        let said = format!("the worst stop within the bounds above is about {worst} s");
         assert!(read("host/docs/host.md").contains(&said), "{said}");
     }
 
