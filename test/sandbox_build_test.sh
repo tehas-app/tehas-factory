@@ -444,6 +444,7 @@ rm -f "$home/libexec/adapter/adapter.wasm"
 t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$t_out" "no component stands under the home, so the image is built without a kit"
+t_contains "$t_out" "the image gets no kit, so it has no gh: a cycle in it cannot open a pull request"
 t_contains "$(sandbox_builds)" "KIT_SHA256= "
 t_lacks "$(sandbox_builds)" "KIT_SHA256=$kit_named"
 cp "$T_CONSOLE" "$home/libexec/console"

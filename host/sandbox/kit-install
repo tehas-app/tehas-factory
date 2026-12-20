@@ -14,9 +14,8 @@
 # given is the vetted entry's, never the folder's own: an absent kit.json and
 # an empty hash is the entry naming no kit, and one standing without the other
 # is a refusal. Every name of the kit is one plain word before aught else of
-# its row is read, and one name stands once in a kit. The image's own gh leaves
-# only after every name has passed its check. Exit: 0 installed or nothing to
-# install; 1 refused.
+# its row is read, and one name stands once in a kit.
+# Exit: 0 installed or nothing to install; 1 refused.
 # Lint: shellcheck -s sh; test/kit_install_test.sh names that shell.
 set -eu
 kit=${1:?usage: kit-install <kit folder> <kit.json sha256>}
@@ -56,17 +55,10 @@ cut -f1 "$progs" "$tools" >"$names"
 if sort "$names" | uniq -d | grep -q .; then
   say "the kit names one name twice"
 fi
-brings=""
-if grep -qxF -- gh "$names"; then brings=1; fi
 while IFS= read -r name; do
-  if [ "$name" = gh ] && [ -n "$brings" ]; then continue; fi
   command -v "$name" >/dev/null 2>&1 && say "$name already answers in the image: a kit never replaces a program of the image"
 done <"$names"
-# All is checked and nothing has been written: only now may the image's own gh
-# leave, for the kit of that very name takes its place.
-if [ -n "$brings" ]; then
-  rm -f -- "$bin/gh" /usr/bin/gh 2>/dev/null || :
-fi
+# All is checked and nothing has been written.
 mkdir -p "$root/bin"; chmod 755 "$root" "$root/bin"
 while IFS=$tab read -r name url sha member; do
   arc=$(mktemp); curl -fsSL --connect-timeout 20 --max-time 300 --retry 3 --retry-all-errors \

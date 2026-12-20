@@ -961,10 +961,6 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
         ),
         format!("{pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro"),
         format!(
-            "{}/adapter-session:/run/tehas/github:ro",
-            p.w.at().state_dir().display()
-        ),
-        format!(
             "{}/adapter-session:/run/tehas/adapter:ro",
             p.w.at().state_dir().display()
         ),
@@ -1142,10 +1138,6 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
             l.replace("/ensemble-runs/plan-7:", "/ensemble-runs/issue-7:")
                 .replace("widget-plan-7.state", "widget-7.state")
                 .replace("widget-plan-7:", "widget-7:")
-                .replace(
-                    "/state/adapter-session:/run/tehas/github",
-                    "/state/adapter-cycle:/run/tehas/github",
-                )
                 .replace(
                     "/state/adapter-session:/run/tehas/adapter",
                     "/state/adapter-cycle:/run/tehas/adapter",

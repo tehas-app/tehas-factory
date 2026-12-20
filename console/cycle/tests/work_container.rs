@@ -1159,13 +1159,6 @@ fn with_a_github_app_the_container_is_given_the_apps_narrowed_cycle_credentials_
     has(
         &run_args,
         &format!(
-            "{}:/run/tehas/github:ro",
-            Home::new(&w.home).token_dir(TokenDir::Cycle).display()
-        ),
-    );
-    has(
-        &run_args,
-        &format!(
             "{}:/run/tehas/adapter:ro",
             Home::new(&w.home).token_dir(TokenDir::Cycle).display()
         ),

@@ -173,8 +173,8 @@ pub fn read_records(home: &Path) -> io::Result<Vec<serde_json::Value>> {
         .collect())
 }
 
-/// The file the image's gh leaves in a workspace's git directory for the pull
-/// request a read-only cycle would have opened (host/sandbox/gh-shim).
+/// The file the gh of the plugin's kit leaves in a workspace's git directory
+/// for the pull request a read-only cycle would have opened.
 pub const PR_FILE: &str = "tehas-read-only-pr.md";
 
 /// The most of a pull request's body the status carries.

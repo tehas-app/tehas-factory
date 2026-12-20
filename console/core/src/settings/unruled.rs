@@ -71,21 +71,16 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's view of the store's retries",
     ),
     (
-        "TEHAS_GH_BIN",
-        "the sandbox's gh shim: the real gh, for tests",
-    ),
-    ("TEHAS_GH_RETRY_WAIT", "the gh shims' pause, for tests"),
-    (
         "TEHAS_GH_RETRY",
         "set by tehas's own gh calls: the host shim sends a write once",
     ),
     (
         "TEHAS_RELAY_DIR",
-        "the sandbox's gh shim: the relay, for tests",
+        "the ask client of a container: the relay, for tests",
     ),
     (
         "TEHAS_RELAY_WAIT",
-        "the sandbox's gh shim: the relay's wait",
+        "the ask client of a container: the relay's wait",
     ),
     ("TEHAS_ADAPTER_WRITES_LOG", "an older tehas's log of writes"),
     ("TEHAS_MCP_MASK", "handed by tehasbot mcp to the MCP server"),

@@ -541,7 +541,7 @@ What a cycle's container is given, as `tehas work` gives it:
 | `~/.pi/agent/mcp.json` | `/home/vscode/.pi/agent/mcp.json`, read-only |
 | `<workspace>.state/models.json` | `/home/vscode/.pi/agent/models.json`, read-only |
 | `~/.pi/agent/settings.json` | `/home/vscode/.pi/agent/settings.json`, read-only |
-| `~/tehas/state/adapter-cycle` | `/run/tehas/github` and `/run/tehas/adapter`, read-only (one folder, both places, until the image's gh-shim leaves) |
+| `~/tehas/state/adapter-cycle` | `/run/tehas/adapter`, read-only |
 | `<workspace>.state/relay` | `/run/tehas/relay` |
 | `<workspace>.images`, only when the cycle is given files: with `TEHAS_WORK_IMAGES=1` always, holding the issue's images, a retry's comments and the files a plugin filed for the issue, and with `TEHAS_WORK_IMAGES=0` only for a retry's comments. Each time with its `manifest.json` | The workspace's path inside with `.images` added, read-only, named in `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` |
 

@@ -242,7 +242,7 @@ named stops every command with exit 78; take them out too.
   and Pull requests write and Issues read (#1814): `tehasbot adapter-token --cycle`
   makes it and keeps it in `~/tehas/state/adapter-cycle`, beside the name git
   sends with it. The container is given that directory read-only, at
-  `/run/tehas/github` and at `/run/tehas/adapter`, and no token as a variable:
+  `/run/tehas/adapter`, and no token as a variable:
   its git asks the installed helper of the image, which answers from those two
   files alone. The
   cycle's pull request and comments carry the app's `<slug>[bot]` login, so no
@@ -252,7 +252,7 @@ named stops every command with exit 78; take them out too.
   upstream when one is named, renewed every 5 minutes
   while the container runs (`tehasbot adapter-token --session`) and kept in
   `~/tehas/state/adapter-session`, read-only, never the key or the app's own
-  token, and the image's own `gh` reads the token there at every call.
+  token, and the `gh` the plugin brings reads the token there at every call.
   Neither token can label an issue or comment on one: the issue writes of a
   container are not made with it. A cycle's `gh issue create`, `gh issue edit`
   and `gh issue comment` go to the host instead, through the cycle's relay

@@ -117,8 +117,8 @@ pub fn caller_login_ok(login: &str) -> bool {
 }
 
 /// The host directory of the token a container of `kind` reads, under
-/// `home`: the one folder mounted both at /run/tehas/github and at the
-/// adapter directory. Err is the line for standard error.
+/// `home`: the one folder mounted at the adapter directory. Err is the line
+/// for standard error.
 fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, String> {
     match token {
         Token::App => Ok(kind.app_dir().map(|dir| format!("{home}/{dir}"))),
@@ -138,19 +138,17 @@ fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, 
 }
 
 /// Where a cycle's container has its issue relay, read and written by both
-/// sides: host/sandbox/gh-shim asks there and the host answers.
+/// sides: host/sandbox/tehas-ask asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
 
 /// Where a container has the two files of its origin's credential, the
 /// secret and the name git sends with it, kept fresh by the host and read
-/// by host/sandbox/tehas-git-credential. The same folder the image's gh
-/// reads stands beside it at the old place until gh-shim leaves the image:
-/// one directory, mounted twice, so image and host of either age start. The
-/// image's own age is asked first: a start of a cycle, a planning turn or
-/// a dev session refuses an image that carries no [`CREDENTIAL_HELPER`]
-/// with 78 and the name of the command that builds the image, so a folder
-/// of today is never mounted into a git that cannot read it
-/// (tehas-app/tehas-factory#5087).
+/// by host/sandbox/tehas-git-credential and by the gh of the plugin's kit.
+/// The one place a token is mounted at. The image's own age is asked first:
+/// a start of a cycle, a planning turn or a dev session refuses an image that
+/// carries no [`CREDENTIAL_HELPER`] with 78 and the name of the command that
+/// builds the image, so a folder of today is never mounted into a git that
+/// cannot read it (tehas-app/tehas-factory#5087).
 pub const ADAPTER_DIR: &str = "/run/tehas/adapter";
 
 /// The credential helper of a container's git, at its installed place in
@@ -536,9 +534,9 @@ fn env_options_of(
     vars.extend(git_config_words(&GitConfig::of(who, read_only)?));
     vars.push("GIT_TERMINAL_PROMPT=0".to_string());
     if read_only {
-        // The setting itself: the image's gh refuses every call that may write
-        // when its container is told it runs on a read-only instance
-        // (host/sandbox/gh-shim).
+        // The setting itself: the gh of the plugin's kit refuses every call
+        // that may write when its container is told it runs on a read-only
+        // instance.
         vars.push(format!("{}=1", crate::read_only::NAME));
     }
     vars.extend_from_slice(ensemble);
@@ -990,8 +988,8 @@ pub struct Paths<'a> {
 /// each provider on the endpoint picked now.
 ///
 /// `app` is the host directory of the GitHub App's token when the instance
-/// names an app: the image's gh (host/sandbox/gh-shim) reads the token the host
-/// keeps fresh there. Not the key, which stays in ~/.config/tehas. For a cycle
+/// names an app: the container's git and gh read the token the host keeps
+/// fresh there. Not the key, which stays in ~/.config/tehas. For a cycle
 /// it is the directory of the narrowed cycle token, which the caller names.
 pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> Vec<String> {
     let (tree, host, state, runs) = (p.tree, p.host, p.state, p.runs);
@@ -1007,9 +1005,6 @@ pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> V
         format!("{agent}/settings.json:{pi}/settings.json:ro"),
     ];
     if let (Some(app), true) = (app, kind.app_dir().is_some()) {
-        // One directory, both places: the image of before reads the old and
-        // its gh goes on working, the helper of the image reads the new.
-        mounts.push(format!("{app}:/run/tehas/github:ro"));
         mounts.push(format!("{app}:{ADAPTER_DIR}:ro"));
     }
     // A cycle's token reads issues only; its issue writes go to the host
@@ -2097,7 +2092,7 @@ mod tests {
 
     #[test]
     fn a_token_directory_is_read_only() {
-        let want = format!("{EIGHT} -v /g:/run/tehas/github:ro -v /g:/run/tehas/adapter:ro");
+        let want = format!("{EIGHT} -v /g:/run/tehas/adapter:ro");
         assert_eq!(
             mount_options(Kind::Turn, &PATHS, "/a", Some("/g")),
             words(&want)
@@ -2106,6 +2101,17 @@ mod tests {
             mount_options(Kind::Cycle, &PATHS, "/a", Some("/g")),
             words(&format!("{want} -v /s/relay:/run/tehas/relay"))
         );
+    }
+
+    /// The folder of a token is mounted once, at the place the helper and the
+    /// kit's gh read: no container is given it at a second one.
+    #[test]
+    fn a_token_directory_is_mounted_at_one_place_alone() {
+        for kind in [Kind::Cycle, Kind::Turn, Kind::Session] {
+            let all = mount_options(kind, &PATHS, "/a", Some("/g"));
+            let of: Vec<_> = all.iter().filter(|w| w.starts_with("/g:")).collect();
+            assert_eq!(of, [&format!("/g:{ADAPTER_DIR}:ro")], "{kind:?}");
+        }
     }
 
     #[test]
@@ -2120,9 +2126,8 @@ mod tests {
 
     #[test]
     fn a_sessions_build_output_comes_after_the_shared_list() {
-        let want = format!(
-            "{EIGHT} -v /g:/run/tehas/github:ro -v /g:/run/tehas/adapter:ro -v /s/target:/home/vscode/.tehas-target"
-        );
+        let want =
+            format!("{EIGHT} -v /g:/run/tehas/adapter:ro -v /s/target:/home/vscode/.tehas-target");
         assert_eq!(
             mount_options(Kind::Session, &PATHS, "/a", Some("/g")),
             words(&want)
