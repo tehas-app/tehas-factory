@@ -3365,7 +3365,7 @@ fn owed_pin_at(
 /// pin still mints in this process through `token_env` on the upstream
 /// road, unlike the programs that ask the token command (plan, dev, the
 /// cycle, setup's git and pair, and the gate), until
-/// tehas-app/tehas-factory#5240 moves that mint.
+/// tehas-app/tehas-factory#5638 moves that mint.
 pub fn record_the_owed_pin() -> Result<bool, String> {
     crate::github::give_the_process_the_adapter_socket();
     let Some(home) = std::env::var_os("TEHAS_HOME").map(PathBuf::from) else {
@@ -3392,7 +3392,7 @@ pub fn record_the_owed_pin() -> Result<bool, String> {
 /// be had. The pin still mints in this process through `token_env` on the
 /// upstream road, unlike the programs that ask the token command (plan,
 /// dev, the cycle, setup's git and pair, and the gate), until
-/// tehas-app/tehas-factory#5240 moves that mint.
+/// tehas-app/tehas-factory#5638 moves that mint.
 pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
     crate::github::give_the_process_the_adapter_socket();
     let Ok(home) = std::env::var("TEHAS_HOME") else {
@@ -3486,7 +3486,7 @@ fn pin_at(
 /// pin still mints in this process through `token_env` on the upstream
 /// road, unlike the programs that ask the token command (plan, dev, the
 /// cycle, setup's git and pair, and the gate), until
-/// tehas-app/tehas-factory#5240 moves that mint.
+/// tehas-app/tehas-factory#5638 moves that mint.
 pub fn record_the_project_pin() -> Result<(), String> {
     let Ok(home) = std::env::var("TEHAS_HOME") else {
         return Err("TEHAS_HOME is not set".to_string());
