@@ -14,6 +14,7 @@
 //! (turn.rs), with the spends of a park's retry.
 
 mod gate;
+mod park_ask;
 mod plan;
 mod settle;
 pub mod start;
@@ -21,6 +22,7 @@ mod stop;
 mod turn;
 
 use crate::read::run::{run, Calls};
+use park_ask::ParkAsk;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -438,6 +440,14 @@ impl Writer {
                 unlabel: a.get("unlabel").and_then(Value::as_str),
             };
             self.reask(n, &r, log);
+        } else if let Some(n) = a.get("park_ask").and_then(Value::as_u64) {
+            let ask = ParkAsk {
+                first: text(a, "first"),
+                body: text(a, "body"),
+                offers: text(a, "offers"),
+                since: a.get("since").and_then(Value::as_i64).unwrap_or_default(),
+            };
+            self.park_ask(n, &ask, log);
         } else if let Some(pr) = a.get("pr").and_then(Value::as_u64) {
             self.unmark(pr, a, log);
         } else if let Some(n) = a.get("plan_note").and_then(Value::as_u64) {
@@ -816,41 +826,13 @@ impl Writer {
         // A change that rests on a label read again now: gone, the change is
         // not made; a read that fails ends the poll.
         if let Some(want) = a.get("reread").and_then(Value::as_str) {
-            // The label read again on the tickets port, as a mark: the
-            // change rests on it, and a mark the wiring does not know is
-            // not on the ticket.
-            let mark = match (self.mark_of)(want) {
-                Some(m) => m,
-                None => {
-                    log.push(format!(
-                        "skip #{n}: {want} is gone from it since the list was read"
-                    ));
-                    return;
-                }
+            // A mark the wiring does not know is not on the ticket.
+            let there = match (self.mark_of)(want) {
+                Some(mark) => self.still_marked(n, &mark),
+                None => Some(false),
             };
-            let Some(key) = ticket(n) else {
-                log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
-                self.ended = Some(1);
+            if !self.still_due(n, want, there, log) {
                 return;
-            };
-            let Some(h) = self.ports.as_mut() else {
-                log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
-                self.ended = Some(1);
-                return;
-            };
-            match h.tickets.several(std::slice::from_ref(&key)).pop() {
-                Some((_, Ok(d))) if d.marks.contains(&mark) => {}
-                Some((_, Ok(_))) => {
-                    log.push(format!(
-                        "skip #{n}: {want} is gone from it since the list was read"
-                    ));
-                    return;
-                }
-                _ => {
-                    log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
-                    self.ended = Some(1);
-                    return;
-                }
             }
         }
         if let Some(line) = a.get("first").and_then(Value::as_str) {
@@ -903,6 +885,40 @@ impl Writer {
                 ));
             }
         }
+    }
+
+    /// Whether issue `n` carries `mark` now, read on the tickets port; None
+    /// when no read could tell.
+    fn still_marked(&mut self, n: u64, mark: &tehas_ports::Mark) -> Option<bool> {
+        let key = ticket(n)?;
+        let h = self.ports.as_mut()?;
+        match h.tickets.several(std::slice::from_ref(&key)).pop() {
+            Some((_, Ok(d))) => Some(d.marks.contains(mark)),
+            _ => None,
+        }
+    }
+
+    /// Whether a change that rests on the label `want` is still due, by what
+    /// [`Self::still_marked`] read: a label that is gone makes none, and a
+    /// read that failed ends the poll.
+    fn still_due(
+        &mut self,
+        n: u64,
+        want: &str,
+        there: Option<bool>,
+        log: &mut Vec<String>,
+    ) -> bool {
+        match there {
+            Some(true) => return true,
+            Some(false) => log.push(format!(
+                "skip #{n}: {want} is gone from it since the list was read"
+            )),
+            None => {
+                log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
+                self.ended = Some(1);
+            }
+        }
+        false
     }
 
     /// One part of a label change: `label` put on (`on`) or taken off. False,

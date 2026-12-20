@@ -169,6 +169,12 @@ pub fn started() -> impl Iterator<Item = &'static str> {
     all().filter(|n| !RUNNING.contains(n))
 }
 
+/// Whether a retry of the cycle is given the comments, by what its
+/// `Note::Comments` holds. No note is no.
+pub fn gives_comments(mode: &str) -> bool {
+    matches!(mode.trim(), "native" | "polyfill")
+}
+
 /// Whether `name` is a note.
 pub fn is_note(name: &str) -> bool {
     all().any(|n| n == name)

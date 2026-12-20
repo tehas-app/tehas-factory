@@ -6,6 +6,7 @@ use crate::decide::known::{read_entry as read_known, Known};
 use crate::decide::HOST;
 use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope, Show};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
@@ -22,6 +23,30 @@ pub struct Listed {
     pub number: Option<u64>,
     pub labels: Vec<String>,
     pub state: String,
+}
+
+/// A cycle's line of history, as history-show answers it and the poll keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndLine {
+    /// When it ended, in seconds.
+    pub at: i64,
+    pub status: String,
+    pub step: Option<String>,
+    pub rc: Option<i64>,
+    pub cap: Option<String>,
+    /// A signal stopped it: the line says so only then.
+    #[serde(default)]
+    pub signalled: bool,
+}
+
+/// The end of a cycle that left its issue marked as running, with the park it
+/// put on record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub line: EndLine,
+    pub park: Option<Park>,
+    /// Its image gives a retry the comments.
+    pub comments: bool,
 }
 
 /// What a poll reads of one issue when it decides about it.
@@ -49,6 +74,9 @@ pub struct Issue {
     /// word and exit status when it could not say. A park that is not an
     /// object is none.
     pub park: Option<Result<Option<Park>, StoreErr>>,
+    /// The end on record of the cycle that left it marked as running; None
+    /// when the poll did not ask.
+    pub ended: Option<Result<Option<Ended>, ()>>,
     /// The approval of its latest start (approval-view), Err when the
     /// store could not answer.
     pub approval: Option<Result<Option<Approval>, ()>>,
@@ -1578,6 +1606,30 @@ pub(crate) fn reading(v: &Value) -> Probed {
 }
 
 fn issue(v: &Value) -> Issue {
+    let park_of = |p: &Value| match p {
+        p if failed(p) => Err(StoreErr::parse(p)),
+        Value::Object(p) => Ok(Some(Park {
+            body_sha256: p
+                .get("body_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            reason: match p.get("reason") {
+                None => "null".to_string(),
+                Some(Value::String(r)) => r.clone(),
+                Some(r) => r.to_string(),
+            },
+            fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
+            question: match p.get("question") {
+                Some(Value::Number(x)) => Some(x.to_string()),
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            },
+            told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
+            raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
+        })),
+        _ => Ok(None),
+    };
     // As the edit record reads it, which a test holds this to.
     let raw = |r: &Value| match r.get(RAW_BODY) {
         None | Some(Value::Null) => Raw::Missing,
@@ -1674,29 +1726,19 @@ fn issue(v: &Value) -> Issue {
                     .collect()
             })
             .unwrap_or_default(),
-        park: v.get("park").map(|p| match p {
-            p if failed(p) => Err(StoreErr::parse(p)),
-            Value::Object(p) => Ok(Some(Park {
-                body_sha256: p
-                    .get("body_sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                reason: match p.get("reason") {
-                    None => "null".to_string(),
-                    Some(Value::String(r)) => r.clone(),
-                    Some(r) => r.to_string(),
-                },
-                fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
-                question: match p.get("question") {
-                    Some(Value::Number(x)) => Some(x.to_string()),
-                    Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                    _ => None,
-                },
-                told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
-                raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
-            })),
-            _ => Ok(None),
+        park: v.get("park").map(park_of),
+        ended: v.get("ended").map(|e| {
+            let part = |k: &str| e.get(k).unwrap_or(&Value::Null);
+            if failed(e) {
+                return Err(());
+            }
+            let line = Option::<EndLine>::deserialize(part("line")).map_err(|_| ())?;
+            let park = park_of(part("park")).map_err(|_| ())?;
+            Ok(line.map(|line| Ended {
+                line,
+                park,
+                comments: part("comments") == &Value::Bool(true),
+            }))
         }),
         approval: v.get("approval").map(|a| match a {
             Value::Null => Ok(None),
