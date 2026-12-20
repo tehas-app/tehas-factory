@@ -451,10 +451,12 @@ fn the_tickets_are_written_for_the_mcp_server_only_while_it_is_on() {
     ok(&r);
     let dir = w.home.join("mcp/tickets");
     assert!(!dir.exists(), "tickets read with the MCP server off");
-    assert!(!w.gh().contains("comments(first: 50)"), "{}", w.gh());
+    let read = Op::Tickets(TicketsOp::Delta);
+    assert_eq!(w.site_calls(read), 0, "asked with the MCP server off");
     w.env("TEHAS_MCP", "1");
     let r = w.status();
     ok(&r);
+    assert!(w.site_calls(read) > 0, "not asked with the MCP server on");
     let t = fs::read_to_string(dir.join("7.json")).unwrap();
     assert_eq!(
         jq("[.kind, .number, .state, .body]", &t),
