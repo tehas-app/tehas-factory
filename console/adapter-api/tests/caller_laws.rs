@@ -1264,6 +1264,43 @@ fn a_site_on_a_host_that_hangs_is_down_after_five_seconds() {
 }
 
 #[test]
+fn a_host_that_takes_no_more_connections_is_down_after_five_seconds_or_at_a_stop() {
+    let dir = std::env::temp_dir().join(format!(
+        "cl-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    let dir = Law { path: dir };
+    // A queue of one that nobody takes from: the first caller fills it.
+    use rustix::net::{bind, listen, socket, AddressFamily, SocketAddrUnix, SocketType};
+    let host = socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("a socket");
+    let at = SocketAddrUnix::new(dir.join(Socket::Dispatch.name())).expect("a short path");
+    bind(&host, &at).expect("the laws may bind a socket");
+    listen(&host, 0).expect("the host listens");
+    let _first = connect(&dir);
+    // On a thread of its own, so a connect with no bound fails the law.
+    let dial = |stop: bool| {
+        let (dir, (tell, told)) = (dir.path.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            stop_on(stop.then(|| Arc::new(AtomicBool::new(true))));
+            let began = Instant::now();
+            let down = Connection::connect(&dir, Socket::Dispatch).err();
+            let _ = tell.send((down, began.elapsed()));
+        });
+        told.recv_timeout(Duration::from_secs(9))
+            .expect("the connect has a bound")
+    };
+    let (down, took) = dial(false);
+    let why = down.expect("a host that takes nobody is down").why;
+    assert!(why.contains("it takes no more connections"), "{why}");
+    assert!(took >= Duration::from_secs(4), "{took:?}");
+    let (down, took) = dial(true);
+    assert!(down.is_some());
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
 fn a_stop_ends_a_wait_at_once_and_sends_nothing_after_it() {
     let (dir, listener) = listening("told", Socket::Dispatch);
     let mut conn = connect(&dir);

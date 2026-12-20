@@ -2424,9 +2424,20 @@ impl<T: Given + Send + 'static> Handle<T> {
         call: Call<'_, T, W>,
         read: impl FnOnce(W) -> Got<R>,
     ) -> Got<R> {
-        past(self.until)?;
-        self.confirm()?;
-        match self.raw(Some(entry), call) {
+        self.ask_by(self.until, entry, call, read)
+    }
+
+    /// `ask` as one part of a served call that ends by `until`.
+    fn ask_by<W, R>(
+        &mut self,
+        until: Option<At>,
+        entry: &Entry,
+        call: Call<'_, T, W>,
+        read: impl FnOnce(W) -> Got<R>,
+    ) -> Got<R> {
+        past(until)?;
+        let until = self.confirm(until)?;
+        match self.raw_by(until, Some(entry), call) {
             Ok(Ok(value)) => {
                 let _bot = from::bot(self.bot);
                 read(value)
@@ -2445,20 +2456,29 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// confirmed, a handle's later writes ask no more; an unpinned handle
     /// asks nothing. The question is a read, never a write: the law counts
     /// no write sent while the project differs.
-    fn confirm(&mut self) -> Got<()> {
+    ///
+    /// Answers the time the write itself ends by: where the question was
+    /// asked, the two share the bound of one served call. With a bound of
+    /// its own the write could leave after the caller gave the call up and
+    /// looked whether it was made, and the caller would send it again.
+    fn confirm(&mut self, until: Option<At>) -> Got<Option<At>> {
         let Some(pin) = &mut self.pin else {
-            return Ok(());
+            return Ok(until);
         };
         if self.confirmed.get() {
-            return Ok(());
+            return Ok(until);
         }
-        let facts = pin.ask.ask(
+        let end = Some(cap(until));
+        let facts = pin.ask.ask_by(
+            end,
             &en_facts(),
             Box::new(|g, s, h| g.code_host().call_facts(s, h)),
             from::facts,
         );
         let id = pin.id.clone();
-        self.held(&id, facts)
+        self.held(&id, facts)?;
+        past(end)?;
+        Ok(end)
     }
 
     /// What the project's facts asked for the pin tell of `id`: a failed
@@ -2532,11 +2552,21 @@ impl<T: Given + Send + 'static> Handle<T> {
         entry: Option<&Entry>,
         call: Call<'_, T, W>,
     ) -> Result<Result<W, w::Outcome>, Fault> {
+        self.raw_by(self.until, entry, call)
+    }
+
+    /// `raw` as one part of a served call that ends by `until`.
+    fn raw_by<W>(
+        &self,
+        until: Option<At>,
+        entry: Option<&Entry>,
+        call: Call<'_, T, W>,
+    ) -> Result<Result<W, w::Outcome>, Fault> {
         // The handle's actor decides the entry as it enters: the mark of
         // a stranger's handle rides the call from `bound_end`, whatever
         // the port method named.
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, entry, self.bare);
+        bound_pass(&mut pass, until, entry, self.bare);
         let Pass { store, world, .. } = &mut *pass;
         call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
     }
@@ -2570,7 +2600,10 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// the asked order. `fails` tells its kind: a failed part answers its
     /// own keys, or any part that fails as a whole fails the read with
     /// that word, at once (Decided 131). Parts spend the call's own
-    /// hundred requests: past that cap, keys answer its cut (#5604).
+    /// hundred requests: past that cap, keys answer its cut (#5604). They
+    /// share one bound too, that of a served call, which is what the caller
+    /// waits for: a part not asked by then times out with nothing sent, and
+    /// the keys read before it keep their answers.
     fn batched<K: Clone + PartialEq, W, R>(
         &mut self,
         entry: &Entry,
@@ -2581,20 +2614,24 @@ impl<T: Given + Send + 'static> Handle<T> {
         mut read: impl FnMut(W) -> Got<(K, Got<R>)>,
     ) -> Got<Vec<(K, Got<R>)>> {
         past(self.until)?;
+        let end = Some(cap(self.until));
         let mut out = Vec::with_capacity(keys.len());
         let hundred = grant::Limits::default().call as usize;
         let parts = keys.len().div_ceil(words::ALIASED).min(hundred);
         for part in keys.chunks(words::ALIASED).take(hundred) {
             let nos = part.iter().filter_map(&word).collect::<Vec<_>>();
             let entry = entry.clone().with(words::numbers(&nos));
-            let got = match self.raw(Some(&entry), ask(part)) {
-                Ok(Ok(answered)) => {
-                    let _bot = from::bot(self.bot);
-                    out.extend(matched(part, answered, &mut read));
-                    continue;
-                }
-                Ok(Err(o)) => from::outcome(o),
-                Err(fault) => self.failed_at(&fault),
+            let got = match past(end) {
+                Err(late) => late,
+                Ok(()) => match self.raw_by(end, Some(&entry), ask(part)) {
+                    Ok(Ok(answered)) => {
+                        let _bot = from::bot(self.bot);
+                        out.extend(matched(part, answered, &mut read));
+                        continue;
+                    }
+                    Ok(Err(o)) => from::outcome(o),
+                    Err(fault) => self.failed_at(&fault),
+                },
             };
             if fails == PartFails::WholeRead {
                 return Err(got);
@@ -2754,13 +2791,14 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// itself, as `raw` counts nothing.
     fn given<W>(
         &self,
+        until: Option<At>,
         entry: &Entry,
         sums: &[&Sum],
         files: &dyn Blobs,
         call: Call<'_, T, W>,
     ) -> Got<Result<Result<W, w::Outcome>, Fault>> {
         let mut pass = lock(&self.pass);
-        bound_pass(&mut pass, self.until, Some(entry), self.bare);
+        bound_pass(&mut pass, until, Some(entry), self.bare);
         let Pass { store, world, .. } = &mut *pass;
         store.data_mut().files().give(sums, files)?;
         let answer = call(world.tehas_adapter_site(), &mut *store, self.handle);
@@ -3431,12 +3469,14 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
         if let Err(o) = past(self.writes.until) {
             return stopped(o);
         }
-        if let Err(o) = self.writes.confirm() {
-            return stopped(o);
-        }
+        let end = match self.writes.confirm(self.writes.until) {
+            Ok(end) => end,
+            Err(o) => return stopped(o),
+        };
         let key = to::ticket_key(key);
         let step = to::step(step);
-        match self.writes.raw(
+        match self.writes.raw_by(
+            end,
             Some(&entry),
             Box::new(move |g, s, h| g.ticket_writes().call_apply(s, h, &key, &step).map(Ok)),
         ) {
@@ -3460,8 +3500,9 @@ impl<T: Given + Send + 'static> TicketWrites for TicketWritesHandle<T> {
     fn prepare(&mut self) -> Result<(), Unprepared> {
         let entry = en_prepare();
         past(self.writes.until).map_err(Unprepared::from)?;
-        self.writes.confirm().map_err(Unprepared::from)?;
-        match self.writes.raw(
+        let end = (self.writes.confirm(self.writes.until)).map_err(Unprepared::from)?;
+        match self.writes.raw_by(
+            end,
             Some(&entry),
             Box::new(|g, s, h| g.ticket_writes().call_prepare(s, h).map(Ok)),
         ) {
@@ -4118,8 +4159,11 @@ impl<T: Http + Sinks + Given + Send + 'static> BlueprintWrites for BlueprintWrit
             Some(bot) if self.writes.ours => bot,
             _ => return Err(Outcome::Forbidden),
         };
-        past(self.writes.until)?;
-        self.writes.confirm()?;
+        // The read and the edit share the bound of one served call, as a
+        // pinned write does with its question (`Handle::confirm`).
+        let end = Some(cap(self.writes.until));
+        past(end)?;
+        self.writes.confirm(end)?;
         let read = self.reads.comments_by_id(std::slice::from_ref(id));
         let read = read.into_iter().find(|(k, _)| k == id).map(|(_, c)| c);
         own_comment(
@@ -4130,7 +4174,8 @@ impl<T: Http + Sinks + Given + Send + 'static> BlueprintWrites for BlueprintWrit
         let body = body.to_string();
         let markers = to::marker_edit(markers);
         let since = since.as_str().to_string();
-        self.writes.ask(
+        self.writes.ask_by(
+            end,
             &entry,
             Box::new(move |g, s, h| {
                 g.blueprint_writes()
@@ -4341,6 +4386,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
 
     /// The digests the filter takes, asked a hundred parts at most: more
     /// numbers than the parts hold answer the read's cut before any request.
+    /// The parts share the bound of one served call, as `Handle::batched`'s.
     fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
         let hundred = grant::Limits::default().call as usize;
         let nums = &filter.numbers;
@@ -4352,6 +4398,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
         } else {
             nums.chunks(words::ALIASED).take(hundred).collect()
         };
+        let end = Some(cap(self.0.until));
         let mut all = Vec::new();
         for numbers in parts {
             let mut f = filter.clone();
@@ -4360,7 +4407,8 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
             let arg = to::change_filter(&f);
             all.extend(
                 self.0
-                    .ask(
+                    .ask_by(
+                        end,
                         &entry,
                         Box::new(move |g, s, h| {
                             g.code_host().call_changes(s, h, &arg, bound.get())
@@ -4869,7 +4917,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostWritesHandle
     /// A push remote is held to the write handle's own pin.
     fn remote(&mut self, access: Access) -> Got<Remote> {
         if access == Access::Push {
-            self.writes.confirm()?;
+            self.writes.confirm(self.writes.until)?;
         }
         self.reads.remote(access)
     }
@@ -4994,12 +5042,13 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
             out
         };
         past(self.writes.until).map_err(stopped)?;
-        self.writes.confirm().map_err(stopped)?;
+        let end = self.writes.confirm(self.writes.until).map_err(stopped)?;
         let sums: Vec<&Sum> = p.files.iter().map(|(_, sum)| sum).collect();
         let proposal = to::proposal(p);
         match self
             .writes
             .given(
+                end,
                 &entry,
                 &sums,
                 files,

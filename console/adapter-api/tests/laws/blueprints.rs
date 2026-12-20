@@ -1318,3 +1318,77 @@ fn body_edits_together_whose_second_part_times_out_is_the_timeout() {
     );
     assert_eq!(site.calls(of), 2, "no part is asked past the failed one");
 }
+
+/// An adapter on `w` whose writes are pinned and whose every port call takes
+/// over a second, and the ends the shim gave those calls since last asked.
+fn slow(w: &World) -> (Adapter, impl Fn() -> Vec<At>) {
+    let ends = probe::Ends::default();
+    let gives = probe::HostGives {
+        bot: Arc::new(FACTORY_BOT.and_then(std::num::NonZeroU64::new)),
+        pin: Some(w.project_id()),
+        slow: Some(Arc::clone(&ends)),
+        ..probe::HostGives::new(Arc::new(SameItem))
+    };
+    let adapter = probe::made_linked(
+        FakeSite::new(w),
+        Lie::None,
+        Arc::default(),
+        probe::MEMORY,
+        probe::Kind::Forward,
+        gives,
+    )
+    .expect("the probe answers the world");
+    (adapter, move || std::mem::take(&mut *ends.lock().unwrap()))
+}
+
+/// The parts of a read of many keys share the one bound of a served call,
+/// which is what the caller waits for.
+#[test]
+fn the_parts_of_a_read_end_together() {
+    let (adapter, ends) = slow(&World::same_item());
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    ends();
+    assert_eq!(h.several(&nos, Depth::Cut { notes: 0 }).len(), 23);
+    let got = ends();
+    assert_eq!(got.len(), 3, "ten numbers to a part");
+    assert!(got.iter().all(|e| *e == got[0]), "{got:?}");
+
+    let mut h = adapter.code_host(&full(), C).unwrap();
+    let filter = ChangeFilter {
+        numbers: (1..=23).filter_map(ChangeNo::new).collect(),
+        ..Default::default()
+    };
+    ends();
+    h.changes(&filter, b(50)).expect("the changes are read");
+    let got = ends();
+    assert_eq!(got.len(), 3, "ten numbers to a part");
+    assert!(got.iter().all(|e| *e == got[0]), "{got:?}");
+}
+
+/// A write shares the bound with what is asked before it, the pin's question
+/// and the author of a comment: with one of its own it could go out after the
+/// caller gave it up, looked for it and sent it again.
+#[test]
+fn a_write_ends_with_the_questions_before_it() {
+    let (w, id) = commented(&World::same_item());
+    let (adapter, ends) = slow(&w);
+    let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+    ends();
+    h.comment(bp(first_blueprint(&w)), "a note", &[])
+        .expect("the note is made");
+    let got = ends();
+    assert_eq!(got.len(), 2, "the pin's question, then the write");
+    assert_eq!(got[0], got[1], "the write ends with its question");
+
+    let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+    ends();
+    edit(h.as_mut(), &id("the factory's")).expect("the comment is edited");
+    let got = ends();
+    assert_eq!(
+        got.len(),
+        4,
+        "the law's own read, the pin, the author, the edit"
+    );
+    assert_eq!(got[1], got[3], "the edit ends with the whole call");
+}

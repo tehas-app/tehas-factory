@@ -720,14 +720,14 @@ t_case "relay: no answer within TEHAS_RELAY_WAIT is exit 1 naming tehas-ask and 
 relay_reset
 wait=1 relay_shim "issue comment 3 --body hi"
 t_eq "$t_rc" 1
-t_eq "$(cat "$T/shim.err")" "tehas-ask: the host did not answer the relay"
+t_eq "$(cat "$T/shim.err")" "tehas-ask: the host did not answer the relay: whether it wrote is not known, read the issues before you ask again"
 t_eq "$(seen)" ""
 relay_reset
 T_ENV=(TEHAS_GH_BIN="$T/bin/gh" TEHAS_RELAY_DIR="$relay" TEHAS_RELAY_WAIT=1)
 t_run "sh -c 'mkdir \"\$1/res.\$\$\" && echo 0 >\"\$1/res.\$\$/rc\" && : >\"\$1/res.\$\$/done\" && exec \"\$2\" issue comment 3 -F \"\$3\"' sh '$relay' '$shim' '$T/body.md' 2>'$T/shim.err'"
 T_ENV=()
 t_eq "$t_rc" 1
-t_eq "$(cat "$T/shim.err")" "tehas-ask: the host did not answer the relay"
+t_eq "$(cat "$T/shim.err")" "tehas-ask: the host did not answer the relay: whether it wrote is not known, read the issues before you ask again"
 t_eq "$(ls -A "$relay")" ""
 
 t_done

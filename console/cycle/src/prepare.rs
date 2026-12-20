@@ -2273,7 +2273,7 @@ pub(crate) mod tests {
             restart: false,
             driver: None,
             console: String::new(),
-            writes: |_, _, _| Err(tehas_ports::Outcome::NotFound),
+            writes: |_, _, _, _| Err(tehas_ports::Outcome::NotFound),
             handles: crate::apply::world::handles,
             served: true,
         };

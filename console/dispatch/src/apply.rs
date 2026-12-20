@@ -51,7 +51,6 @@ pub struct Writer {
     pub row_not_begun: bool,
     /// The read the actions rest on.
     pub before: i64,
-    pub bound: Duration,
     /// How long `tehas_store_try` waits before it asks a busy store again.
     /// Production: 1 s, as the bash command sleeps.
     pub store_retry: Duration,
@@ -169,11 +168,11 @@ pub struct Wiring {
 /// label.
 pub type MarkOf = std::sync::Arc<dyn Fn(&str) -> Option<tehas_ports::Mark> + Send + Sync>;
 
-/// The wiring's map of the poll, made as [`HandlesOf`] makes the handles,
-/// from the same bound: the host builds the word to mark map at
+/// The wiring's map of the poll, made as [`HandlesOf`] makes the handles:
+/// the host builds the word to mark map at
 /// the site open and hands it to the poll (#3325). The library names
 /// no adapter (R8): the program's main.rs opens the site and inverts.
-pub type MarksOf = fn(home: &Path, repo: &str, bound: Duration, calls: Arc<AtomicU64>) -> MarkOf;
+pub type MarksOf = fn(home: &Path, repo: &str, calls: Arc<AtomicU64>) -> MarkOf;
 
 /// The wiring's word for a mark as the site spells its label. The queue's
 /// mapping renders marks back to the words the snapshot names them by.
@@ -197,23 +196,18 @@ pub type NamedLink = std::sync::Arc<dyn Fn(&[String]) -> Vec<LinkRead> + Send + 
 
 pub use tehas_core::journal::Handles;
 
-/// The wiring's handles of repository `repo` for the factory of `home`, each
-/// call bounded by `bound`, asked of the operator's site the program kept.
+/// The wiring's handles of repository `repo` for the factory of `home`,
+/// asked of the operator's site the program kept, whose host bounds each call.
 /// The library names no adapter (R8): the program's main.rs makes them.
 /// Each call the handles make is counted into `calls`, for the poll's cost.
-pub type HandlesOf = fn(
-    home: &Path,
-    repo: &str,
-    bound: Duration,
-    calls: Arc<AtomicU64>,
-) -> tehas_ports::Got<Handles>;
+pub type HandlesOf =
+    fn(home: &Path, repo: &str, calls: Arc<AtomicU64>) -> tehas_ports::Got<Handles>;
 
 /// The wiring's board of repository `repo`, made and counted as
 /// [`HandlesOf`] makes the handles.
 pub type BoardOf = fn(
     home: &Path,
     repo: &str,
-    bound: Duration,
     calls: Arc<AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>;
 
