@@ -82,7 +82,7 @@ use tehas_ports::{
     Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, GitRemote, Got, HappenedKind,
     Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
     MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, Named, NewBlueprint, NewChange,
-    NewTicket, OpenWork, Outcome, Part, Passing, PortName, Posted, ProjectId, ProjectName,
+    NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectId, ProjectName,
     Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
     Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
     TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
@@ -1634,6 +1634,26 @@ pub struct Adapter<T: 'static> {
     /// host remote's path is held to them. None until the host names the
     /// instance, or where it names none, which holds no path.
     project: Arc<Mutex<Option<InstanceWords>>>,
+    /// The downloads this pass sent itself (`Handle::sink`).
+    sunk: Sunk,
+}
+
+/// The meter's lines of the requests the shim sends in the component's
+/// place: the component answers the request of a sink and never carries
+/// it, so its own meter holds none of them.
+type Sunk = Arc<Mutex<Vec<MeterRow>>>;
+
+/// `rows` with the calls and points of `row` on the line of its caller,
+/// port and pool.
+fn metered(rows: &mut Vec<MeterRow>, row: &MeterRow) {
+    let line = |r: &&mut MeterRow| (r.caller, r.port, r.pool) == (row.caller, row.port, row.pool);
+    match rows.iter_mut().find(line) {
+        Some(r) => {
+            r.calls = r.calls.saturating_add(row.calls);
+            r.points = r.points.saturating_add(row.points);
+        }
+        None => rows.push(row.clone()),
+    }
 }
 
 pub use crate::lend::BotId;
@@ -1713,6 +1733,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             pin,
             bot,
             project: Arc::new(Mutex::new(None)),
+            sunk: Sunk::default(),
         })
     }
 
@@ -1868,6 +1889,8 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             Ok(Ok(handle)) => Ok(Handle {
                 pass: Arc::clone(&self.pass),
                 port,
+                caller,
+                sunk: Arc::clone(&self.sunk),
                 handle,
                 until: self.until,
                 trapped: Cell::new(0),
@@ -2260,12 +2283,18 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
         }
     }
 
-    /// The adapter's meter, each row read back; none where the call gave
-    /// no answer. A view shares its site's meter.
+    /// The adapter's meter, each row read back, none where the call gave
+    /// no answer, with the downloads the shim sent itself on their lines.
+    /// A view shares its site's meter.
     fn meter(&self) -> Vec<MeterRow> {
-        self.site_call(|g, s| g.call_meter(s))
+        let mut rows: Vec<MeterRow> = self
+            .site_call(|g, s| g.call_meter(s))
             .map(|rows| rows.into_iter().map(from::meter_row).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for row in self.sunk.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+            metered(&mut rows, row);
+        }
+        rows
     }
 
     /// `Mark::Unknown`, and a call that gave no answer, name `""`: the
@@ -2348,6 +2377,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
             pin: self.pin.clone(),
             bot: Arc::clone(&self.bot),
             project: Arc::clone(&self.project),
+            sunk: Arc::clone(&self.sunk),
         })
     }
 }
@@ -2359,6 +2389,9 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
 struct Handle<T: 'static> {
     pass: Arc<Mutex<Pass<T>>>,
     port: PortName,
+    /// Who opened the handle: the line its downloads are metered on.
+    caller: Caller,
+    sunk: Sunk,
     handle: ResourceAny,
     until: Option<At>,
     trapped: Cell<u32>,
@@ -2687,7 +2720,9 @@ impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
     /// handle's deadline it is not sent. The store's data is told the
     /// sink's bound first, as at every entry: the earlier of the
     /// handle's deadline and the sink's own cap, so the stream is held to
-    /// it and counted on its own.
+    /// it and counted on its own. It is one call and one point of the
+    /// meter, whatever becomes of it and however many redirects it
+    /// follows, as the component counts a request it carries itself.
     fn sink(
         &self,
         entry: &Entry,
@@ -2696,6 +2731,12 @@ impl<T: Http + Sinks + Given + Send + 'static> Handle<T> {
         into: &mut dyn std::io::Write,
     ) -> Did {
         past(self.until)?;
+        let mut row = MeterRow::new(self.caller, self.port, Pool::Calls);
+        (row.calls, row.points) = (1, 1);
+        metered(
+            &mut self.sunk.lock().unwrap_or_else(|p| p.into_inner()),
+            &row,
+        );
         let mut rec = Recorder { into, broke: false };
         let answer = {
             let mut pass = lock(&self.pass);
