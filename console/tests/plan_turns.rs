@@ -544,15 +544,17 @@ fn a_refine_session_s_drafted_plan_also_offers_file_as_a_new_issue() {
     let r = p.plan(&words);
     assert_eq!(r.rc, 0, "{}", r.out);
     let o = out(&p);
+    // The shown plan says nothing of later parts, so the question carries
+    // the third answer that files it and closes this issue.
     has(
         "the question",
         o.question_said(),
-        "this issue's text, `2` (File as a new issue) to file it as its own issue, or reply in your own words to change it.",
+        "this issue's text, `2` (File as a new issue) to file it as its own issue, `3` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.",
     );
     eq(
         "the options",
         &o.option_labels(),
-        r#"["Update this issue","File as a new issue"]"#,
+        r#"["Update this issue","File as a new issue","File as a new issue and close this one"]"#,
     );
 }
 
@@ -658,6 +660,49 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
     .unwrap();
     assert_eq!(got, want, "{}", out_text(&p));
     // The one write the site took for it.
+    let opened =
+        p.w.site_world()
+            .wrote()
+            .into_iter()
+            .filter(|x| matches!(x.what, tehas_ports::Write::OpenBlueprint(_)))
+            .count();
+    assert_eq!(opened, 1);
+    assert!(!p.t().join("keep/filing").exists());
+    eq(
+        "the kept exit",
+        read(p.t().join("keep/exit")).trim_end_matches('\n'),
+        "12",
+    );
+}
+
+/// The tick that files and closes: the plan is filed the same way, and the
+/// document says the original is to be closed, so a later poll closing it
+/// reads that from the kept outcome and not from the answer.
+#[test]
+fn a_tick_on_file_and_close_files_on_the_host_and_says_the_close() {
+    let p = Plan::new("file-close");
+    p.shown();
+    p.runner_keeps("{\"turn\":2}");
+    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
+    let r = p.plan(&p.first_words());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    p.clear_docker_calls();
+    let answer = answer_at(
+        &p,
+        "answer.md",
+        "alice chose: File as a new issue and close this one",
+    );
+    let words = p.later_words(&answer);
+    let r = p.plan(&words);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(p.containers(), 0, "{}", r.out);
+    let link = "https://fake.test/acme/widget/b/8";
+    let got: serde_json::Value = serde_json::from_str(&out_text(&p)).unwrap();
+    let want: serde_json::Value = serde_json::from_str(&format!(
+        r#"{{"session":"abc-123","text":"Filed {link}: Faster search.","question":null,"filed":["{link}"],"close":true}}"#
+    ))
+    .unwrap();
+    assert_eq!(got, want, "{}", out_text(&p));
     let opened =
         p.w.site_world()
             .wrote()

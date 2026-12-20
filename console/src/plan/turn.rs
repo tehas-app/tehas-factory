@@ -470,11 +470,26 @@ pub(super) fn first(keep: &str, what: &str, kind: Option<&str>, issue: &str) -> 
     owned(&words)
 }
 
-/// Whether an answer ticked filing the plan, on any of its lines.
+/// Whether an answer line is a tick of the option `label`, as the
+/// dispatcher writes it.
+fn chose(answer: &[u8], label: &str) -> bool {
+    let said = format!(" chose: {label}");
+    answer
+        .split(|b| *b == b'\n')
+        .any(|line| line.ends_with(said.as_bytes()))
+}
+
+/// Whether an answer ticked filing the plan, on any of its lines. The tick
+/// that also closes the original files the plan the same way.
 pub(super) fn chose_to_file(answer: &[u8]) -> bool {
-    answer.split(|b| *b == b'\n').any(|line| {
-        line.ends_with(b" chose: File as a new issue") || line.ends_with(b" chose: File this plan")
-    })
+    chose(answer, "File as a new issue")
+        || chose(answer, "File this plan")
+        || chose(answer, tehas_core::plan::FILE_AND_CLOSE)
+}
+
+/// Whether the tick to file also said that the original has nothing left.
+pub(super) fn chose_close_and_file(answer: &[u8]) -> bool {
+    chose(answer, tehas_core::plan::FILE_AND_CLOSE)
 }
 
 pub(super) fn later(
@@ -775,6 +790,7 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
         Path::new(keep),
         &answer.to_string(),
         turn.refine,
+        false,
     ) {
         Ok(said) => said,
         Err(why) => {
@@ -1114,6 +1130,20 @@ mod tests {
         ));
         assert!(!chose_to_file(b"alice chose: File this plan, but later\n"));
         assert!(!chose_to_file(b"alice chose: File this plan\r\n"));
+        assert!(!chose_to_file(b"alice chose: Update this issue\n"));
+    }
+
+    /// The tick that files and closes is a tick to file too, and the close
+    /// is known only from its own line.
+    #[test]
+    fn a_tick_to_file_and_close_files_and_says_the_close() {
+        let close = b"alice chose: File as a new issue and close this one\n";
+        assert!(chose_to_file(close));
+        assert!(chose_close_and_file(close));
+        assert!(!chose_close_and_file(b"alice chose: File as a new issue\n"));
+        assert!(!chose_close_and_file(
+            b"alice chose: File as a new issue and close this one, but later\n"
+        ));
         assert!(!chose_to_file(b"alice chose: Update this issue\n"));
     }
 

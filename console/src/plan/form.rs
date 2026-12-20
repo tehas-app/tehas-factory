@@ -131,7 +131,7 @@ mod tests {
     fn drafted(title: &str, spec: &str, refine: bool) -> Turn {
         let keep = TestDir::new("plan-form");
         let ran = json!({"text": "Drafted.", "title": title, "spec": spec, "questions": []});
-        let out = outcome(12, "abc", &keep, &ran.to_string(), refine).unwrap();
+        let out = outcome(12, "abc", &keep, &ran.to_string(), refine, false).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         Turn {
             clear: v["clear"] == true,
@@ -152,7 +152,9 @@ mod tests {
                 keep,
                 ..
             } = drafted(title, spec, true);
-            assert_eq!(options, 2, "{asked}");
+            // Neither draft has a Later parts section: the person is also
+            // offered to file it and close the issue (plan.rs).
+            assert_eq!(options, 3, "{asked}");
 
             let was = json!({"title": "A checked division", "body": "Divide."}).to_string();
             let v: Value = serde_json::from_str(&update("abc", &keep, &was).unwrap()).unwrap();

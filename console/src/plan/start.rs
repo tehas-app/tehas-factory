@@ -238,8 +238,9 @@ fn chose_update(keep: &str, answer: &str) -> bool {
             .any(|line| line.ends_with(format!(" chose: {}", tehas_core::plan::UPDATE).as_bytes()))
 }
 
-/// After a drafted plan, an answer that ticked "File as a new issue" runs no
-/// container either: the host files the plan the turn showed (file.rs).
+/// After a drafted plan, an answer that ticked "File as a new issue", or the
+/// answer that files it and closes the issue, runs no container either: the
+/// host files the plan the turn showed (file.rs).
 fn chose_file(keep: &str, answer: &str) -> bool {
     captured(&format!("{keep}/exit")) == "12"
         && turn::chose_to_file(&fs::read(answer).unwrap_or_default())
@@ -283,6 +284,10 @@ fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
         }
         crate::wiring::Settled::Direct => return refuse(format!("tehas plan: {NO_SITE_FILING}")),
     };
+    // The answer decides whether the original is to be closed with the
+    // filing; it is read once here and named on the outcome, which is what
+    // the dispatcher keeps when this try's answer is gone.
+    let close = turn::chose_close_and_file(&fs::read(&w.answer).unwrap_or_default());
     let filed = match ports {
         Some((mut read, mut write)) => {
             file::file(Path::new(&w.keep), &w.session, &mut *read, &mut *write)
@@ -294,7 +299,7 @@ fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
     let (doc, rc) = match filed {
         Filed::At { link, title } => {
             let ran = serde_json::json!({"url": link.as_str(), "title": title}).to_string();
-            match super::outcome(0, &w.session, Path::new(&w.keep), &ran, false) {
+            match super::outcome(0, &w.session, Path::new(&w.keep), &ran, false, close) {
                 Ok(doc) => (doc, 0),
                 Err(why) => (failed(&w.session, &why), 2),
             }
@@ -939,8 +944,63 @@ mod tests {
         fs::write(dir.join("exit"), "12\n").unwrap();
         assert!(chose_file(&keep, &answer));
         assert!(!chose_update(&keep, &answer));
+        // The tick that also closes the issue files it the same way.
+        fs::write(
+            &answer,
+            "alice chose: File as a new issue and close this one\n",
+        )
+        .unwrap();
+        assert!(chose_file(&keep, &answer));
+        assert!(turn::chose_close_and_file(
+            &fs::read(&answer).unwrap_or_default()
+        ));
         fs::write(dir.join("exit"), "11\n").unwrap();
         assert!(!chose_file(&keep, &answer));
+    }
+
+    /// The tick that files and closes is a filing whose document says the
+    /// original is to be closed; an ordinary filing says nothing of it. The
+    /// plan is opened once either way.
+    #[test]
+    fn the_filing_of_a_tick_that_closes_says_the_original_closes() {
+        for (words, closes) in [
+            ("alice chose: File as a new issue", false),
+            ("alice chose: File as a new issue and close this one", true),
+        ] {
+            let world = tehas_ports::fake::World::new().ticket(7, |t| t.title("Widgets"));
+            reset_law_counters();
+            LAW_WORLD.with(|w| *w.borrow_mut() = Some(world.clone()));
+            let dir = keep_with_draft("plan-writes-close");
+            let out = dir.join("out.json");
+            let answer = dir.join("answer.md");
+            fs::write(&answer, format!("{words}\n")).unwrap();
+            let mut w = law_words(dir.path(), &out);
+            w.answer = answer.display().to_string();
+            let branch = branch_over(&|_| None, None);
+            assert_eq!(file_plan_on(&w, &branch), 0, "{words}");
+            let said: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&out).expect("the document is written"))
+                    .expect("the document is JSON");
+            assert!(
+                said["filed"].is_array(),
+                "{words}: the plan was not filed: {said}"
+            );
+            assert_eq!(
+                said.get("close") == Some(&serde_json::json!(true)),
+                closes,
+                "{words}: {said}"
+            );
+            let site = tehas_ports::fake::FakeSite::new(&world);
+            use tehas_ports::{Actor, Caller, Scope, Site, Within};
+            let mut b = site
+                .blueprints(&Actor::Ours(Scope::Full), Caller::new("law"))
+                .expect("the world answers the blueprints reads");
+            let first = std::num::NonZeroU32::new(20).unwrap();
+            let hits = b
+                .search(LAW_TITLE, Within::Titles, None, first)
+                .expect("the search answers");
+            assert_eq!(hits.items.len(), 1, "{words}: the plan is filed once");
+        }
     }
 
     /// What a host's filing writes for the dispatcher: the turn's document of
