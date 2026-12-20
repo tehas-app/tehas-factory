@@ -249,7 +249,10 @@ version to move to.
 3. check the tarball against the `.sha256` and the signature against the key
    built into tehas, `host/release/minisign.pub` when the release was built,
    never `~/tehas/release/minisign.pub` or a key in the download. An instance
-   that names another repository still checks with this key. A download that fails either check is not unpacked. With
+   that names another repository still checks with this key. The signature's
+   trusted comment has to name this version and this file, whole: a file that
+   the release key signed under another name or for another version is refused.
+   A download that fails one of these checks is not unpacked. With
    no `minisign` on the host it stops (`sudo apt-get install minisign`);
 4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
    anything but files and directories under `tehas-<version>/`;

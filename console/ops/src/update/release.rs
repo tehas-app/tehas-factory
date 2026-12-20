@@ -28,6 +28,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
+use tehas_core::release::Package;
 use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
 use tehas_ports::{
@@ -273,10 +274,6 @@ fn arch() -> Result<&'static str, String> {
         };
         format!("this machine has no tehas release to download: releases are published for x86_64 only, and uname -m says {said}")
     })
-}
-
-fn tarball_of(tag: &str, arch: &str) -> String {
-    format!("tehas-{tag}-linux-{arch}.tar.gz")
 }
 
 /// A .sha256 names the tarball and nothing else, so the check is of this file.
@@ -607,12 +604,14 @@ fn download(site: Releases, repo: &str, tag: &str, dir: &Path, names: &[String])
     true
 }
 
-/// Both checks of a download; false when either cannot say yes.
-fn verify(dir: &Path, tarball: &str) -> bool {
-    verify_with(dir, tarball, "minisign")
+/// The checks of a download: its sum, its signature, and that the signature
+/// says this tag and this file. False when one cannot say yes.
+fn verify(dir: &Path, package: &Package) -> bool {
+    verify_with(dir, package, "minisign")
 }
 
-fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
+fn verify_with(dir: &Path, package: &Package, minisign: &str) -> bool {
+    let tarball = package.file.as_str();
     let sums = format!("{tarball}.sha256");
     let signature = format!("{tarball}.minisig");
     for name in [tarball, &sums, &signature] {
@@ -645,24 +644,34 @@ fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
         ));
         return false;
     }
+    // -Q prints the trusted comment and nothing else, once the signature
+    // holds. The comment is never read out of the .minisig: a line added to
+    // that file would be read too.
     let ran = Command::new(minisign)
-        .args(["-q", "-V", "-p"])
+        .args(["-Q", "-V", "-p"])
         .arg(&key)
         .arg("-m")
         .arg(dir.join(tarball))
         .arg("-x")
         .arg(dir.join(&signature))
-        .stdout(Stdio::null())
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .output();
     match ran {
         Err(_) => {
             fault("minisign is not installed, so the signature cannot be checked (sudo apt-get install minisign)");
             false
         }
-        Ok(s) if !s.success() => {
+        Ok(said) if !said.status.success() => {
             fault(&format!(
                 "{tarball} is not signed by the release key built into tehas (host/release/minisign.pub)"
+            ));
+            false
+        }
+        Ok(said) if said.stdout != format!("{}\n", package.comment).as_bytes() => {
+            fault(&format!(
+                "the signature of {tarball} is of another file or another version: it does not say {}",
+                package.comment
             ));
             false
         }
@@ -1067,10 +1076,10 @@ fn bring(site: Releases, host: &Host, target: &str, tree: &Path, arch: &str) -> 
         tell("release: cannot make a directory to download into; nothing was changed");
         return 1;
     };
-    let tarball = tarball_of(target, arch);
-    let brought = fetch(site, target, &download, &tarball)
-        && verify(&download, &tarball)
-        && unpack(host, target, &download, &tarball);
+    let package = release::old_package(target, arch);
+    let brought = fetch(site, target, &download, &package.file)
+        && verify(&download, &package)
+        && unpack(host, target, &download, &package.file);
     let _ = fs::remove_dir_all(&download);
     if !brought {
         tell(&format!(
@@ -1755,10 +1764,6 @@ mod tests {
         assert_eq!(arch_of("arm64"), None);
         assert_eq!(arch_of("riscv64"), None);
         assert_eq!(arch_of(""), None);
-        assert_eq!(
-            tarball_of("v1.2.0", "x86_64"),
-            "tehas-v1.2.0-linux-x86_64.tar.gz"
-        );
     }
 
     #[test]
@@ -1835,32 +1840,59 @@ mod tests {
 
     // A download as a release gives it, a key on the host that is not the
     // release key, and a minisign that answers `rc` when it is handed the key
-    // built into tehas and 1 for any other.
-    fn signed(d: &super::super::testing::Dir, rc: u8) -> (String, PathBuf) {
-        let t = "tehas-v1.2.0-linux-x86_64.tar.gz".to_string();
+    // built into tehas and 1 for any other. As the real one does with -Q, it
+    // says the trusted comment, here the .minisig's first line, when `rc` is 0.
+    fn signed(d: &super::super::testing::Dir, rc: u8) -> (Package, PathBuf) {
+        let package = release::old_package("v1.2.0", "x86_64");
+        let t = &package.file;
         d.file(format!("dl/{t}"), "a release\n");
-        let (_, sum) = output(
-            Command::new("sha256sum")
-                .arg(&t)
-                .current_dir(d.0.join("dl")),
-        );
+        let (_, sum) = output(Command::new("sha256sum").arg(t).current_dir(d.0.join("dl")));
         d.file(format!("dl/{t}.sha256"), &format!("{sum}\n"));
-        d.file(format!("dl/{t}.minisig"), "signed\n");
+        d.file(format!("dl/{t}.minisig"), &format!("{}\n", package.comment));
         d.file("home/release/minisign.pub", "a key a release left\n");
         d.file("built-in.pub", release::KEY);
         let stub = d.0.join("minisign");
         let script = format!(
-            "#!/bin/sh\nk=\nwhile [ $# -gt 0 ]; do [ \"$1\" != -p ] || k=$2; shift; done\ncmp -s \"$k\" '{}' || exit 1\nexit {rc}\n",
+            "#!/bin/sh\nk=\nx=\nQ=\nwhile [ $# -gt 0 ]; do case $1 in -p) k=$2 ;; -x) x=$2 ;; -Q) Q=1 ;; esac; shift; done\ncmp -s \"$k\" '{}' || exit 1\n[ {rc} = 0 ] || exit {rc}\n[ -z \"$Q\" ] || head -n 1 \"$x\"\n",
             d.0.join("built-in.pub").display()
         );
         tehas_core::testing::write_exe(&stub, script).unwrap();
-        (t, stub)
+        (package, stub)
     }
 
     #[test]
     fn a_download_passes_only_with_both_checks() {
         let d = dir("verify-good");
         let (t, stub) = signed(&d, 0);
+        assert!(verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
+    }
+
+    #[test]
+    fn the_whole_comment_is_compared() {
+        let d = dir("verify-comment");
+        let (t, stub) = signed(&d, 0);
+        let sig = format!("dl/{}.minisig", t.file);
+        let good = t.comment.as_str();
+        // The release key signed each of these: another tag, another file,
+        // the other name's word, a part of the comment or more than it.
+        for said in [
+            release::old_package("v1.1.0", "x86_64").comment,
+            release::new_package("v1.2.0", "x86_64").comment,
+            good.replacen("tehas ", "tehas-factory ", 1),
+            "tehas v1.2.0 install".to_string(),
+            "tehas v1.2.0".to_string(),
+            format!("{good} "),
+            format!(" {good}"),
+            format!("{good}.sha256"),
+            String::new(),
+        ] {
+            d.file(&sig, &format!("{said}\n{good}\n"));
+            assert!(
+                !verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()),
+                "{said:?}"
+            );
+        }
+        d.file(&sig, &format!("{good}\n"));
         assert!(verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
     }
 
@@ -1882,7 +1914,7 @@ mod tests {
     fn a_sum_that_does_not_match_stops_before_the_signature() {
         let d = dir("verify-bad-sum");
         let (t, stub) = signed(&d, 0);
-        d.file(format!("dl/{t}"), "tampered\n");
+        d.file(format!("dl/{}", t.file), "tampered\n");
         assert!(!verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
     }
 
@@ -1891,7 +1923,7 @@ mod tests {
         for gone in ["tar.gz", "tar.gz.sha256", "tar.gz.minisig"] {
             let d = dir(&format!("verify-{gone}"));
             let (t, stub) = signed(&d, 0);
-            let name = t.replace("tar.gz", gone);
+            let name = t.file.replace("tar.gz", gone);
             fs::remove_file(d.0.join("dl").join(name)).unwrap();
             assert!(!verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
         }
