@@ -414,37 +414,6 @@ fn attention_off(writes: &mut dyn Writes, key: NonZeroU64, wait: Duration) -> Re
     }
 }
 
-/// Three tries of `program`, each under `bound`, `wait` between them. A
-/// failure whose error stream `done_if` accepts is taken as done.
-#[cfg(test)]
-fn ask(
-    program: &str,
-    args: &[String],
-    bound: Duration,
-    wait: Duration,
-    done_if: Option<fn(&str) -> bool>,
-) -> Result<String, String> {
-    use tehas_core::call::{gh_why, GRACE};
-    let mut why = String::new();
-    for attempt in 1..=3 {
-        let r = run_full(program, args, None, bound, GRACE, &[]);
-        // A call stopped by a signal or killed at its bound proves nothing,
-        // whatever its error stream holds (Q6 place 8).
-        let exited = r.status.is_some_and(|c| (0..128).contains(&c));
-        if r.ok() || done_if.is_some_and(|f| exited && f(&r.err)) {
-            return Ok(r.out);
-        }
-        why = match r.status {
-            None | Some(137) => format!("no answer within {}s", bound.as_secs()),
-            Some(c) => format!("exit {c}{}", gh_why(&r.err)),
-        };
-        if attempt < 3 {
-            std::thread::sleep(wait);
-        }
-    }
-    Err(why)
-}
-
 fn exit_code(s: ExitStatus) -> i32 {
     s.code()
         .or_else(|| s.signal().map(|n| 128 + n))
@@ -691,14 +660,6 @@ mod tests {
     use std::time::Instant;
     use tehas_core::testdir::TestDir;
 
-    fn sh(script: &str) -> Vec<String> {
-        vec!["-c".to_string(), script.to_string()]
-    }
-
-    /// The words real gh writes when a label is not there; the tests below
-    /// answer with them, kept in one place.
-    const GH_NOT_FOUND_WORDS: &str = "gh: Not Found (HTTP 404)";
-
     /// A stop that comes while the label is taken off leaves no wait and no
     /// further try.
     #[test]
@@ -790,125 +751,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_call_that_never_answers_ends_at_its_bound() {
-        let began = std::time::Instant::now();
-        let got = ask(
-            "sh",
-            &sh("exec sleep 30"),
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("no answer within 1s".to_string()));
-        assert!(
-            began.elapsed() < Duration::from_secs(15),
-            "{:?}",
-            began.elapsed()
-        );
-    }
-
-    #[test]
-    fn a_failed_call_says_how_it_failed() {
-        let got = ask(
-            "sh",
-            &sh("echo 'HTTP 502: Bad Gateway' >&2; exit 1"),
-            Duration::from_secs(10),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("exit 1: HTTP 502".to_string()));
-        let got = ask(
-            "sh",
-            &sh("printf '{}'"),
-            Duration::from_secs(10),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Ok("{}".to_string()));
-    }
-
-    /// Q6 place 8: a removal killed by a signal is no removal done, though
-    /// its error stream says what `says_not_found` accepts, in the words
-    /// real gh writes: each try is made, and it fails.
-    #[test]
-    fn a_killed_call_that_says_not_found_is_not_done() {
-        for signal in ["KILL", "TERM"] {
-            let d = TestDir::new("supervise-ask-killed");
-            let calls = d.join("calls");
-            let script = stand_in(
-                &d,
-                &format!(
-                    "echo x >>'{}'\necho '{words}' >&2\nkill -{signal} $$\n",
-                    calls.display(),
-                    words = GH_NOT_FOUND_WORDS
-                ),
-            );
-            let args = strings(&["sh", &script], &["api"]);
-            let got = ask(
-                "sh",
-                &args,
-                ASK_BOUND,
-                Duration::ZERO,
-                Some(tehas_core::forge::says_not_found),
-            );
-            assert!(got.is_err(), "{signal}: {got:?}");
-            assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n", "{signal}");
-        }
-    }
-
-    #[test]
-    fn a_failure_that_says_it_is_done_is_done_at_the_first_try() {
-        let d = TestDir::new("supervise-ask-gone");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{}'\necho '{words}' >&2\nexit 1\n",
-                calls.display(),
-                words = GH_NOT_FOUND_WORDS
-            ),
-        );
-        let args = strings(&["sh", &script], &["api"]);
-        let got = ask(
-            "sh",
-            &args,
-            ASK_BOUND,
-            Duration::ZERO,
-            Some(tehas_core::forge::says_not_found),
-        );
-        assert!(got.is_ok(), "{got:?}");
-        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\n");
-        let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, None);
-        assert_eq!(got, Err("exit 1: HTTP 404".to_string()));
-    }
-
-    /// The words inside another reason are no 404: the label may still be
-    /// on, so the removal is not done and each try is made. The one reading
-    /// of a 404, `says_not_found`, decides, not the presence of the words.
-    #[test]
-    fn a_failure_that_mentions_not_found_in_a_sentence_is_not_done() {
-        let d = TestDir::new("supervise-ask-not-found-word");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{}'\necho 'gh: could not reach the api; it said Not Found' >&2\nexit 1\n",
-                calls.display()
-            ),
-        );
-        let args = strings(&["sh", &script], &["api"]);
-        let got = ask(
-            "sh",
-            &args,
-            ASK_BOUND,
-            Duration::ZERO,
-            Some(tehas_core::forge::says_not_found),
-        );
-        assert!(got.is_err(), "{got:?}");
-        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n");
-    }
-
     /// The site of #7, open or closed, or #7 a pull request.
     fn number_of(w: &tehas_ports::fake::World) -> Number {
         use tehas_ports::{Actor, Caller, Scope, Site};
@@ -985,7 +827,7 @@ mod tests {
         assert_eq!((got, asked), (Ok(Err(refused)), 1));
     }
 
-    /// A stand-in for docker or gh: `sh <script>`, so no test runs a file it
+    /// A stand-in for docker: `sh <script>`, so no test runs a file it
     /// has just written.
     fn stand_in(d: &TestDir, body: &str) -> String {
         let p = d.join("stand-in.sh");
@@ -1020,55 +862,6 @@ mod tests {
         );
         let script = stand_in(&d, "echo 'not-a-commit|x'\n");
         assert_eq!(commit_of(&["sh", &script], "img", READ_BOUND), None);
-    }
-
-    #[test]
-    fn a_github_that_does_not_answer_is_three_bounded_tries() {
-        let d = TestDir::new("supervise-ask-hangs");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!("echo \"$*\" >>'{}'\nexec sleep 30\n", calls.display()),
-        );
-        let began = Instant::now();
-        let got = ask(
-            "sh",
-            &strings(&["sh", &script], &["api", "repos/acme/widget/issues/7"]),
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("no answer within 1s".to_string()));
-        assert!(
-            began.elapsed() < Duration::from_secs(20),
-            "{:?}",
-            began.elapsed()
-        );
-        assert_eq!(
-            fs::read_to_string(&calls).unwrap(),
-            "api repos/acme/widget/issues/7\n".repeat(3)
-        );
-    }
-
-    #[test]
-    fn a_github_that_answers_late_in_its_tries_is_heard() {
-        let d = TestDir::new("supervise-ask");
-        let count = d.join("count");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{c}'\n[ \"$(wc -l <'{c}')\" -ge 3 ] || exit 1\necho '{{\"state\":\"open\"}}'\n",
-                c = count.display()
-            ),
-        );
-        let got = ask(
-            "sh",
-            &strings(&["sh", &script], &["api", "repos/acme/widget/issues/7"]),
-            ASK_BOUND,
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got.unwrap().trim(), r#"{"state":"open"}"#);
     }
 
     #[test]

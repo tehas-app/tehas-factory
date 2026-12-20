@@ -511,6 +511,54 @@ reads them there. A candidate or a final without those lines is not tagged.
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it
 through a plain `tehas update` until a newer release is out.
 
+### Withdrawing a plugin version
+
+A bad version of the adapter's plugin, the github plugin the release pins in
+`api/adapter/component.pin`, is withdrawn by a patch release of tehas. The
+steps:
+
+1. **The plugin.** A fixed release is tagged, or an earlier good release
+   that fits the same core is chosen. The bad release stays published:
+   `tehas update` first fetches the package of the release that is running,
+   so deleting it would stop the update that replaces it. A published
+   release cannot be changed, so a fix is always a new version, tagged on
+   the plugin's main. It is published before the factory is tagged, since
+   the factory's release job downloads it.
+2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
+   move together in one pull request, with the release law's constants in
+   `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
+   are gate files, approved by a maintainer. Write the new `tag`, `commit`
+   and `asset-sha256` into `component.pin` by hand. Then
+   `cargo xtask adapter-vet --package <tgz> --write` checks the package
+   against them and writes the rest of the pin and the entry. The constants
+   in `lane.rs` are changed by hand. A patch never waits for the tool.
+   - **By hand:** download the release. Check its provenance (the plugin's
+     release workflow, the tag, the commit), that the commit is on the
+     plugin's main, and every file against the package's index. Stop if the
+     origins, the grants or the world differ from the vetted entry: a
+     person decides. Then write the values and run the laws of the pin, the
+     entry, the adapter host and the update.
+   - **A second read:** a second person or session works out the values
+     again. A change that the tool does not call `same`, a return to an
+     earlier plugin and every change made by hand also get a security read.
+3. **The checks.** The full release gate, then a green chain run on the
+   signed candidate ([Prereleases](#prereleases)).
+4. **The tag.** A maintainer cuts the candidate. The owner tags the
+   final patch.
+5. **Industry.** It always needs a patch of its own, since its hosts run the
+   same plugin. Its adapter pin and its vendored tehas move together, then
+   it is tagged.
+6. **The hosts.** Industry first, then its factories: industry reads a
+   factory's release through its own plugin, so it cannot fetch the fixed
+   one while the bad plugin is still in it. Industry's own upgrade needs no
+   plugin. A factory alone runs `tehas update`.
+7. **A factory alone whose plugin cannot read releases.** As root, run the
+   first install's script for that version, without its bootstrap:
+   `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- --version <fixed> --no-bootstrap <user>`.
+   It puts the release in `~<user>/tehas/versions/<fixed>` and points
+   `~<user>/tehas/current` at it. Then, as the user, run
+   `~/tehas/current/install.sh`: until it has run, the bad plugin stays in use.
+
 ### The installer
 
 `host/release/get` is the first install of a host, a POSIX shell script
@@ -523,26 +571,32 @@ curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/r
 From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
 and their `.minisig` files only: the installer is inside each tarball, at
 its `<top>/host/release/install`, and no longer published beside it. A
-release from v2.2.0-alpha.7 through 2.2 publishes six files: the same tree
+release from v2.2.0-alpha.8 through 2.2 publishes six files: the same tree
 twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
 host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`
 names) of this machine: the asset is `tehas-<version>-linux-<arch>.tar.gz`,
-`<arch>` the architecture `uname -m` answers. The release workflow builds for
+`<arch>` the architecture `uname -m` answers. From 2.3 on it is
+`tehas-factory-<version>-linux-<arch>.tar.gz`. The release workflow builds for
 `x86_64` only, with `amd64` read as that. A machine whose `uname -m` says
 anything else, `aarch64` among them, stops before anything is downloaded,
 with the words it answered, and the machine is checked before `minisign` is
 installed. It installs `minisign` with apt-get when the host has none, and
 checks the `.sha256` and the signature with the key written
 into it, which `test/release_install_test.sh` keeps equal to
-`host/release/minisign.pub`. Only after both checks pass does it extract the
+`host/release/minisign.pub`. The signature's trusted comment has to name this
+version and this file, whole. Only after these checks pass does it extract the
 release's own installer from the checked tarball, as a regular file at its
 exact path, and run it with `--from`, the resolved `--version` and the
 arguments it was given; `--from` itself is refused here (64), because get
-exists to download. Nothing from the download runs before both checks pass.
-The installer checks the `.sha256` and the signature again before it unpacks
-anything. It runs that release's `bootstrap.sh root <user>` (not with
-`--no-bootstrap`), then puts the release in
+exists to download. Nothing from the download runs before they pass.
+The installer downloads nothing: without `--from` it stops with 64 and names
+get. It takes the files under the name `tehas-factory-<version>` when one of
+them is in the directory, and under the older name `tehas-<version>` when none
+is. A set that is not whole, or fails a check, stops it: the other name is not
+tried. It checks the `.sha256`, the signature and the signature's comment
+again before it unpacks anything. It runs that release's
+`bootstrap.sh root <user>` (not with `--no-bootstrap`), then puts the release in
 `~<user>/tehas/versions/<version>`, points `~<user>/tehas/current` at it,
 gives both to the user and says to run `tehas setup` as that user. A failed
 check or a failed `bootstrap.sh` puts nothing in the user's home. The adapter

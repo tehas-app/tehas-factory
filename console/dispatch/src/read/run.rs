@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tehas_core::call::{self, store_executable, store_failed, store_failure, word_of, GRACE};
 pub use tehas_core::call::{
-    gh_env, gh_why, run, run_grace, run_grace_env, run_input, run_input_bounded, run_input_env,
-    run_quiet, wait, Ran,
+    run, run_grace, run_grace_env, run_input, run_input_bounded, run_input_env, run_quiet, wait,
+    Ran,
 };
 use tehas_core::verb::Verb;
 

@@ -861,17 +861,6 @@ impl Accounts {
     }
 }
 
-/// [`Accounts::from_env_checked`]'s vouch of `v`. A list that names no
-/// account vouches nothing: a read deep in a call cannot stop its program,
-/// and the stop belongs to the entry that reads the list, as the dispatcher
-/// does. Every check of the list reads this same environment, so a process
-/// whose list is empty counts nobody there either.
-pub fn vouch(v: &mut Value) {
-    if let Ok(a) = Accounts::from_env_checked() {
-        a.vouch(v);
-    }
-}
-
 /// The line a doubt says, once a process for each login, id and reason.
 pub fn says(login: &str, id: Option<u64>, doubt: &Doubt) -> String {
     match doubt {

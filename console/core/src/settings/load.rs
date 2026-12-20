@@ -79,7 +79,6 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_FINISH_CMD",
     "TEHAS_DISPATCH_CMD",
     "TEHAS_HEALTH_CMD",
-    "TEHAS_TIDY_WAIT",
     "TEHAS_ANALYTICS_WAIT",
     "TEHAS_FROM_POLL",
     "TEHAS_GH_TOKEN",
@@ -773,19 +772,6 @@ fn carried_settings(vars: &mut Vars, host: &mut dyn Host) {
     }
 }
 
-/// The names tehas gives its own children, which an instance may not set:
-/// the sweep has dropped them from the environment, so one set here came
-/// from instance.env. Each is warned of once and dropped.
-fn internal_names(vars: &mut Vars, host: &mut dyn Host) {
-    let name = crate::forge::GH_NO_RETRY.0;
-    if vars.is_set(name) {
-        host.warn(&format!(
-            "{name} is no setting: tehas's own gh calls set it; remove it from the instance"
-        ));
-    }
-    vars.unset(name.as_bytes());
-}
-
 /// One warning for each name the instance gave that starts with `TEHAS_` and
 /// names no setting, no internal name and no name tehas once read: a name
 /// nothing reads is a mistake the operator should see. It never stops the
@@ -1345,7 +1331,6 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     retired_names(vars, &file)?;
     ignored_names(vars, host, IGNORED);
     ignored_kinds(vars, host, IGNORED_KINDS);
-    internal_names(vars, host);
     unknown_names(vars, host);
     renamed(vars, host, &file)?;
     // The given set is what the instance gave, taken here: after
@@ -3922,23 +3907,6 @@ mod tests {
         let mut quiet = start(&[]);
         let mut host = Fake::new(&[]);
         ignored_names(&mut quiet, &mut host, GONE);
-        assert!(host.warned.is_empty(), "{:?}", host.warned);
-    }
-
-    #[test]
-    fn an_instance_that_sets_the_shims_retry_is_warned_and_the_line_is_dropped() {
-        let mut host = Fake::with(&["TEHAS_GH_RETRY=0"]);
-        let (vars, got) = run(&mut host);
-        assert_eq!(got, Ok(()));
-        assert!(!vars.is_set("TEHAS_GH_RETRY"));
-        assert_eq!(
-            host.warned,
-            ["TEHAS_GH_RETRY is no setting: tehas's own gh calls set it; remove it from the instance"]
-        );
-        let mut from_env = start(&[("TEHAS_GH_RETRY", "0")]);
-        let mut host = Fake::with(&[]);
-        assert_eq!(load(&mut from_env, &mut host, "1000"), Ok(()));
-        assert!(!from_env.is_set("TEHAS_GH_RETRY"));
         assert!(host.warned.is_empty(), "{:?}", host.warned);
     }
 

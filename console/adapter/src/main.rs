@@ -24,7 +24,8 @@
 // failure for the service: the host keeps serving and every call answers
 // as a host that cannot be reached (10.7), which no caller reads as an
 // answer. A child holds on the same words, and then it prints nothing
-// and stops with 78 (DS4 3.2).
+// and stops with 78 (DS4 3.2). It stops with 78 as well when it cannot
+// take its own folder away at its end.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -568,8 +569,19 @@ fn child_run(words: &[&str]) -> Result<Over, String> {
     );
     // The child leaves nothing of itself behind, whichever end came
     // first (DS4 3.2): the directory it made is taken away with it.
-    let _ = std::fs::remove_dir_all(&dir);
+    take_away(&dir)?;
     Ok(over)
+}
+
+/// Takes the child's own directory away. One that is not there is gone
+/// already; any other failure leaves it standing, and Err names it.
+fn take_away(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(dir) {
+        Err(why) if why.kind() != ErrorKind::NotFound => {
+            Err(format!("the child's folder {} stays: {why}", dir.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The child host, from its arguments to its exit (DS4 3.2).

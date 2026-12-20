@@ -14,7 +14,7 @@ T_ENV=(BOOTSTRAP_ETC="$etc" BOOTSTRAP_VAR="$var" BOOTSTRAP_PROC="$T/proc" PATH="
 
 # The accounts and groups in /etc-shaped files; the owner and mode of a path
 # in $db/own, one file a path, "<uid> <gid> <mode>", root's 755 when none.
-t_stub id 'case "$*" in -u) cat "$T/db/uid" ;; *) grep -q "^$1:" "$T/db/passwd" ;; esac'
+t_stub id 'case "$*" in -u) cat "$T/db/uid" ;; -un) echo alice ;; *) grep -q "^$1:" "$T/db/passwd" ;; esac'
 t_stub getent 'line=$(grep "^$2:" "$T/db/$1") || exit 2; printf "%s\n" "$line"'
 t_stub groupadd 'n=$(($(wc -l <"$T/db/group") + 900)); echo "${!#}:x:$n:" >>"$T/db/group"'
 t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; do [ "$1" != --comment ] || c=$2; shift; done
@@ -113,7 +113,7 @@ t_eq "$(grep '^Restart' "$unit")" $'Restart=on-failure\nRestartPreventExitStatus
 # the server's own socket. Striking either ReadWritePaths line makes this
 # law fall (tehas-app/tehas-factory#5606).
 t_eq "$(grep '^ReadWritePaths=' "$unit")" "$(printf '%s\n' "ReadWritePaths=$var/tehas/$a/sock" "ReadWritePaths=$var/tehas/$a/mcp")"
-t_contains "$(cat "$unit")" "ProtectHome=tmpfs"
+t_eq "$(grep '^ProtectHome=\|^Type=\|^Before=\|^After=\|^Wants=\|^Requires=\|^TimeoutStopSec=' "$unit")" $'Before=user@1001.service\nType=simple\nTimeoutStopSec=5\nProtectHome=tmpfs' # stopped after alice's cycles, and holds no login back
 t_contains "$(cat "$unit")" "BindReadOnlyPaths=$T/alice/tehas/libexec"
 t_eq "$(grep ^InaccessiblePaths= "$unit")" "InaccessiblePaths=-$T/alice/.config/tehas -$T/alice/tehas/state -$T/srv/a"
 t_eq "$(grep -h ^InaccessiblePaths= "$etc"/systemd/system/*.service | tr ' =' '\n' | grep -vc '^-\|^InaccessiblePaths$')" 0
@@ -138,8 +138,8 @@ t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/ali
 t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$unit")" "Environment=TEHAS_ADAPTER_LOGIN_UID=1001"
 t_eq "$(grep '^Environment=TEHAS_ADAPTER_LOGIN_UID=' "$etc/systemd/system/tehas-af-$a.service")" "Environment=TEHAS_ADAPTER_LOGIN_UID=1001"
 # A home outside /home and /root is emptied by a tmpfs of its own, whichever $T is in.
-t_eq "$(eval "$(sed -n '/^repo_shaped()/,/^}/p;/^plugin_unit_text()/,/^}/p' "$bootstrap")"; for h in /home/al /root /root/al /srv/al /homes/al /rooted; do plugin_var=/v plugin_unit_text "$T_ROOT/host/plugins/tehas-ad.service" i i al "$h" 1000 a/b | grep '^TemporaryFileSystem=\|@'; done)" "$(printf 'TemporaryFileSystem=%s:ro\n' /srv/al /homes/al /rooted)"
-t_lacks "$(cat "$etc"/systemd/system/*.service "$etc"/systemd/system/*.timer "$etc"/systemd/system/tehas-ad-*.service.d/*)" "@"
+t_eq "$(eval "$(sed -n '/^repo_shaped()/,/^}/p;/^plugin_unit_text()/,/^}/p' "$bootstrap")"; for h in /home/al /root /root/al /srv/al /homes/al /rooted; do plugin_var=/v plugin_unit_text "$T_ROOT/host/plugins/tehas-ad.service" i i al "$h" 1000 a/b | grep '^TemporaryFileSystem=\|@[A-Z]'; done)" "$(printf 'TemporaryFileSystem=%s:ro\n' /srv/al /homes/al /rooted)"
+t_lacks "$(cat "$etc"/systemd/system/*.service "$etc"/systemd/system/*.timer "$etc"/systemd/system/tehas-ad-*.service.d/* | grep -vx 'Before=user@1001\.service')" "@"
 t_eq "$(grep -v '^#' "$etc/sudoers.d/tehas-$a")" "$(printf '%s\n' "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-ad-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-ad-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl restart tehas-ad-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-op-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl stop tehas-op-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl restart tehas-op-$a.service" "alice ALL=(root) NOPASSWD: /usr/bin/systemctl start tehas-af-$a.service")"
 t_eq "$(t_calls systemctl | grep -v '^show ')" "$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer")"
 t_contains "$t_out" "plugin part done for the instance $a"
@@ -215,7 +215,7 @@ for order in "alice bob" "bob alice"; do
   t_eq "$(getent_db group "tehas-$b" 4)" bob
   t_eq "$(owner "$var/tehas/$b/view")" "1002 $(gid "tehas-op-$b") 2750"
   t_eq "$(find "$etc/systemd/system" -type f | wc -l)" 10 # four units and a drop in, of each instance
-  t_eq "$(cat "$etc/tehas/instances/$b")" "$T/srv/a-3p"
+  t_eq "$(cat "$etc/tehas/instances/$b"; grep -h '^Before=' "$etc/systemd/system/tehas-ad-$a.service" "$etc/systemd/system/tehas-ad-$b.service")" "$T/srv/a-3p"$'\nBefore=user@1001.service\nBefore=user@1002.service' # each before its own user's manager
 done
 
 t_case "a user of a name of the set made otherwise stops the run before any change"
@@ -692,7 +692,7 @@ t_eq "$(printf '%s\n' zzz-lxc-service.conf zzzz-tehas.conf | sort | paste -sd,)"
 t_case "a_unit_for_a_container_says_its_credentials_and_fences_twice"
 upfresh
 t_run "$bootstrap plugins alice --repo acme/widget $up"
-t_eq "$t_rc" 0
+t_eq "$t_rc:$(env T="$T" "${T_ENV[@]}" bash -c "$bootstrap adapter-unit $a $T/srv/a acme/widget $up")" "0:$(cat "$unit")" # what install.sh compares with
 t_eq "$(sed "1s|^# Written by bootstrap.sh for the instance $a .*|mark|" "$(drop "$a")")" "$(printf 'mark\n[Service]\nLoadCredential=upstream-cert:%s\nLoadCredential=upstream-key:%s\nNoNewPrivileges=yes\nProtectProc=invisible\nProtectKernelTunables=yes\nProtectControlGroups=yes' "$c" "$k")"
 fences() { grep -E '^(LoadCredential=upstream-|NoNewPrivileges=|ProtectProc=|ProtectKernelTunables=|ProtectControlGroups=)' -- "$1" | sort; }
 t_eq "$(fences "$(drop "$a")")" "$(fences "$unit")"
@@ -706,19 +706,18 @@ t_case "an_agent_with_new_privileges_fails_the_check"
 fresh
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc" 0 # no main process at all: the proof waits for install.sh's program
-nnp "tehas-ad-$a.service" 4321 0
-rm -f "$T"/calls/*
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "1:"
-t_contains "$t_out" "tehas-ad-$a.service: its main process 4321 runs with NoNewPrivs 0"
-nnp "tehas-ad-$a.service" 4321 1
-rm -f "$T"/calls/*
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "0:"
-rm -rf "$T/proc/4321"
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc" 1
-t_contains "$t_out" "cannot read the status of its main process 4321"
+# <what a wait between two looks does>|<changes, status and looks>|<words>: 4321 starts at 0, and 4322 is the next process.
+for how in ':|1:99|its main process 4321 runs with NoNewPrivs 0' 'sed -i "s/0$/1/" "$T/proc/4321/status"|0:1|plugin part done' \
+  'rm -rf "$T/proc/4321"|1:99|cannot read the status of its main process 4321' 'rm -rf "$T/proc/4321"; echo 4322 >"$T/db/pid/"*|0:1|plugin part done' \
+  'echo 0 >"$T/db/pid/"*|1:99|its main process ended before NoNewPrivs 1 was seen' 'sed -i /NoNew/d "$T/proc/4321/status"|1:99|its main process 4321 has no NoNewPrivs line'; do
+  nnp "tehas-ad-$a.service" 4322 1
+  nnp "tehas-ad-$a.service" 4321 0
+  t_stub sleep "${how%%|*}"
+  rm -f "$T"/calls/*
+  t_run "$bootstrap plugins alice --repo acme/widget"
+  t_eq "$(changes)$t_rc:$(t_calls sleep | wc -l)" "$(cut -d'|' -f2 <<<"$how")"
+  t_contains "$t_out" "${how##*|}"
+done
 
 t_case "the_first_run_on_a_host_upgraded_from_before_the_drop_in_stops_until_the_upstream_is_named_again"
 upfresh

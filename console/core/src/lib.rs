@@ -24,7 +24,6 @@ pub mod events;
 pub mod exit;
 pub mod features;
 pub mod file;
-pub mod forge;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
@@ -39,7 +38,6 @@ pub mod hold;
 pub mod home;
 pub mod hostnet;
 pub mod install;
-pub mod issue_feed;
 pub mod issue_pull;
 #[cfg(feature = "mask")]
 pub mod journal;
@@ -61,6 +59,7 @@ pub mod parts;
 pub mod pause;
 pub mod plan;
 pub mod plugin;
+pub mod poll_cost;
 #[cfg(feature = "mask")]
 pub mod question;
 pub mod queue_lists;

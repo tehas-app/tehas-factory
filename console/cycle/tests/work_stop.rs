@@ -436,6 +436,33 @@ fn a_docker_client_that_never_exits_is_killed_after_the_stop_wait_and_the_cycle_
     assert!(secs < 20, "the docker client was waited on for {secs}s");
 }
 
+/// Each wait on a dockerd that hangs takes its whole bound out of the time
+/// systemd leaves the stop of a cycle.
+#[test]
+fn a_docker_that_answers_neither_the_stop_nor_the_kill_is_asked_once_and_its_client_not_waited_for()
+{
+    let w = world("stop-docker-silent");
+    w.fresh();
+    w.docker_hangs();
+    w.touch("stop-hangs");
+    w.touch("kill-hangs");
+    w.minimal(&[]);
+    w.env_ok();
+    w.env("TEHAS_STOP_WAIT", "2");
+    let r = term_when(&w, "[ -e \"$T/client-hangs.pid\" ]", 200);
+    let out = file(&w.path("work.out"));
+    has(&r.out, "rc=2");
+    has(&out, "docker stop of tehas-work-7 did not end within 2s");
+    has(&out, "docker kill of tehas-work-7 did not work either");
+    has(
+        &out,
+        "the docker client of tehas-work-7 did not end within 0s",
+    );
+    let calls = w.calls(DOCKER_BIN);
+    let count = |verb: &str| calls.lines().filter(|l| l.starts_with(verb)).count();
+    assert_eq!((count("stop "), count("kill ")), (1, 1), "{calls}");
+}
+
 /// The console of the tree is a stub with this body.
 fn console_is(w: &World, body: &str) {
     w.stub("console", body);

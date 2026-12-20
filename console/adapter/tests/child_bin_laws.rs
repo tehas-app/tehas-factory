@@ -6,6 +6,7 @@
 //! `tests/child_laws.rs`.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -132,9 +133,9 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// The staged release beside a copied program, and the child started for
-/// `repo` over it, with the base the law takes away: both staged laws ride it.
-fn staged_child(repo: &tehas_ports::RepoName) -> (tehas_adapter_api::child::Child, PathBuf) {
+/// The staged release beside a copied program, with the base the law takes
+/// away: every staged law rides it.
+fn staged_program() -> (PathBuf, PathBuf) {
     let stage = std::env::var("TEHAS_PINWORLD_DIR")
         .expect("the staged release folder: this law runs beside the rig laws");
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -145,6 +146,12 @@ fn staged_child(repo: &tehas_ports::RepoName) -> (tehas_adapter_api::child::Chil
     fs::copy(env!("CARGO_BIN_EXE_tehas-adapter"), &program).expect("the program copies");
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the program runs");
     copy_tree(Path::new(&stage), &bin.join("adapter"));
+    (program, base)
+}
+
+/// The child of the staged program, started for `repo`, with its base.
+fn staged_child(repo: &tehas_ports::RepoName) -> (tehas_adapter_api::child::Child, PathBuf) {
+    let (program, base) = staged_program();
     let socket = tehas_adapter_api::sockets::Socket::Console;
     let child = tehas_adapter_api::child::Child::start(&program, socket, repo, None)
         .expect("the staged child says ready");
@@ -192,8 +199,60 @@ fn a_staged_child_answers_the_credential_port_from_its_own_desk() {
     let repo = tehas_ports::RepoName::new("acme/widget").expect("a repository name");
     let (child, base) = staged_child(&repo);
     assert!(desk_let_nothing_out(&child), "the desk must answer its own");
+    let dir = child.dir().to_path_buf();
     drop(child);
+    assert!(!dir.exists(), "a child that ended well left {dir:?}");
     let _ = fs::remove_dir_all(&base);
+}
+
+/// The status and the stderr of a staged child whose caller lets go of it
+/// after `meanwhile` was done to its folder.
+fn ended_after(meanwhile: impl FnOnce(&Path)) -> (Option<i32>, String) {
+    let (program, base) = staged_program();
+    let home = base.join("home");
+    fs::create_dir(&home).expect("a home");
+    let mut child = Command::new(program)
+        .env_clear()
+        .env("TMPDIR", &home)
+        .args(["--child", "--socket", "console", "--for", "acme/widget"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the program runs");
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().expect("its stdout"))
+        .read_line(&mut line)
+        .expect("the ready line reads");
+    let dir = line.split_whitespace().nth(1).expect("the ready line");
+    meanwhile(Path::new(dir));
+    // Waiting closes the pipe the child serves until.
+    let out = child.wait_with_output().expect("the child ends");
+    let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
+    let _ = fs::remove_dir_all(&base);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+/// A child that cannot take its own folder away ends without success and
+/// says one line that names it, so its starter tries once more. A folder
+/// that is gone already is no failure. Rides `TEHAS_PINWORLD_DIR` as its
+/// sisters.
+#[test]
+#[ignore] // needs TEHAS_PINWORLD_DIR naming the staged release, as the rig laws do
+fn a_staged_child_whose_folder_stays_ends_without_success() {
+    let mut name = String::new();
+    let (code, err) = ended_after(|dir| {
+        name = dir.display().to_string();
+        let home = dir.parent().expect("the folder's home");
+        fs::set_permissions(home, fs::Permissions::from_mode(0o500)).expect("the home closes");
+    });
+    assert_eq!(code, Some(78), "{err}");
+    assert!(err.lines().count() == 1 && err.contains(&name), "{err}");
+    let gone = ended_after(|dir| fs::remove_dir_all(dir).expect("the folder goes"));
+    assert_eq!(gone, (Some(0), String::new()));
 }
 
 /// A staged child of the longest names GitHub allows says ready at all, at

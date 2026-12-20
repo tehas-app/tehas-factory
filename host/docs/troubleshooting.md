@@ -552,7 +552,7 @@ The common ones:
 | review round cap                    | The review kept finding problems                    | Read the review on the pull request                      |
 | developer timeout                   | An agent ran out of time                            | Usually model endpoint capacity; retry later             |
 | `wall-clock`, `stall`               | tehas ended the cycle: its time limit `TEHAS_WORK_TIMEOUT`, or no log moved for `TEHAS_WORK_STALL` | Read the run log the comment names; see [a cycle stops at a cap](#a-cycle-stops-at-a-cap) |
-| `signal`                            | A `TERM`, `INT` or `HUP` came to `tehas work` (the unit was stopped, or the host shut down) and it stopped the container. The record's `capReason` names the signal and the step, and a run of the gate the stop cut short is closed in the stream by a `verify-aborted` line | Retry once the host is back; nothing in the issue caused it |
+| `signal`                            | A `TERM`, `INT` or `HUP` came to `tehas work` (the unit was stopped, or the host shut down) and it stopped the container. A host that shuts down may not leave the cycle the time to report this: see [Limit and drain](/operating#limit-and-drain). The record's `capReason` names the signal and the step, and a run of the gate the stop cut short is closed in the stream by a `verify-aborted` line | Retry once the host is back; nothing in the issue caused it |
 | `container-killed`                  | The container ended with 137 and nobody here stopped it: the kernel killed it for memory, or something outside the cycle killed it. The record's `capReason` names the step in flight and how many processes in the container were killed for memory, and `err.txt` says the same | Read the memory kills first: a cycle that keeps reaching this cap needs a larger share of the slice or fewer cycles at once. A pull request it had opened is named in the comment |
 | `process-limit:<step>`              | The container reached its `--pids-limit` and refused starts of a process, and the run named no other cap. The comment says how many were refused and the limit it reached | Read the run log the comment names for what ran at that step. The limit follows the container's share of the slice: `TEHAS_MAX_CYCLES` and `TEHAS_SLICE_CONTAINERS`, both on the cycle's record |
 | `runner-never-started`              | The container ended before the driver wrote its first event: no step ran and the record would hold nothing but an exit status | Look for a host-side fault: the image, the slice, the model endpoint. See [`runner-never-started`](#runner-never-started) below |
@@ -981,9 +981,9 @@ helper and every push ended in
 `could not read Username for
 'https://github.com'`. `tehas work` now passes the
 helper and the bot's identity, and checks with a dry-run push before starting.
-The host's own git is covered the other way round: `tehas setup` gives it gh's
-helper for `github.com` and keeps one that is there (see
-[tehas setup](/tools-setup#tehas-setup)).
+The host's own git is covered by `~/tehas/env.sh`, which gives it
+`tehasbot git-credential` as its helper for `github.com`
+(see [tehasbot adapter-token](/tools-adapter#tehasbot-adapter-token)).
 
 Check the push by hand:
 
@@ -1304,9 +1304,19 @@ run it, and it is not recorded as owed. Run the command it names yourself:
   nothing and no call of it reaches GitHub until root has run the commands under
   the line, all of them and in order. It is printed too where the unit stands and
   nothing names its socket directory to this account, as on a factory without an
-  upstream where root ran the plugins part of 2.1; the reason is then in brackets.
+  upstream where root ran the plugins part of 2.1, and where only some of the
+  files are missing; the reason, with the missing files, is then in brackets.
+  Where it says that the unit `is not the one of this version`, the factory goes
+  on and only what the new unit brings is missing: root's commands write it and
+  restart the adapter host, and an account that has the group already needs no
+  new login. Where it says that sudo did not let this account restart a unit, the
+  words of sudo are in brackets. When they ask for a password, the rule is
+  missing: root's commands write it, and `./install.sh` after them makes the
+  restart.
 - `later: restart tehas-ad-<id>.service ...`: the restart failed, or the adapter
   host did not answer within 30 seconds of it. The reason is in brackets.
+  After a restart that failed the host is asked once, and what else is missing
+  is said in the line about root's step.
 - `later: reboot, or run sudo loginctl terminate-user <user> and log in again, ...`:
   the session that ran the update began before root's step, so it does not have
   the group the adapter host's sockets open to. Either way ends the cycles that

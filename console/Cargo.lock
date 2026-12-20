@@ -4241,6 +4241,7 @@ dependencies = [
 name = "tehas-adapter-api"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4334,17 +4335,6 @@ name = "tehas-host-feed"
 version = "0.1.0"
 dependencies = [
  "tehas-core",
-]
-
-[[package]]
-name = "tehas-items"
-version = "0.1.0"
-dependencies = [
- "attach",
- "serde_json",
- "sha2 0.10.9",
- "tehas-core",
- "tehas-ports",
 ]
 
 [[package]]

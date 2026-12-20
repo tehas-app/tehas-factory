@@ -1684,7 +1684,9 @@ fn wipe_protocol(file: &dyn Fn(&str) -> PathBuf, issue: u64) -> Vec<String> {
 }
 
 /// The line on `docker rm -f` of the cycle's name: a container that outlived
-/// its cycle, or why it could not be removed. None when there was none.
+/// its cycle, or why it could not be removed. None when there was none: docker
+/// names on its output each container it removed, and may end with 0 for one
+/// that is not there.
 fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Option<String> {
     let out = match out {
         Ok(o) => o,
@@ -1696,9 +1698,11 @@ fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Opti
     };
     let err = String::from_utf8_lossy(&out.stderr);
     if out.status.success() {
-        return Some(format!(
+        return (!out.stdout.trim_ascii().is_empty()).then(|| {
+            format!(
             "tehas work: removed the container {name}, which outlived the cycle that started it"
-        ));
+        )
+        });
     }
     if err.contains("No such container") {
         return None;
@@ -1878,6 +1882,9 @@ pub(crate) mod tests {
             .unwrap()
             .contains("removed the container c"));
         let none = sh("echo 'Error response from daemon: No such container: c' >&2; exit 1");
+        assert_eq!(removed_said("c", &none), None);
+        // Docker 29 ends with 0 for a container that is not there.
+        let none = sh("echo 'Error response from daemon: No such container: c' >&2");
         assert_eq!(removed_said("c", &none), None);
         let refused = removed_said("c", &sh("echo 'daemon not running' >&2; exit 1")).unwrap();
         assert!(
@@ -2256,16 +2263,12 @@ pub(crate) mod tests {
     /// own test of a word it does not name. With no attempt of a dispatch, no
     /// record is ended: a run by hand owns none.
     /// A served start's push fault is said by a note through the port of
-    /// the start's handles, the host's gh never run.
+    /// the start's handles.
     #[test]
-    fn a_served_push_fault_is_a_note_through_the_port_and_runs_no_gh() {
+    fn a_served_push_fault_is_a_note_through_the_port() {
         let _env = fault_env();
         let d = tehas_core::testdir::TestDir::new("push-fault-served");
         fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
         crate::apply::world::set(&w);
         let g = crate::work::Given {
@@ -2278,15 +2281,12 @@ pub(crate) mod tests {
             served: true,
         };
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
-        std::env::set_var("TEHAS_GH_BIN", &gh);
         push_fault(d.path(), 7, "remote: Permission denied.", g.notes());
-        std::env::remove_var("TEHAS_GH_BIN");
         let notes = w
             .wrote()
             .into_iter()
             .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
         assert_eq!(notes.count(), 1);
-        assert!(!log.exists(), "gh ran");
     }
 
     #[test]

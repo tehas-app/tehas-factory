@@ -213,8 +213,6 @@ if ! git -C "$clone" archive --add-file="$base_recipe" "$head" |
     "--build-arg=RUSTUP_SHA256=$RUSTUP_SHA256" \
     "--build-arg=NODE_VERSION=$NODE_VERSION" \
     "--build-arg=NODE_SHA256=$NODE_SHA256" \
-    "--build-arg=GH_VERSION=$GH_VERSION" \
-    "--build-arg=GH_SHA256=$GH_SHA256" \
     "--build-arg=BUN_VERSION=$BUN_VERSION" \
     "--build-arg=BUN_SHA256=$BUN_SHA256" \
     "--build-arg=PI_VERSION=$PI_VERSION" \
@@ -303,6 +301,7 @@ elif [ -n "$kit_hash" ]; then
   kit_hash=
 fi
 if [ -z "$kit_hash" ] && [ ! -f "$kit_dir/kit.json" ]; then
+  echo "sandbox: the image gets no kit, so it has no gh: a cycle in it cannot open a pull request"
   kit_left=$(mktemp -d)
   kit_dir=$kit_left
 fi

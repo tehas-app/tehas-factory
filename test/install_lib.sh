@@ -139,7 +139,6 @@ files="./.bashrc
 ./tehas/sandbox/Dockerfile
 ./tehas/sandbox/base.Dockerfile
 ./tehas/sandbox/build.sh
-./tehas/sandbox/gh-shim
 ./tehas/sandbox/kit-install
 ./tehas/sandbox/npm/playwright/package-lock.json
 ./tehas/sandbox/npm/playwright/package.json

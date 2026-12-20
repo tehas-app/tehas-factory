@@ -190,6 +190,15 @@ From then on the record counts, not the hash. For each instance it makes:
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
   there. Each sees an empty home but for the programs, read-only, with
   `~/.config/tehas`, `~/tehas/state` and the instance directory hidden.
+  The adapter host is ordered before `user@<uid>.service`, the user manager
+  of `<user>`, so at a shutdown it stops after that manager and the cycles
+  under it, and a cycle can still report its end through it. It is an order
+  only: an adapter host that fails or is not there holds back neither the
+  manager nor a login. A login that comes while the host is being stopped
+  waits for its end, 5 seconds at most. A host whose unit has no such line, from
+  2.2.0-beta.1 or before, works on as it did and gets it from the next
+  `plugins` run, which `tehas update` and `./install.sh` name;
+  [Limit and drain](/operating#limit-and-drain) says what a shutdown leaves.
   The operator has no network. The timer is enabled only where the
   instance names an upstream: the fetch it starts has a job only there,
   a run that names none takes out a timer an earlier run enabled, and
@@ -254,6 +263,15 @@ instance's `TEHAS_REPO` filled in. A renamed repository means running
 `plugins` again with the new name; the unit is written again and restarted
 if it runs.
 
+`TEHAS_ADAPTER_AGENT_UID` in the adapter host's unit names the uid of an
+agent that gets a socket of its own. No run of `bootstrap.sh` writes that
+line, and without it there is no such socket. Two things hold where somebody
+adds it. The adapter host does not know `TEHAS_READ_ONLY`, so an agent that
+writes its own frames to the socket can write to GitHub from a read-only
+instance. And the uid may be that of `<user>` only where `/etc/group` does not
+list `<user>` in the group `tehas-<id>`. This command does list it, so on an
+instance it made the agent needs a uid of its own.
+
 The path through an adapter upstream is still being built, does no work in
 this release, and a factory that has to work names no upstream.
 
@@ -309,8 +327,10 @@ never disagree. A unit or a drop in with some of the four lines, or a
 value out of its form, stops the run with no change, and the message
 names the `plugins` run with the instance's upstream settings, which
 names the upstream again and writes the drop in. Where the run proves the
-adapter host up it reads `NoNewPrivs` of the running process too, and
-stops when it is 0. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
+adapter host up it reads `NoNewPrivs` of the running process too. systemd sets
+it some moments after the process begins, so the run looks again for about 5
+seconds, at the process that is the main one then, and goes on at the first 1.
+It stops when the value stays 0 or cannot be read. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
 for good, with no
 restart, on 78 and on 243, systemd's exit when it cannot load a
 credential.
@@ -334,6 +354,13 @@ instance's settings, `direct` and no line counting as no upstream. Its
 message names the line that differs and the `plugins` run with the
 instance's values. It reads the unit text, never the files; an instance
 with no record or no adapter host unit is not checked.
+
+When it is done it compares the whole unit with the one its own version
+writes, and where they differ it names the `plugins` run in a `later:` line.
+The text comes from `./bootstrap.sh adapter-unit <id> <instance directory>
+<owner/name>`, which any account may run and which changes nothing. A drop in
+of root's is no difference. After `tehas update --to` an older version nothing
+is said: the unit of the newer one stays.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings

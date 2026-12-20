@@ -34,6 +34,13 @@ use tehas_core::{call, time};
 
 /// How often a stop is looked for while something else is waited on.
 const BEAT: Duration = Duration::from_millis(50);
+
+/// Between the TERM and the KILL of a docker call that did not end.
+pub(crate) const STOP_KILL: Duration = Duration::from_secs(5);
+
+/// The wait for the console's last lines once the container has ended.
+pub(crate) const SETTLE: Duration = Duration::from_secs(3);
+
 /// Lines of the driver kept of a stream, and the characters of each.
 const DIAG_LINES: usize = 20;
 const DIAG_WIDTH: usize = 1000;
@@ -134,7 +141,7 @@ fn ticks() -> (Duration, Duration) {
             let t = Duration::from_secs_f64(t);
             (t, t)
         }
-        _ => (Duration::from_secs(10), Duration::from_secs(3)),
+        _ => (Duration::from_secs(10), SETTLE),
     }
 }
 
@@ -701,20 +708,27 @@ struct Watch<'a> {
     frozen_secs: i64,
     frozen_wall: i64,
     freeze_said: bool,
+    /// docker answered neither the stop nor the kill of the container: it is
+    /// not asked again, and its client is not waited for. Each wait would take
+    /// its whole bound out of the time systemd leaves a stop.
+    docker_silent: bool,
 }
 
 impl Watch<'_> {
-    /// `docker <verb> <name>` for a freeze, within the bound of a stop.
-    fn docker_verb(&self, verb: &str) -> bool {
-        let args = vec![verb.to_string(), self.g.name.clone()];
+    /// `docker <words> <name>` within the bound of a stop: its exit status,
+    /// None when docker did not answer.
+    fn docker(&self, words: &[&str]) -> Option<i32> {
+        let mut args: Vec<String> = words.iter().map(|s| s.to_string()).collect();
+        args.push(self.g.name.clone());
         let bound = Duration::from_secs(self.g.stop_wait);
-        call::run_grace("docker", &args, None, bound, Duration::from_secs(5)) == Some(0)
+        call::run_grace("docker", &args, None, bound, STOP_KILL)
+            .filter(|rc| !matches!(rc, 124 | 137))
     }
 
     /// Pauses the container a freeze asked for. A pause that does not work
     /// is said once and tried again on the next look.
     fn pause(&mut self, now: Option<u64>) {
-        if !self.docker_verb("pause") {
+        if self.docker(&["pause"]) != Some(0) {
             if !self.freeze_said {
                 say(&format!(
                     "tehas work: docker pause of {} did not work, trying again on the next look",
@@ -740,7 +754,7 @@ impl Watch<'_> {
     /// mark forward by the time it was frozen. Gives the clock reading the
     /// stall counts from, or nothing when the container is still paused.
     fn unpause(&mut self, now: Option<u64>) -> Option<Option<u64>> {
-        if !self.docker_verb("unpause") {
+        if self.docker(&["unpause"]) != Some(0) {
             if !self.freeze_said {
                 say(&format!(
                     "tehas work: docker unpause of {} did not work, trying again on the next look",
@@ -776,33 +790,32 @@ impl Watch<'_> {
         Some(now)
     }
 
-    fn stop_container(&self, grace: u64) {
+    fn stop_container(&mut self, grace: u64) {
+        if self.docker_silent {
+            return;
+        }
         // A paused container takes no TERM, so a stop waits out its grace for
-        // nothing. A freeze never outlives the cycle's own stop.
-        if self.paused {
-            self.docker_verb("unpause");
+        // nothing. A freeze never outlives the cycle's own stop. A docker that
+        // does not answer the unpause goes straight to the kill.
+        let mut asked = "unpause";
+        if !self.paused || self.docker(&["unpause"]).is_some() {
+            asked = "stop";
+            if self.docker(&["stop", "-t", &grace.to_string()]).is_some() {
+                return;
+            }
         }
         let name = &self.g.name;
-        let bound = Duration::from_secs(self.g.stop_wait);
-        let five = Duration::from_secs(5);
-        let args: Vec<String> = ["stop", "-t", &grace.to_string(), name]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        match call::run_grace("docker", &args, None, bound, five) {
-            None | Some(124 | 137) => {}
-            _ => return,
-        }
         say(&format!(
-            "tehas work: docker stop of {name} did not end within {}s, killing it",
+            "tehas work: docker {asked} of {name} did not end within {}s, killing it",
             self.g.stop_wait
         ));
-        let args = vec!["kill".to_string(), name.clone()];
-        if call::run_grace("docker", &args, None, bound, five) != Some(0) {
+        let killed = self.docker(&["kill"]);
+        if killed != Some(0) {
             say(&format!(
                 "tehas work: docker kill of {name} did not work either"
             ));
         }
+        self.docker_silent = killed.is_none();
     }
 
     /// A TERM or INT that came: the console and the renewer go, the container
@@ -1087,6 +1100,7 @@ pub fn run(home: &Path, g: &Given, stop: Arc<AtomicBool>) -> i32 {
         frozen_secs: 0,
         frozen_wall: 0,
         freeze_said: false,
+        docker_silent: false,
     };
     let (tick, settle) = ticks();
     let clock = Clock::from_env();
@@ -1187,12 +1201,12 @@ pub fn run(home: &Path, g: &Given, stop: Arc<AtomicBool>) -> i32 {
     // a killed client goes to the poll's reap, as any container this command did
     // not remove.
     let began = Instant::now();
-    let bound = Duration::from_secs(g.stop_wait);
+    let bound = Duration::from_secs(if w.docker_silent { 0 } else { g.stop_wait });
     while docker.alive() {
         if began.elapsed() >= bound {
             say(&format!(
                 "tehas work: the docker client of {} did not end within {}s, killing it: its container may still run and the poll's reap removes it",
-                g.name, g.stop_wait
+                g.name, bound.as_secs()
             ));
             docker.kill();
             break;
@@ -2413,6 +2427,7 @@ mod tests {
             frozen_secs: 0,
             frozen_wall: 0,
             freeze_said: false,
+            docker_silent: false,
         }
     }
 

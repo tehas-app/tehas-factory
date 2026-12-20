@@ -3764,3 +3764,157 @@ fn the_published_component_reads_a_queue_with_a_part_of_another_repository() {
         "the part is named elsewhere: {theirs:?}"
     );
 }
+
+/// The narrowing law: the open work asked by marks or by a kind comes back
+/// as the tickets that have them and no others, though the question that
+/// leaves names neither. The law asks it of the staged component, over its
+/// own route table, the vetted reach and the host's gate. With no staged
+/// release standing the law says SKIPPED by its name.
+#[test]
+fn the_published_component_narrows_the_open_work_by_marks_and_a_kind() {
+    use super::person_laws::laws::{run, DOCUMENT};
+    const LAW: &str = "the_published_component_narrows_the_open_work_by_marks_and_a_kind";
+    // Issue 3 is ready and a task, 7 is ready and running, 9 is running.
+    const PAGE: &str = include_str!("../../tests/fixtures/queue/marked.json");
+    let Some(dir) = super::pinworld_laws::staged() else {
+        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
+        return;
+    };
+    let (ready, running) = (Mark::Act(Act::Approve), Mark::State(State::Running));
+    let cases = [
+        (Filter::default(), vec![3, 7, 9]),
+        (
+            Filter {
+                carrying: vec![ready.clone()],
+                ..Filter::default()
+            },
+            vec![3, 7],
+        ),
+        (
+            Filter {
+                carrying: vec![ready.clone(), running.clone()],
+                ..Filter::default()
+            },
+            vec![7],
+        ),
+        (
+            Filter {
+                carrying_any: vec![running],
+                ..Filter::default()
+            },
+            vec![7, 9],
+        ),
+        (
+            Filter {
+                kind: Some(Kind::Task),
+                ..Filter::default()
+            },
+            vec![3],
+        ),
+    ];
+    let asked = cases.len();
+    let (sent, refused, _) = run(
+        &dir,
+        &[(DOCUMENT, "200", PAGE)],
+        super::pinworld_laws::tree_reach(),
+        false,
+        |a| {
+            let mut h = Site::board(a, &full(), C).expect("the board opens");
+            for (filter, want) in cases {
+                let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+                ask.filter = filter;
+                let work = h
+                    .open_work(&ask, b(50))
+                    .unwrap_or_else(|why| panic!("{:?} fell: {why:?}", ask.filter));
+                let got: Vec<_> = work
+                    .items
+                    .items()
+                    .iter()
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                let want: Vec<_> = want.into_iter().map(k).collect();
+                assert_eq!(got, want, "{:?}", ask.filter);
+            }
+        },
+    );
+    assert!(refused.is_empty(), "the gate refused: {refused:?}");
+    assert_eq!(sent.len(), asked, "one page is one question");
+}
+
+/// The narrowing law of the changes: asked by marks where the shim lets the
+/// call pass, the staged component gives the changes that have them and no
+/// others, from its list, by number and on the board. One mark alone, which
+/// it would leave to a word no call gives, leaves nothing. With no staged
+/// release standing the law says SKIPPED by its name.
+#[test]
+fn the_published_component_narrows_the_changes_by_marks_and_numbers() {
+    use super::person_laws::laws::{run, DOCUMENT};
+    const LAW: &str = "the_published_component_narrows_the_changes_by_marks_and_numbers";
+    // One answer for the three questions: the list of 21, ready and of
+    // account 901, 22, ready and running, and 23, bare and of 901; 21 and
+    // 23 by number; and 21 as the board asks it. Each reader takes its part.
+    const ANSWER: &str = include_str!("../../tests/fixtures/queue/marked-changes.json");
+    let Some(dir) = super::pinworld_laws::staged() else {
+        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
+        return;
+    };
+    let (ready, running) = (Mark::Act(Act::Approve), Mark::State(State::Running));
+    let carrying = |marks: &[&Mark]| ChangeFilter {
+        carrying: marks.iter().map(|m| (*m).clone()).collect(),
+        ..ChangeFilter::default()
+    };
+    let numbered = |marks: &[&Mark], numbers: &[u64]| ChangeFilter {
+        numbers: numbers.iter().map(|n| cn(*n)).collect(),
+        ..carrying(marks)
+    };
+    let nos = |got: Got<Whole<ChangeDigest>>| -> Vec<u64> {
+        let got = got.unwrap_or_else(|why| panic!("the changes fell: {why:?}"));
+        got.items().iter().map(|c| c.no.get()).collect()
+    };
+    let (sent, _, _) = run(
+        &dir,
+        &[(DOCUMENT, "200", ANSWER)],
+        super::pinworld_laws::tree_reach(),
+        false,
+        |a| {
+            let mut h = Site::code_host(a, &full(), C).expect("the code host opens");
+            let by_author = ChangeFilter {
+                author: Some(Author::Account(AccountId::new("901"))),
+                ..carrying(&[&ready])
+            };
+            for (filter, want) in [
+                (carrying(&[&ready, &running]), vec![22]),
+                (by_author, vec![21]),
+                (numbered(&[&ready], &[21, 23]), vec![21]),
+            ] {
+                assert_eq!(nos(h.changes(&filter, b(50))), want, "{filter:?}");
+            }
+            let alone = h.changes(&carrying(&[&ready]), b(50));
+            assert!(alone.is_err(), "one mark alone is held: {alone:?}");
+            let mut h = Site::board(a, &full(), C).expect("the board opens");
+            for (filter, want) in [
+                (numbered(&[], &[21]), vec![21]),
+                (numbered(&[&ready], &[21]), vec![21]),
+                (numbered(&[&running], &[21]), vec![]),
+            ] {
+                let ask = ChangeAsk {
+                    filter,
+                    files: None,
+                    closing: false,
+                    siblings: None,
+                    activity: None,
+                };
+                let got = h
+                    .open_changes(&ask, b(50))
+                    .unwrap_or_else(|why| panic!("{ask:?} fell: {why:?}"));
+                let got: Vec<u64> = got.items().iter().map(|i| i.change.no.get()).collect();
+                assert_eq!(got, want, "{ask:?}");
+            }
+        },
+    );
+    assert_eq!(
+        sent.len(),
+        6,
+        "one question each, and none for the held ask"
+    );
+}

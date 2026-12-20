@@ -1,15 +1,16 @@
 //! What the tests of the factory's state share:
 //! `tehasbot status`, `tehasbot health` and `tehas status` through the console,
-//! against a stub gh, the real store and a scratch home.
+//! against a served fake of the site, the real store and a scratch home. No gh
+//! answers here: the one on the PATH records the run and fails it, and the end
+//! of a world fails a case that left such a record.
 //!
 //! The world starts as reset() made it: issues #3 and #4 ready, #5 awaiting a
 //! merge, #6 needing a person, the factory not paused, nothing shipped, and a
 //! fresh store with today's backup. The fixtures are files directly under `$T`,
-//! named as the stubs read them (the comments of GH say which); every stub
-//! records its calls in `calls/<name>`.
+//! named as their readers ask for them; every stub records its calls in
+//! `calls/<name>`.
 
-/// GitHub's words, so the stub gh answers the users-id question with the
-/// very word the tests read the calls against (tests/github_words).
+/// GitHub's words, each written once (tests/github_words).
 #[path = "../github_words/mod.rs"]
 pub mod github_words;
 
@@ -33,63 +34,6 @@ use tehas_ports::{
     AccountKind, Actor, At, BlueprintNo, Body, Caller, ChangeNo, Depth, Mark, Relation, Scope,
     Standing, TicketKey, Write,
 };
-
-/// The answers of the stub gh. One answer per search: the count is the only
-/// call that asks for a total and no nodes, so that shape tells the two apart.
-/// The search of the issues in work opens a run of the snapshot, so the next
-/// read of the closed issues is the run's one, for the events and the shipped
-/// issues: `closed-down` fails it, and it answers `closed.json` when the case
-/// wrote one, else `shipped.json`, failed by `shipped-down`. Any later read is
-/// the shipped issues' own, from `shipped.json` and failed by `shipped-down`.
-/// A file `<x>-down` makes its read fail; GH_MARK_FAILS fails a mark put on an issue and
-/// GH_AUTH makes `gh auth status` fail and the release reads exit 4, as a gh
-/// with no credential does.
-const GH: &str = r####"gh_graphql() {
-  case "$1" in
-    *"filterBy: {states: [CLOSED], since: "*)
-      if [ -e "$T/events-next" ]; then rm "$T/events-next"
-        [ ! -e "$T/closed-down" ] || exit 1
-        [ ! -e "$T/closed.json" ] || { cat "$T/closed.json"; exit 0; }
-      fi
-      [ ! -e "$T/shipped-down" ] || exit 1; cat "$T/shipped.json" ;;
-    *"first: 0) { issueCount }"*) [ ! -e "$T/count-down" ] || exit 1
-      cat "$T/count.json" ;;
-    # The bounded search of the watched issues in work, oldest filed first.
-    *is:open*sort:created-asc*) : >"$T/events-next"; [ ! -e "$T/issues-down" ] || exit 1
-      cat "$T/issues-page.json" ;;
-    # The search of the closed issues the watched marks name, the closed
-    # read's fallback when the whole window is cut.
-    *is:closed*sort:created-asc*) [ ! -e "$T/closed-marks-down" ] || exit 1
-      cat "$T/closed-marks.json" ;;
-    *) cat "$T/shipped.json" ;;
-  esac
-}
-[ ! -e "$T/gh-down" ] || exit 1
-case "$*" in
-  "api -X POST repos/acme/widget/issues/"*"/labels "*) [ -z "${GH_MARK_FAILS:-}" ] || exit 1 ;;
-  "auth status") exit "${GH_AUTH:-0}" ;;
-  "api graphql"*) gh_graphql "$*" ;;
-esac"####;
-
-/// The calls of the tickets port, in the words the forge puts in them
-/// (console/ops/src/tidy.rs). The harness owns the words; a stub case and
-/// an assertion of a recorded call say `GH_ISSUE_LIST` and the like, so a
-/// verb renamed in the forge breaks the cases that pin it and a test file
-/// does not re-spell them.
-#[allow(dead_code)] // each test file uses a part of this module
-pub const GH_ISSUE_LIST: &str = "issue list";
-#[allow(dead_code)] // each test file uses a part of this module
-pub const GH_ISSUE_EDIT: &str = "issue edit";
-#[allow(dead_code)] // each test file uses a part of this module
-pub const GH_API_GRAPHQL: &str = "api graphql";
-
-/// The marker files that make the closer read fail or hang, named by what
-/// they do. The harness owns the names: the stub and a case that plants one
-/// read these, so a marker name is not re-spelt in a test file.
-#[allow(dead_code)] // each test file uses a part of this module
-pub const FX_CLOSER_FAILS: &str = "fx/closer-fails";
-#[allow(dead_code)] // each test file uses a part of this module
-pub const FX_CLOSER_HANGS: &str = "fx/closer-hangs";
 
 /// The name of the systemctl program the tests stub and read the calls of.
 /// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
@@ -140,15 +84,7 @@ pub const LOGINS: &[&str] = &[
 
 /// What reset() takes away, under `$T`.
 const RESET: &[&str] = &[
-    "gh-down",
-    "shipped-down",
-    "closed-down",
-    "closed.json",
-    "closed-marks-down",
     "closed-marks.json",
-    "events-next",
-    "count-down",
-    "issues-down",
     "home/tehas/live",
     "home/tehas/state",
     "home/tehas/current",
@@ -332,7 +268,6 @@ impl World {
             );
             write_exe(w.t.join("deny").join(name), w.pin(text)).unwrap();
         }
-        w.gh_stub(GH);
         for (name, body) in STUBS {
             w.stub(name, body);
         }
@@ -351,8 +286,6 @@ impl World {
                 t = w.t.display(),
             ),
         );
-        w.fx("gh-n.lock", "");
-        fs::set_permissions(w.t.join("gh-n.lock"), fs::Permissions::from_mode(0o600)).unwrap();
         w.env_always("TEHAS_CONSOLE", &w.console.to_string_lossy());
         w.reset();
         w
@@ -372,7 +305,6 @@ impl World {
             }
         }
         self.shipped(&[]);
-        self.shipped_count(0);
         self.env.borrow_mut().clear();
         self.minimal(&[]);
         self.store_home();
@@ -385,9 +317,6 @@ impl World {
         ];
         self.fx("issues-page.json", &search_page(&issues));
         self.fx("closed-marks.json", &search_page(&[]));
-        // The console reads no label events: the old control issue is gone,
-        // and tests/pause.rs cats the flag through its own stub.
-        self.fx("events.json", "[]\n");
     }
 
     /// The real store in the home, a fresh database and the account ids
@@ -548,7 +477,6 @@ impl World {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TEHAS_TEST_GH_STUB", "1")
             .env("TMPDIR", self.t.join("tmp"));
         if *self.instance.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
@@ -604,7 +532,6 @@ impl World {
             // The served host: every run is answered by the fake behind
             // these sockets, and no run may reach for the gh of the PATH.
             c.env(name, dir.as_path());
-            c.env(tehas_core::features::GH_STUB_VAR, "");
             // The adapter's health and served checks stand on their
             // evidence and the socket directory, not on a naming in the
             // features variable: naming the adapter here would make the
@@ -682,39 +609,6 @@ impl World {
         };
         let text = self.pin(text);
         write_exe(self.t.join("bin").join(name), text).unwrap();
-    }
-
-    /// The stub gh with these answers in place of GH, as `t_stub gh` writes
-    /// one: each call is numbered, recorded with a body read from standard
-    /// input written out, answered by gh_fail() when it names it, and every
-    /// login in its answer is given the test's user id.
-    pub fn gh_stub(&self, answers: &str) {
-        // The users-id case matches github_words' question with a `*` for
-        // the login. The case expands `$t_users`, so its `*` stays a match
-        // and the word is written once, in tests/github_words.
-        let users = github_words::user_id("*");
-        let text = format!(
-            "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\nt_users='{users}'\n{GH_TAIL}",
-            self.bash
-        );
-        let text = self.pin(text);
-        write_exe(self.t.join("bin/gh"), text).unwrap();
-    }
-
-    /// The `n`-th gh call prints `message` on stderr and ends with `rc`.
-    /// Several calls may be named.
-    pub fn gh_fail(&self, n: u32, rc: u8, message: &str) {
-        assert!(n > 0 && rc > 0 && !message.contains(['\t', '\n']));
-        let path = self.t.join("gh-fails");
-        let mut text = fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            !text
-                .lines()
-                .any(|l| l.split('\t').next() == Some(&n.to_string())),
-            "call {n} is already named"
-        );
-        text.push_str(&format!("{n}\t{rc}\t{message}\n"));
-        fs::write(path, text).unwrap();
     }
 
     /// A stub of the analytics program where the commands look for it
@@ -798,9 +692,8 @@ impl World {
     /// `login`, who stands to the repository as `relation`. From this on
     /// every run reads the issue for its images through the served site:
     /// the adapter host's program stands beside the console, and every
-    /// later run is given the directory its sockets are asked at. What the
-    /// command-line tool answers goes unread: the read of the issue for
-    /// its images is the tickets port's alone (#5262).
+    /// later run is given the directory its sockets are asked at. The
+    /// read of the issue for its images is the tickets port's alone (#5262).
     pub fn site_issue(&self, body: &str, login: &str, relation: Relation) {
         self.site
             .world
@@ -819,10 +712,6 @@ impl World {
         // makes itself first, as the cycle harness's twin does.
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
-        // The stub is no longer claimed: the programs stand the operator's
-        // site for their port reads, and keep the gh of the PATH only for
-        // the reads the ports do not answer.
-        self.env(tehas_core::features::GH_STUB_VAR, "");
         // The App's token program, as `serve_with` and `sites_from_fixtures`
         // write one: a write of a run mints its token here, and without it
         // it is refused before it reaches the world.
@@ -839,9 +728,8 @@ impl World {
     /// The drained read of the GitHub sides: a fresh fake answers the ports
     /// for every later run, built from the fixture pages the law has just
     /// written (`issues-page.json`, `closed-marks.json`, `shipped.json`), so
-    /// the law seeds once and the stub gh stands on for the reads the ports
-    /// do not yet own (the epics graphql). Call it after the last fixture
-    /// write. It returns the world, for a law that seeds past the pages.
+    /// the law seeds once. Call it after the last fixture write. It returns
+    /// the world, for a law that seeds past the pages.
     pub fn sites_from_fixtures(&self) -> FakeWorld {
         // The world of a served case: the repository named and the
         // accounts standing to write, so the mark writes of a run reach
@@ -861,10 +749,6 @@ impl World {
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);
-        // The programs keep the gh of the PATH for the epics graphql, but
-        // they stand the operator's site only where no test gh stub is
-        // claimed (`gh_stub_in`): the variable goes, the stub file stays.
-        self.env(tehas_core::features::GH_STUB_VAR, "");
         // The App's token program, as the dispatch pattern and `serve_with`
         // write one: the mark writes of a run mint their token here, and
         // without it they are refused before they reach the world.
@@ -880,8 +764,7 @@ impl World {
 
     /// Arm faults on the site the served branch answers from: `faults`
     /// wraps the fake on the way to the sockets of every later run, as
-    /// `serve_with` does for a served host. The gh stub stays for the
-    /// reads the ports do not own.
+    /// `serve_with` does for a served host.
     pub fn site_faults(
         &self,
         faults: impl Fn(Faulty<FakeSite>) -> Faulty<FakeSite> + Send + Sync + 'static,
@@ -890,7 +773,6 @@ impl World {
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);
-        self.env(tehas_core::features::GH_STUB_VAR, "");
         let token = self.home.join("bin/tehasbot");
         fs::create_dir_all(token.parent().unwrap()).unwrap();
         write_exe(
@@ -910,24 +792,16 @@ impl World {
             .calls(op)
     }
 
-    /// Serve the fake `site` to every program this host runs from here on:
-    /// the same seam the dispatch harness builds by hand
-    /// (console/dispatch/tests/common/mod.rs), built beside the stub so a
-    /// standing case keeps running on the stub and a served case beside it.
-    /// A second call takes the place of the first; every served host stays
-    /// alive, and the host's Drop checks the record of denied runs, so a
-    /// served case cannot forget `denied_nothing`.
-    /// The site stands beside the gh stub: the sockets of this world's fake
-    /// answer the ports for every later run, and the stub gh of the PATH
-    /// stays for the reads the ports do not yet answer (the epics graphql).
-    /// The law seeds the world through `site_world`.
+    /// The sockets of this world's fake answer the ports for every later run.
+    /// The law seeds the world through `site_world`. The gh beside the site is
+    /// the recorder that refuses.
     pub fn site_beside_gh(&self) {
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
         self.site.on.set(true);
     }
 
-    /// The fake world the site beside the gh stub answers from: seed the
+    /// The fake world the site of `site_beside_gh` answers from: seed the
     /// issues, their marks and the code host's answers here.
     pub fn site_world(&self) -> FakeWorld {
         self.site.world.clone()
@@ -986,9 +860,9 @@ impl World {
         }
     }
 
-    /// `serve`, keeping the stub gh on the PATH for the reads the ports do
-    /// not yet answer: the sockets stand, the adapter evidence stands, and
-    /// the denied recorder still records any other program's run.
+    /// `serve`, writing no token program `bin/tehasbot` into the home: the
+    /// sockets and the adapter evidence stand, and the gh of the PATH is the
+    /// recorder that refuses, as on every host of this harness.
     pub fn serve_keeping_gh(&self, site: FakeWorld) -> Stand {
         let faulty = Arc::new(Faulty::new(FakeSite::new(&site)));
         let served = Arc::new(
@@ -998,10 +872,6 @@ impl World {
         let dir = dir.to_path_buf();
         fs::create_dir_all(self.home.join("libexec")).unwrap();
         fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
-        // The stub gh file stays on the PATH for the epics graphql; the
-        // variable that claims it is cleared, so the programs stand the
-        // operator's site (`gh_stub_in` asks the variable, not the file).
-        self.env(tehas_core::features::GH_STUB_VAR, "");
         self.site.served.borrow_mut().push(Arc::clone(&served));
         *self.serving.borrow_mut() = Some((name.to_string(), dir));
         Stand {
@@ -1012,6 +882,10 @@ impl World {
         }
     }
 
+    /// Serve the fake `site` to every program this host runs from here on:
+    /// the same seam the dispatch harness builds by hand
+    /// (console/dispatch/tests/common/mod.rs). A second call takes the place
+    /// of the first; every served host stays alive.
     pub fn serve(&self, site: FakeWorld) -> Stand {
         self.serve_with(site, |f| f)
     }
@@ -1031,9 +905,6 @@ impl World {
         );
         let (name, dir) = served.env();
         let dir = dir.to_path_buf();
-        // No stub gh on this host: the gh first on the PATH is the denied
-        // one, which records each run and fails.
-        let _ = fs::remove_file(self.t.join("bin/gh"));
         // The evidence of the installed adapter host: an empty file, no
         // program (the later units that build one are not here).
         fs::create_dir_all(self.home.join("libexec")).unwrap();
@@ -1086,7 +957,7 @@ impl World {
         fs::write(p, text).unwrap();
     }
 
-    /// A fixture file that is there, empty: `gh-down` and the like.
+    /// A fixture file that is there, empty.
     pub fn touch(&self, rel: &str) {
         self.fx(rel, "");
     }
@@ -1121,21 +992,6 @@ impl World {
     /// `acme/widget` (GitHub's id 7001).
     pub fn shipped(&self, nodes: &[String]) {
         self.fx("shipped.json", &closed_page(nodes));
-    }
-
-    /// The total of the closed issues labelled tehas:shipped.
-    pub fn shipped_count(&self, n: u64) {
-        self.fx(
-            "count.json",
-            &format!(r#"{{"data":{{"search":{{"issueCount":{n}}}}}}}"#),
-        );
-    }
-
-    /// The state the count cases share: one closed issue a merged pull
-    /// request closed, and the count still saying 0.
-    pub fn one_shipped(&self) {
-        self.reset();
-        self.shipped(&[closed(20, "2099-01-02T00:00:00Z", r#"{"merged":true}"#, "")]);
     }
 
     /// One cycle of issue `n` on the store, as the live view shows it (t_live):
@@ -1294,19 +1150,19 @@ impl World {
         fs::read_to_string(self.t.join("calls").join(name)).unwrap_or_default()
     }
 
-    /// The gh calls.
-    pub fn gh(&self) -> String {
-        self.calls("gh")
+    /// No program ran gh: the recorder first on the PATH kept no run of it.
+    #[track_caller]
+    pub fn no_gh_ran(&self) {
+        let runs = fs::read_to_string(self.t.join("denied")).unwrap_or_default();
+        let ran = runs.lines().any(|l| l.starts_with("gh "));
+        assert!(!ran, "gh ran: {runs}");
     }
 
-    /// The calls are forgotten, and so are the gh answers of gh_fail.
+    /// The calls are forgotten.
     pub fn clear_calls(&self) {
         let d = self.t.join("calls");
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d).unwrap();
-        for f in ["gh-fails", "gh-n"] {
-            let _ = fs::remove_file(self.t.join(f));
-        }
     }
 
     fn store_cmd(&self, args: &[&str], now: Option<i64>, lock: Option<&str>) -> Run {
@@ -1799,8 +1655,7 @@ pub fn typed_mark(word: &str) -> Option<Mark> {
 /// One search page as the fake's world: each node becomes the ticket of
 /// its number, carrying the marks its label names have in the table, and
 /// closed when its state says so (a merged closing pull request closes it
-/// as a merged change). Rows the text cannot be read as are left: a law
-/// that writes a broken page keeps its broken page for the stub.
+/// as a merged change). Rows the text cannot be read as are left.
 fn mirror_page(world: &FakeWorld, text: &str) {
     let Ok(v) = serde_json::from_str::<Value>(text) else {
         return;
@@ -1910,66 +1765,6 @@ impl World {
     }
 }
 
-/// The start of the stub gh: the call numbered and recorded, and the answer
-/// gh_fail() named for it.
-const GH_HEAD: &str = r####"# The question of the repository's name, asked before a write: the
-# fixture project's, recorded but kept out of the count gh_fail() numbers.
-case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; exit 0 ;; esac
-exec 6>>"$T/gh-n.lock" || exit 64
-command -p flock 6
-raw=$(command -p cat "$T/gh-n" 2>/dev/null)
-case $raw in '' | *[!0-9]*) raw=0 ;; esac
-n=$((raw + 1))
-echo "$n" >"$T/gh-n"
-exec 6<&-
-call="$*"
-case " $* " in
-  *" --body-file - "*) body=$(cat); call=${call/--body-file -/--body $body} ;;
-  *" --input - "*) body=$(cat); body=$(jq -r '.body // empty' <<<"$body" 2>/dev/null); call=${call/--input -/-f body=$body} ;;
-esac
-printf '%s\n' "$call" >>"$T/calls/gh"
-f_rc=
-f_answer=
-while IFS=$'\t' read -r f_n f_w f_msg || [ -n "$f_n" ]; do
-  [ "$f_n" = "$n" ] || continue
-  f_rc=$f_w
-  f_answer=$f_msg
-done < <(command -p cat "$T/gh-fails" 2>/dev/null)
-if [ -n "$f_rc" ]; then
-  printf '%s\n' "$f_answer" >&2
-  exit "$f_rc"
-fi"####;
-
-/// The end of the stub gh: the answer run in the background, so a signal
-/// ends it at once, and every login in it given its user id. The users-id
-/// case runs on `$t_users`, the question of github_words with a `*` for
-/// the login, which gh_stub writes ahead of this.
-const GH_TAIL: &str = r####"t_got=$T/gh-out.$$
-exec 3<&0
-( t_answer "$@" ) <&3 3<&- >"$t_got" 2>"$t_got.e" &
-t_pid=$!
-exec 3<&-
-trap 'kill -TERM "$t_pid" 2>/dev/null; command -p cat "$t_got.e" >&2; command -p rm -f "$t_got" "$t_got.e"; exit 143' TERM INT
-wait "$t_pid"
-t_rc=$?
-command -p cat "$t_got.e" >&2
-if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
-  case "$1 $2 $3 $4" in
-    $t_users) jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
-    "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
-  esac
-fi
-if command -p grep -q '"login"' "$t_got" &&
-  jq -c 'walk(if type == "object" and has("login") and (has("id") or has("databaseId") | not)
-    then . + {id: (.login | tostring | sub("\\[bot\\]$"; "") | explode | add)} else . end)' "$t_got" >"$t_got.j" 2>/dev/null; then
-  command -p cat "$t_got.j"
-else
-  command -p cat "$t_got"
-fi
-command -p rm -f "$t_got" "$t_got.j" "$t_got.e"
-exit "$t_rc"
-"####;
-
 #[allow(dead_code)] // each test file uses a part of this module
 /// A template of `tests/fixtures/` rendered: the trailing newline trimmed,
 /// each `@TOKEN@` replaced with its value in order, then a check that no
@@ -1998,28 +1793,6 @@ pub fn closed_page(nodes: &[String]) -> String {
     render(
         include_str!("../fixtures/closed-page.json"),
         &[("@NODES@", &nodes.join(","))],
-    )
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// One closed issue's node of the closer read's answer, from
-/// `tests/fixtures/closer-node.json`: GitHub's answer to the adapter's
-/// question of what closed the issue. The closer is the only part a case
-/// chooses.
-pub fn closer_node(n: u64, closer: &str) -> String {
-    render(
-        include_str!("../fixtures/closer-node.json"),
-        &[("@N@", &n.to_string()), ("@CLOSER@", closer)],
-    )
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// A pull request of this project as a closer, from
-/// `tests/fixtures/closer-pull.json`, merged when `merged`.
-pub fn closer_pull(pr: u64, merged: bool) -> String {
-    render(
-        include_str!("../fixtures/closer-pull.json"),
-        &[("@PR@", &pr.to_string()), ("@MERGED@", &merged.to_string())],
     )
 }
 
@@ -2074,46 +1847,6 @@ pub fn closed(n: u64, closed_at: &str, closer: &str, label: &str) -> String {
             ("@AT@", closed_at),
         ],
     )
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// The site's answer of the label events of issue 7, from
-/// `tests/fixtures/timeline-answer.json`, of the `nodes` given.
-pub fn timeline_answer(nodes: &[String]) -> String {
-    include_str!("../fixtures/timeline-answer.json")
-        .trim_end()
-        .replace("@NODES@", &nodes.join(","))
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// One label event as the site names it, from
-/// `tests/fixtures/labelled-event.json`: the ready label applied by
-/// `login`, the actor carrying `id` as its user id, the label given by
-/// `label_id` and `label`, at the time `at`.
-pub fn labelled_event(login: &str, id: Value, label_id: &str, label: &str, at: &str) -> String {
-    include_str!("../fixtures/labelled-event.json")
-        .trim_end()
-        .replace("@ID@", &id.to_string())
-        .replace(
-            "@DIGITS@",
-            &at.chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect::<String>(),
-        )
-        .replace("@LOGIN@", login)
-        .replace("@LABEL_ID@", label_id)
-        .replace("@LABEL@", label)
-        .replace("@AT@", at)
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// The site's answer of the repository's labels, from
-/// `tests/fixtures/marks-answer.json`: the one label given.
-pub fn marks_answer(label_id: &str, label: &str) -> String {
-    include_str!("../fixtures/marks-answer.json")
-        .trim_end()
-        .replace("@LABEL_ID@", label_id)
-        .replace("@LABEL@", label)
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

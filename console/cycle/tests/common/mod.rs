@@ -16,6 +16,11 @@ use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN};
 
+/// The resolver of the programs a test starts: every name of the direct
+/// path answers one address at once, so no test waits for the machine's.
+/// The fakes dial nothing.
+pub const RESOLVER: &str = "192.0.2.1";
+
 /// How many lines of `text` hold `part`.
 #[allow(dead_code)] // each test file uses a part of this module
 pub fn count_having(text: &str, part: &str) -> usize {
@@ -522,6 +527,7 @@ impl World {
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
             // The slice check of every run waits long enough for a slow
             // machine to answer its stand-ins; the bound itself has its own
             // laws elsewhere.

@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::path::Path;
-use tehas_core::{call, read_only::was_held};
+use tehas_core::read_only::was_held;
 use tehas_ports::{
     Colour, Mark, MarkHeld, MarkName, MarkSpec, Outcome, TicketWrites, Tickets, ALL_MAX,
 };
@@ -237,18 +237,16 @@ pub fn main(given: &[String]) -> u8 {
         return rc;
     }
     let home = env::var("TEHAS_HOME").unwrap_or_default();
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
     if let Err(rc) = readable(Path::new(&home)) {
         return rc;
     }
-    let mut tickets =
-        match crate::wiring::tickets(&repo, crate::wiring::host_gh(), call::GH_BOUND, "labels") {
-            Ok(handle) => handle,
-            Err(why) => {
-                eprintln!("console labels: {why}");
-                return 78;
-            }
-        };
+    let mut tickets = match crate::wiring::tickets("labels") {
+        Ok(handle) => handle,
+        Err(why) => {
+            eprintln!("console labels: {why}");
+            return 78;
+        }
+    };
     let before = read(&mut *tickets);
     let made = make(&mut *tickets, &before);
     let after = read(&mut *tickets);

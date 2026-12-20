@@ -972,38 +972,29 @@ fn health_warns_when_the_state_store_has_no_backup_or_only_one_more_than_two_day
 }
 
 /// One poll of the hour on record, whose wall time is the second it names,
-/// asked of the store's own clock. No `writes` is no write log at all, which
-/// leaves the figure off the answer; 0 is a log of none.
+/// asked of the store's own clock. No `writes` is no count at all, which
+/// leaves the figure off the answer; 0 is a count of none.
 fn poll_record(w: &World, cpu: i64, wall: i64, writes: Option<u32>, starts: u32) {
     let now = tehas_core::time::now();
-    let log = w.t().join("poll.writes");
-    let _ = fs::remove_file(&log);
-    let path = match writes {
-        Some(n) => {
-            let at = tehas_core::time::iso(now);
-            fs::write(&log, format!("{at}\tissue edit\t\n").repeat(n as usize)).unwrap();
-            log
-        }
-        None => w.t().join("no-such.log"),
-    };
-    let r = w.store_at(
-        now,
-        &[
-            "poll-record",
-            "--started",
-            &(now - wall).to_string(),
-            "--cpu-ms",
-            &(cpu * 1000).to_string(),
-            "--calls",
-            "0",
-            "--adapter",
-            "0",
-            "--writes-log",
-            &path.to_string_lossy(),
-            "--starts",
-            &starts.to_string(),
-        ],
-    );
+    let (started, cpu) = ((now - wall).to_string(), (cpu * 1000).to_string());
+    let (starts, wrote) = (starts.to_string(), writes.map(|n| format!("0,0,{n},0")));
+    let mut words = vec![
+        "poll-record",
+        "--started",
+        &started,
+        "--cpu-ms",
+        &cpu,
+        "--calls",
+        "0",
+        "--adapter",
+        "0",
+        "--starts",
+        &starts,
+    ];
+    if let Some(wrote) = &wrote {
+        words.extend(["--writes", wrote]);
+    }
+    let r = w.store_at(now, &words);
     assert_eq!(r.rc, 0, "no poll recorded: {}", r.out);
 }
 

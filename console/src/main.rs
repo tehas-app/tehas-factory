@@ -437,14 +437,6 @@ mod wiring {
     use std::time::Duration;
     use tehas_ports::{Mark, MarkName, TicketWrites};
 
-    type Runner = Box<dyn tehas_core::forge::GhRunner>;
-
-    /// The host's own gh: the word core names. A module of this program asks
-    /// wiring for it and never spells the word.
-    pub(crate) fn host_gh() -> &'static str {
-        tehas_core::forge::GH
-    }
-
     /// The words the github entry of the shipped defaults speaks of
     /// itself: the label a person reads, and the shapes of the tokens it
     /// takes. None when the entries hold no github entry that says both.
@@ -647,18 +639,12 @@ mod wiring {
     /// `tehas_ops::operator::project_pin` of the home `TEHAS_HOME` names).
     /// The direct handle of the built-in code host left with that crate, so
     /// where no site stands there is no handle and the refusal says so.
-    pub(crate) fn tickets(
-        _repo: &str,
-        _program: &str,
-        _bound: Duration,
-        caller: &'static str,
-    ) -> Result<Box<dyn TicketWrites>, String> {
+    pub(crate) fn tickets(caller: &'static str) -> Result<Box<dyn TicketWrites>, String> {
         use tehas_ports::{Actor, Caller, Scope};
         let (home, pin) = home_pin();
         match operator_settle(home.as_deref(), pin) {
-            // The operator's site answers: the caller's maker of a gh handle
-            // never runs, and a site that serves no writes port is refused,
-            // not asked GitHub another way.
+            // A site that serves no writes port is refused, not asked GitHub
+            // another way.
             Settled::Site(site) => site
                 .ticket_writes(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn TicketWrites>)
@@ -720,29 +706,21 @@ mod wiring {
     /// reads the pause no other way, so it says what it cannot read and
     /// fails closed, as it did when no repository stood.
     pub(crate) fn carry_tickets() -> Option<Box<dyn tehas_ports::Tickets>> {
-        let repo = tehas_ops::forge::repo()?;
-        let runner = Box::new(tehas_core::forge::Bounded::new(
-            host_gh(),
-            tehas_ops::forge::CALL_BOUND,
-        ));
-        tickets_over(&repo, runner, "update carry").ok()
+        tehas_ops::forge::repo()?;
+        tickets_over("update carry").ok()
     }
 
     /// A tickets handle on the instance's repository from the operator's
-    /// site, asked by `caller`. The tidy gave its own runner for the direct
-    /// build; with that build gone the runner asks nothing, and with no
-    /// site standing no site serves the port and the handle is refused.
+    /// site, asked by `caller`. With no site standing no site serves the
+    /// port and the handle is refused.
     pub(crate) fn tickets_over(
-        _repo: &str,
-        _runner: Runner,
         caller: &'static str,
     ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
         use tehas_ports::{Actor, Caller, Scope};
         let (home, pin) = home_pin();
         match operator_settle(home.as_deref(), pin) {
             // A standing site that serves no tickets port is refused here,
-            // as the operator module's own reader refuses it: the caller's
-            // runner is no other way to GitHub.
+            // as the operator module's own reader refuses it.
             Settled::Site(site) => site
                 .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)
@@ -1583,9 +1561,8 @@ fn main() -> ExitCode {
             Some("tidy") => {
                 return ExitCode::from(tidy::main(
                     &given[1..],
-                    &|repo, runner| wiring::tickets_over(repo, runner, "tidy"),
+                    &|| wiring::tickets_over("tidy"),
                     &wiring::mark_name,
-                    wiring::host_gh(),
                 ))
             }
             Some("plan") => return ExitCode::from(plan::main(&given[1..])),

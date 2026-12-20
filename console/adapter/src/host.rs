@@ -351,6 +351,16 @@ impl CredentialDesk {
         }
     }
 
+    /// The refusal of a call the host keeps from its upstream, with its one
+    /// line on the log: nobody upstream saw the call, so no other log has it.
+    /// The line holds the host's own words, nothing the call said.
+    fn kept(&self, what: &str, why: &str) -> p::Outcome {
+        (self.log)(format!(
+            "{what}: refused here, the upstream was not asked: {why}"
+        ));
+        p::Outcome::Refused(p::Refusal::Unsupported)
+    }
+
     /// The host's own App answer, asked of its upstream on an upstream
     /// row; None on the direct path, where the component keeps the
     /// answer (tehas-app/tehas-industry#3100). The call's stamp names
@@ -400,7 +410,7 @@ impl CredentialDesk {
             p::Scope::Files => self.settings_row,
             _ => false,
         }) else {
-            return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+            return Err(self.kept("mint", "this host asks no token of that scope"));
         };
         let (request, stamp) =
             asked_under(desk).map_err(|cause| cred::outcome(Fault::Upstream(Sent::No, cause)))?;
@@ -502,6 +512,10 @@ impl CredentialDesk {
         Err(why)
     }
 }
+
+/// Why a call for another project stays here: the gateway answers of the
+/// host's own alone.
+const ANOTHER: &str = "the call names another project";
 
 /// The stamp of the call in flight and its request id: every question
 /// the host asks of its upstream goes out under that id, to the stamp's
@@ -606,7 +620,7 @@ impl CredentialHost for CredentialDesk {
                 // anything is asked, or its answer would read as the
                 // gateway's own. The host's own name is compared in any
                 // letter case, as the answer's is.
-                return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+                return Err(self.kept("app", ANOTHER));
             }
             if let Some(reply) = self.ask_app(desk, end) {
                 if let Some(cause) = reply.cause() {
@@ -631,7 +645,7 @@ impl CredentialHost for CredentialDesk {
                     .as_deref()
                     .is_some_and(|own| own.eq_ignore_ascii_case(&project));
                 if !own {
-                    return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+                    return Err(self.kept("mint", ANOTHER));
                 }
                 return self.ask_mint(up, desk, args.scope, end);
             }
@@ -3017,6 +3031,9 @@ mod credential_laws;
 
 #[cfg(test)]
 mod pinworld_downloads;
+
+#[cfg(test)]
+mod agent_road_laws;
 
 #[cfg(test)]
 mod end_laws;

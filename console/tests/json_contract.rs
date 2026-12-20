@@ -1502,7 +1502,6 @@ fn limit_now(name: &str) -> i64 {
 /// two.
 fn host(name: &str) -> World {
     let w = World::new_tmp(&format!("contract-{name}"));
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.stub("df", DF);
     w.stub("docker", DOCKER);
     w

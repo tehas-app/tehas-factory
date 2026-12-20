@@ -18,8 +18,8 @@
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, env_lookup, give_gh_the_app, host_whole_token, kept_direct, law_resolve,
-    main, no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing,
+    clear_law_resolver, credential, env_lookup, give_gh_the_app, host_whole_token, kept_direct,
+    law_resolve, main, no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing,
     UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
@@ -834,6 +834,30 @@ fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
             "a Writer token stands"
         );
     });
+}
+
+/// The host's git is answered with the cycle's mint through the port, the
+/// App asked nothing, and a refused mint is no answer.
+#[test]
+fn git_s_credential_is_the_cycle_s_mint_and_a_refused_mint_is_no_answer() {
+    const ORIGIN: &str = "https://git.example.org";
+    const ASKED: &str = "protocol=https\nhost=git.example.org\n\n";
+    let refused = Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed));
+    for (n, (reply, answered)) in [(yes(), true), (refused, false)].into_iter().enumerate() {
+        let d = law_dir(&format!("git-credential-{n}"));
+        let (rig, sock) = rig_with(vec![reply]);
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            match credential(ASKED, ORIGIN, token_env) {
+                Ok(Some(said)) => assert!(answered && said.ends_with(PLANTED)),
+                other => assert!(!answered && other == Err(1), "{other:?}"),
+            }
+            let asked = rig.ask();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Cycle));
+            assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
+        });
+    }
 }
 
 /// Without an upstream every ask answers as it did before the port

@@ -1,0 +1,158 @@
+## What the gh of a read-only instance does with a call, asked of the host shim by
+## test/shim_read_only_test.sh. A line `# ` names a case. A row is a verdict and the
+## call, as a shell reads it: `refused` is a call known to write, exit 0 and not
+## run; `unread` one the guard cannot account for, exit 64 and not run; `reads`
+## one that reaches gh. `said` holds words of the line that the call before it
+## ended with.
+
+# an api ask with a field joined to --field= or --raw-field= is refused
+refused|api --field=body=hi repos/acme/widget/issues
+refused|api --raw-field=body=hi repos/acme/widget/issues
+
+# an api ask with an input joined to --input= is refused
+refused|api --input=@parts.json repos/acme/widget/issues
+
+# an api ask with a field joined to -f or -F, alone or inside a short cluster, is refused
+refused|api -fbody=hi repos/acme/widget/issues
+refused|api -Fkey=value repos/acme/widget/issues
+refused|api -ifbody=hi repos/acme/widget/issues
+refused|api -iFkey=value repos/acme/widget/issues
+
+# an api ask with a method joined inside a short cluster is refused
+refused|api -iXPOST repos/acme/widget/issues
+
+# an api ask with a cluster of a field flag and X gives no method to the next word
+refused|api -fX GET repos/acme/widget/issues
+
+# an api ask whose field value ends in X gives no method to the next word
+refused|api -Fname=X GET repos/acme/widget/issues
+
+# an api ask with a field first in a cluster ending in X gives no method to the next word
+refused|api -fiX GET repos/acme/widget/issues
+
+# a graphql ask carries a mutation beside a plain GET
+refused|api graphql -X GET -f a mutation query
+
+# an api ask with a method joined after a field flag is still a field
+refused|api -fX=GET repos/acme/widget/issues
+
+# an api ask whose field value holds an X, its flag short or long, is no method word
+refused|api -Fbody=XGET repos/acme/widget/issues
+refused|api --field=aX=GET repos/acme/widget/issues
+
+# an api ask whose input name holds an X is no method word
+refused|api --input=bodyXGET repos/acme/widget/issues
+refused|api --input=@bodyXGET repos/acme/widget/issues
+
+# a graphql ask carries a mutation beside a joined GET
+refused|api graphql -XGET -f 'query=mutation{x}'
+refused|api graphql -f 'query=mutation{x}'
+refused|api graphql -X GET -f 'query=mutation{x}' --jq .x
+
+# a graphql word a flag carries as its value says nothing of its own
+## A filter, a template or an age asked for the word graphql is a shaped read,
+## not a graphql ask: the field and method words around it decide the call.
+refused|api --jq graphql -f body=x repos/acme/widget/issues
+refused|api --template graphql -f body=x repos/acme/widget/issues
+refused|api --cache graphql -f body=x repos/acme/widget/issues
+refused|api -q graphql -f body=x repos/acme/widget/issues
+refused|api -t graphql -f body=x repos/acme/widget/issues
+refused|api -iq graphql -f body=x repos/acme/widget/issues
+refused|api --jq graphql --method POST repos/acme/widget/issues
+
+# a graphql word that is a flag's value keeps the read a read
+reads|api --jq graphql repos/acme/widget/issues
+reads|api --template graphql repos/acme/widget/issues
+reads|api --cache graphql repos/acme/widget/issues
+reads|api -q graphql repos/acme/widget/issues
+reads|api --jq graphql -X GET repos/acme/widget/issues
+reads|api -q graphql -X GET repos/acme/widget/issues
+reads|api -X GET repos/acme/widget/issues --header Accept:mutation/x
+reads|api -X GET repos/acme/widget/issues --jq .mutation
+
+# a project, a branch, a check or a search is read whatever its name
+reads|api graphql -F owner=acme -F name=mutation-lab -F number=7 -f 'query=query{x}'
+reads|api graphql --raw-field=name=Mutation --field head=fix-mutation -f 'query=query{x}'
+reads|api graphql -iiFname=mutation-lab -f=head=mutation=x -f 'query=query{x}'
+reads|api graphql -F name=@mutation.txt -F 'head={branch}-mutation' -f 'query=query{x}'
+reads|api graphql -f operationName=mutationTypes -f 'query=query{x}'
+reads|api -X GET repos/acme/widget/pulls -f head=acme:fix-mutation
+reads|api -X GET search/issues -f q=mutation
+reads|api -X GET repos/acme/widget/commits/x/check-runs -f check_name=mutation-tests
+refused|api graphql -F name=mutation-lab -f 'query=mutation{x}'
+refused|api graphql -F name=mutation-lab -F 'query=mutation{x}'
+refused|api repos/acme/widget/issues -f title=mutation-lab
+
+# a field or a file the guard cannot account for is held back and says so, whatever its name
+unread|api graphql -f 'names[]=mutation-lab' -f 'query=query{x}'
+unread|api graphql -f 'a[query]=mutation-lab' -f 'query=query{x}'
+unread|api graphql -f =name=mutation-lab -f 'query=query{x}'
+unread|api graphql -f mutation-lab -f 'query=query{x}'
+unread|api graphql -f mutation-lab=x -f 'query=query{x}'
+unread|api graphql -f query=@mutation.graphql
+unread|api graphql --input mutation.json
+unread|api graphql -F name=mutation-lab -f query=@q.graphql
+unread|api graphql -F name=mutation-lab -f 'query=query{x}' --verbose
+unread|api -X GET repos/acme/widget/pulls -f 'heads[]=mutation-lab'
+unread|api -X GET repos/acme/widget/pulls -f query=mutation-lab
+
+# a path is read with a GET whatever its name, and the word graphql keeps its meaning
+reads|api -X GET repos/acme/mutation-lab/pulls
+reads|api repos/acme/widget/branches/fix-mutation -iXGET
+reads|api --method=GET 'search/issues?q=mutation'
+reads|api -X POST -X GET repos/acme/graphql-mutation-lab
+refused|api -X GET -X POST repos/acme/mutation-lab/pulls
+refused|api repos/acme/mutation-lab/issues -f title=x
+refused|api -fX=GET repos/acme/mutation-lab/issues
+unread|api -X GET mutation
+unread|api -X GET '/graphql?query=mutation{x}'
+unread|api -X GET 'https://api.github.com/graphql?query=mutation{x}'
+unread|api -X GET graphql repos/acme/mutation-lab
+unread|api graphql repos/acme/mutation-lab -f 'query=query{x}'
+unread|api -X GET repos/acme/mutation-lab -f 'query=mutation{x}'
+unread|api -X GET repos/acme/mutation-lab --verbose
+unread|api -X GET repos/acme/widget --input mutation/x.json
+
+# a graphql query with the word in its text is held and says what to do, a mutation is refused
+unread|api graphql -f 'query={repository(name:"mutation-lab",owner:"acme"){id}}'
+said|holds the word mutation: give such a name as a field, -F name=...
+unread|api graphql -f 'query={__schema{mutationType{name}}}'
+said|holds the word mutation: give such a name as a field, -F name=...
+unread|api graphql -f 'query=query{a(b:"} mutation {"){id}} query B{x}'
+said|holds the word mutation: give such a name as a field, -F name=...
+unread|api graphql -f 'query=query{x} # mutation{x}'
+said|holds the word mutation: give such a name as a field, -F name=...
+unread|api graphql -f 'query=query{a(b:"\""){id}} mutation{x}'
+said|holds the word mutation: give such a name as a field, -F name=...
+refused|api graphql -f 'query=query A{x} mutation B{y}'
+refused|api graphql -f 'query=fragment F on T{a{b}} ,mutation{y}'
+refused|api graphql -f $'query=# a note\n mutation{x}'
+refused|api graphql -f 'query={a(b:"""{ " {"""){id}} mutation{y}'
+
+# a POST beside graphql says what no method says
+reads|api graphql -X POST -f 'query=query{x}'
+reads|api graphql -f 'query=query{x}' --method POST
+reads|api -XPOST graphql -f 'query=query{x}'
+reads|api graphql -X PUT -iX=post -f 'query=query{x}'
+refused|api graphql -X POST -f 'query=mutation{x}'
+refused|api graphql -X POST -X PUT -f 'query=query{x}'
+refused|api graphql -X DELETE -f 'query=query{x}'
+refused|api -X POST /graphql -f 'query=query{x}'
+unread|api graphql -X POST -f 'query=query{mutationType}'
+unread|api graphql -X POST -f query=@q.graphql
+unread|api graphql -X POST --input q.json
+unread|api graphql -X POSTS -f 'query=query{x}'
+unread|api graphql -X GET -f 'query=query{x}mutation{y}'
+unread|api graphql -X POST -X GET -f 'query=query{x}'
+unread|api graphql -f 'query=mutation{x}' -f 'query=query{x}'
+
+# beside operationName what stands before the mutation holds the document, and the name itself says nothing
+unread|api graphql -f operationName=B -f $'query=# a note\n mutation B{y}'
+said|does not begin with it
+unread|api graphql -f operationName=B -f 'query= mutation B{y}'
+unread|api graphql -f operationName=mutation -f 'query=query A{x} mutation B{y}'
+unread|api graphql -f operationName=A -f 'query=query A{a(b:"mutation"){id}}'
+said|give such a name as a field
+refused|api graphql -X DELETE -f operationName=A -f 'query=query A{x} mutation B{y}'
+refused|api graphql -X GET -f operationName=B -f 'query=mutation B{y}'
+refused|api graphql -f operationName=A -f 'query=mutation B{y} query A{x}'

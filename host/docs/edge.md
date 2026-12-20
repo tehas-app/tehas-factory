@@ -450,11 +450,11 @@ view.
   counts against the room the dispatcher sees in the slice. Not yet seen on a
   host.
 - Who opened a pull request is what GitHub says in `author_association`. A
-  member of the organisation whose membership is private may be shown as
-  less than a member to the bot's token. That was not tried. If it is so,
-  that person's pull requests get no preview and are counted as opened by
-  someone outside the repository. Making the membership public, or adding
-  the person to the repository as a collaborator, is the way round it.
+  member of the organisation whose membership is private is not shown as a
+  member to the bot's token, so that person's pull requests get no preview
+  and are counted as opened by someone outside the repository. Seen on a
+  host on 2026-12-20. Making the membership public, or adding the person to
+  the repository as a collaborator, is the way round it.
 - A preview's output is capped at two files of 10 MB by options of Docker's
   `json-file` and `local` log drivers, so the host's Docker must log through
   one of those. `docker info --format '{{.LoggingDriver}}'` says which.

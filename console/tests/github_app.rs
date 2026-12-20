@@ -1,4 +1,4 @@
-//! `tehasbot adapter-token`, `tehas adapter check` and `console ids record` end
+//! `tehasbot adapter-token`, `tehasbot git-credential`, `tehas adapter check` and `console ids record` end
 //! to end: the GitHub App's installation token, made from a signed JWT and
 //! kept until 10 minutes are left (console/ops/src/github.rs). openssl and
 //! curl are stubs: no key is read, no network is asked. The rules of the
@@ -72,10 +72,26 @@ case "$*" in
   else printf "{\"repositories\":[{\"id\":123456,\"full_name\":\"acme/widget\"}]}"; fi ;;
 esac"#;
 
+/// The program the record of ids asks where no adapter program stands.
+const GH: &str = "gh";
+
 /// gh as the real one stands on a first install: signed out without
-/// GH_TOKEN, exit 4. The token it was given goes to `$T/gh-token`.
-const GH_SIGNED_OUT: &str = r#"[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
-printf "%s\n" "$GH_TOKEN" >>"$T/gh-token""#;
+/// GH_TOKEN, exit 4. The token it was given goes to `$T/gh-token`, and the one
+/// question it answers is the user id of each of `logins`, by the rule of `uid`.
+fn gh_signed_out(w: &World, logins: &[&str]) {
+    let mut body = String::from(
+        r#"[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
+printf "%s\n" "$GH_TOKEN" >>"$T/gh-token"
+case "$*" in
+"#,
+    );
+    for login in logins {
+        let asked = github_words::user_id(login);
+        body.push_str(&format!("'{asked}') echo {} ;;\n", uid(login)));
+    }
+    body.push_str("*) exit 1 ;;\nesac");
+    w.stub(GH, &body);
+}
 
 const APP: &[&str] = &["TEHAS_REPO=acme/widget", "TEHAS_ADAPTER_APP_ID=5452597"];
 
@@ -443,6 +459,75 @@ fn an_argument_it_does_not_know_is_exit_64() {
     assert_eq!(token(&w, "--check extra").rc, 64);
 }
 
+/// An installed home: a shell that sources its env.sh gives git the helper
+/// of lib/adapter-app.sh. `git credential <verb>` there, as a push asks it.
+fn git_credential(w: &World, verb: &str, asked: &str) -> Run {
+    let home = w.at().root().to_path_buf();
+    for (from, to) in [
+        ("lib/config.sh", "lib/config.sh"),
+        ("lib/paths.sh", "lib/paths.sh"),
+        ("lib/adapter-app.sh", "lib/adapter-app.sh"),
+        ("host/env.sh", "env.sh"),
+        ("bin/tehasbot", "bin/tehasbot"),
+    ] {
+        fs::create_dir_all(home.join(to).parent().unwrap()).unwrap();
+        fs::copy(root().join(from), home.join(to)).unwrap();
+    }
+    w.sh(&format!(
+        ". \"$TEHAS_HOME/env.sh\"; printf '{asked}' | GIT_TERMINAL_PROMPT=0 git credential {verb} 2>\"$T/git-said\""
+    ))
+}
+
+fn git_said(w: &World) -> String {
+    fs::read_to_string(w.t().join("git-said")).unwrap()
+}
+
+#[test]
+fn the_hosts_git_gets_the_kept_token_from_tehasbot_and_runs_no_gh() {
+    let w = host("git-kept");
+    keep(&w, 3000, "ghs_kept");
+    let r = git_credential(&w, "fill", r"protocol=https\nhost=github.com\n\n");
+    assert_eq!(r.rc, 0, "{}{}", r.out, git_said(&w));
+    has(&r.out, "username=x-access-token");
+    has(&r.out, "password=ghs_kept");
+    lacks(&git_said(&w), "ghs_");
+    assert_eq!(w.calls("curl"), "");
+    // Another site gets no token, and none is made for it.
+    let r = git_credential(&w, "fill", r"protocol=https\nhost=evil.example\n\n");
+    assert_ne!(r.rc, 0);
+    lacks(&r.out, "ghs_");
+    assert_eq!(w.calls("curl"), "");
+    // git tells the helper to drop a login it was refused: nothing changes.
+    let asked = r"protocol=https\nhost=github.com\nusername=x\npassword=y\n\n";
+    for verb in ["approve", "reject"] {
+        let r = git_credential(&w, verb, asked);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(git_said(&w), "", "{verb}");
+        assert_eq!(kept(&w), "ghs_kept", "{verb}");
+    }
+    assert!(!w.t().join("denied").exists(), "a denied program ran");
+    w.no_gh_ran();
+}
+
+#[test]
+fn the_hosts_git_gets_no_answer_when_no_token_can_be_had() {
+    let w = host("git-none");
+    keep(&w, 300, "ghs_old");
+    w.set_env(&["CURL_FAILS=1"]);
+    let r = git_credential(&w, "fill", r"protocol=https\nhost=github.com\n\n");
+    assert_ne!(r.rc, 0);
+    lacks(&r.out, "password=");
+    has(&git_said(&w), "did not give the app a token");
+    lacks(&git_said(&w), "ghs_");
+    let bot = root().join("bin/tehasbot");
+    let ask = format!(
+        "printf 'protocol=https\\nhost=github.com\\n' | {} git-credential get 2>/dev/null",
+        bot.display()
+    );
+    let r = w.sh(&ask);
+    assert_eq!((r.rc, r.out.as_str()), (1, ""));
+}
+
 #[test]
 fn two_commands_at_once_make_one_token() {
     let w = host("two");
@@ -469,10 +554,10 @@ fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
     w.store_home();
     fs::remove_file(w.at().state(State::AccountIds)).unwrap();
     // The record of ids still asks gh for the login ids where no adapter
-    // program stands (console/ops/src/ids.rs): this answering stub stands
+    // program stands (console/ops/src/ids.rs): this one answering stub stands
     // until tehas-app/tehas-factory#5522 moves that record onto the served
     // site, and it leaves with the head that cures the record.
-    w.gh_stub(GH_SIGNED_OUT);
+    gh_signed_out(&w, &["alice", "tehas-app-bot[bot]"]);
     let mut lines = APP.to_vec();
     lines.push("TEHAS_ALLOWED_LABELERS=alice");
     w.instance(&lines);
@@ -500,7 +585,7 @@ fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
     assert_eq!(given, ["ghs_fresh1"]);
     assert_eq!(kept(&w), "ghs_fresh1");
     // The token goes to gh in its environment, never on its command line.
-    let gh = w.gh();
+    let gh = w.calls(GH);
     let mut asked: Vec<&str> = gh.lines().collect();
     asked.sort();
     assert_eq!(
@@ -518,9 +603,7 @@ fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothi
     let w = host("ids-nokey");
     // The law is that the command is asked nothing: the denied recorder of
     // the PATH stands for it, records any run and fails it, and the host's
-    // end checks the record of denied runs, so the empty log the case reads
-    // below is the proof, with no answer to the command standing anywhere.
-    let _ = fs::remove_file(w.t().join("bin/gh"));
+    // end checks the record of denied runs.
     let mut lines = APP.to_vec();
     lines.push("TEHAS_ALLOWED_LABELERS=alice");
     fs::remove_file(key(&w)).unwrap();
@@ -538,7 +621,8 @@ fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothi
         &r.out,
         "tehas: ids record: no GitHub token for the app, so no user id was recorded",
     );
-    assert_eq!(format!("{}{}", w.gh(), w.calls("curl")), "");
+    w.no_gh_ran();
+    assert_eq!(w.calls("curl"), "");
     assert!(!w.at().state(State::AccountIds).exists());
 
     reset(&w);
@@ -547,7 +631,7 @@ fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothi
     let r = ids_record(&w);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "tehas: ids record: no GitHub token for the app");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
 }
 
 /// The body of each mint curl was asked for, in order: the word after
@@ -668,9 +752,8 @@ fn the_leaving_flags_answer_what_to_use_and_exit_64() {
 /// The files of the console that may hold the App's mint road at all:
 /// the road itself and its one holder program live in ops/src/github.rs
 /// (scanned away below), the ids record asks through that very road, and
-/// setup is the exception this law names: its old App mint stands until
-/// tehas-app/tehas-factory#5246 puts it in the holder. No other file may
-/// reach the key.
+/// setup is the exception this law names: it still makes the App's mint
+/// itself. No other file may reach the key.
 const KEY_ROAD_KEEPERS: [&str; 2] = ["ops/src/setup.rs", "ops/src/ids.rs"];
 
 /// The words that reach the App's key: the road's mint asks and the App
@@ -722,8 +805,7 @@ fn walk_rs(dir: &std::path::Path, words: &[&str], keepers: &[&str], found: &mut 
 
 /// The key is opened by the holder alone: after this head no program of
 /// the console reaches the App's mint road but the holder's own road,
-/// the ids record that asks through it, and setup as the exception until
-/// tehas-app/tehas-factory#5246 moves that mint into the holder. A new
+/// the ids record that asks through it, and setup as the exception. A new
 /// caller opening the key fails this law where it stands. The holder's
 /// lending roads are known to it too: the child's token, the giving of
 /// session tokens and the minted road's lender reach the key as much as

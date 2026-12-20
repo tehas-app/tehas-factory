@@ -69,7 +69,7 @@ installed() {
   chmod +x "$h/bin/gh" "$h/shim/gh" "$h/bin/tehasbot"
 }
 
-t_case "tehas_github_app_env drops GH_TOKEN, puts the shim first and gives git the shim's helper"
+t_case "tehas_github_app_env drops GH_TOKEN, puts the shim first and gives git tehasbot's helper"
 reset
 t_run "GH_TOKEN=ghp_user; $lib && tehas_github_app_env && tehas_github_app_env
   echo \"token=\${GH_TOKEN:-none}\"; echo \"\$PATH\" | tr : '\n' | grep -c -x \"\$TEHAS_HOME/shim\"; echo \"\${PATH%%:*}\"
@@ -78,7 +78,7 @@ t_eq "$t_rc" 0
 t_eq "$t_out" "token=none
 1
 $T/home/tehas/shim
-2|credential.https://github.com.helper||credential.https://github.com.helper|!$T/home/tehas/shim/gh auth git-credential"
+2|credential.https://github.com.helper||credential.https://github.com.helper|!$T/home/tehas/bin/tehasbot git-credential"
 
 t_case "the shim runs no gh when no token could be had"
 reset
@@ -88,13 +88,13 @@ t_run "TEHAS_ADAPTER_APP_ID=5452597 $T/home/tehas/shim/gh pr list"
 t_eq "$t_rc" 1
 t_lacks "$t_out" "gh pr list"
 
-t_case "env.sh with an app: the shim is first, git asks it, and the user token is gone"
+t_case "env.sh with an app: the shim is first, git asks tehasbot, and the user token is gone"
 reset
 installed
 t_run "export GH_TOKEN=ghp_user; . $T/home/tehas/env.sh; command -v gh; echo \"token=\${GH_TOKEN:-none}\"; git config --get-all credential.https://github.com.helper | tail -n 1"
 t_eq "$t_out" "$T/home/tehas/shim/gh
 token=none
-!$T/home/tehas/shim/gh auth git-credential"
+!$T/home/tehas/bin/tehasbot git-credential"
 
 t_case "env.sh on a read-only instance puts the shim first, once"
 reset

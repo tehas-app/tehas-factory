@@ -267,7 +267,7 @@ exit 0"#;
 /// written to a cid file, refused when one is there already. What the
 /// container of a cycle does is `$T/container.sh`. The variables CAPS_RC,
 /// PUSH_RC, INSTALL_RC and INSTALL_SAYS, and the files push-hangs, push-slow,
-/// rm-slow and stop-hangs, change how a verb answers.
+/// rm-slow, stop-hangs and kill-hangs, change how a verb answers.
 const DOCKER: &str = r#"if [ "$1" = info ]; then cat "$T/docker.info"; exit; fi
 case " $* " in *" --capabilities "*)
   printf "%s\n" "$*" >>"$T/calls/docker.caps"
@@ -316,7 +316,9 @@ case " $* " in
   " stop "*)
     [ ! -e "$T/stop-hangs" ] || exec "$(command -pv sleep)" 30
     kill "$(cat "$T/sleeper.pid" 2>/dev/null)" 2>/dev/null ;;
-  " kill "*) kill "$(cat "$T/sleeper.pid" 2>/dev/null)" 2>/dev/null ;;
+  " kill "*)
+    [ ! -e "$T/kill-hangs" ] || exec "$(command -pv sleep)" 30
+    kill "$(cat "$T/sleeper.pid" 2>/dev/null)" 2>/dev/null ;;
   " pause "* | " unpause "*) printf "%s\n" "$1" >>"$T/calls/docker.freeze" ;;
 esac"#;
 
@@ -779,7 +781,6 @@ impl World {
 {pi}/mcp.json:/home/vscode/.pi/agent/mcp.json:ro
 {state}/models.json:/home/vscode/.pi/agent/models.json:ro
 {pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro
-{token}:/run/tehas/github:ro
 {token}:/run/tehas/adapter:ro
 {state}/relay:/run/tehas/relay",
             inside = self.inside.display(),
@@ -1155,6 +1156,9 @@ impl World {
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TMPDIR", self.t.join("tmp"))
+            // Every name of the direct path answers one address at once, so
+            // no test waits for the machine's resolver.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, "192.0.2.1")
             // The slice check of every run waits long enough for a slow
             // machine; the bound has its laws elsewhere.
             .env("TEHAS_SLICE_WAIT", "120");
