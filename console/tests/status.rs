@@ -611,8 +611,8 @@ fn planning_lists_and_counts_the_open_issues_labelled_tehas_plan_or_tehas_planni
     assert_eq!(sc(&w, ".planned | map(.number)"), "[1,7,8]");
     assert_eq!(sr(&w, ".queued | length"), "1");
     // The planning lists rest on the one read of the issues in work the
-    // queue's lists rest on: the site was asked its list once.
-    assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 1);
+    // queue's lists rest on: the site was asked one list a watched mark.
+    assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 6);
     w.reset();
     // The empty site, as a repository with no open issues answers.
     let _st2 = w.serve_keeping_gh(tehas_ports::fake::World::new());
@@ -686,10 +686,10 @@ fn completed_is_the_closed_issues_a_merged_pull_request_closed_newest_first() {
         sr(&w, ".completed[0].url")
     );
     has(&sr(&w, ".links.completed"), "carrying=state%3Ashipped");
-    // The queue's list, the run's one read of the closed issues (the events
-    // and the shipped slice from it) and the count of the label are the
-    // site's reads, each asked once.
-    assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 1);
+    // The queue's lists, one a watched mark, the run's one read of the closed
+    // issues (the events and the shipped slice from it) and the count of the
+    // label are the site's reads, each asked once.
+    assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 6);
     assert_eq!(st.calls(Op::Tickets(TicketsOp::ClosedSince)), 1);
     assert_eq!(st.calls(Op::Tickets(TicketsOp::Count)), 1);
     // The count answers what the site holds: the one closed issue carrying
@@ -739,10 +739,10 @@ fn completed_count_is_every_closed_issue_labelled_tehas_shipped_though_the_list_
     ok(&w.status());
     assert_eq!(sr(&w, ".completed | length"), "50");
     assert_eq!(sr(&w, ".completedCount"), "138");
-    // The site's reads of the run: the list of issues in work, the read of
-    // the events' window, the shipped issues' own read of the day the list
-    // starts at, and the count of the label.
-    assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 1);
+    // The site's reads of the run: the lists of issues in work, one a watched
+    // mark, the read of the events' window, the shipped issues' own read of
+    // the day the list starts at, and the count of the label.
+    assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 6);
     assert_eq!(st.calls(Op::Tickets(TicketsOp::ClosedSince)), 1);
     assert_eq!(st.calls(Op::Tickets(TicketsOp::Count)), 1);
 }
