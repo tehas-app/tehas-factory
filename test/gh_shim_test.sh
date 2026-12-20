@@ -307,51 +307,6 @@ The body.
 Two lines."
 t_eq "$(git -C "$T/ws" status --porcelain)" ""
 
-# A field or a method written joined to its flag is still a field or a method:
-# each case below runs the shim under the read-only environment against a fake
-# gh that records its calls, and a refused call must leave the record empty.
-t_case "read-only: an api ask with a field joined to --field= or --raw-field= is refused"
-refused "api --field=body=hi repos/acme/widget/issues" "api --raw-field=body=hi repos/acme/widget/issues"
-
-t_case "read-only: an api ask with an input joined to --input= is refused"
-printf 'body=hi\n' >"$T/parts.json"
-refused "api --input=@$T/parts.json repos/acme/widget/issues"
-
-t_case "read-only: an api ask with a field joined to -f or -F, alone or inside a short cluster, is refused"
-refused "api -fbody=hi repos/acme/widget/issues" "api -Fkey=value repos/acme/widget/issues" \
-  "api -ifbody=hi repos/acme/widget/issues" "api -iFkey=value repos/acme/widget/issues"
-
-t_case "read-only: an api ask with a method joined inside a short cluster is refused"
-refused "api -iXPOST repos/acme/widget/issues"
-
-# The method of a word stands at its flag position and nowhere else, and a GET
-# beside a graphql ask or a mutation word is held back as a write.
-
-t_case "read-only: an api ask with a cluster of a field flag and X gives no method to the next word"
-refused "api -fX GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask whose field value ends in X gives no method to the next word"
-refused "api -Fname=X GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask with a field first in a cluster ending in X gives no method to the next word"
-refused "api -fiX GET repos/acme/widget/issues"
-
-t_case "read-only: a graphql ask carries a mutation beside a plain GET"
-refused "api graphql -X GET -f a mutation query"
-
-t_case "read-only: an api ask with a method joined after a field flag is still a field"
-refused "api -fX=GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask whose field value holds an X, its flag short or long, is no method word"
-refused "api -Fbody=XGET repos/acme/widget/issues" "api --field=aX=GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask whose input name holds an X is no method word"
-refused "api --input=bodyXGET repos/acme/widget/issues" "api --input=@bodyXGET repos/acme/widget/issues"
-
-t_case "read-only: a graphql ask carries a mutation beside a joined GET"
-refused "api graphql -XGET -f 'query=mutation{x}'" "api graphql -f 'query=mutation{x}'" \
-  "api graphql -X GET -f 'query=mutation{x}' --jq .x"
-
 # Told apart from a call known to write. An abbreviation of a listed word stays unknown.
 
 t_case "read-only: a long flag the rule cannot read is held back and says so"
@@ -434,22 +389,6 @@ t_lacks "$(cat "$T/shim.err")" "not-a-secret"
 t_case "read-only: a field cluster beside a new read flag is still a write"
 refused "api --paginate -f body=hi repos/acme/widget/issues"
 
-t_case "read-only: a graphql word a flag carries as its value says nothing of its own"
-# The word after a flag that takes its value from the next word is that
-# flag's value: a filter, a template or an age asked for the word graphql
-# is a shaped read, not a graphql ask. It wakes no graphql rule, and the
-# field and method words around it decide the call.
-refused "api --jq graphql -f body=x repos/acme/widget/issues" "api --template graphql -f body=x repos/acme/widget/issues" \
-  "api --cache graphql -f body=x repos/acme/widget/issues" "api -q graphql -f body=x repos/acme/widget/issues" \
-  "api -t graphql -f body=x repos/acme/widget/issues" "api -iq graphql -f body=x repos/acme/widget/issues" \
-  "api --jq graphql --method POST repos/acme/widget/issues"
-
-t_case "read-only: a graphql word that is a flag's value keeps the read a read"
-reads "api --jq graphql repos/acme/widget/issues" "api --template graphql repos/acme/widget/issues" \
-  "api --cache graphql repos/acme/widget/issues" "api -q graphql repos/acme/widget/issues" \
-  "api --jq graphql -X GET repos/acme/widget/issues" "api -q graphql -X GET repos/acme/widget/issues" \
-  "api -X GET repos/acme/widget/issues --header Accept:mutation/x" "api -X GET repos/acme/widget/issues --jq .mutation"
-
 t_case "read-only: a graphql query from a file or standard input is held back and says so"
 # The query text decides a graphql ask only where the check can read it. An
 # input flag, or a field carrying the at-file form or a bare dash, carries
@@ -485,54 +424,19 @@ reads "api graphql -f query=query { viewer { login } }" \
   "api graphql -f query=query { viewer { login } } --paginate" \
   "api graphql -f query=@evil.graphql -f query=query { viewer { login } }"
 
-t_case "read-only: a project, a branch, a check or a search is read whatever its name"
-reads "api graphql -F owner=acme -F name=mutation-lab -F number=7 -f 'query=query{x}'" \
-  "api graphql --raw-field=name=Mutation --field head=fix-mutation -f 'query=query{x}'" \
-  "api graphql -iiFname=mutation-lab -f=head=mutation=x -f 'query=query{x}'" \
-  "api graphql -F name=@mutation.txt -F 'head={branch}-mutation' -f 'query=query{x}'" \
-  "api graphql -f operationName=mutationTypes -f 'query=query{x}'" \
-  "api -X GET repos/acme/widget/pulls -f head=acme:fix-mutation" "api -X GET search/issues -f q=mutation" \
-  "api -X GET repos/acme/widget/commits/x/check-runs -f check_name=mutation-tests"
-refused "api graphql -F name=mutation-lab -f 'query=mutation{x}'" "api graphql -F name=mutation-lab -F 'query=mutation{x}'" \
-  "api repos/acme/widget/issues -f title=mutation-lab"
-
-t_case "read-only: a field or a file the guard cannot account for is held back and says so, whatever its name"
-unread "api graphql -f 'names[]=mutation-lab' -f 'query=query{x}'" "api graphql -f 'a[query]=mutation-lab' -f 'query=query{x}'" \
-  "api graphql -f =name=mutation-lab -f 'query=query{x}'" "api graphql -f mutation-lab -f 'query=query{x}'" \
-  "api graphql -f mutation-lab=x -f 'query=query{x}'" "api graphql -f query=@mutation.graphql" \
-  "api graphql --input mutation.json" "api graphql -F name=mutation-lab -f query=@q.graphql" \
-  "api graphql -F name=mutation-lab -f 'query=query{x}' --verbose" "api -X GET repos/acme/widget/pulls -f 'heads[]=mutation-lab'" \
-  "api -X GET repos/acme/widget/pulls -f query=mutation-lab"
-
-t_case "read-only: a path is read with a GET whatever its name, and the word graphql keeps its meaning"
-reads "api -X GET repos/acme/mutation-lab/pulls" "api repos/acme/widget/branches/fix-mutation -iXGET" \
-  "api --method=GET 'search/issues?q=mutation'" "api -X POST -X GET repos/acme/graphql-mutation-lab"
-refused "api -X GET -X POST repos/acme/mutation-lab/pulls" "api repos/acme/mutation-lab/issues -f title=x" \
-  "api -fX=GET repos/acme/mutation-lab/issues"
-unread "api -X GET mutation" "api -X GET '/graphql?query=mutation{x}'" \
-  "api -X GET 'https://api.github.com/graphql?query=mutation{x}'" "api -X GET graphql repos/acme/mutation-lab" \
-  "api graphql repos/acme/mutation-lab -f 'query=query{x}'" \
-  "api -X GET repos/acme/mutation-lab -f 'query=mutation{x}'" "api -X GET repos/acme/mutation-lab --verbose" \
-  "api -X GET repos/acme/widget --input mutation/x.json"
-
-t_case "read-only: a graphql query with the word in its text is held and says what to do, a mutation is refused"
-for query in '{repository(name:"mutation-lab",owner:"acme"){id}}' '{__schema{mutationType{name}}}' \
-  'query{a(b:"} mutation {"){id}} query B{x}' 'query{x} # mutation{x}' 'query{a(b:"\""){id}} mutation{x}'; do
-  unread "api graphql -f 'query=$query'"
-  t_contains "$(cat "$T/shim.err")" "holds the word mutation: give such a name as a field, -F name=..."
-done
-for query in 'query A{x} mutation B{y}' 'fragment F on T{a{b}} ,mutation{y}' '# a note
- mutation{x}' \
-  '{a(b:"""{ " {"""){id}} mutation{y}'; do refused "api graphql -f 'query=$query'"; done
-
-t_case "read-only: a POST beside graphql says what no method says"
-reads "api graphql -X POST -f 'query=query{x}'" "api graphql -f 'query=query{x}' --method POST" \
-  "api -XPOST graphql -f 'query=query{x}'" "api graphql -X PUT -iX=post -f 'query=query{x}'"
-refused "api graphql -X POST -f 'query=mutation{x}'" "api graphql -X POST -X PUT -f 'query=query{x}'" \
-  "api graphql -X DELETE -f 'query=query{x}'" "api -X POST /graphql -f 'query=query{x}'"
-unread "api graphql -X POST -f 'query=query{mutationType}'" "api graphql -X POST -f query=@q.graphql" \
-  "api graphql -X POST --input q.json" "api graphql -X POSTS -f 'query=query{x}'" "api graphql -X GET -f 'query=query{x}mutation{y}'" \
-  "api graphql -X POST -X GET -f 'query=query{x}'" "api graphql -f 'query=mutation{x}' -f 'query=query{x}'"
+# The calls that need nothing but their verdict stand in a table, whose head
+# says how a row reads.
+table="$T_ROOT/test/fixtures/gh-read-only.txt"
+[ -s "$table" ] || t_bad "no table of calls at $table"
+while IFS='|' read -r does call <&3; do
+  case $does in
+  '' | '## '*) ;;
+  '# '*) t_case "read-only: ${does#??}" ;;
+  said) t_contains "$(cat "$T/shim.err")" "$call" ;;
+  reads | refused | unread) "$does" "$call" ;;
+  *) t_bad "a row of the table with no verdict: $does" ;;
+  esac
+done 3<"$table"
 
 t_case "without read-only a write goes to gh as before"
 stub_reset
