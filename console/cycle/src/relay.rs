@@ -622,20 +622,14 @@ fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut Scope) -> (Stri
                         scope.created.insert(n);
                         Ok(link)
                     }
-                    Some(None) => {
-                        // A list that answers without ours settles nothing
-                        // either: the index lags a write the site may have
-                        // taken, as a read that cannot tell does.
+                    // A list that answers without ours settles nothing
+                    // either: the index lags a write the site may have
+                    // taken, as a read that cannot tell does.
+                    Some(None) | None => {
                         return failed(&format!(
                             "may have opened the issue, and its end is not known: {}. Look through the open issues for its title before you ask again",
                             e.line()
                         ));
-                    }
-                    None => {
-                        return failed(&format!(
-                            "may have created the issue but could not read it back: {}. List this cycle's issues before you create it again",
-                            e.line()
-                        ))
                     }
                 },
                 Err(e) => Err(e),
@@ -709,11 +703,13 @@ fn maybe_sent(e: &Outcome) -> bool {
 /// Whether an open the site may have taken is there: an open issue with
 /// `title` and `body`, made since `since` and not one this cycle has already
 /// (the ports spec, "How a row left unknown is settled", `OpenBlueprint`).
-/// Some(Some) is the factory's own, with its link; Some(None) is a list that
-/// answered without ours, which settles nothing either: the index lags a
-/// write the site may have taken, so the open may still be there; None is a
-/// read that cannot tell: a match by an account that could be ours but is not
-/// vouched for among them, or a hit list with nothing in it.
+/// Some(Some) is the factory's own, with its link; Some(None) is none found,
+/// or only a person's copy, with no more hits, which that rule reads as not
+/// sent; None is a read that cannot tell: a match by an account that could be
+/// ours but is not vouched for among them, a hit list with nothing in it, the
+/// index lagging a write the site may have taken, or one with more hits. The
+/// relay answers both alike, as the spec's "A relay open that may have
+/// landed" asks: read so soon after the write, the index may lag it.
 fn opened(
     writes: &mut dyn BlueprintWrites,
     title: &str,
@@ -1900,8 +1896,9 @@ mod tests {
         let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!(rc, 1);
         assert!(
-            err.contains("may have created the issue but could not read it back")
-                && err.contains("before you create it again"),
+            err.contains("may have opened the issue")
+                && err.contains("its end is not known")
+                && err.contains("Look through the open issues for its title before you ask again"),
             "{err}"
         );
         assert!(scope.created.is_empty());
@@ -1930,7 +1927,11 @@ mod tests {
         );
         let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!(rc, 1);
-        assert!(err.contains("may have created the issue"), "{err}");
+        assert!(
+            err.contains("may have opened the issue")
+                && err.contains("Look through the open issues for its title before you ask again"),
+            "{err}"
+        );
         assert!(scope.created.is_empty());
     }
 
@@ -1953,8 +1954,9 @@ mod tests {
         let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!(rc, 1);
         assert!(
-            err.contains("may have created the issue but could not read it back")
-                && err.contains("before you create it again"),
+            err.contains("may have opened the issue")
+                && err.contains("its end is not known")
+                && err.contains("Look through the open issues for its title before you ask again"),
             "{err}"
         );
         assert!(scope.created.is_empty());
