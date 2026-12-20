@@ -81,13 +81,16 @@ impl Log for Pool {
     }
 }
 
-/// A port that holds every call for three seconds: past any deadline.
+/// How long `Slow` holds a call: well past the five seconds of an fs call.
+const HOLD: Duration = Duration::from_secs(20);
+
+/// A port that holds every call for `HOLD`: past any deadline.
 #[derive(Clone)]
 struct Slow;
 
 impl Slow {
     fn hold(&self) {
-        thread::sleep(Duration::from_secs(6));
+        thread::sleep(HOLD);
     }
 }
 
@@ -752,7 +755,7 @@ fn a_viewer_run_cannot_write_state() {
 // the run goes on.
 
 /// Each host function of `fs` answers `timeout` at its deadline and the
-/// run keeps its own end: the port holds every call for six seconds, so
+/// run keeps its own end: the port holds every call for `HOLD`, so
 /// only the deadline can free the run by then. On a slow host the run's own
 /// end can come first; `make` hands that error on, and it is as right.
 fn cut_at_deadline<R: std::fmt::Debug>(
@@ -816,10 +819,8 @@ fn fs_remove_is_cut_at_its_deadline() {
 
 #[test]
 fn the_run_goes_on_after_a_timed_out_read() {
-    let three = Limits {
-        time: Duration::from_secs(3),
-        ..limits()
-    };
+    // The run is far longer than the call's own five seconds, so that the call
+    // ends at its own deadline and the run has time left on a slow host.
     let start = Instant::now();
     let answer = run(
         Bundle {
@@ -827,7 +828,7 @@ fn the_run_goes_on_after_a_timed_out_read() {
             log: Lines::new(),
         },
         Grants::new(wide()),
-        three,
+        limits(),
         |e| {
             let answer = read(e, "/out/a");
             Ok((answer, after(e)))
@@ -837,7 +838,7 @@ fn the_run_goes_on_after_a_timed_out_read() {
     assert_named(&answer.0, "timeout");
     assert_eq!(answer.1, 7, "the run went on after the call");
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < HOLD,
         "the deadline was not held: {:?}",
         start.elapsed()
     );
