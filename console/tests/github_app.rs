@@ -24,7 +24,8 @@ esac"#;
 /// `calls/auth`, apart from the arguments the stub records. The token
 /// exchange answers a token that runs out in an hour, its word counted in
 /// `$T/mints`, unless CURL_FAILS or CURL_ANSWER says otherwise; an answer
-/// to a narrowed ask also names the repository the token was given, as
+/// to a narrowed ask also names the repository the token was given, with
+/// that repository's own id (acme/widget 123456, acme/releases 654321), as
 /// GitHub's does, and the host's own empty ask is answered with none; the
 /// repository list names acme/widget, or a full page of others first when
 /// REPOS_PAGED; the URL of a later page of it is kept in `calls/pages`.
@@ -55,10 +56,17 @@ case "$*" in
   fi
   if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
   n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
-  # A narrowed answer names the repositories the token was given, as
-  # GitHub's does; the host's own asks nothing and is answered with none.
+  # A narrowed answer names the repository the token was given, each with
+  # its own id, as GitHub's does; the host's own asks nothing and is
+  # answered with none.
   repos=
-  case "$*" in *'"permissions":{'*) repos=',"repositories":[{"id":123456,"full_name":"acme/widget"}]' ;; esac
+  case "$*" in *'"permissions":{'*)
+    all=$*
+    name=${all#*\"repositories\":\[\"}
+    name=${name%%\"*}
+    case "$name" in widget) id=123456 ;; releases) id=654321 ;; *) id=999999 ;; esac
+    repos=",\"repositories\":[{\"id\":$id,\"full_name\":\"acme/$name\"}]" ;;
+  esac
   printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"%s}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)" "$repos"; fi ;;
 */repos/*/installation*) if [ -n "${INSTALL_404:-}" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; fi
   if [ -n "${INSTALL_ANSWER:-}" ]; then printf "%s" "$INSTALL_ANSWER"; else printf '{"id":174742089,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}'; fi ;;
@@ -710,6 +718,35 @@ fn the_release_ask_tells_an_app_not_installed_apart_with_3() {
     let r = token(&w, "");
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "is not installed on acme/widget");
+}
+
+/// The release repository is none of the instance's projects: its mint is
+/// not held to the project on record, whose id is TEHAS_REPO's. With a pin
+/// recorded for acme/widget and GitHub answering the release repository's
+/// own id, `--release` prints its token; the product's own rows stay held
+/// to the pin (#5226, #5622).
+#[test]
+fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
+    let w = host("release-pinned");
+    w.store_home();
+    w.store_ok(&["project-pin", "123456"]);
+    w.instance(&[
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_ADAPTER_APP_ID=5452597",
+        "TEHAS_RELEASE_REPO=acme/releases",
+    ]);
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "ghs_fresh");
+    lacks(&r.out, "not for 123456");
+    assert_eq!(
+        mint_bodies(&w),
+        [r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#]
+    );
+    let kept = w.at().token_dir(TokenDir::Release).join("token");
+    assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    let r = token(&w, "--cycle");
+    assert_eq!(r.rc, 0, "{}", r.out);
 }
 
 /// The files of the console that may hold the App's mint road at all:

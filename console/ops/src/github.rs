@@ -1020,6 +1020,25 @@ fn minted_id(answer: &[u8]) -> Option<String> {
     }
 }
 
+/// The name GitHub gives the mint's repository: the answer's
+/// `repositories[0].full_name`. None when the answer names none.
+fn minted_name(answer: &[u8]) -> Option<String> {
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    let name = answer["repositories"].get(0)?.get("full_name")?.as_str()?;
+    Some(name.to_string())
+}
+
+/// What a fresh mint is held to: the project on record of a home's state
+/// store (#5226), or, for the release row, the release repository the
+/// instance names, which is none of the instance's projects (#5622).
+#[derive(Clone, Copy)]
+enum HeldTo<'a> {
+    /// The id on record of the state store of this home.
+    Project(&'a Path),
+    /// GitHub's answer names this repository.
+    Repository(&'a str),
+}
+
 /// The words of a mint answered for another project: both ids, and the
 /// two ways a name comes to answer another project's id (#5226).
 pub(crate) fn made_again_words(id: &str, pin: &str) -> String {
@@ -1066,6 +1085,25 @@ pub(crate) fn holds_the_recorded_project(home: &Path, id: &str) -> Result<(), u8
     }
 }
 
+/// Whether the release row's mint is for the repository the instance names
+/// (#5622): GitHub's answer names the repository the token was given, and
+/// it must be `named`. Another name, or none, drops the token with 78.
+fn holds_the_named_repository(answer: &[u8], named: &str) -> Result<(), u8> {
+    match minted_name(answer) {
+        Some(name) if name.eq_ignore_ascii_case(named) => Ok(()),
+        Some(name) => {
+            eprintln!("tehas: GitHub answers the token for {name}, not for {named}");
+            Err(78)
+        }
+        None => {
+            eprintln!(
+                "tehas: GitHub's answer for the token of {named} named no repository: the token is kept by no hand"
+            );
+            Err(78)
+        }
+    }
+}
+
 /// A token with at least 10 minutes left, or the exit status whose reason
 /// was already said on standard error: no key, the exchange failed or
 /// answered no token, or the mint was not for the project on record.
@@ -1081,6 +1119,25 @@ fn token(
     narrowing: &Narrowing,
     ident: Option<&str>,
     pin_home: &Path,
+) -> Result<String, u8> {
+    token_held(
+        app,
+        dir,
+        lookup,
+        narrowing,
+        ident,
+        HeldTo::Project(pin_home),
+    )
+}
+
+/// [`token`], with the fresh mint held to `held`.
+fn token_held(
+    app: &App,
+    dir: &Path,
+    lookup: &Path,
+    narrowing: &Narrowing,
+    ident: Option<&str>,
+    held: HeldTo<'_>,
 ) -> Result<String, u8> {
     let read_only = narrowing.mark();
     let repo = narrowing.repo();
@@ -1176,26 +1233,31 @@ fn token(
     // id does, kept by no hand; and the bare ask of a home whose record
     // stands reads the id of the repository with the token itself,
     // before any keep or print. The bare ask with nothing on record
-    // goes on: no record refuses nothing.
-    match minted_id(&answer) {
-        Some(id) => holds_the_recorded_project(pin_home, &id)?,
-        None if narrowing.body() != "{}" => {
-            eprintln!(
-                "tehas: GitHub's answer for the narrowed mint named no repository: the token is kept by no hand"
-            );
-            return Err(78);
-        }
-        None if recorded_project(pin_home)?.is_some() => {
-            let id = app.repository_of(&token, narrowing.repo()).ok_or_else(|| {
+    // goes on: no record refuses nothing. The release row's repository is
+    // none of the instance's projects, so no record is asked of it: its
+    // answer must name the release repository itself (#5622).
+    match held {
+        HeldTo::Repository(named) => holds_the_named_repository(&answer, named)?,
+        HeldTo::Project(pin_home) => match minted_id(&answer) {
+            Some(id) => holds_the_recorded_project(pin_home, &id)?,
+            None if narrowing.body() != "{}" => {
                 eprintln!(
-                    "tehas: GitHub named no repository for the token and would not answer the id of {}",
-                    narrowing.repo()
+                    "tehas: GitHub's answer for the narrowed mint named no repository: the token is kept by no hand"
                 );
-                1
-            })?;
-            holds_the_recorded_project(pin_home, &id)?;
-        }
-        None => {}
+                return Err(78);
+            }
+            None if recorded_project(pin_home)?.is_some() => {
+                let id = app.repository_of(&token, narrowing.repo()).ok_or_else(|| {
+                    eprintln!(
+                        "tehas: GitHub named no repository for the token and would not answer the id of {}",
+                        narrowing.repo()
+                    );
+                    1
+                })?;
+                holds_the_recorded_project(pin_home, &id)?;
+            }
+            None => {}
+        },
     }
     // The token about to be kept is the App's. Only a kept token of the
     // other path goes before it, under the lock, with its expiry and
@@ -2744,7 +2806,15 @@ pub fn main(given: &[String]) -> u8 {
         return check(&app, &lookup, narrowing.repo());
     }
     let home = PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default());
-    let token = match token(&app, &dir, &lookup, &narrowing, None, &home) {
+    // The release repository is none of the instance's projects: its mint
+    // is held to the repository the instance names, not to the project on
+    // record, whose id is TEHAS_REPO's (#5622).
+    let held = if ask.release {
+        HeldTo::Repository(&release)
+    } else {
+        HeldTo::Project(&home)
+    };
+    let token = match token_held(&app, &dir, &lookup, &narrowing, None, held) {
         Ok(token) => token,
         // The App not installed is told apart on the release row alone
         // (#5622): every other row answers 1 for it, as before.
@@ -4153,6 +4223,57 @@ mod tests {
             token(&app, &tokens, d.path(), &release(), None, d.path())
         });
         assert_eq!(got, Err(1));
+    }
+
+    /// The release row's mint is held to the repository the instance
+    /// names, not to the project on record (#5622): an answer for that
+    /// repository gives the token, one that names another or none drops
+    /// it with 78 before anything is kept.
+    #[test]
+    fn a_release_mint_is_held_to_the_release_repository() {
+        let release = || Narrowing::of("acme/releases", tehas_ports::Scope::Files, false).unwrap();
+        let answered = |repos: &str| {
+            format!(r#"{{"token":"ghs_rel","expires_at":"2099-01-01T00:00:00Z"{repos}}}"#)
+        };
+        for (name, repos, want) in [
+            (
+                "own",
+                r#","repositories":[{"id":654321,"full_name":"Acme/Releases"}]"#,
+                Ok("ghs_rel".to_string()),
+            ),
+            (
+                "other",
+                r#","repositories":[{"id":123456,"full_name":"acme/widget"}]"#,
+                Err(78),
+            ),
+            ("none", "", Err(78)),
+        ] {
+            let d = dir(&format!("release-held-{name}"));
+            let app = app_of(&d);
+            fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
+            let body = answered(repos);
+            let f = fake(&[
+                (
+                    "GET /repos/acme/releases/installation",
+                    200,
+                    r#"{"id":77,"account":{"login":"acme"}}"#,
+                ),
+                ("POST /app/installations/77/access_tokens", 201, &body),
+            ]);
+            let tokens = d.join("tokens");
+            let got = against(&f, || {
+                token_held(
+                    &app,
+                    &tokens,
+                    d.path(),
+                    &release(),
+                    None,
+                    HeldTo::Repository("acme/releases"),
+                )
+            });
+            assert_eq!(got, want, "{name}");
+            assert_eq!(tokens.join("token").exists(), want.is_ok(), "{name}");
+        }
     }
 
     /// The gate's stamp choice and its read ask read the one `lookup`:
