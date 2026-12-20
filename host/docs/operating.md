@@ -2137,7 +2137,10 @@ api`](/api#tehas-api) names it `millwright`.
   `tehas:plan` started, fewer than `TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS` times in
   the session (3 unless the instance says otherwise), and never for two
   turns in a row, so a person sees every second question at most. It may
-  not end the session. Its reply starts with the line
+  not end the session, and it may not pick the answer that files a drafted
+  plan and closes the issue either: that one runs no turn for it, the poll
+  says so in a line, and the session stays open for a person's answer. Its
+  reply starts with the line
   `<!-- tehas:millwright issue=<n> action=answer -->`, and the agent is told
   the answer is the millwright's. A comment of its account that does not
   start with that line is no reply at all, and nothing is said of it: by

@@ -273,6 +273,13 @@ impl Poll<'_> {
                 }
                 return Ok(());
             }
+            // Ending the session is not the only choice kept for a person:
+            // the answer that files and closes the original is theirs too.
+            // Refused as the end is, the session stays open for an answer.
+            if !millwright_said.is_empty() && choice == tehas_core::plan::FILE_AND_CLOSE {
+                self.log(format!("skip #{n}: the millwright's answer runs no turn: it would file and close the issue, which only a person may"));
+                return Ok(());
+            }
             if choice.is_empty() {
                 self.log(format!(
                     "skip #{n}: the choice made matches no option on record"
