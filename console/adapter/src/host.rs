@@ -3019,6 +3019,9 @@ mod credential_laws;
 mod pinworld_downloads;
 
 #[cfg(test)]
+mod agent_road_laws;
+
+#[cfg(test)]
 mod end_laws;
 
 #[cfg(test)]
