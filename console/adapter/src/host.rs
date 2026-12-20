@@ -777,6 +777,16 @@ impl CredentialHost for CredentialDesk {
                     out,
                 },
             );
+            // The gateway refused the call's last request for the App
+            // itself: whatever word the component made of the denial, the
+            // call ends as the refusal it is, its cause beside it.
+            let denied = d.gate.records().last().is_some_and(
+                |r| matches!(r.decision, Decision::Failed(Fault::Upstream(_, c)) if c.refuses()),
+            );
+            let end = match end {
+                Err(_) if denied => Err(p::Outcome::Forbidden),
+                end => end,
+            };
             if host_read && !asked {
                 // The one line tells the cause where the outcome cannot
                 // (tehas-app/tehas-factory#5533).

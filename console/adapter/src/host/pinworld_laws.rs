@@ -793,6 +793,11 @@ fn the_made_app_ends_with_its_key_and_its_client() {
 #[test]
 fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
     let Some(dir) = staged() else { return };
+    let held = Held::Rig {
+        reach: Box::new(tree_reach()),
+    };
+    let wasm = dir.join("adapter.wasm");
+    let rt = Arc::new(Runtime::open_held(&wasm, "i", &[], Some(REPO), held).expect("it starts"));
     for method in [Method::IsGroup, Method::AppMade] {
         let args = Args {
             scope: None,
@@ -805,13 +810,8 @@ fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
             let refused = Act::Answer(answer_bytes(UNSERVED, &headers, b"planted"));
             let fake = fake(A, vec![refused]);
             let up = upstream_on(fake.port, &["upstream-a"], "client-long", today);
-            let held = Held::Rig {
-                reach: Box::new(tree_reach()),
-            };
-            let wasm = dir.join("adapter.wasm");
-            let rt = Runtime::open_held(&wasm, "i", &[], Some(REPO), held).expect("it starts");
             let way = Some(Way::Upstream(up));
-            let d = Arc::new(CredentialDesk::new(Arc::new(rt), way, false));
+            let d = Arc::new(CredentialDesk::new(rt.clone(), way, false));
             let socks = temp();
             serve_credentials(&socks, &d);
             assert_eq!(
