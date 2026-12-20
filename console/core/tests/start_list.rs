@@ -8,6 +8,8 @@
 //! The words of the check are the script's; this is the wire that makes
 //! the suite say them.
 
+use tehas_core::testing::GIT_BIN;
+
 #[test]
 fn the_start_list_holds_every_place_that_can_start_a_process() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -45,8 +47,8 @@ fn listed(name: &str, files: &[(&str, &str)]) -> String {
     for (file, text) in files {
         std::fs::write(d.join(file), text).expect("the file is written");
     }
-    run("git", &["init", "-q", root]);
-    run("git", &["-C", root, "add", "-A"]);
+    run(GIT_BIN, &["init", "-q", root]);
+    run(GIT_BIN, &["-C", root, "add", "-A"]);
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/start-list.py");
     run("python3", &["-I", script, "--root", root, "--list"])
 }
