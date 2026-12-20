@@ -87,16 +87,20 @@ acts as, then either that it is installed here or the word that says the app
 is not installed there. It prints each permission the cycle needs that the
 installation does not hold, with what the installation holds instead, and
 never a token: it mints none. Where an adapter host belongs to the instance
-(its program stands in `~/tehas/libexec`) and the adapter host's unit that
-root's plugins part writes is missing, it says so beside its answers, naming
-the unit, and prints the command of root's step; the step is said, not failed,
-and `tehas setup` says the same command last. Where no adapter host belongs to
-the instance, nothing of the unit is said. It is `tehasbot github-token
---check` under its public name; the old form stays through 1.x. Exit 0 the
-check passed; 1 no answer, an app not installed here, or a permission the
-cycle needs that the installation lacks; 64 an argument it does not know; 78
-settings that are missing, malformed or name no app, or the answers passed
-while the adapter host's unit was owed (tehas-app/tehas-factory#5605).
+and the adapter host's unit that root's plugins part writes is missing, it
+says so beside its answers, naming the unit, prints the command of root's
+step, and ends 78 though every answer passed; `tehas setup` reads that 78 as
+the owed step, not as a settings fault, and says the same command last.
+Whether an adapter host belongs to the instance is decided as install.sh
+decides it: where `TEHAS_HOME`'s `libexec` is not `~/tehas/libexec` and holds
+`tehas-adapter`, none does and nothing of the unit is said; otherwise one does
+where `tehas-adapter` stands in `~/tehas/libexec`. It is
+`tehasbot github-token --check` under its public name; the old form stays
+through 1.x. Exit 0 the check passed; 1 no answer, an app not installed here,
+or a permission the cycle needs that the installation lacks; 64 an argument it
+does not know; 78 settings that are missing, malformed or name no app, or the
+answers passed while the adapter host's unit was owed: then the owed unit ends
+78, the step is not done (tehas-app/tehas-factory#5605).
 
 ## tehasbot adapter-token
 
