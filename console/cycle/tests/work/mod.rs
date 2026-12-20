@@ -382,6 +382,8 @@ pub fn root() -> PathBuf {
         .unwrap()
 }
 
+mod strict;
+
 /// The programs of the workspace tehas work runs besides tehas-cycle.
 struct Programs {
     store: PathBuf,
@@ -498,6 +500,9 @@ struct Site {
     /// curl stub, so the teaching seeds the fake's store as well (see
     /// `seed_store_files`).
     net: RefCell<Vec<(String, Option<Vec<u8>>)>>,
+    /// Whether the served site refuses a call that brings no token, and a
+    /// write whose token's row may not make it (`Strict`).
+    strict: Cell<bool>,
     /// The faulty site of every run this world's served branch stood: the
     /// socket-observing laws read their cap ladders and asked logs back
     /// from here.
@@ -512,6 +517,7 @@ impl Site {
             on: Cell::new(false),
             faults: RefCell::new(vec![]),
             net: RefCell::new(vec![]),
+            strict: Cell::new(false),
             built: RefCell::new(vec![]),
         }
     }
@@ -1174,7 +1180,12 @@ impl World {
             let faulty = Arc::new(faulty);
             self.site.built.borrow_mut().push(faulty.clone());
             let site: Arc<dyn tehas_ports::Site> = faulty;
-            let served = Served::temp(site).expect("the sockets bind");
+            let served = if self.site.strict.get() {
+                strict::served(site)
+            } else {
+                Served::temp(site)
+            }
+            .expect("the sockets bind");
             let (name, dir) = served.env();
             let dir = dir.to_path_buf();
             self.site.served.borrow_mut().push(served);
@@ -1247,6 +1258,12 @@ impl World {
         self.site.faults.borrow_mut().push((op, fault));
     }
 
+    /// The served site refuses from now on as GitHub does: a call with no
+    /// token, and a write the token's row may not make.
+    pub fn site_is_strict(&self) {
+        self.site.strict.set(true);
+    }
+
     /// Carry the ready mark on the site's #7 too, with its label event:
     /// where a law's judged read must resolve the label before it weighs
     /// the history (console/src/label.rs, `Credit::Not(Why::LabelGone)`),
@@ -1300,6 +1317,16 @@ impl World {
             })
             .collect::<Vec<String>>()
             .join("\n")
+    }
+
+    /// What the site took of the runs, in order.
+    pub fn site_wrote(&self) -> Vec<tehas_ports::Write> {
+        self.site
+            .world
+            .wrote()
+            .into_iter()
+            .map(|w| w.what)
+            .collect()
     }
 
     /// The calls are forgotten.

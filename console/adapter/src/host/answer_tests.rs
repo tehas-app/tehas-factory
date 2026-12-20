@@ -20,7 +20,9 @@
 //! and a name, or a null, and no byte of its content; the rest of the
 //! answer is the bytes the origin answered. Anything the cut cannot
 //! prove, at the closer or anywhere else, still refuses the whole
-//! answer. A rest answer is no persisted read: it passes unwalked, as
+//! answer. A foreign node at another reference position, an issue's part
+//! for one, is cut the same way where it is a reference and no more.
+//! A rest answer is no persisted read: it passes unwalked, as
 //! it did before the check existed.
 
 use std::sync::{Arc, Mutex};
@@ -495,7 +497,8 @@ fn a_foreign_stub_passes_at_every_reference_position() {
 /// content position: a node of another repository that arrives with
 /// content counts as unproven wherever the request reaches it. At the
 /// closers position the host then cuts what it can, which the laws
-/// below pin; at every other position the whole answer still goes.
+/// below pin; a foreign node that carries objects or lists of its own at
+/// another position still holds the whole answer.
 #[test]
 fn a_foreign_node_at_a_content_position_is_refused() {
     for key in CONTENT_POSITIONS {
@@ -1196,6 +1199,132 @@ fn the_cut_answer_names_the_length_of_the_body_it_hands_on() {
     }
 }
 
+/// The queue as GitHub answers it: three issues of the instance, the
+/// second with a part of its own and a part of another repository, each
+/// with its title.
+pub(super) const QUEUE: &str = include_str!("../../tests/fixtures/queue/foreign-part.json");
+
+/// The foreign part's identity as the queue holds it.
+const PART_IDENTITY: &str = r#"{"databaseId":999,"nameWithOwner":"other/things"}"#;
+
+/// The queue with `from` of its foreign part standing as `to`.
+fn queue_with(from: &str, to: &str) -> Vec<u8> {
+    assert_eq!(QUEUE.matches(from).count(), 1, "{from} is of one place");
+    QUEUE.replacen(from, to, 1).into_bytes()
+}
+
+/// Whether the host holds the whole answer back.
+fn held_whole(body: &[u8]) -> bool {
+    matches!(
+        checked_persisted_answer(body, Some(REPO), Some(&answers())),
+        Checked::Refused { .. }
+    )
+}
+
+/// An open issue with a part in another repository holds no queue: the
+/// component gets every byte of the answer but the foreign part's title.
+#[test]
+fn a_queue_with_a_part_of_another_repository_passes_without_its_title() {
+    let want = queue_with(r#""title":"a foreign title","#, "");
+    let (_seen, mut d) = answered(QUEUE.as_bytes());
+    enter(&mut d);
+    match wh::Host::request(&mut d, ask_graphql()) {
+        Ok(a) => assert_eq!(
+            String::from_utf8_lossy(&a.body),
+            String::from_utf8_lossy(&want)
+        ),
+        Err(why) => panic!("the queue was held: {why:?}"),
+    }
+}
+
+/// A titled reference to another repository is cut at every reference
+/// position, and what is kept is what the answer gave.
+#[test]
+fn a_titled_foreign_reference_is_cut_at_every_position() {
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node =
+            format!(r#"{{"number":5,"title":"a foreign title","state":"OPEN",{FOREIGN_ID}}}"#);
+        let kept = format!(r#"{{"number":5,"state":"OPEN",{FOREIGN_ID}}}"#);
+        let body = anchored(key, &reference_value(&node, connection));
+        match checked_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())) {
+            Checked::Cut { body, cut } => {
+                assert_eq!(cut, 1, "{key}");
+                let want = anchored(key, &reference_value(&kept, connection));
+                assert_eq!(String::from_utf8_lossy(&body), want, "{key}");
+            }
+            other => panic!("{key}: not cut: {}", checked_kind(&other)),
+        }
+    }
+}
+
+/// A part with no identity, or with one that is no plain number and
+/// name, is not known to be another repository's, and holds the queue.
+#[test]
+fn a_part_with_no_plain_identity_holds_the_queue() {
+    let whole = format!(r#","repository":{PART_IDENTITY}"#);
+    assert!(held_whole(&queue_with(&whole, "")), "no identity");
+    for identity in [
+        "null",
+        "999",
+        "{}",
+        r#"{"databaseId":999}"#,
+        r#"{"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":null,"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":"999","nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":-999,"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":{"x":999},"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":999,"nameWithOwner":null}"#,
+        r#"{"databaseId":999,"nameWithOwner":["other/things"]}"#,
+        r#"{"databaseId":999,"nameWithOwner":"other/things","description":"SECRET"}"#,
+        r#"{"databaseId":999,"databaseId":998,"nameWithOwner":"other/things"}"#,
+    ] {
+        assert!(
+            held_whole(&queue_with(PART_IDENTITY, identity)),
+            "{identity}"
+        );
+    }
+}
+
+/// A part that names the instance's repository under another number is
+/// neither ours nor plainly another's, and holds the queue.
+#[test]
+fn a_part_of_our_name_and_another_number_holds_the_queue() {
+    for name in [REPO.to_string(), REPO.to_ascii_uppercase()] {
+        let claim = format!(r#"{{"databaseId":999,"nameWithOwner":"{name}"}}"#);
+        assert!(held_whole(&queue_with(PART_IDENTITY, &claim)), "{name}");
+    }
+}
+
+/// A part that carries an object or a list, under a coordinate's key or
+/// under its own, or a key twice, or two identities, holds the queue.
+#[test]
+fn a_part_that_hides_content_holds_the_queue() {
+    let title = r#""title":"a foreign title""#;
+    for hidden in [
+        r#""__typename":{"x":"SECRET"}"#,
+        r#""merged":["SECRET"]"#,
+        r#""title":{"x":"SECRET"}"#,
+        r#""labels":{"nodes":[{"name":"SECRET"}]}"#,
+        r#""title":"SECRET","title":"SECRET""#,
+        r#""title":"SECRET","baseRepository":{"databaseId":998,"nameWithOwner":"other/thing"}"#,
+    ] {
+        assert!(held_whole(&queue_with(title, hidden)), "{hidden}");
+    }
+}
+
+/// A foreign node where no reference stands, and one the ids root
+/// resolved, hold the whole answer, whatever was cut beside them.
+#[test]
+fn a_foreign_node_where_no_reference_stands_holds_the_queue() {
+    let node = format!(r#"{{"number":5,"title":"a foreign title",{FOREIGN_ID}}}"#);
+    assert!(held_whole(anchored("milestone", &node).as_bytes()));
+    let beside = format!(r#"{{"data":{{"nodes":[{node}],"repository":"#);
+    assert!(held_whole(&queue_with(
+        r#"{"data":{"repository":"#,
+        &beside
+    )));
+}
+
 /// The host's line for a cut names the count and nothing else: the
 /// noun and the pronoun both agree with the count, and no other
 /// figure, no name and no content of the answer stands in it.
@@ -1203,11 +1332,11 @@ fn the_cut_answer_names_the_length_of_the_body_it_hands_on() {
 fn the_cut_line_names_only_the_count() {
     assert_eq!(
         cut_line(1),
-        "1 closing pull request of another repository cut to its coordinates"
+        "1 reference to another repository cut to its coordinates"
     );
     assert_eq!(
         cut_line(2),
-        "2 closing pull requests of another repository cut to their coordinates"
+        "2 references to another repository cut to their coordinates"
     );
     for count in [1usize, 2, 12] {
         let digits: String = cut_line(count)

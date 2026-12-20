@@ -893,12 +893,13 @@ fn en_list(filter: &Filter, bound: Bound) -> Entry {
         .with(words::list_filter(filter))
 }
 
-fn en_recent(first: NonZeroU32) -> Entry {
+fn en_recent(filter: &Filter, first: NonZeroU32) -> Entry {
     Entry::of("tickets.recent", vec![("first", as_number(first.get()))])
+        .with(words::search_filter(filter))
 }
 
-fn en_count() -> Entry {
-    Entry::of("tickets.count", vec![])
+fn en_count(filter: &Filter) -> Entry {
+    Entry::of("tickets.count", vec![]).with(words::search_filter(filter))
 }
 
 fn en_several(keys_: &[TicketKey]) -> Entry {
@@ -1539,7 +1540,7 @@ fn en_tag(name: &TagName, at: &CommitId) -> Entry {
 /// item types of the history the ask reads.
 fn en_open_work(ask: &BoardAsk, bound: Bound) -> Entry {
     Entry::of("board.open_work", vec![("bound", as_number(bound.get()))])
-        .with(words::board_ask(ask))
+        .with(words::open_work(ask))
 }
 
 /// One work item: its key, its number where it has one, the words of the
@@ -2956,9 +2957,10 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
-        // The search asks the filter itself, as the call's typed argument:
-        // the shim gives no filter word of its own, and holds nothing.
-        let entry = en_recent(first);
+        // The plugin asks the filter itself, as the call's typed argument:
+        // the shim gives no filter word of its own, and holds what the
+        // plugin does not narrow by.
+        let entry = en_recent(filter, first);
         let filter = to::filter(filter);
         self.0.ask(
             &entry,
@@ -2971,9 +2973,9 @@ impl<T: Given + Send + 'static> Tickets for TicketsHandle<T> {
     }
 
     fn count(&mut self, filter: &Filter) -> Got<u64> {
-        // The search asks the filter itself, as `recent` does: no word,
-        // no hold, on the count's read.
-        let entry = en_count();
+        // The plugin asks the filter itself, as in `recent`, and the same
+        // of it holds the call.
+        let entry = en_count(filter);
         let filter = to::filter(filter);
         self.0.ask(
             &entry,

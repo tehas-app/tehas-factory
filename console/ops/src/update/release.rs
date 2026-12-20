@@ -22,10 +22,11 @@ use std::cmp::Ordering;
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs as unix_fs;
+use std::os::unix::fs::{self as unix_fs, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
@@ -913,6 +914,13 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The tree at `dir` without its VERSION, which goes before the rest: a tree
+/// it is left in is taken as whole, and a removal that stops partway must not
+/// leave one that is not.
+fn unnamed(dir: &Path) -> bool {
+    !matches!(fs::remove_file(dir.join("VERSION")), Err(e) if e.kind() != ErrorKind::NotFound)
+}
+
 /// The version current names and the two switched to before it stay, with the
 /// sandbox image each was tagged with. Anything older goes.
 fn prune(host: &Host) {
@@ -934,11 +942,8 @@ fn prune(host: &Host) {
         if !dir.is_dir() || keep.contains(&name.as_str()) || same_file(&dir, &host.current()) {
             continue;
         }
-        // VERSION goes first: a tree it is left in is taken as whole, and a
-        // removal that stops partway must not leave one that is not.
-        match fs::remove_file(dir.join("VERSION")) {
-            Err(e) if e.kind() != ErrorKind::NotFound => continue,
-            _ => {}
+        if !unnamed(&dir) {
+            continue;
         }
         if fs::remove_dir_all(&dir).is_ok() {
             say(&format!(
@@ -1299,11 +1304,45 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
     0
 }
 
+/// The history without its last line, when that names `tag`, as it was before
+/// `switch` wrote it; and the tree of `tag` gone, when no line names it any
+/// more. Prune keeps the versions that stood, and this one did not.
+fn forget(host: &Host, tag: &str) -> bool {
+    let file = Home::new(&host.home).state(State::ReleaseHistory);
+    let Ok(history) = fs::read_to_string(&file) else {
+        return false;
+    };
+    let mut lines: Vec<&str> = history.lines().collect();
+    if lines.last() != Some(&tag) {
+        return true;
+    }
+    lines.pop();
+    let written = if lines.is_empty() {
+        fs::remove_file(&file)
+    } else {
+        let text = lines.join("\n") + "\n";
+        let mode = fs::metadata(&file).map_or(0o644, |m| m.permissions().mode() & 0o777);
+        write_atomic(&file, text.as_bytes(), mode, &Temp::Pid)
+    };
+    if written.is_err() {
+        return false;
+    }
+    let tree = host.home.join("versions").join(tag);
+    lines.contains(&tag) || (unnamed(&tree) && fs::remove_dir_all(&tree).is_ok())
+}
+
 /// Current and the uid tag as they were before `go` moved them.
 pub(crate) fn undo(host: &Host, undo: &Undo) {
     let Undo { to, was, image } = undo;
     let back = if was.is_empty() {
-        !matches!(fs::remove_file(host.current()), Err(e) if e.kind() != ErrorKind::NotFound)
+        let gone =
+            !matches!(fs::remove_file(host.current()), Err(e) if e.kind() != ErrorKind::NotFound);
+        if gone && !forget(host, to) {
+            tell(&format!(
+                "release: {to} never stood here, and its line in state/release-history or its tree in versions could not be taken out"
+            ));
+        }
+        gone
     } else {
         switch(host, was)
     };

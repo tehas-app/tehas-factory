@@ -751,20 +751,23 @@ fn ignored_names(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str, &str
 
 /// 2.2 renamed the five adapter settings. A 2.1 instance that still names
 /// them the old way is read under the old name with the row's notice, the
-/// new name winning when both stand; the old name is retired after the read.
+/// new name winning when both stand, which is said where the two differ; the
+/// old name is retired after the read.
 fn carried_settings(vars: &mut Vars, host: &mut dyn Host) {
     for row in crate::carry::rows() {
         if row.kind != "setting" || !vars.is_set(row.old) {
             continue;
         }
         host.warn(&row.notice());
-        if !vars.is_set(row.new) {
-            let value = vars
-                .map
-                .get(row.old.as_bytes())
-                .cloned()
-                .unwrap_or_default();
-            vars.put(row.new.as_bytes().to_vec(), value);
+        let held = |name: &str| vars.map.get(name.as_bytes()).cloned();
+        let old = held(row.old).unwrap_or_default();
+        match held(row.new) {
+            None => vars.put(row.new.as_bytes().to_vec(), old),
+            Some(new) if new != old => host.warn(&format!(
+                "{0} and {1} are both set and differ: {1} is used; keep the right value under {1} and take the line of {0} out",
+                row.old, row.new
+            )),
+            Some(_) => {}
         }
         vars.unset(row.old.as_bytes());
     }
@@ -1690,6 +1693,48 @@ mod tests {
         assert_eq!(vars.text("TEHAS_PLAN_TIMEOUT"), "7200");
         assert_eq!(vars.text("TEHAS_CHILD_TIMEOUT"), "7200");
         assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "0");
+    }
+
+    /// Each case ends with the same setting loaded and never with a refusal.
+    #[test]
+    fn two_ids_of_the_app_that_differ_are_said_by_name_and_the_new_one_is_used() {
+        const OLD: &str = "TEHAS_GITHUB_APP_ID";
+        const NEW: &str = "TEHAS_ADAPTER_APP_ID";
+        let line = format!("{OLD} and {NEW} are both set and differ: {NEW} is used; keep the right value under {NEW} and take the line of {OLD} out");
+        for (old, new, used, said) in [
+            (Some("700001"), Some("700002"), "700002", true),
+            (Some("700002"), Some("700002"), "700002", false),
+            (Some("700001"), None, "700001", false),
+            (None, Some("700002"), "700002", false),
+        ] {
+            let given = |name: &str, id: Option<&str>| id.map(|id| format!("{name}={id}"));
+            let lines: Vec<String> = [given(OLD, old), given(NEW, new)]
+                .into_iter()
+                .flatten()
+                .collect();
+            // MINIMAL without the id it names itself.
+            let mut all: Vec<&str> = MINIMAL
+                .iter()
+                .copied()
+                .filter(|l| !l.starts_with(NEW))
+                .collect();
+            all.extend(lines.iter().map(String::as_str));
+            let mut host = Fake::new(&all);
+            let (vars, got) = run(&mut host);
+            assert_eq!(got, Ok(()), "{lines:?}");
+            assert_eq!(vars.text(NEW), used, "{lines:?}");
+            let differ: Vec<&String> = host
+                .warned
+                .iter()
+                .filter(|w| w.contains("differ"))
+                .collect();
+            assert_eq!(differ, vec![&line; usize::from(said)], "{lines:?}");
+            assert!(
+                host.warned.iter().all(|w| !w.contains("70000")),
+                "{:?}",
+                host.warned
+            );
+        }
     }
 
     #[test]

@@ -10,8 +10,8 @@ pub mod settle;
 use crate::read_only;
 use serde_json::{json, Value};
 use tehas_ports::{
-    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Refusal, Sent, Sha256,
-    Tickets, Write, Writes,
+    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256, Tickets,
+    Write, Writes,
 };
 
 /// How a poll's journaled write ended, as its caller logs it.
@@ -147,8 +147,8 @@ impl Journal<'_> {
         files: &dyn Blobs,
     ) -> Journaled {
         if writes.read_only() {
-            read_only::tell(&format!("send {:?}", write.kind()));
-            return Journaled::Answered(Err(Outcome::Refused(Refusal::ReadOnly)));
+            let held = read_only::would(read_only::home().as_deref(), write.kind());
+            return Journaled::Answered(Err(held));
         }
         let row = match kept(write) {
             Ok(row) => row,
@@ -278,7 +278,7 @@ fn sha256(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tehas_ports::{Body, NoBlobs, Passing, Sent, Sha256, Sum, TicketKey, Unread};
+    use tehas_ports::{Body, NoBlobs, Passing, Refusal, Sent, Sha256, Sum, TicketKey, Unread};
 
     fn journal<'a>(
         poll_at: &'a mut i64,

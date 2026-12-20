@@ -319,9 +319,8 @@ fn dispatch_token(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
     let program = tehas_core::token_ask::Program::of_this_host(lookup);
-    let ask = move || {
-        tehas_core::token_ask::whole_token(&program, tehas_core::token_ask::Row::Host, None)
-    };
+    let row = tehas_core::token_ask::Row::Host;
+    let ask = tehas_core::token_ask::whole_token_ask(program, row, None, lookup);
     Some(tehas_adapter_api::holder::lender(
         Box::new(ask),
         Box::new(|why| eprintln!("tehas-dispatch: {why}, so this call carries no token")),

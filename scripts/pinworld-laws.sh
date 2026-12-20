@@ -6,10 +6,11 @@
 # route table and the operations in the dist beside it, as the release
 # carries them; the entry is the vetted one that stands beside the checkout,
 # the same bytes the hold read above. The laws of the readers on the staged
-# component run first, alone: the whole-address law and the law of a text's
-# files. Each takes its component from TEHAS_PINWORLD_DIR the way the rig
-# laws do and says SKIPPED by its name when none stands, and a law that did
-# not stand green by its name falls the step, for a silent skip is a fault
+# component run first, alone: the whole-address law, the law of a text's
+# files and the law of a ticket's marks. Each takes its component from
+# TEHAS_PINWORLD_DIR the way the rig laws do and says SKIPPED by its name
+# when none stands, and a law that did not stand green by its name falls the
+# step, for a silent skip is a fault
 # (tehas-app/tehas-factory#5236, tehas-app/tehas-factory#5578). The run then fails when its
 # filters match no test at all, and the log must hold a green line of the
 # rig module for each of the five laws that end at the answer of a
@@ -36,6 +37,7 @@ TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
   --manifest-path console/Cargo.toml -p tehas-adapter --no-tests fail \
   host::plugin_laws_tests::the_published_component_names_a_whole_address_where_the_readers_look \
   host::plugin_laws_tests::the_staged_component_answers_a_texts_files_from_the_text_alone \
+  host::plugin_laws_tests::the_published_component_answers_a_tickets_marks_over_the_whole_window \
   >"$laws" 2>&1
 rc=$?
 cat "$laws"
@@ -45,7 +47,8 @@ if [ "$rc" != 0 ]; then
 fi
 for law in \
   host::plugin_laws_tests::the_published_component_names_a_whole_address_where_the_readers_look \
-  host::plugin_laws_tests::the_staged_component_answers_a_texts_files_from_the_text_alone; do
+  host::plugin_laws_tests::the_staged_component_answers_a_texts_files_from_the_text_alone \
+  host::plugin_laws_tests::the_published_component_answers_a_tickets_marks_over_the_whole_window; do
   if ! grep -qE "PASS.*${law}[[:space:]]*$" "$laws"; then
     echo "the law of the readers did not run: it skipped, or it is absent: $law" >&2
     exit 1
@@ -120,4 +123,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the two laws of the readers, the eight laws of the rig and the twenty laws of the person rule ran green on the staged release"
+echo "the three laws of the readers, the eight laws of the rig and the twenty laws of the person rule ran green on the staged release"

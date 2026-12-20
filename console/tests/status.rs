@@ -285,6 +285,20 @@ fn status_writes_the_snapshot_and_the_health_file_without_a_command_on_path() {
     assert_eq!(hr(&w, ".checks.queue.review"), "1");
 }
 
+/// The status run at the end of a cycle runs from the cycle's copy of the
+/// install: its calls carry the token the home keeps, and nothing is said.
+#[test]
+fn a_status_run_from_a_cycles_copy_carries_the_token_its_home_keeps() {
+    let w = World::new("copied");
+    let st = w.serve_keeping_gh(open_site());
+    // The status starts no tehas-cycle: any program stands at its name.
+    let copy = w.copied_install("cycle", w.console());
+    let r = w.unnamed(&format!("{}/bin/tehasbot status", copy.display()));
+    assert_eq!((r.rc, r.out.as_str()), (0, ""));
+    assert_eq!(sr(&w, ".queued | length"), "2");
+    assert!(!st.site.asked().is_empty(), "the site was asked");
+}
+
 /// (F-C5b b) A site that is down on its reads never ends the status run:
 /// with the board read unreachable, the run still ends whole, the file is
 /// written, and the five list links, the site's own pure answers, stand

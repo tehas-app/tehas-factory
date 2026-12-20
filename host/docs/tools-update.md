@@ -280,7 +280,9 @@ version to move to.
    `current` and the uid tag of the sandbox image are put back where they were
    (`release: install.sh did not finish <version>, so current is <version>
    again`), so a plain `tehas update` installs the version the host ran. A
-   host that ran from its checkout loses `current` again. An `install.sh` that
+   host that ran from its checkout loses `current` again, with the version's
+   line in `state/release-history` and its tree in `~/tehas/versions`. An
+   `install.sh` that
    fails after it began to copy, or runs out of time, may have installed the
    version's files and migrated the database, so `current` stays on that
    version and the next `tehas update` finishes it.

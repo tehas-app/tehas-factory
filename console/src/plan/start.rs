@@ -197,7 +197,8 @@ fn comment_on(branch: &Branch<'_>, issue: &str, body: &str) {
         branch.settle,
     ) {
         crate::wiring::Settled::Site(mut site) => {
-            if note_on(&mut *site, issue, body).is_err() {
+            let noted = note_on(&mut *site, issue, body);
+            if noted.is_err() && !tehas_core::read_only::was_held(&noted) {
                 eprintln!("tehas plan: the comment on #{issue} failed");
             }
         }
@@ -209,14 +210,16 @@ fn comment_on(branch: &Branch<'_>, issue: &str, body: &str) {
 /// The note of the operator's site on the issue's key, the factory's own,
 /// its text alone: no markers. Err is a site that gives no write handle or
 /// takes no note, or an issue that is no number.
-fn note_on(site: &mut dyn tehas_ports::Site, issue: &str, body: &str) -> Result<(), ()> {
-    use tehas_ports::{Actor, Caller, Scope, TicketKey};
-    let no: std::num::NonZeroU64 = issue.parse().map_err(|_| ())?;
-    site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("plan"))
-        .map_err(|_| ())?
+fn note_on(
+    site: &mut dyn tehas_ports::Site,
+    issue: &str,
+    body: &str,
+) -> Result<(), tehas_ports::Outcome> {
+    use tehas_ports::{Actor, Caller, Outcome, Scope, TicketKey};
+    let no: std::num::NonZeroU64 = issue.parse().map_err(|_| Outcome::NotFound)?;
+    site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("plan"))?
         .note(&TicketKey::Number(no), body, &[])
         .map(|_| ())
-        .map_err(|_| ())
 }
 
 /// `$(cat file)`, as the shell compared it.

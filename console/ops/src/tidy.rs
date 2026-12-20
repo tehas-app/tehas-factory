@@ -50,6 +50,7 @@ use tehas_core::forge::{Bounded, GhRunner};
 use tehas_core::github_fails;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
+use tehas_core::read_only;
 use tehas_core::time;
 use tehas_ports::{
     Act, Filter, Mark, Outcome, State, TicketDigest, TicketKey, TicketState, TicketWrites, Tickets,
@@ -382,11 +383,23 @@ fn tidy(
             continue;
         }
         let mut broke = false;
+        let mut held = false;
         for mark in &row.marks {
-            if writes.unmark(&row.key, mark).is_err() {
+            let took = writes.unmark(&row.key, mark);
+            if read_only::was_held(&took) {
+                held = true;
+            } else if took.is_err() {
                 broke = true;
                 break;
             }
+        }
+        if held {
+            say(&format!("tidy #{n}: would remove {off}"));
+            if ship {
+                let _ = writes.mark(&row.key, &shipped::MARK);
+                say(&format!("tidy #{n}: would add {shipped}"));
+            }
+            continue;
         }
         if broke {
             say(&format!("WARN: tidy #{n}: could not remove {off}"));

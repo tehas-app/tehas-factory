@@ -14,6 +14,7 @@ pub const NAMES: &[(&str, &str)] = &[
     ("PATH", "the child starts timeout by name"),
     ("HOME", "the socket directory falls back to the unit drop-in under the person's home"),
     ("TEHAS_HOME", "the instance's home: the next attachment checker, the bot's own account record and the adapter's program"),
+    ("TEHAS_INSTANCE_DIR", "the instance's folder: the home's token command, which the checker starts, loads the settings there, and with no name it would take the folder a file under the person's home names"),
     ("TEHAS_ADAPTER_SOCK_DIR", "the directory the operator's site answers the console socket at"),
     ("TEHAS_LEAN", "the feature setting the adapter's install reads with every other feature"),
     ("TEHAS_PLUGIN", "the feature setting the adapter's install reads with every other feature"),

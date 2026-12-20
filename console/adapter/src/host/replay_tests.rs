@@ -1060,6 +1060,125 @@ fn changes_item() -> BoardAsk {
     ask
 }
 
+/// The board's ask of the tickets `filter` takes.
+fn board_of(filter: Filter) -> BoardAsk {
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.filter = filter;
+    ask
+}
+
+/// The filter of one mark, the epic's.
+fn epics() -> Filter {
+    Filter {
+        carrying: vec![Mark::Epic],
+        ..Filter::default()
+    }
+}
+
+/// The open work of `filter`.
+fn open_work(b: &mut dyn Board, filter: Filter) {
+    let _ = b.open_work(&board_of(filter), bound(50));
+}
+
+/// The tickets closed since a time, of `filter`.
+fn closed_work(b: &mut dyn Board, filter: Filter) {
+    let _ = b.closed_work(&board_of(filter), At::new(JAN_3), bound(50));
+}
+
+/// The open work asked by marks or a kind leaves the host on the shipped
+/// table, where the plugin narrows by them after its pages. A filter it
+/// would answer past sends nothing, and the closed tickets asked by a
+/// mark, which the plugin does not narrow, send nothing either.
+#[test]
+fn the_open_work_by_marks_leaves_the_host_and_a_blocker_holds_it() {
+    let cases: [(&str, &'static str, Port, bool); 8] = [
+        (
+            "no filter",
+            "OpenWork",
+            Port::Board(|b| open_work(b, Filter::default())),
+            true,
+        ),
+        (
+            "every mark",
+            "OpenWork",
+            Port::Board(|b| open_work(b, epics())),
+            true,
+        ),
+        (
+            "any mark",
+            "OpenWork",
+            Port::Board(|b| {
+                open_work(
+                    b,
+                    Filter {
+                        carrying_any: vec![Mark::Epic],
+                        ..Filter::default()
+                    },
+                )
+            }),
+            true,
+        ),
+        (
+            "a kind",
+            "OpenWork",
+            Port::Board(|b| {
+                open_work(
+                    b,
+                    Filter {
+                        kind: Some(tehas_ports::Kind::Task),
+                        ..Filter::default()
+                    },
+                )
+            }),
+            true,
+        ),
+        (
+            "a blocker",
+            "OpenWork",
+            Port::Board(|b| {
+                open_work(
+                    b,
+                    Filter {
+                        blocker: Some(number(7)),
+                        ..Filter::default()
+                    },
+                )
+            }),
+            false,
+        ),
+        (
+            "a mark and a mention",
+            "OpenWork",
+            Port::Board(|b| {
+                open_work(
+                    b,
+                    Filter {
+                        mention: Some(number(7)),
+                        ..epics()
+                    },
+                )
+            }),
+            false,
+        ),
+        (
+            "the closed tickets",
+            "ClosedSince",
+            Port::Board(|b| closed_work(b, Filter::default())),
+            true,
+        ),
+        (
+            "the closed tickets by a mark",
+            "ClosedSince",
+            Port::Board(|b| closed_work(b, epics())),
+            false,
+        ),
+    ];
+    for (what, op, port, sends) in cases {
+        let got = sent("acme/widget", op, port);
+        assert_eq!(got.len(), usize::from(sends), "{what}: {got:?}");
+    }
+}
+
 /// The ask of changes of `work_item` is one road more of the aliased
 /// question (tehas-app/tehas-factory#5604): the read is not dropped on
 /// the shipped table, and its one ticket, which plugin alpha.16 asks

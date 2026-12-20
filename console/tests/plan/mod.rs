@@ -2,7 +2,9 @@
 //! `plan_turns.rs` the turns, but both build the same host on the harness's
 //! World: the same product checkout and stubs, one container fixture as the
 //! docker stub, the same runner answers, and the same reads of what a turn
-//! left in `calls/`. One owner of this world (R1).
+//! left in `calls/`. One owner of this world (R1). A third file,
+//! `read_only_writes.rs`, runs a turn on it for its writes.
+#![allow(dead_code)] // each file uses a part of this module
 
 use crate::common::*;
 use crate::docker_args::security_of;
@@ -34,7 +36,6 @@ pub fn quote(word: &str) -> String {
 }
 
 /// Sorted, by value.
-#[allow(dead_code)] // each plan suite uses a part of this module
 pub fn sorted(mut v: Vec<String>) -> Vec<String> {
     v.sort();
     v

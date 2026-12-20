@@ -3649,3 +3649,118 @@ fn the_staged_component_answers_a_texts_files_from_the_text_alone() {
         });
     assert!(none.is_empty(), "plain words gave {none:?}");
 }
+
+/// The marks law: the poll hears a person who takes the question mark off
+/// by hand from the ticket's history of marks. The law asks it of the
+/// staged component, over its own route table, the vetted reach and the
+/// host's gate, with the recorded history of ticket 7 on the wire. The
+/// whole window answers, a mark's removal in it. With no staged release
+/// standing the law says SKIPPED by its name, never silently.
+#[test]
+fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
+    use super::person_laws::laws::{run, DOCUMENT};
+    const LAW: &str = "the_published_component_answers_a_tickets_marks_over_the_whole_window";
+    const PAGE: &str = include_str!("../../tests/fixtures/recorded/issue-7/history.json");
+    let Some(dir) = super::pinworld_laws::staged() else {
+        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
+        return;
+    };
+    let only = [HappenedKind::Marked, HappenedKind::Unmarked];
+    let mut got = None;
+    let (sent, refused, _) = run(
+        &dir,
+        &[(DOCUMENT, "200", PAGE)],
+        super::pinworld_laws::tree_reach(),
+        false,
+        |a| {
+            let mut h = Site::tickets(a, &full(), C).expect("the tickets open");
+            let whole = h.history(&k(7), Window::Whole(ALL_MAX), Some(&only));
+            let last = h.history(&k(7), Window::Last(n32(100)), Some(&only));
+            got = Some((whole, last));
+        },
+    );
+    let (whole, last) = got.expect("the calls were made");
+    let took = whole.unwrap_or_else(|why| panic!("the whole window fell: {why:?}; {refused:?}"));
+    let what: Vec<Happened> = took.items.into_iter().map(|e| e.what).collect();
+    assert_eq!(what.len(), 5, "the changes of marks alone: {what:?}");
+    assert!(
+        what.contains(&Happened::Unmarked(Mark::Act(Act::Approve))),
+        "the mark taken off is told: {what:?}"
+    );
+    // The newest events alone: the pinned component leaves the ticket's
+    // number out of this one question, so the gate refuses it and only the
+    // whole window's question was sent. This turns when a plugin with the
+    // cure is pinned: the call then answers as the whole window does.
+    assert!(
+        matches!(last, Err(Outcome::Refused(Refusal::Invalid))),
+        "the newest events are refused: saw {last:?}"
+    );
+    assert!(
+        matches!(refused.as_slice(), [one]
+            if one.starts_with("tickets.history ") && one.ends_with("Refused(Rule::Body)")),
+        "the gate refused the one question: {refused:?}"
+    );
+    assert_eq!(sent.len(), 1, "the refused question sends nothing");
+}
+
+/// The part law: an open issue with a part in another repository stops
+/// no poll. The law asks the dispatcher's queue read of the staged
+/// component, over its own route table, the vetted reach and the host's
+/// gate: every issue of ours answers, the foreign part by its names with
+/// its open word, and nothing the component answers holds its title.
+/// With no staged release standing the law says SKIPPED by its name.
+#[test]
+fn the_published_component_reads_a_queue_with_a_part_of_another_repository() {
+    use super::answer_tests::QUEUE;
+    use super::person_laws::laws::{run, DOCUMENT};
+    const LAW: &str = "the_published_component_reads_a_queue_with_a_part_of_another_repository";
+    let Some(dir) = super::pinworld_laws::staged() else {
+        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
+        return;
+    };
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.history_by_kind = vec![
+        (HappenedKind::Marked, Window::Whole(ALL_MAX)),
+        (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
+    ];
+    ask.changes = Some((ChangeStates::Open, Window::Last(n32(20))));
+    let mut got = None;
+    let (sent, refused, _) = run(
+        &dir,
+        &[(DOCUMENT, "200", QUEUE)],
+        super::pinworld_laws::tree_reach(),
+        false,
+        |a| {
+            let mut h = Site::board(a, &full(), C).expect("the board opens");
+            got = Some(h.open_work(&ask, b(50)));
+        },
+    );
+    let work = got
+        .expect("the call was made")
+        .unwrap_or_else(|why| panic!("the queue fell: {why:?}; {refused:?}"));
+    assert!(refused.is_empty(), "the gate refused: {refused:?}");
+    assert_eq!(sent.len(), 1, "one page is one question");
+    let shown = format!("{work:?}");
+    assert!(
+        !shown.contains("a foreign title"),
+        "the title came: {shown}"
+    );
+    let mut parts = Vec::new();
+    let mut keys = Vec::new();
+    for (key, item) in work.items.into_items() {
+        let item = item.unwrap_or_else(|why| panic!("{key:?} fell: {why:?}"));
+        keys.push(key);
+        parts.extend(item.ticket.parts);
+    }
+    assert_eq!(keys, [k(3), k(7), k(9)], "every issue of ours is there");
+    let [ours, theirs] = parts.as_slice() else {
+        panic!("two parts: {parts:?}");
+    };
+    assert_eq!((&ours.key, ours.open), (&Ref::Here(k(9)), true));
+    assert!(theirs.open && theirs.title.is_none(), "{theirs:?}");
+    assert!(
+        matches!(&theirs.key, Ref::Elsewhere { project, item }
+            if project.as_str() == "other/things" && item.as_str() == "5"),
+        "the part is named elsewhere: {theirs:?}"
+    );
+}

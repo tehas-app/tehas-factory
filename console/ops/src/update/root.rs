@@ -55,6 +55,20 @@ pub(crate) fn plugins(root: &Path, user: &str, get: &dyn Fn(&str) -> String) -> 
     step(root, get, &part, Some(after))
 }
 
+/// Root's step on the way back to a 2.1: what the plugins part of this version
+/// set up stays, and the adapter host of 2.1 serves nobody on it until the
+/// part of that version has run. None for every other target: 2.2 and later
+/// run on it, and no version before 2.1 has the part.
+pub(crate) fn way_back(tree: &Path, target: &str) -> Option<String> {
+    let get = |name: &str| std::env::var(name).unwrap_or_default();
+    target.starts_with("v2.1.").then(|| {
+        format!(
+            "release: {target} cannot use what root's step set up for this version: until root has run the plugins part of {target}, every poll ends with 78, the adapter host serves no realm. Root's step, once {target} is installed and before the units start again, as \"Backups and restore\" in the manual says:\n{}",
+            plugins(tree, &crate::account::name(), &get)
+        )
+    })
+}
+
 /// How what runs as `user` comes to have the group of root's step.
 pub(crate) fn login_again(user: &str) -> String {
     let user = account(user);

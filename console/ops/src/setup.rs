@@ -2920,7 +2920,7 @@ fn labels_on_child(
     };
     let keys = std::sync::Arc::new(crate::ids::ChildToken::new(&token));
     let mut writes = match open(adapter, &repo, keys) {
-        Ok(writes) => writes,
+        Ok(writes) => tehas_core::read_only::held_ticket_writes(look, writes),
         Err(why) => {
             say(&format!(
                 "the labels could not be made: no adapter host answers for {}: {why}",
@@ -2934,6 +2934,8 @@ fn labels_on_child(
             tell("made the tehas labels");
             Ok(())
         }
+        // A read-only instance makes none, and the setup goes on.
+        Err(u) if u.why == tehas_ports::Outcome::Refused(tehas_ports::Refusal::ReadOnly) => Ok(()),
         Err(u) => {
             let line = match &u.mark {
                 Some(name) => format!(
@@ -6319,6 +6321,44 @@ mod tests {
             "the make is said: {:?}",
             said_lines()
         );
+    }
+
+    /// A read-only instance's setup makes no label on the child host: it
+    /// says the write, keeps the line in the home's log, and goes on.
+    #[test]
+    fn a_read_only_setup_makes_no_labels_and_goes_on() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{Actor, Caller, Scope, Site, Write};
+        for on in [false, true] {
+            let d = scratch("labels-read-only");
+            let (mut vars, adapter) = child_tree(&d);
+            if on {
+                vars.set("TEHAS_READ_ONLY", "1");
+            }
+            let home = d.path().display().to_string();
+            let world = World::new();
+            said_reset();
+            let made = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+                FakeSite::new(&world)
+                    .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+                    .map_err(|why| why.line().to_string())
+            });
+            assert!(matches!(made, Ok(())), "the setup goes on");
+            let wrote: Vec<Write> = world.wrote().into_iter().map(|w| w.what).collect();
+            let log = fs::read_to_string(tehas_core::read_only::log_path(d.path()));
+            let claimed = said_lines()
+                .iter()
+                .any(|l| l.contains("made the tehas labels"));
+            assert_eq!(claimed, !on);
+            if on {
+                assert_eq!(wrote, []);
+                let log = log.expect("the line is kept");
+                assert!(log.contains("read-only: would send Prepare"), "{log}");
+            } else {
+                assert_eq!(wrote, [Write::Prepare]);
+                assert!(log.is_err(), "a host that writes keeps no line");
+            }
+        }
     }
 
     /// The tree of a child-host law: the adapter's program beside its

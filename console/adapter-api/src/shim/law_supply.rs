@@ -150,7 +150,7 @@ pub fn law_entries() -> Vec<LawEntry> {
     push("tickets.list", &en_list(&wordless, bound));
     push("tickets.list", &en_list(&running_closed, bound));
     push("tickets.list", &en_list(&watched_open, bound));
-    push("tickets.count", &en_count());
+    push("tickets.count", &en_count(&wordless));
     push(
         "tickets.several",
         &en_several(&[seven.clone(), key.clone()])

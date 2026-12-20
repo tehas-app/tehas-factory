@@ -706,6 +706,11 @@ pub enum Lie {
     /// site's: an adapter whose host cannot open the handle the standing
     /// pair is read through (tehas-app/tehas-factory#5587).
     IdentityOpen(Outcome),
+    /// The open work, the recent tickets and the count are asked of the
+    /// site as a component asks, through the gate of the call in flight: a
+    /// call the shim holds names no port method, so its request is
+    /// `refused(invalid)`.
+    Gated,
 }
 
 /// The author of an item the probe claims as the factory's own: `ours`,
@@ -829,6 +834,22 @@ impl Given for Host {
             Ok(said) => Some(StandingRead::Stands(said)),
             Err(_) => Some(StandingRead::Unread),
         }
+    }
+}
+
+impl Host {
+    /// Whether the call in flight is held: its entry named no port method.
+    fn call_held(&self) -> bool {
+        let entered = self.entered.lock().unwrap_or_else(|p| p.into_inner());
+        entered.last().is_some_and(|(method, _)| method.is_none())
+    }
+
+    /// What the gate answers the component's request under [`Lie::Gated`].
+    pub(crate) fn gate(&self) -> Got<()> {
+        if matches!(self.lie(), Lie::Gated) && self.call_held() {
+            return Err(Outcome::Refused(tehas_ports::Refusal::Invalid));
+        }
+        Ok(())
     }
 }
 

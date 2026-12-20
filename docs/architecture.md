@@ -162,7 +162,8 @@ guards".
 - the dispatcher's read guard, `gh_reads` in
   `console/dispatch/src/read/run.rs`, inside the poll;
 - the read-only host, `TEHAS_READ_ONLY` (`console/core/src/read_only.rs`),
-  asked by the console's shim and by git pushes;
+  asked by the console's shim and by git pushes, and in the place of every
+  write handle that the console and ops open on the operator's site;
 - the console's gh shim (`host/shim/gh`, with the adapter's
   `console/github/src/gh_shim.rs` and `gh_writes.rs`), under every host
   `gh` call;

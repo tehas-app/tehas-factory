@@ -43,12 +43,17 @@
 // closer beyond its coordinates, so the host cuts the node down to
 // them: its stub keys of scalars, its identity reduced to a number and
 // a name or kept as null, and nothing else of it. The rest of the
-// answer then passes, from the very bytes the origin answered. Only the
-// nodes of that position are cut: a node of another repository that
-// lists its own closers is no closer of ours, and any other node the
-// check cannot prove holds the whole answer as before. A cut answer is
-// read by the check again, and it is refused whole unless that reading
-// proves every node.
+// answer then passes, from the very bytes the origin answered.
+//
+// A foreign node at any other reference position, an issue's part of
+// another repository with its title for one, is cut the same way under
+// a stricter rule: its identity must be one plain number and one plain
+// name that is not the instance's, and everything else it carries must
+// be a scalar. A node of another repository that lists nodes of its own
+// is no plain reference, and it and any other node the check cannot
+// prove hold the whole answer as before. A cut answer is read by the
+// check again, and it is refused whole unless that reading proves every
+// node.
 
 use crate::egress::config::mint::{read, Number, Word};
 use tehas_ports::{AnswerRoot, Answers};
@@ -227,8 +232,8 @@ fn held_value(value: &Word, here: Option<u64>, p: &Proof) -> usize {
 
 /// The count within a reference position: a connection of nodes, a count
 /// of them, or the one node the position names. `closer` says the
-/// position is the one the reach names its cut, whose foreign nodes the
-/// host may cut to their coordinates.
+/// position is the one the reach names its cut, where an identity may
+/// be null.
 fn reference(value: &Word, closer: bool, here: Option<u64>, p: &Proof) -> usize {
     match value {
         Word::Null => 0,
@@ -417,7 +422,7 @@ fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
 // ------------------------------------------------------------ the cut
 //
 // The check above counts; the cut below mends what it counted, and only
-// the foreign closers of an instance issue among it. The cut splices
+// the foreign nodes at a reference position among it. The cut splices
 // the original bytes: the host has no JSON writer, and a `Word` keeps
 // neither a bool's value nor a number that is not a positive integer,
 // so a rewritten answer would lose what the answer said. What the cut
@@ -428,8 +433,8 @@ fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
 
 /// What the host does with a persisted read's answer once the check has
 /// spoken. `Checked::Pass` hands on the bytes as they came,
-/// `Checked::Cut` the answer with the foreign closers of an instance
-/// issue the check refuses spliced down to their coordinates, and
+/// `Checked::Cut` the answer with the foreign references the check
+/// refuses spliced down to their coordinates, and
 /// `Checked::Refused` the whole answer back with the reason naming the
 /// count alone. The shape has no `Debug` on purpose: a cut holds the
 /// answer's bytes, and nothing may print them.
@@ -439,19 +444,19 @@ enum Checked {
     Refused { why: String },
 }
 
-/// The host's line for a cut: the count of the closers cut, with the
+/// The host's line for a cut: the count of the references cut, with the
 /// noun and the pronoun agreed to it, and nothing else of the answer.
 fn cut_line(cut: usize) -> String {
     format!(
-        "{cut} closing {} of another repository cut to {} coordinates",
-        if cut == 1 { "pull request" } else { "pull requests" },
+        "{cut} {} to another repository cut to {} coordinates",
+        if cut == 1 { "reference" } else { "references" },
         if cut == 1 { "its" } else { "their" }
     )
 }
 
 /// The answer of a persisted read as the host hands it on: unchanged
 /// where the check proves every node; cut, and handed on cut, where
-/// the check refuses and the closers can be cut so that it proves every
+/// the check refuses and the references can be cut so that it proves every
 /// node of the cut body; and refused whole where no cut is open, the
 /// cut body still holds a node the check cannot prove, or the reach
 /// gives no answers to walk by. The reason names the count of the
@@ -479,10 +484,10 @@ fn checked_persisted_answer(
     }
 }
 
-/// The marks of the cut within an answer: the byte span of each closer
+/// The marks of the cut within an answer: the byte span of each node
 /// to cut and the bytes it keeps, in body order, spliced into the body.
 /// None where the answer cannot be read twice the same way, holds no
-/// closer to cut, or is walked without the reach's answers: the answer
+/// node to cut, or is walked without the reach's answers: the answer
 /// is refused whole, as the check said.
 fn cut_plan(
     body: &[u8],
@@ -534,7 +539,7 @@ fn plan_answer(
 }
 
 /// The data root, walked as [`held_root`] walks it: only the roots the
-/// request anchors hold a closer to cut.
+/// request anchors hold a node to cut.
 fn plan_data<'s>(
     w: &Word,
     s: &'s Spanned<'s>,
@@ -662,13 +667,13 @@ fn plan_reference(
 }
 
 /// One node of a reference position, walked as [`reference_node`]
-/// walks it. An own node is walked under itself: its own closers, if it
-/// lists any, may cut. At the position the reach names its cut a node
-/// marks its cut only where [`reference_node`] counts it as one the
-/// check refuses: a node the check passes, a clean stub of coordinates,
-/// keeps every byte it came with, whitespace and all, and one whose
-/// identity is none at all, or a scalar, marks nothing: the check
-/// refuses it whole, as today.
+/// walks it. An own node is walked under itself: its own references, if
+/// it lists any, may cut. A foreign node marks its cut only where
+/// [`reference_node`] counts it as one the check refuses: a node the
+/// check passes, a clean stub of coordinates, keeps every byte it came
+/// with, whitespace and all, and one whose identity is none at all, or a
+/// scalar, marks nothing: the check refuses it whole. Outside the
+/// position the reach names its cut, only a [`plain_reference`] is cut.
 fn plan_reference_node(
     closer: bool,
     w: &Word,
@@ -687,16 +692,35 @@ fn plan_reference_node(
     if identity_owns(iv, here, p) {
         return plan_own(w, s, here, p, marks);
     }
-    if !closer || !matches!(iv, Word::Null | Word::Object(_)) {
-        return Some(());
-    }
-    if reference_node(w, true, here, p) != 1 {
+    let cuttable = if closer {
+        matches!(iv, Word::Null | Word::Object(_))
+    } else {
+        plain_reference(entries, iv, p)
+    };
+    if !cuttable || reference_node(w, closer, here, p) != 1 {
         return Some(());
     }
     if let Some(kept) = kept_bytes(&z, s, p) {
         marks.push((s.from, s.to, kept));
     }
     Some(())
+}
+
+/// Whether a foreign node is a reference and no more: its identity
+/// `id` is one plain number and one plain name, not the instance's, and
+/// every other value it carries is a scalar.
+fn plain_reference(entries: &[(String, Word)], id: &Word, p: &Proof) -> bool {
+    let Word::Object(id) = id else {
+        return false;
+    };
+    let own = format!("{}/{}", p.owner, p.name);
+    let named = id.iter().any(|(k, v)| {
+        *k == p.a.identity.name && matches!(v, Word::Text(t) if !t.eq_ignore_ascii_case(&own))
+    });
+    id.len() == 2
+        && named
+        && number_of(id, &p.a.identity.number).is_some()
+        && entries.iter().all(|(k, v)| p.is_identity(k) || scalar(v))
 }
 
 /// An own object, walked as [`own`] walks it.
@@ -716,13 +740,13 @@ fn plan_own<'s>(
     Some(())
 }
 
-/// The bytes a foreign closer node keeps: the original bytes of its
+/// The bytes a foreign node keeps: the original bytes of its
 /// coordinate entries alone, in the order they came, wrapped in braces;
 /// the identity of another repository keeps its number and name, each a
 /// scalar, and a null identity is kept as null. None where the node is
-/// no clean closer to cut, and the whole answer is refused instead: a
+/// no clean node to cut, and the whole answer is refused instead: a
 /// key that came twice, a stub key carrying an object or an array, or
-/// two identity keys are no closer's coordinates.
+/// two identity keys are no coordinates.
 fn kept_bytes(z: &[(&str, &Word, &SpanEntry)], s: &Spanned, p: &Proof) -> Option<Vec<u8>> {
     let mut names = std::collections::HashSet::with_capacity(z.len());
     for (k, _, _) in z {

@@ -129,12 +129,25 @@ pub(super) fn tag_ref(name: &TagName) -> Words {
     vec![("ref", vec![format!("refs/tags/{}", name.as_str())])]
 }
 
-/// A ticket filter's words: none, for a filter that narrows nothing. One
-/// that narrows holds the call: the closed since read and the board's ask
-/// take no word of a ticket filter; the list's words are `list_filter`,
-/// and the searches carry the filter to the adapter as a typed argument.
+/// A ticket filter's words where nothing of it may pass: none, for a
+/// filter that narrows nothing. One that narrows holds the call. The
+/// board's asks rest on it ([`open_work`], [`board_ask`]); the list and
+/// the closed since read take `list_filter`, and the searches
+/// `search_filter`.
 pub(super) fn filter(f: &Filter) -> Option<Words> {
     (*f == Filter::default()).then(Vec::new)
+}
+
+/// A search's words for its ticket filter: none, since the plugin writes
+/// the search string itself from the typed argument (`search_words` in its
+/// `reads_lists.rs`) and keeps what the filter takes of each page
+/// (`takes`). Both know the state, the marks, the kind and the target. A
+/// blocker, a part and a mention they pass over without a word, and the
+/// answer would hold more tickets than were asked for, so these hold the
+/// call.
+pub(super) fn search_filter(f: &Filter) -> Option<Words> {
+    let passed_over = f.blocker.is_some() || f.part.is_some() || f.mention.is_some();
+    (!passed_over).then(Vec::new)
 }
 
 /// A ticket filter's words for the list read: the `states` of its open
@@ -172,14 +185,37 @@ pub(super) fn list_filter(f: &Filter) -> Option<Words> {
     Some(words)
 }
 
-/// A board's ask's words: none, for an ask whose ticket filter narrows
-/// nothing. One that narrows holds the call, as a ticket filter does: no
-/// read of the board takes a word of it. Beside the filter, the ask's own
-/// history names its `types`: the kinds of `history_by_kind` in the order
-/// asked, every kind that gives an item type for a bare `history`, and no
-/// types for an ask that reads no history (tehas-app/tehas-factory#5608).
+/// The open work's ask's words: those of [`board_ask`], the marks and the
+/// kind of its filter set aside. No word carries them, and the plugin
+/// keeps the tickets that meet them itself once it has read every page
+/// (`keeps` in its `adapter_export/board.rs`), so they hold nothing. The
+/// rest of the filter holds the call as before: the plugin takes the open
+/// word, a blocker, a part and a mention without narrowing by them, and
+/// would answer more than was asked. A target it does narrow by, but no
+/// program asks the open work by one, so it stays held too.
+pub(super) fn open_work(a: &BoardAsk) -> Option<Words> {
+    let rest = Filter {
+        carrying: Vec::new(),
+        carrying_any: Vec::new(),
+        kind: None,
+        ..a.filter.clone()
+    };
+    filter(&rest).map(|words| with_types(words, a))
+}
+
+/// The words of a board's ask of one ticket or of the closed ones: none
+/// for its ticket filter, which holds the call where it narrows anything.
+/// The plugin narrows neither read by a filter, so none may pass. The
+/// ask's history names its `types` beside it ([`with_types`]).
 pub(super) fn board_ask(a: &BoardAsk) -> Option<Words> {
-    let mut words = filter(&a.filter)?;
+    filter(&a.filter).map(|words| with_types(words, a))
+}
+
+/// `words` with the `types` of the ask's own history: the kinds of
+/// `history_by_kind` in the order asked, every kind that gives an item
+/// type for a bare `history`, and no types for an ask that reads no
+/// history (tehas-app/tehas-factory#5608).
+fn with_types(mut words: Words, a: &BoardAsk) -> Words {
     let kinds: Vec<String> = if !a.history_by_kind.is_empty() {
         a.history_by_kind
             .iter()
@@ -191,10 +227,10 @@ pub(super) fn board_ask(a: &BoardAsk) -> Option<Words> {
             .map(|k| kind_word(k).to_string())
             .collect()
     } else {
-        return Some(words);
+        return words;
     };
     words.push(("types", kinds));
-    Some(words)
+    words
 }
 
 /// A change filter's words. For numbers, the words of [`numbers`] beside
@@ -261,9 +297,12 @@ fn states_and_head(f: &ChangeFilter) -> Words {
 /// fill laws and the replay hold the turn.
 #[cfg(test)]
 mod laws {
-    use super::{history_types, list_filter};
+    use super::{board_ask, history_types, list_filter, open_work, search_filter, Words};
     use std::num::NonZeroU64;
-    use tehas_ports::{Filter, HappenedKind, Kind, Mark, MarkName, TargetId, TicketKey};
+    use tehas_ports::{
+        BoardAsk, Depth, Filter, HappenedKind, Kind, Mark, MarkName, TargetId, TicketKey, Window,
+        ALL_MAX,
+    };
 
     /// A project's own mark, by a name the call carries.
     fn project(name: &str) -> Mark {
@@ -366,6 +405,135 @@ mod laws {
             mention: Some(number(7)),
             ..Filter::default()
         });
+    }
+
+    /// A search passes all that the plugin narrows by, with no word of its
+    /// own: the state, the marks, the kind and the target, whose number the
+    /// plugin checks itself. A blocker, a part and a mention hold it, alone
+    /// and beside the rest.
+    #[test]
+    fn a_search_passes_what_the_plugin_narrows_by_and_holds_the_rest() {
+        let whole = Filter {
+            open: Some(true),
+            carrying: vec![project("build"), Mark::Epic],
+            carrying_any: vec![project("gate")],
+            kind: Some(Kind::Task),
+            target: Some(TargetId::new("7")),
+            ..Filter::default()
+        };
+        let closed = Filter {
+            open: Some(false),
+            ..Filter::default()
+        };
+        for f in [Filter::default(), closed, whole] {
+            assert_eq!(search_filter(&f), Some(Vec::new()), "{f:?} passes");
+            let held = [
+                Filter {
+                    blocker: Some(number(7)),
+                    ..f.clone()
+                },
+                Filter {
+                    part: Some(number(7)),
+                    ..f.clone()
+                },
+                Filter {
+                    mention: Some(number(7)),
+                    ..f
+                },
+            ];
+            for f in held {
+                assert_eq!(search_filter(&f), None, "{f:?} is held");
+            }
+        }
+    }
+
+    /// A board's ask of the tickets `filter` takes, with their marks' history.
+    fn asked(filter: &Filter) -> BoardAsk {
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.filter = filter.clone();
+        ask.history_by_kind = vec![(HappenedKind::Marked, Window::Whole(ALL_MAX))];
+        ask
+    }
+
+    /// The words of `asked` where its filter holds nothing: its history's.
+    fn history_alone() -> Option<Words> {
+        Some(vec![("types", vec!["marked".to_string()])])
+    }
+
+    /// The filters of marks and a kind, which the plugin narrows the open
+    /// work by itself.
+    fn by_marks_and_kind() -> [Filter; 4] {
+        let marks = || vec![project("build"), Mark::Epic];
+        [
+            Filter {
+                carrying: marks(),
+                ..Filter::default()
+            },
+            Filter {
+                carrying_any: marks(),
+                ..Filter::default()
+            },
+            Filter {
+                kind: Some(Kind::Task),
+                ..Filter::default()
+            },
+            Filter {
+                carrying: marks(),
+                carrying_any: marks(),
+                kind: Some(Kind::Task),
+                ..Filter::default()
+            },
+        ]
+    }
+
+    /// The open work passes marks and a kind with no word of their own.
+    /// Every other narrowing holds it, alone and beside a mark.
+    #[test]
+    fn the_open_work_passes_marks_and_a_kind_and_holds_the_rest() {
+        assert_eq!(open_work(&asked(&Filter::default())), history_alone());
+        for f in by_marks_and_kind() {
+            assert_eq!(open_work(&asked(&f)), history_alone(), "{f:?} passes");
+        }
+        let rest = [
+            Filter {
+                open: Some(true),
+                ..Filter::default()
+            },
+            Filter {
+                target: Some(TargetId::new("7")),
+                ..Filter::default()
+            },
+            Filter {
+                blocker: Some(number(7)),
+                ..Filter::default()
+            },
+            Filter {
+                part: Some(number(7)),
+                ..Filter::default()
+            },
+            Filter {
+                mention: Some(number(7)),
+                ..Filter::default()
+            },
+        ];
+        for f in rest {
+            assert_eq!(open_work(&asked(&f)), None, "{f:?} is held");
+            let marked = Filter {
+                carrying: vec![Mark::Epic],
+                ..f
+            };
+            assert_eq!(open_work(&asked(&marked)), None, "{marked:?} is held");
+        }
+    }
+
+    /// The plugin narrows the read of one ticket and of the closed ones by
+    /// nothing, so a mark and a kind hold them still.
+    #[test]
+    fn the_other_board_asks_hold_marks_and_a_kind() {
+        assert_eq!(board_ask(&asked(&Filter::default())), history_alone());
+        for f in by_marks_and_kind() {
+            assert_eq!(board_ask(&asked(&f)), None, "{f:?} is held");
+        }
     }
 
     /// The `types` of `only`, or None where the history is held.

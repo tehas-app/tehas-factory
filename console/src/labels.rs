@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::path::Path;
-use tehas_core::call;
+use tehas_core::{call, read_only::was_held};
 use tehas_ports::{
     Colour, Mark, MarkHeld, MarkName, MarkSpec, Outcome, TicketWrites, Tickets, ALL_MAX,
 };
@@ -192,11 +192,15 @@ fn readable(home: &Path) -> Result<(), u8> {
 /// made.
 fn make(tickets: &mut dyn TicketWrites, held: &[MarkHeld]) -> u8 {
     let mut first: Option<(String, Outcome)> = None;
+    let mut read_only = false;
     for row in rows() {
         if held.iter().any(|h| holds(h, &row)) {
             continue;
         }
-        if let Err(why) = tickets.ensure_mark(&row.spec()) {
+        let made = tickets.ensure_mark(&row.spec());
+        if was_held(&made) {
+            read_only = true;
+        } else if let Err(why) = made {
             if first.is_none() {
                 first = Some((row.name.as_str().to_string(), why));
             }
@@ -204,7 +208,9 @@ fn make(tickets: &mut dyn TicketWrites, held: &[MarkHeld]) -> u8 {
     }
     match first {
         None => {
-            tehas_core::outln!("made the tehas labels");
+            if !read_only {
+                tehas_core::outln!("made the tehas labels");
+            }
             0
         }
         Some((name, why)) => {

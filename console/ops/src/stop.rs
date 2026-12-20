@@ -377,6 +377,7 @@ impl Names {
         }
         match tickets.unmark(&key, &running) {
             Ok(()) => Ok(Some(format!("removed tehas:running from #{n}"))),
+            took if tehas_core::read_only::was_held(&took) => Ok(None),
             Err(_) => Err(format!("WARN: tehas:running could not be taken off #{n}")),
         }
     }

@@ -181,7 +181,7 @@ pub fn token_of_the_command(
 /// mint may turn the token file between the answer and the end, so the kept
 /// token must equal the answer; one ask more fits a turned pair, and a pair
 /// that never fits is no token and one said line. The asker of the child
-/// ends here through [`whole_token`], the asker in the process through the
+/// ends here through [`whole_token_ask`], the asker in the process through the
 /// host's own command: the checks and these two lines stand once here and
 /// the laws of this file pin them for both shapes.
 pub fn whole_token_with(
@@ -203,21 +203,48 @@ pub fn whole_token_with(
     Err("the kept token is not the one the command answered".to_string())
 }
 
-/// The whole token of the row: the command's answer and its true end, read
-/// from `token.expires` in the kept folder of the row, through the one
-/// asker of [`whole_token_with`]. Ops above core cannot share the road with
-/// the gate's `read_ask_lender`: the two shapes are kept equal by hand.
-pub fn whole_token(program: &Program, row: Row, vars: Option<&Vars>) -> Result<Token, String> {
-    let dir = kept_folder(program, row).ok_or("the ask names no home to read its end from")?;
-    whole_token_with(&|| token_of_the_command(program, row, vars), &dir)
+/// The ask of the row's whole token: the command's answer and its true end,
+/// read from `token.expires` in the [`kept_folder`] of the row, through the
+/// one asker of [`whole_token_with`]. The folder is found once, here, from
+/// the same `vars` the command is given. Ops above core cannot share the
+/// road with the gate's `read_ask_lender`: the two shapes are kept equal by
+/// hand.
+pub fn whole_token_ask(
+    program: Program,
+    row: Row,
+    vars: Option<Vars>,
+    look: &dyn Fn(&str) -> Option<String>,
+) -> impl Fn() -> Result<Token, String> + Send + Sync + 'static {
+    let dir = kept_folder(&program, row, vars.as_ref(), look);
+    move || {
+        let dir = dir
+            .as_deref()
+            .ok_or("the ask names no home to read its end from")?;
+        whole_token_with(&|| token_of_the_command(&program, row, vars.as_ref()), dir)
+    }
 }
 
-/// The folder the command keeps the row's answer in, of the home of the
-/// program the ask runs: the bin names the home, the console its libexec.
-pub fn kept_folder(program: &Program, row: Row) -> Option<PathBuf> {
-    let home = match program {
-        Program::Home(home) => home.clone(),
-        Program::Console(console) => console.parent()?.parent()?.to_path_buf(),
+/// The folder the command keeps the row's answer in. The command keeps it
+/// under the `TEHAS_HOME` of its own environment: that is the one in `vars`
+/// when the command is given those alone, and else the asker's, which it
+/// inherits and `look` reads. Only where that names no home does the program
+/// say it: the bin's home, or the folder above the console's libexec. The
+/// console's place comes last because a cycle runs from a copy of the
+/// install, and no token is kept beside a copy.
+pub fn kept_folder(
+    program: &Program,
+    row: Row,
+    vars: Option<&Vars>,
+    look: &dyn Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    let named = match vars {
+        Some(vars) => Some(vars.text("TEHAS_HOME")),
+        None => look("TEHAS_HOME"),
+    };
+    let home = match (named.filter(|home| !home.is_empty()), program) {
+        (Some(home), _) => PathBuf::from(home),
+        (None, Program::Home(home)) => home.clone(),
+        (None, Program::Console(console)) => console.parent()?.parent()?.to_path_buf(),
     };
     Some(Home::new(home).token_dir(row.kept_dir()))
 }
@@ -621,9 +648,51 @@ mod tests {
         }
     }
 
+    /// The whole token of the host row, asked where no home is named.
+    fn whole_token(program: Program) -> Result<Token, String> {
+        whole_token_ask(program, Row::Host, None, &|_| None)()
+    }
+
+    /// A house with the true home, and a copy of its program tree whose
+    /// console keeps nothing beside itself.
+    fn copied(law: &str) -> (House, String, Program) {
+        let house = house(law);
+        let home = house.0.join("home");
+        keep_pair(&home, "ghs_copy_1", Some("4000000000"));
+        let console = script(
+            &house,
+            "copy/libexec/console",
+            "printf 'ghs_copy_1\\n'; exit 0",
+        );
+        let home = home.to_str().expect("the home is a path").to_string();
+        (house, home, Program::Console(console))
+    }
+
+    #[test]
+    fn a_console_of_a_copied_tree_has_its_end_read_in_the_home_the_environment_names() {
+        let (_house, home, console) = copied("copied");
+        let look = |name: &str| (name == "TEHAS_HOME").then(|| home.clone());
+        let got = whole_token_ask(console, Row::Host, None, &look)().expect("the home's pair");
+        assert_eq!(got.secret.expose(), "ghs_copy_1");
+        assert_eq!(got.until.secs(), 4_000_000_000, "the end the home keeps");
+    }
+
+    #[test]
+    fn a_command_given_its_own_vars_has_its_end_read_in_their_home_and_not_the_askers() {
+        let (house, home, console) = copied("copied-vars");
+        let asker = house.0.join("asker");
+        keep_pair(&asker, "ghs_copy_1", Some("5"));
+        let asker = asker.to_str().expect("the home is a path").to_string();
+        let look = |name: &str| (name == "TEHAS_HOME").then(|| asker.clone());
+        let vars = Vars::new([(b"TEHAS_HOME".to_vec(), home.into_bytes())]);
+        let got =
+            whole_token_ask(console, Row::Host, Some(vars), &look)().expect("the home of the vars");
+        assert_eq!(got.until.secs(), 4_000_000_000, "the end of the vars' home");
+    }
+
     fn rides(program: Program, kept_home: &Path, token: &str) {
         keep_pair(kept_home, token, Some("4000000000"));
-        let got = whole_token(&program, Row::Host, None).expect("the pair answers whole");
+        let got = whole_token(program).expect("the pair answers whole");
         assert_eq!(got.secret.expose(), token, "the answered token rides");
         assert_eq!(got.until.secs(), 4_000_000_000, "the command's end");
     }
@@ -644,7 +713,7 @@ mod tests {
         let home = house.0.join("home");
         script(&house, "home/bin/tehasbot", "echo ghs_noend_1; exit 0");
         keep_pair(&home, "ghs_noend_1", None);
-        let why = whole_token(&Program::Home(home), Row::Host, None).expect_err("no end");
+        let why = whole_token(Program::Home(home)).expect_err("no end");
         assert_eq!(why, "the kept token has no end to read", "the one line");
     }
 
@@ -667,12 +736,12 @@ mod tests {
     fn a_pair_turned_under_the_asks_rides_when_it_fits_and_lends_nothing_when_it_never_does() {
         let (_house, home, counter) = pair_law("turned", "ghs_first", "ghs_second");
         keep_pair(&home, "ghs_second", Some("4000000000"));
-        let got = whole_token(&Program::Home(home), Row::Host, None).expect("it fits at last");
+        let got = whole_token(Program::Home(home)).expect("it fits at last");
         assert_eq!(got.secret.expose(), "ghs_second", "the fitting pair rides");
         assert_eq!(asks(&counter), 2, "asked once more, and no further");
         let (_house, home, counter) = pair_law("neverfits", "ghs_never", "ghs_never");
         keep_pair(&home, "ghs_other", Some("4000000000"));
-        let why = whole_token(&Program::Home(home), Row::Host, None).expect_err("never a pair");
+        let why = whole_token(Program::Home(home)).expect_err("never a pair");
         assert_eq!(why, "the kept token is not the one the command answered");
         assert_eq!(asks(&counter), 2, "one ask more, then stop");
     }
