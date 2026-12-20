@@ -504,6 +504,36 @@ unread "api graphql -f 'names[]=mutation-lab' -f 'query=query{x}'" "api graphql 
   "api graphql -F name=mutation-lab -f 'query=query{x}' --verbose" "api -X GET repos/acme/widget/pulls -f 'heads[]=mutation-lab'" \
   "api -X GET repos/acme/widget/pulls -f query=mutation-lab"
 
+t_case "read-only: a path is read with a GET whatever its name, and the word graphql keeps its meaning"
+reads "api -X GET repos/acme/mutation-lab/pulls" "api repos/acme/widget/branches/fix-mutation -iXGET" \
+  "api --method=GET 'search/issues?q=mutation'" "api -X POST -X GET repos/acme/graphql-mutation-lab"
+refused "api -X GET -X POST repos/acme/mutation-lab/pulls" "api repos/acme/mutation-lab/issues -f title=x" \
+  "api -fX=GET repos/acme/mutation-lab/issues"
+unread "api -X GET mutation" "api -X GET '/graphql?query=mutation{x}'" \
+  "api -X GET 'https://api.github.com/graphql?query=mutation{x}'" "api -X GET graphql repos/acme/mutation-lab" \
+  "api graphql repos/acme/mutation-lab -f 'query=query{x}'" \
+  "api -X GET repos/acme/mutation-lab -f 'query=mutation{x}'" "api -X GET repos/acme/mutation-lab --verbose" \
+  "api -X GET repos/acme/widget --input mutation/x.json"
+
+t_case "read-only: a graphql query with the word in its text is held and says what to do, a mutation is refused"
+for query in '{repository(name:"mutation-lab",owner:"acme"){id}}' '{__schema{mutationType{name}}}' \
+  'query{a(b:"} mutation {"){id}} query B{x}' 'query{x} # mutation{x}' 'query{a(b:"\""){id}} mutation{x}'; do
+  unread "api graphql -f 'query=$query'"
+  t_contains "$(cat "$T/shim.err")" "holds the word mutation: give such a name as a field, -F name=..."
+done
+for query in 'query A{x} mutation B{y}' 'fragment F on T{a{b}} ,mutation{y}' '# a note
+ mutation{x}' \
+  '{a(b:"""{ " {"""){id}} mutation{y}'; do refused "api graphql -f 'query=$query'"; done
+
+t_case "read-only: a POST beside graphql says what no method says"
+reads "api graphql -X POST -f 'query=query{x}'" "api graphql -f 'query=query{x}' --method POST" \
+  "api -XPOST graphql -f 'query=query{x}'" "api graphql -X PUT -iX=post -f 'query=query{x}'"
+refused "api graphql -X POST -f 'query=mutation{x}'" "api graphql -X POST -X PUT -f 'query=query{x}'" \
+  "api graphql -X DELETE -f 'query=query{x}'" "api -X POST /graphql -f 'query=query{x}'"
+unread "api graphql -X POST -f 'query=query{mutationType}'" "api graphql -X POST -f query=@q.graphql" \
+  "api graphql -X POST --input q.json" "api graphql -X POSTS -f 'query=query{x}'" "api graphql -X GET -f 'query=query{x}mutation{y}'" \
+  "api graphql -X POST -X GET -f 'query=query{x}'" "api graphql -f 'query=mutation{x}' -f 'query=query{x}'"
+
 t_case "without read-only a write goes to gh as before"
 stub_reset
 answer 1 "done" "" 0
