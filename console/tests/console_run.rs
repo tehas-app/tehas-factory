@@ -472,6 +472,21 @@ fn the_carried_check_word_answers_as_the_new_check_word_for_word_and_in_exit() {
 }
 
 #[test]
+fn the_check_before_setup_says_only_its_own_words() {
+    let h = Host::new("check-no-setup");
+    h.no_instance();
+    let r = h.sh(&format!("{} adapter check", h.tehas()));
+    rc(&r, 78);
+    assert!(
+        r.out.starts_with("tehas: no instance.env in "),
+        "the first line is the clean one: {}",
+        r.out
+    );
+    lacks(&r.out, "No such file or directory");
+    h.untouched();
+}
+
+#[test]
 fn an_instance_with_previews_off_is_78_and_says_so() {
     let h = Host::new("previews-off");
     let r = h.sh(&format!("{} preview", h.bot()));
