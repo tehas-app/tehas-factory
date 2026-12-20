@@ -28,7 +28,7 @@ use tehas_core::question::is_handoff_marker;
 use tehas_core::verb::Verb;
 use tehas_ports::{
     At, Blobs, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed,
-    State, TicketKey, Window, Write, Writes,
+    State, TicketKey, Write, Writes,
 };
 
 /// The comment a park posts when its question's label could not be added.
@@ -669,42 +669,9 @@ impl Writer<'_> {
         let Write::TicketNote { ticket, .. } = note else {
             return None;
         };
-        let notes = self.notes_of(ticket)?;
-        let at = At::new(since);
-        // The rule decides; this finds which note it found. A match it cannot
-        // vouch for as ours leaves the question unknown, never sent again.
-        rules::by_comments(note, &notes, at)?;
-        Some(
-            notes
-                .iter()
-                .find(|c| {
-                    rules::by_comments(note, std::slice::from_ref(c), at) == Some(Found::Landed)
-                })
-                .map(|c| c.id.as_str().to_string()),
-        )
-    }
-
-    /// The notes of a ticket: where a ticket is its own blueprint, its
-    /// blueprint's comments.
-    fn notes_of(&mut self, ticket: &TicketKey) -> Option<Vec<tehas_ports::Comment>> {
         let bound = Bound::new(100).expect("100 is a bound");
-        Some(match ticket.same_item() {
-            Some(no) => self
-                .ports()
-                .blueprints
-                .comments(no, bound)
-                .ok()?
-                .items()
-                .to_vec(),
-            None => {
-                let last = std::num::NonZeroU32::new(100).expect("100 is no zero");
-                self.ports()
-                    .tickets
-                    .notes(ticket, Window::Last(last))
-                    .ok()?
-                    .items
-            }
-        })
+        let notes = rules::notes(ticket, self.ports(), bound)?;
+        rules::landed_id(note, &notes, At::new(since))
     }
 
     /// On record before the label shows it: a tick counts only in the

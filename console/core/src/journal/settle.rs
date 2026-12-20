@@ -12,7 +12,7 @@
 
 use super::{sha256, Found, Handles};
 use tehas_ports::{AccountKind, At, Body, Comment, Depth, TicketState, Write};
-use tehas_ports::{Bound, Window};
+use tehas_ports::{Bound, TicketKey, Window};
 
 /// A comment made this long before the row still counts: the host's clock
 /// and the site's may be this far apart, and a write the site took is not
@@ -79,6 +79,30 @@ pub fn by_comments(row: &Write, comments: &[Comment], at: At) -> Option<Found> {
     Some(Found::NotSent)
 }
 
+/// The id of the comment among `comments` that is `row`'s by
+/// [`by_comments`]: Some(None) when none is, None when the rule cannot tell.
+pub fn landed_id(row: &Write, comments: &[Comment], at: At) -> Option<Option<String>> {
+    by_comments(row, comments, at)?;
+    Some(
+        comments
+            .iter()
+            .find(|c| by_comments(row, std::slice::from_ref(c), at) == Some(Found::Landed))
+            .map(|c| c.id.as_str().to_string()),
+    )
+}
+
+/// The notes of `ticket` as the rules read them: where a ticket is its own
+/// blueprint, its blueprint's comments. None when the read failed.
+pub fn notes(ticket: &TicketKey, h: &mut Handles, bound: Bound) -> Option<Vec<Comment>> {
+    Some(match ticket.same_item() {
+        Some(no) => h.blueprints.comments(no, bound).ok()?.items().to_vec(),
+        None => {
+            let last = std::num::NonZeroU32::new(100).expect("100 is no zero");
+            h.tickets.notes(ticket, Window::Last(last)).ok()?.items
+        }
+    })
+}
+
 /// Whether `write` is there, read through `h` by the rule of its kind,
 /// counting what was made at or after `since` (less the rule's slack).
 /// `bound`: how many comments a read of a blueprint or change takes.
@@ -107,16 +131,7 @@ pub fn read(write: &Write, h: &mut Handles, since: At, bound: Bound) -> Option<F
                 TicketState::Open => Found::NotSent,
             })
         }
-        Write::TicketNote { ticket, .. } => {
-            let notes = match ticket.same_item() {
-                Some(no) => h.blueprints.comments(no, bound).ok()?.items().to_vec(),
-                None => {
-                    let last = std::num::NonZeroU32::new(100).expect("100 is no zero");
-                    h.tickets.notes(ticket, Window::Last(last)).ok()?.items
-                }
-            };
-            by_comments(write, &notes, since)
-        }
+        Write::TicketNote { ticket, .. } => by_comments(write, &notes(ticket, h, bound)?, since),
         Write::MarkChange { no, .. } | Write::UnmarkChange { no, .. } => {
             // Its digest alone: the whole change answers Cut past its
             // bound of files or comments, and its marks would never
