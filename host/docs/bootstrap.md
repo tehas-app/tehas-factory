@@ -193,8 +193,9 @@ From then on the record counts, not the hash. For each instance it makes:
   The adapter host is ordered before `user@<uid>.service`, the user manager
   of `<user>`, so at a shutdown it stops after that manager and the cycles
   under it, and a cycle can still report its end through it. It is an order
-  only: an adapter host that fails, restarts or is not there holds back
-  neither the manager nor a login. A host whose unit has no such line, from
+  only: an adapter host that fails or is not there holds back neither the
+  manager nor a login. A login that comes while the host is being stopped
+  waits for its end, 5 seconds at most. A host whose unit has no such line, from
   2.2.0-beta.1 or before, works on as it did and gets it from the next
   `plugins` run;
   [Limit and drain](/operating#limit-and-drain) says what a shutdown leaves.

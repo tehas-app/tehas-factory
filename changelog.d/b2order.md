@@ -2,8 +2,9 @@
 
 - When the computer shuts down, the adapter host now stops after the cycles
   of its user. Until now both were stopped at the same moment, so a cycle
-  could not report its end. The system still bounds the time a cycle has for
-  it, to 5 seconds on Ubuntu, so `tehas drain --wait 3600` before a shutdown
+  could not report its end. It can now, if it is done within the time the
+  system gives it. That is 5 seconds on Ubuntu, and stopping the cycle's
+  container alone may take 10, so `tehas drain --wait 3600` before a shutdown
   stays the safe way.
 
 ### Adopter action

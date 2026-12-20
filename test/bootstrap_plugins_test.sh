@@ -113,7 +113,7 @@ t_eq "$(grep '^Restart' "$unit")" $'Restart=on-failure\nRestartPreventExitStatus
 # the server's own socket. Striking either ReadWritePaths line makes this
 # law fall (tehas-app/tehas-factory#5606).
 t_eq "$(grep '^ReadWritePaths=' "$unit")" "$(printf '%s\n' "ReadWritePaths=$var/tehas/$a/sock" "ReadWritePaths=$var/tehas/$a/mcp")"
-t_eq "$(grep '^ProtectHome=\|^Type=\|^Before=\|^After=\|^Wants=\|^Requires=' "$unit")" $'Before=user@1001.service\nType=simple\nProtectHome=tmpfs' # stopped after alice's cycles, and holds no login back
+t_eq "$(grep '^ProtectHome=\|^Type=\|^Before=\|^After=\|^Wants=\|^Requires=\|^TimeoutStopSec=' "$unit")" $'Before=user@1001.service\nType=simple\nTimeoutStopSec=5\nProtectHome=tmpfs' # stopped after alice's cycles, and holds no login back
 t_contains "$(cat "$unit")" "BindReadOnlyPaths=$T/alice/tehas/libexec"
 t_eq "$(grep ^InaccessiblePaths= "$unit")" "InaccessiblePaths=-$T/alice/.config/tehas -$T/alice/tehas/state -$T/srv/a"
 t_eq "$(grep -h ^InaccessiblePaths= "$etc"/systemd/system/*.service | tr ' =' '\n' | grep -vc '^-\|^InaccessiblePaths$')" 0

@@ -70,6 +70,7 @@ SupplementaryGroups
 TemporaryFileSystem
 SystemCallArchitectures
 TimeoutStartSec
+TimeoutStopSec
 Type
 UMask
 Unit
@@ -96,8 +97,7 @@ for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; d
   bad=$(unit_keys "$T/$name" | while read -r k; do grep -qxF "$k" <<<"$known_keys" || echo "$k"; done)
   t_eq "${name}${bad:+ $bad}" "$name"
   if command -v systemd-analyze >/dev/null 2>&1; then
-    out=$(systemd-analyze verify "$T/$name" 2>&1)
-    rc=$?
+    out=$(systemd-analyze verify "$T/$name" 2>&1) && rc=0 || rc=$?
     t_eq "$name $rc $(grep -c 'Unknown key' <<<"$out")" "$name 0 0"
   fi
 done
