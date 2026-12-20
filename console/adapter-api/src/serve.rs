@@ -210,6 +210,27 @@ fn arg<T: DeserializeOwned>(args: &Item) -> Result<T, p::Outcome> {
     decode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))
 }
 
+/// `answer`, or `Unread(Cut)` where its item does not fit the one `end`
+/// frame of call `call`: an answer is whole or it is cut, and a frame past
+/// the profile's bound would only break the connection, which tells the
+/// caller nothing of why. Of a write the word says as much as the broken
+/// line did: it may have reached the site.
+fn fitting(call: u64, answer: Answer) -> Answer {
+    let (item, bytes) = answer?;
+    let frame = Frame {
+        v: frame::PROTOCOL_V,
+        // The longest number a frame may have, so any fits that does here.
+        seq: u64::MAX,
+        call,
+        kind: Kind::End,
+        body: Body::map(vec![("ok".to_string(), item.clone())]),
+    };
+    if frame::encode(&frame).len() - 4 > frame::MAX_FRAME {
+        return Err(p::Outcome::Unread(p::Unread::Cut));
+    }
+    Ok((item, bytes))
+}
+
 /// A method's own return, whole, as the end's item.
 fn out<R: Serialize>(answer: &R) -> Answer {
     encode(answer)
@@ -1566,6 +1587,7 @@ impl Peer<'_> {
             }
             let metered = self.record.as_ref().map(|_| meter_sum(self.site));
             let (answer, cause) = self.lent(call, &frame.body);
+            let answer = fitting(call, answer);
             if self.desk.broken() || self.stream_broke {
                 // A renewal left the connection out of step, or a live
                 // stream lost its line: closed, unanswered. What the
