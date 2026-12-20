@@ -108,6 +108,15 @@ fn adapter_ports(
         // The bot id on record: the host reads the factory's own account
         // by it.
         tehas_core::accounts::bot(home).1,
+        // The gate's lender, the one composition of ops (10.4, 10.3): on
+        // the upstream path the stamping lender, which stamps the gate's
+        // read scope word and the upstream's addresses, lends no token
+        // and asks no mint; on the direct path the token command asked
+        // with --read, its answer kept in the access folder, wrapped to
+        // name the entry's hosts; none where the settings name no app,
+        // so nothing needs one. Both halves read this `lookup`, the law
+        // in ops holds this one function, and the law below reads the ask
+        // from the command's record.
         gate_lender(lookup),
     )
     .map(|site| Ports::new(Arc::new(site)))
@@ -505,6 +514,45 @@ mod tests {
             Some(Scope::Read),
             "the reader's scope, not the writer's"
         );
+    }
+
+    /// The plugin gate is the named caller of the token command's read
+    /// row: the lender the gate composes for its reads asks the
+    /// command with --read, and the command's own record is the
+    /// witness. Nothing of the ask is minted in this process: a road
+    /// that minted here would answer with no record at all.
+    #[test]
+    fn the_gate_calls_the_read_row_of_the_token_command() {
+        let home = temp("gate-read-caller");
+        let asked = home.join("asked");
+        let access =
+            tehas_core::home::Home::new(home.clone()).token_dir(tehas_core::home::TokenDir::Access);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        tehas_core::testing::write_exe(
+            home.join("bin/tehasbot"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >>{}\nmkdir -p {}\nprintf '%s\\n' $(( $(date +%s) + 3600 )) >{}/token.expires\necho ghs_law_read_token\n",
+                asked.display(),
+                access.display(),
+                access.display()
+            ),
+        )
+        .expect("the command of the law's home stands");
+        let home_at = home.to_str().expect("a home of the law");
+        let keys = gate_lender(&lookup(&[
+            ("TEHAS_HOME", home_at),
+            ("TEHAS_REPO", "acme/widget"),
+            ("TEHAS_ADAPTER_APP_ID", "77"),
+            ("TEHAS_ADAPTER_APP_KEY", home_at),
+        ]))
+        .expect("the settings make the gate's lender");
+        assert!(keys.lend().is_some(), "the read row answers the gate's ask");
+        assert_eq!(
+            std::fs::read_to_string(&asked).unwrap_or_default(),
+            "adapter-token --read\n",
+            "the gate asked the token command, and its read row alone"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The direct path's lender is the one of the checked entry (10.3):

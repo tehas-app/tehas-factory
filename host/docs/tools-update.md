@@ -181,16 +181,24 @@ update, `--check` included, says `release: the repository tehas-app/tehas
 is now tehas-app/tehas-factory`: remove the line or name the new one. An
 update from the checkout says the same of its `origin`, as "From the
 checkout" says.
-The list and the download use `gh` when it is signed in, which
-reaches a private repository with the bot's token. When `gh` has no
-credential, its credential is refused, it may not read the repository, or
-there is no `gh` to run, they read GitHub's API with no credential instead,
-through `curl`: a public repository alone. A failure of GitHub's, or one that
-may have reached it, fails the update as it is and never changes the way.
-Either way, the list reads every release, and each of the three files is
+The list and the download read GitHub's API without an account, so the
+repository has to be public.
+
+**Known issue.** tehas 2.2 cannot read releases from a private repository yet
+(tehas-app/tehas-factory#5622). An instance whose `TEHAS_RELEASE_REPO` names
+one cannot be updated from it. `tehas update`, with `--check` or `--to` too,
+then says `there is no public repository <owner/name>` and exits 1. GitHub
+gives the same answer for a private repository and for one that is not there,
+so the line names both and the update cannot say which it is. Nothing is
+changed: the version installed and the settings stand as they were. Take the
+line out of `instance.env` to update from tehas's own releases. With the line
+in place a host that runs 2.2 cannot go back with `--to` either.
+
+A failure of GitHub's fails the update as it is.
+The list reads every release, and each of the three files is
 fetched alone through a scratch directory under the system's temporary
 directory; a file over 1 GiB is refused before it is fetched, and one served
-at another size is refused. With no credential, a file is fetched from
+at another size is refused. A file is fetched from
 GitHub's API and its file hosts alone, following at most two redirects.
 
 The newest is the newest release, never a prerelease (`vX.Y.Z-alpha.N`,
@@ -219,32 +227,56 @@ version to move to.
 
 `tehas update` and `tehas update --to vX.Y.Z` then:
 
-1. download `tehas-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
+1. refuse an instance that follows a pi-rukas line its own `instance.env`
+   sets when that line's newest release is older than the pi-rukas the
+   target's sandbox image runs. From 2.1 the image runs the classic driver as
+   the verb `work-classic`, which pi-rukas has from v0.17.0 (the pi-rukas row
+   of the [update contract](/contract)): such a line gives the host the
+   target's programs with no image that can run them, and every issue started
+   is parked. The refusal names the line to set, `release:0.17`, or you can
+   drop the line and follow the pin the target ships with. From 2.2 a bare
+   `release`, `release:1` and a line from 1.1 on are refused as well, since the
+   image of such a target is not built on them; the line to set is `release:1.0`.
+   It stops with 78 with nothing fetched and nothing switched. `release:0`,
+   `release:1.0`, `branch:` and `commit:` stand: whether their pi-rukas runs is
+   what the sandbox build asks the base image itself;
+2. download `tehas-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
    `.minisig`, unless that version is still on the host. `<arch>` is the
    architecture `uname -m` answers. Releases are built for `x86_64` only,
    with `amd64` read as that. A machine whose `uname -m` says anything else,
    `aarch64` among them, has no release to download and stops with the words
    it answered, before anything is fetched;
-2. check the tarball against the `.sha256` and the signature against the key
+3. check the tarball against the `.sha256` and the signature against the key
    built into tehas, `host/release/minisign.pub` when the release was built,
    never `~/tehas/release/minisign.pub` or a key in the download. An instance
    that names another repository still checks with this key. A download that fails either check is not unpacked. With
    no `minisign` on the host it stops (`sudo apt-get install minisign`);
-3. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
+4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
    anything but files and directories under `tehas-<version>/`;
-4. check the instance against that version's own console. A setting it
+5. check the instance against that version's own console. A setting it
    requires and the instance lacks is named with the value of the release's
    `instances/example/instance.env`, and the update stops with 78 with nothing
    switched. The check runs under a limit of 120 seconds and reads at most
    64 KiB of what it says: one that runs out of time or says more stops the
-   update with 1, nothing switched. A `TEHAS_` key in `instance.env` that the
+   update with 1, nothing switched. From 2.1 the check also refuses the
+   pi-rukas line of step 1, so the first update from 2.0, which the 2.0
+   console runs with no step 1 of its own, still stops here with the line to
+   set and nothing switched. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
-5. point `~/tehas/current` at the version, and run `install.sh` and its
+6. ask that version's own `libexec/store` whether it reads this host's store,
+   with the dry run `install.sh` asks again before its first copy. A version
+   that brings the store to a newer schema says so in one line, and that there
+   is no way back on the same data. A version that cannot read the store, as
+   going back to an older one finds after such a move, stops the update with 78
+   and nothing switched, and names the copy in `state/backup/` to go back on:
+   see [Backups and restore](/operating#backups-and-restore). A store that gives
+   no answer stops it with 1, nothing switched;
+7. point `~/tehas/current` at the version, and run `install.sh` and its
    follow-ups from there, as an update from the checkout does. The commands and
    units are the copies `install.sh` makes from that tree. When `install.sh`
    stops before it installs anything and says `nothing was installed`, for
-   example because the version's store cannot open this host's database,
+   example because the version's store cannot write its copies,
    `current` and the uid tag of the sandbox image are put back where they were
    (`release: install.sh did not finish <version>, so current is <version>
    again`), so a plain `tehas update` installs the version the host ran. A
@@ -280,6 +312,15 @@ taken off the list stays, so the login, listed again, must still be the same
 account. On the upstream path the update records the project pin (when none
 is on record) and then the ids through the mint, and when no token can be
 minted it stops with 78 before anything moves.
+
+`install.sh` asks through the adapter program of the release it installs, not
+the older one still in `~/tehas/libexec`. It asks the one in `~/tehas/libexec`
+when the tree it runs from carries no adapter, as a checkout does, or when
+another account can write to the release's `libexec`, which it then says; with
+no adapter there either it asks `gh`. On the first update from 2.1 with an
+upstream named, the adapter host that runs is still 2.1's, so `install.sh`
+asks with the token the update had minted just before, kept in
+`state/github-cycle`.
 
 A GitHub App's bot is recorded under its whole login, `<slug>[bot]`, and a
 person or an organisation under its login. An organisation and the bot of an
@@ -522,7 +563,9 @@ already happened is harmless. A hand-run install.sh prints its own report only f
 what its files changed: when they all match it says `tehas is up to date` even with
 steps still in the record, so `install.sh --check`, or `tehas update --check`, is
 what names them. There is no command that marks a follow-up done by hand; running
-`tehas update` runs it again and clears it.
+`tehas update` runs it again and clears it. `tehas setup` runs the follow-ups
+its install recorded the same way and takes them off the record, so a fresh
+setup leaves none; with `--no-build` the sandbox image stays owed.
 
 **`--pending`.** `tehas update --pending` runs the lines that record holds and
 nothing else: it takes the update lock, reads `$TEHAS_HOME/state/update-pending`,
@@ -767,14 +810,18 @@ line last: `the factory is drained: tehas limit clear starts the factory, and
 this version has run no cycle yet`. A drain has no clock and nothing clears it,
 so the version that was just installed has run nothing and is proven only when
 `tehas limit clear` runs. The line changes no exit status, and `--check` and
-`--pending` print nothing new.
+`--pending` print nothing new. The step root owes for the plugin units comes
+just before it and before the proof that the cycle token can push:
+`tehas update` takes it out of what `install.sh` printed and says it once the
+image build and the other follow-ups are done.
 
 It also removes the commands of the earlier layout from `~/tehas/bin`, once
 systemd has reloaded the units that name them. See [The host](/host).
 
 **The dispatcher's lock.** A real run holds `state/dispatch.lock` from before
-its first copy until the old files are removed, so no poll starts a cycle or a
-planning turn in between. A poll holds that lock for its whole run, so the run
+its first copy until the old files are removed, the plugin units have restarted
+and the adapter host has answered or 30 seconds have passed, so no poll starts a
+cycle or a planning turn in between. A poll holds that lock for its whole run, so the run
 waits for it up to `TEHAS_DISPATCH_LOCK_WAIT` seconds: a whole number, 900 by
 default, 0 to refuse at once, at most 3600; anything else is the default. It is
 read from the environment and asked of the console (`console update wait
@@ -782,6 +829,17 @@ dispatch`); a first install from a checkout has no console yet and waits 900. A
 poll that holds the lock longer stops the run with exit 1 and `a poll is running
 ...; nothing was installed`. A home without the marker `.tehas-home` gets it
 here once the home is proved tehas's.
+
+**The update from 2.1.** It asks for a drain first. A cycle or a planning turn
+that 2.1 started asks for its token in folders this update removes, so while
+one holds its lock the run stops with exit 78, before the carry of the old
+pause and before the first copy, and names the first one it finds: `#<issue>
+still runs: tehas drain --wait 3600, then tehas update; nothing was installed`.
+`tehas drain` waits for the cycles alone, so for a planning turn the line is
+`the planning of #<issue> still runs: tehas drain, then tehas update once it
+ends; nothing was installed`: `tehas status` shows the turn until it has ended.
+A lock file that nobody holds stops nothing. A home is 2.1's while it has
+`shim/gh` and no `lib/adapter-app.sh`; an update from 2.2 on does not ask.
 
 **From v1.4 only.** This release migrates a store that v1.4.0 or a later
 release wrote, at schema 23 or newer. Before its first copy, while it holds
@@ -816,12 +874,12 @@ One file it reports and never touches: `/usr/local/bin/tehas`, the command an
 account that is not the tehas user types, which `sudo ./bootstrap.sh dev` puts
 there as root from `host/login/tehas`. Where that setup is in place, its marker
 `/etc/tehas/manager` names the tehas user, and a copy of the command that is not
-this checkout's makes `--check` add a `Login: NOT CURRENT` line naming the command
-that installs it (`sudo <root-owned copy>/bootstrap.sh dev boss`) and exit 1. The
-command names root's own copy of the platform, not the checkout, which the tehas
+this checkout's makes `--check` add a `Login: NOT CURRENT` line with the commands
+that install it (the last ends in `sudo /opt/tehas/bootstrap.sh dev boss`) and exit 1. The
+commands name root's own copy of the platform, not the checkout, which the tehas
 user can write: see [Root runs its own copy](/bootstrap#root-runs-its-own-copy). A
 real run prints the same finding on a `later:` line. It is never a `next:` step,
 because no tehas command runs as root, and nothing is recorded as owed. The name
 in that command is the marker's; a marker holding something other than an account
-name leaves `<tehas user>` for the person to fill in. A host where
+name leaves `ACCOUNT_NAME` for the person to fill in. A host where
 `bootstrap.sh dev` never ran reports nothing. See [The host](/host).

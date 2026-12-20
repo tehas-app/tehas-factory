@@ -17,7 +17,7 @@
 //! that cannot be read is never taken for a run by hand. Run on its own the
 //! approval of the issue's latest start counts, and none is a run by hand.
 
-use crate::apply::{Handles, HandlesOf};
+use crate::apply::{call_bound, Handles, HandlesOf};
 use crate::host;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -27,7 +27,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tehas_core::approval::{self, Refusal};
-use tehas_core::call::GRACE;
 use tehas_core::driver::Driver;
 use tehas_core::text::disarm;
 use tehas_core::verb::Verb;
@@ -236,7 +235,10 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => format!("{words}: no answer within {}s", t.wait),
+        } => {
+            let held = call_bound(Duration::from_secs(t.wait));
+            format!("{words}: no answer within {}s", held.as_secs())
+        }
         Outcome::Unread(_) => words.to_string(),
         _ => refused,
     })
@@ -336,7 +338,7 @@ pub fn note(
         body: tehas_ports::Body::Text(body.to_string()),
         markers: Vec::new(),
     };
-    handles(home, repo, Duration::from_secs(wait), GRACE)
+    handles(home, repo, Duration::from_secs(wait))
         .and_then(|mut h| h.writes.send(&note, &tehas_ports::NoBlobs))
         .is_ok()
 }
@@ -372,7 +374,7 @@ pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>
         );
         return Ok(None);
     }
-    let read = handles(home, &t.repo, Duration::from_secs(t.wait), GRACE)
+    let read = handles(home, &t.repo, Duration::from_secs(t.wait))
         .map_err(|e| {
             keep_outcome(t, &e);
             "the issue could not be read for its text: GitHub refused the read".to_string()
@@ -500,18 +502,30 @@ mod tests {
         use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, World};
         let h = home("timeout");
         let w = World::new().ticket(7, |t| t.text("Words."));
-        let t = text_in(&h, "Words.", "");
-        for (fault, words) in [
+        let mut t = text_in(&h, "Words.", "");
+        for (wait, fault, words) in [
             (
+                60,
                 Fault::Timeout,
-                "the issue could not be read for its text: no answer within 30s",
+                "the issue could not be read for its text: no answer within 29s",
             ),
-            (Fault::Malformed, "the issue could not be read for its text"),
             (
+                3,
+                Fault::Timeout,
+                "the issue could not be read for its text: no answer within 3s",
+            ),
+            (
+                60,
+                Fault::Malformed,
+                "the issue could not be read for its text",
+            ),
+            (
+                60,
                 Fault::Forbidden,
                 "the issue could not be read for its text: GitHub refused the read",
             ),
         ] {
+            t.wait = wait;
             let site =
                 Faulty::new(FakeSite::new(&w)).on(Op::Blueprints(BlueprintsOp::Blueprint), fault);
             assert_eq!(
@@ -525,7 +539,7 @@ mod tests {
     }
 
     /// The wiring's handles, refusing before any read is made.
-    fn broken(_: &Path, _: &str, _: Duration, _: Duration) -> tehas_ports::Got<Handles> {
+    fn broken(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
         Err(tehas_ports::Outcome::Unavailable {
             why: tehas_ports::Passing::Unreachable,
             sent: tehas_ports::Sent::No,

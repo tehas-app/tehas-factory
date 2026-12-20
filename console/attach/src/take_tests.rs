@@ -1,4 +1,3 @@
-use crate::fetch::curl_args;
 use crate::given::{Linked, Ordered};
 use crate::sniff::Sniffer;
 use crate::take::*;
@@ -16,14 +15,29 @@ use tehas_ports::{Outcome, Unread};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nPNGDATA";
 
-/// The network of a case: bytes by link, a curl status by link, and the real
-/// sniff and unpack in this process.
+/// The network of a case: bytes by link, a fetch status by link, the links
+/// the site behind it lists, and the real sniff and unpack in this process.
 #[derive(Default)]
 struct Fake {
     bytes: HashMap<String, Vec<u8>>,
     rc: HashMap<String, i32>,
+    site: Vec<String>,
     unpack: Option<Failure2>,
     fetched: RefCell<Vec<(String, i64)>>,
+}
+
+/// The whole link-like words of a text, split as the site's fake splits
+/// them, each once, in the order the text has them.
+fn link_words(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || "()<>[]\"\u{27}".contains(c)) {
+        if (word.starts_with("http://") || word.starts_with("https://"))
+            && !out.iter().any(|have| have == word)
+        {
+            out.push(word.to_string());
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +55,17 @@ impl Net for Fake {
         }
         fs::write(file, data).unwrap();
         0
+    }
+
+    /// The site's own answer for this case: it lists what the case told it
+    /// to hold and what it holds bytes or a status for, and nothing else.
+    fn listed(&self, text: &str) -> Vec<String> {
+        let holds = |l: &str| {
+            self.site.iter().any(|s| s == l)
+                || self.bytes.contains_key(l)
+                || self.rc.contains_key(l)
+        };
+        link_words(text).into_iter().filter(|l| holds(l)).collect()
     }
 
     /// The answer of the program's sniff, as its line holds it.
@@ -197,28 +222,6 @@ fn the_text_types_a_cycle_may_be_given_and_no_other() {
     }
 }
 
-#[test]
-fn the_token_goes_to_github_com_only_and_on_standard_input() {
-    let (args, with) = curl_args("https://github.com/a/b/assets/1/x", "/d/.part", 9, "tok");
-    assert!(with);
-    assert_eq!(
-        args.join(" "),
-        "-sSfL --path-as-is --proto =https --proto-redir =https --max-redirs 3 --max-time 120 --max-filesize 9 -o /d/.part -w %{content_type}\\n%{response_code} -H @- https://github.com/a/b/assets/1/x"
-    );
-    assert!(!args.iter().any(|a| a.contains("tok")));
-    let (args, with) = curl_args(
-        "https://user-images.githubusercontent.com/9/x",
-        "f",
-        9,
-        "tok",
-    );
-    assert!(!with && !args.contains(&"-H".to_string()));
-    let (_, with) = curl_args("https://github.com.evil.example/x", "f", 9, "tok");
-    assert!(!with);
-    let (_, with) = curl_args("https://github.com/a/b/assets/1/x", "f", 9, "");
-    assert!(!with);
-}
-
 /// Links that would leave an attachment folder once a dot part is read.
 const OUTSIDE_FOLDER: [&str; 8] = [
     "https://github.com/o/r/files/1/../../raw/main/notes.json",
@@ -231,23 +234,9 @@ const OUTSIDE_FOLDER: [&str; 8] = [
     "https://github.com/o/../files/1/notes.json",
 ];
 
-#[test]
-fn a_link_out_of_an_attachment_folder_gets_no_token() {
-    for link in OUTSIDE_FOLDER {
-        let (args, with) = curl_args(link, "f", 9, "tok");
-        assert!(!with, "{link}");
-        assert!(!args.contains(&"-H".to_string()), "{link}");
-        assert!(args.contains(&"--path-as-is".to_string()));
-    }
-    for link in [
-        "https://github.com/o/r/files/1/.hidden.json",
-        "https://github.com/o/r/files/1/a..b/c.json",
-        "https://github.com/user-attachments/files/7/a%20b.json",
-    ] {
-        assert!(curl_args(link, "f", 9, "tok").1, "{link}");
-    }
-}
-
+/// No link of an outside folder is ever fetched, and an approval record
+/// naming it is no ground either: the site's own list is the only door to
+/// a fetch, and it holds the one clean link of the body here.
 #[test]
 fn a_link_out_of_an_attachment_folder_is_never_fetched() {
     let (_scratch, base) = scratch();
@@ -260,7 +249,8 @@ fn a_link_out_of_an_attachment_folder_is_never_fetched() {
     .unwrap();
     let body = format!("{} {}", OUTSIDE_FOLDER.join(" "), file(5, "ok.png"));
     let data = json!({"author_association": "OWNER", "body": body}).to_string();
-    let net = Fake::default();
+    let mut net = Fake::default();
+    net.site.push(file(5, "ok.png"));
     let _ = issue(&run_of(&dir, &data, ""), &net);
     assert!(net
         .fetched
@@ -272,6 +262,17 @@ fn a_link_out_of_an_attachment_folder_is_never_fetched() {
         let lower = link.to_ascii_lowercase();
         assert!(!lower.contains("/.") && !lower.contains("%2"), "{link}");
         assert!(!lower.contains("raw"), "{link}");
+    }
+    let m: Value =
+        serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
+    let left: Vec<&str> = m["leftOut"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["link"].as_str().unwrap())
+        .collect();
+    for link in OUTSIDE_FOLDER {
+        assert!(left.contains(&link), "the record's link is named: {link}");
     }
 }
 
@@ -766,6 +767,9 @@ fn a_path_out_of_a_child_is_held_to_the_shape_of_a_cleaned_name() {
             fs::write(file, zip_of(&[("a.md", b"x")])).unwrap();
             0
         }
+        fn listed(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
         fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
             let sha = "0".repeat(64);
             sniffed(
@@ -890,7 +894,8 @@ fn a_directory_is_remade_and_a_bad_answer_is_no_ground_to_fetch() {
     let dir = format!("{base}/images");
     fs::create_dir_all(&dir).unwrap();
     fs::write(format!("{dir}/old"), "x").unwrap();
-    let net = Fake::default();
+    let mut net = Fake::default();
+    net.site.push(file(1, "a.md"));
     for bad in ["[]", "{", r#"{"body":7}"#, "{}{}"] {
         assert_eq!(
             issue(&run_of(&dir, bad, ""), &net),
@@ -985,8 +990,17 @@ fn a_text_with_no_link_says_so_and_one_with_links_lists_each() {
     issue(&run_of(&dir, &words, ""), &net).unwrap();
     let m = read(&dir);
     assert_eq!((&m["images"], &m["leftOut"]), (&json!([]), &json!([])));
-    assert_eq!(m["linksUnavailable"], crate::manifest::NO_LINKS);
+    // No site was asked on this road: the manifest tells the host silent
+    // and never claims a list it never read.
+    assert!(
+        m["linksUnavailable"]
+            .as_str()
+            .is_some_and(|s| s.starts_with(NO_HOST)),
+        "the silent host is told itself: {m}"
+    );
     let linked = json!({"author_association": "OWNER", "body": file(1, "a.exe")}).to_string();
+    let mut net = Fake::default();
+    net.site.push(file(1, "a.exe"));
     issue(&run_of(&dir, &linked, ""), &net).unwrap();
     let m = read(&dir);
     assert_eq!(m["leftOut"].as_array().unwrap().len(), 1);
@@ -1014,7 +1028,10 @@ fn with_a_record_only_its_links_are_taken_and_it_is_named() {
     )
     .unwrap();
     let data = json!({"author_association": "OWNER", "body": file(9, "body.png")}).to_string();
-    let net = Fake::default();
+    let mut net = Fake::default();
+    // The site holds the one link of the record; the example address and
+    // the record's other links are its list's silence, not a shape to read.
+    net.site.push(link.clone());
     issue(&run_of(&dir, &data, &record), &net).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
@@ -1029,7 +1046,20 @@ fn with_a_record_only_its_links_are_taken_and_it_is_named() {
         .map(|(l, _)| l.clone())
         .collect();
     assert_eq!(fetched, [link]);
-    assert_eq!(m["leftOut"].as_array().map_or(0, Vec::len), 0);
+    // The record's strings all stand; only the site's list decides. The
+    // address it does not hold is named left out, and none of the ignored
+    // comment links is among them.
+    let left: Vec<&str> = m["leftOut"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["link"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        left,
+        ["https://example.com/x.png"],
+        "the record's one unheld string"
+    );
 }
 
 #[test]
@@ -1217,7 +1247,9 @@ fn a_reply_adds_to_the_session_and_a_failure_leaves_it_as_it_was() {
         id: "42",
         wants: ALL,
     };
-    let net = Fake::default();
+    let mut net = Fake::default();
+    net.site.push(second.clone());
+    net.site.push(pdf.clone());
     let (new, left) = answer(&run, &net, NOT_LISTED).unwrap();
     assert_eq!(new, format!("- image-2.png, from {second}"));
     assert!(left.starts_with(&format!("- {pdf}: Not a png")));
@@ -1273,7 +1305,9 @@ fn a_reply_whose_old_directory_cannot_be_removed_is_still_written() {
         id: "42",
         wants: ALL,
     };
-    let said = answer(&run, &Fake::default(), NOT_LISTED);
+    let mut net = Fake::default();
+    net.site.push(link.clone());
+    let said = answer(&run, &net, NOT_LISTED);
     let old = format!("{dir}.old");
     let left = Path::new(&old).exists();
     mode(&stuck, 0o755).unwrap();
@@ -1465,8 +1499,8 @@ fn served_files(site: &dyn Site) -> Handle {
 }
 
 /// The net of a served law: the Fake's fetch and reads, and a site whose
-/// own attachments answer lists only links of its own store. The rule of
-/// old alone fetches nothing here.
+/// own attachments answer lists only links of its own store, under
+/// `https://fake.test/files/`. No other link is ever fetched here.
 struct Listed<'a>(&'a Fake);
 
 impl Net for Listed<'_> {
@@ -1483,7 +1517,7 @@ impl Net for Listed<'_> {
     }
 
     fn listed(&self, text: &str) -> Vec<String> {
-        crate::link::links(text)
+        link_words(text)
             .into_iter()
             .filter(|l| l.starts_with("https://fake.test/files/"))
             .collect()
@@ -1521,11 +1555,12 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
     assert_eq!(faulty.calls(Op::Blueprints(BlueprintsOp::Attachments)), 1);
 }
 
-/// One served read of a body that links a rule file: with the site's answer
-/// standing as `files` gives it, or absent. Nothing the site does not list
-/// is fetched, and the rule's link is named left out. A faulted files
-/// question is another law's road: a failed ask holds the start.
-fn served_rule_read(site: &dyn Site, base: &str, files: Option<Handle>) -> String {
+/// One served read of a body that links a file of the site's folders by
+/// shape: with the site's answer standing as `files` gives it, or absent.
+/// Nothing the site does not list is fetched, and no link the shape alone
+/// knows stands anywhere in the manifest. A faulted files question is
+/// another law's road: a failed ask holds the start.
+fn served_shape_read(site: &dyn Site, base: &str, files: Option<Handle>) -> String {
     let dir = format!("{base}/images");
     let mut fake = Fake::default();
     fake.bytes.insert(file(2, "c.txt"), b"text".to_vec());
@@ -1535,29 +1570,32 @@ fn served_rule_read(site: &dyn Site, base: &str, files: Option<Handle>) -> Strin
     issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut blues).unwrap();
     assert!(
         fake.fetched.borrow().is_empty(),
-        "a rule link outside the site's own list is never fetched"
+        "a link the site does not list is never fetched, though its bytes stand ready"
     );
     let said = fs::read_to_string(format!("{dir}/manifest.json")).unwrap();
     let m: Value = serde_json::from_str(&said).unwrap();
     assert_eq!(
         m["images"],
         json!([]),
-        "nothing was fetched by the rule's word"
+        "nothing is fetched by the site's word"
     );
     assert_eq!(
         m["files"],
         json!([]),
-        "nothing was fetched by the rule's word"
+        "nothing is fetched by the site's word"
     );
-    assert_eq!(m["leftOut"][0]["link"], file(2, "c.txt"));
-    let why = m["leftOut"][0]["reason"].as_str().unwrap();
-    assert!(why.contains("byte"), "the place in the text is said: {why}");
+    assert_eq!(
+        m["leftOut"],
+        json!([]),
+        "a link only the shape of the text knows stands nowhere: the site is the only reader of it"
+    );
     said
 }
 
-/// A site whose answer names no files lists nothing for the body: what the
-/// rule of old finds there is named left out with its place, and nothing
-/// goes by the rule's word alone. (Retold: it told a rule fallback before.)
+/// A site whose answer names no files lists nothing for the body, even a
+/// body that links a file of the site's own folders by shape: nothing is
+/// fetched, nothing is named, and the site's empty answer is what the
+/// manifest tells. (Retold: it told a rule fallback before.)
 #[test]
 fn a_served_answer_naming_no_files_leaves_the_body_link_unfetched() {
     let (d, base) = scratch();
@@ -1569,12 +1607,12 @@ fn a_served_answer_naming_no_files_leaves_the_body_link_unfetched() {
             t.title("The issue").text(&text).raw(&text).author("alice")
         });
     let faulty = Faulty::new(FakeSite::new(&w));
-    let said = served_rule_read(&faulty, &base, Some(served_files(&faulty)));
+    let said = served_shape_read(&faulty, &base, Some(served_files(&faulty)));
     let m: Value = serde_json::from_str(&said).unwrap();
     assert_eq!(
         m["linksUnavailable"],
-        Value::Null,
-        "the body did link a file, named left out"
+        crate::manifest::NO_LINKS,
+        "a site that answered and listed nothing says so itself"
     );
 }
 
@@ -1616,10 +1654,9 @@ fn a_served_files_question_that_faults_holds_the_start_and_never_says_no_files()
 }
 
 /// Where no adapter host answers for the instance, the caller's own words
-/// carry the issue and no list was ever asked: every link the text holds is
-/// named left out, and the reason a person reads tells the host silent, not
-/// the site listing nothing. Those are two different faults, and nothing is
-/// fetched.
+/// carry the issue and no list was ever asked: the manifest tells the host
+/// silent, never the site listing nothing, and nothing is fetched. Those
+/// are two different faults, and no link of the body is known either way.
 #[test]
 fn where_no_site_stands_the_answer_names_the_host_silent_and_nothing_is_fetched() {
     let (d, base) = scratch();
@@ -1645,29 +1682,26 @@ fn where_no_site_stands_the_answer_names_the_host_silent_and_nothing_is_fetched(
         vec!["manifest.json".to_string()],
         "the directory holds the manifest alone: nothing was fetched"
     );
-    let left = m["leftOut"].as_array().unwrap();
-    assert_eq!(left.len(), 2, "both links the body held are named: {m}");
-    for entry in left {
-        let why = entry["reason"].as_str().unwrap();
-        assert!(
-            why.starts_with("No adapter host answers"),
-            "the reason tells the host silent, never the site silent: {why}"
-        );
-        assert!(
-            why.contains("Its place in the text: byte"),
-            "and the place the link stands at: {why}"
-        );
-    }
     assert_eq!(
-        m["linksUnavailable"],
-        Value::Null,
-        "the links were seen and named, not unavailable"
+        m["leftOut"],
+        json!([]),
+        "no link of the body is known by shape"
+    );
+    let said = m["linksUnavailable"].as_str().unwrap();
+    assert!(
+        said.starts_with(NO_HOST),
+        "the manifest tells the host silent, never the site silent: {said}"
+    );
+    assert!(
+        !said.contains(NOT_LISTED),
+        "never the site listing nothing: {said}"
     );
 }
 
 /// The children's net given a handle asks the site for the text's files,
-/// and an ask the site cannot answer is no empty answer: the links the body
-/// held stand left out with the ask's own words, never the site listing nothing.
+/// and an ask the site cannot answer is no empty answer: the manifest says
+/// the files could not be asked for, with the reason the port gave, never
+/// the site listing nothing, and nothing is fetched.
 #[test]
 fn a_childs_files_ask_that_fails_says_the_files_could_not_be_asked_for() {
     let (d, base) = scratch();
@@ -1690,7 +1724,12 @@ fn a_childs_files_ask_that_fails_says_the_files_could_not_be_asked_for() {
     assert_eq!(m["images"], json!([]), "a failed ask fetches nothing");
     assert_eq!(m["files"], json!([]), "a failed ask fetches nothing");
     assert_eq!(listing(&dir), ["manifest.json"], "nothing was fetched");
-    let why = m["leftOut"][0]["reason"].as_str().unwrap();
+    assert_eq!(
+        m["leftOut"],
+        json!([]),
+        "no link is known over an ask that faulted"
+    );
+    let why = m["linksUnavailable"].as_str().unwrap();
     assert!(
         why.starts_with(NOT_ASKED),
         "the ask's own words stand: {why}"
@@ -1698,6 +1737,10 @@ fn a_childs_files_ask_that_fails_says_the_files_could_not_be_asked_for() {
     assert!(
         !why.contains(NOT_LISTED),
         "never the site listing nothing: {why}"
+    );
+    assert!(
+        why != crate::manifest::NO_LINKS,
+        "an unread list is never told as no files"
     );
 }
 
@@ -1760,9 +1803,9 @@ fn a_refused_files_opening_holds_the_reply_and_never_says_the_site_listed_nothin
     );
 }
 
-/// The answer's road when no adapter host answers at all: the rule of old
-/// names the links the reply holds, and each one's reason tells the host
-/// silent, never the site listing nothing. Nothing is fetched, the operator
+/// The answer's road when no adapter host answers at all: the lines the
+/// person sees tell the host silent, never the site listing nothing, and
+/// no link of the reply is known by shape. Nothing is fetched, the operator
 /// is asked nothing, and the answer still completes.
 #[test]
 fn where_no_site_stands_the_reply_names_the_host_silent_and_nothing_is_fetched() {
@@ -1794,22 +1837,18 @@ fn where_no_site_stands_the_reply_names_the_host_silent_and_nothing_is_fetched()
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["images"], json!([]), "no host, so no bytes");
-    let left = m["leftOut"].as_array().unwrap();
-    assert_eq!(left.len(), 2, "both links the reply held are named: {m}");
-    for e in left {
-        let why = e["reason"].as_str().unwrap();
-        assert!(
-            why.starts_with("No adapter host answers"),
-            "the reason tells the host silent, never the site silent: {why}"
-        );
-        assert!(
-            why.contains("Its place in the text: byte"),
-            "and the place the link stands at: {why}"
-        );
-    }
+    assert_eq!(
+        m["leftOut"],
+        json!([]),
+        "no link of the reply is named by shape alone: {m}"
+    );
     assert!(
         out.contains("No adapter host answers"),
         "the lines the person sees tell the host silent too: {out}"
+    );
+    assert!(
+        !out.contains(NOT_LISTED),
+        "never the site listing nothing: {out}"
     );
     assert_eq!(
         listing(&dir),
@@ -1818,9 +1857,10 @@ fn where_no_site_stands_the_reply_names_the_host_silent_and_nothing_is_fetched()
     );
 }
 
-/// A reply that links nothing is a good answer even with no host standing:
-/// nothing was asked of it, so nothing is missing either, and the session's
-/// images stand as they were.
+/// A reply that links nothing passes even where no host stands: the answer
+/// completes and the session's images stand as they were. The lines still
+/// tell the host silent, for on this road no list was ever read, and an
+/// unread list is never told as an empty one.
 #[test]
 fn a_reply_that_links_nothing_passes_where_no_host_stands() {
     let (d, base) = scratch();
@@ -1845,7 +1885,10 @@ fn a_reply_that_links_nothing_passes_where_no_host_stands() {
     })
     .expect("a reply that links nothing passes with no host");
     assert_eq!(new, "", "nothing was added");
-    assert_eq!(out, "", "nothing was left out to name");
+    assert!(
+        out.contains("No adapter host answers"),
+        "the silent host is told itself, never an empty list: {out}"
+    );
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["leftOut"], json!([]), "a text of no links names nothing");
@@ -1853,12 +1896,12 @@ fn a_reply_that_links_nothing_passes_where_no_host_stands() {
     assert_eq!(listing(&dir), ["manifest.json"]);
 }
 
-/// The left-out law: one attachment the site lists, one link of another
+/// The site's-word law: one attachment the site lists, one link of another
 /// project's folders and one link of another site. The listed one comes
-/// down to its bytes; the other two are named on the answer the person
-/// sees, each with its place in the text, and none is fetched.
+/// down to its bytes; the other two are never fetched and stand nowhere in
+/// the manifest: only the site reads a text for files.
 #[test]
-fn what_the_site_does_not_list_is_named_left_out_with_its_place() {
+fn what_the_site_does_not_list_is_never_fetched() {
     let (d, base) = scratch();
     let _ = d;
     let other = "https://github.com/other/repo/files/2/x.md";
@@ -1882,18 +1925,17 @@ fn what_the_site_does_not_list_is_named_left_out_with_its_place() {
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
-    assert_eq!(
-        m["leftOut"][0]["link"], other,
-        "the other project's link is named"
+    assert_eq!(m["leftOut"], json!([]), "the site lists nothing else");
+    assert!(
+        !said_of(&dir).contains(other) && !said_of(&dir).contains(outside),
+        "a link only the shape of the body knows stands nowhere: the site reads the text"
     );
-    assert_eq!(
-        m["leftOut"][1]["link"], outside,
-        "the other site's link is named"
-    );
-    for e in m["leftOut"].as_array().unwrap() {
-        let why = e["reason"].as_str().unwrap();
-        assert!(why.contains("byte"), "the place in the text is said: {why}");
-    }
+}
+
+/// The manifest bytes of a case's directory, for a law that asks what no
+/// line of it names.
+fn said_of(dir: &str) -> String {
+    fs::read_to_string(format!("{dir}/manifest.json")).unwrap()
 }
 
 /// The place the changelog promises: with an approval record the links it
@@ -2109,11 +2151,7 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
             assert!(net.fetched.borrow().is_empty(), "{standing:?}");
         } else {
             took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
-            assert_eq!(
-                m["leftOut"][0]["link"],
-                file(1, "a.png"),
-                "the body's own link is named left out, {standing:?}"
-            );
+            assert_eq!(m["leftOut"], json!([]), "{standing:?}");
         }
         assert_eq!(faulty.calls(Op::Tickets(TicketsOp::Ticket)), 1);
     }
@@ -2378,8 +2416,8 @@ fn empty_session(dir: &str) {
 }
 
 /// A files ask that faulted gives the checker its own words, with the
-/// reason the port gave: the left-out links are never told as the site
-/// listing nothing, and nothing is fetched over an ask that faulted.
+/// reason the port gave: the answer is never told as the site listing
+/// nothing, and nothing is fetched over an ask that faulted.
 #[test]
 fn a_failed_files_ask_says_the_files_could_not_be_asked_for_and_never_the_not_listed_sentence() {
     let o = Outcome::Unread(Unread::TooLarge);
@@ -2404,13 +2442,20 @@ fn a_failed_files_ask_says_the_files_could_not_be_asked_for_and_never_the_not_li
     let net = Asked { said: Some(said) };
     let (new, left) = answer(&run, &net, NOT_LISTED).unwrap();
     assert_eq!(new, "");
-    assert!(left.starts_with(&format!("- {png}: {NOT_ASKED}")), "{left}");
+    assert!(
+        left.starts_with(NOT_ASKED) && left.contains(o.line()),
+        "{left}"
+    );
     assert!(!left.contains(NOT_LISTED), "{left}");
+    assert!(
+        !left.contains("b.png"),
+        "the reply's links are not known over an ask that faulted: {left}"
+    );
 }
 
-/// An ask that answered, empty, keeps the empty list: its links are told
-/// as the site listing nothing, and no ask-fault word stands behind an
-/// answer that did come.
+/// An ask that answered, empty, keeps the empty list: the answer says the
+/// site lists nothing, and no ask-fault word stands behind an answer that
+/// did come.
 #[test]
 fn the_answered_empty_list_stays_empty_and_no_ask_fault_is_invented_behind_it() {
     let (_scratch, base) = scratch();
@@ -2428,9 +2473,9 @@ fn the_answered_empty_list_stays_empty_and_no_ask_fault_is_invented_behind_it() 
     let net = Asked::default();
     let (new, left) = answer(&run, &net, NOT_LISTED).unwrap();
     assert_eq!(new, "");
-    assert!(
-        left.starts_with(&format!("- {png}: ")) && left.contains(NOT_LISTED),
-        "{left}"
+    assert_eq!(
+        left, NOT_LISTED,
+        "the site's own empty answer, told as its word"
     );
     assert!(!left.contains(NOT_ASKED), "{left}");
 }

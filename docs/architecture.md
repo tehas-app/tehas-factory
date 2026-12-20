@@ -125,11 +125,23 @@ anywhere in `console/` but the adapter and a program's `src/main.rs`. The
 built-in code host crate has left the workspace, no line names it, and
 the count reads 0; the row leaves with the check's own lane.
 
-`adapter-link-rule` (R1, T4.8) counts the adapter's `attach` line in
-`console/github/Cargo.toml`: the link rule of GitHub's store is written
-once, in `console/attach/src/link.rs`, and the adapter takes it from there
-for `Blueprints::attachments` and `attachments_in`. It is 1, a written
-floor (above): core, dispatch, items and cycle read the rule as well.
+`adapter-link-rule` (R1, T4.8) counts the `attach` line in
+`console/attach/Cargo.toml`: no crate borrows a link rule from the
+attachment library, and the site is the one that says which links a text
+holds, as `Blueprints::attachments` and `attachments_in`. The rule of
+GitHub's store left `console/attach` with tehas-app/tehas-factory#5578:
+every reader asks the site, and the dispatcher's text splitter
+(`console/dispatch/src/text.rs`) keeps its own copy of the shape for the
+start's record of its body and the plan's check that the brief approved
+every link it holds. Nothing fetches by the shape and no start is judged by
+it, yet two decisions still turn on it: the plan's check refuses a plan
+whose body links what the brief did not hold
+(`console/dispatch/src/apply/plan.rs`), and the links the start writes into
+its record are what the cycle's checker with a record may take: a record
+that names links starts no checker without the program
+(`console/cycle/src/gives.rs`). tehas-app/tehas-factory#5613 is filed to
+take those two onto the site's word too. The count
+is 0.
 
 `digest-labels` (R1, ports Decided 130) holds a ticket digest's label
 names, `TicketDigest.labels`, to display: a line that reads `digest.labels`
@@ -171,7 +183,7 @@ of a manifest changes the table in the same commit.
 | tehas-ports | nothing of the workspace | |
 | tehas-wiki-render | nothing of the workspace | tehas-core |
 | tehas-adapter-api | tehas-ports | |
-| tehas-core | tehas-ports | attach |
+| tehas-core | tehas-ports | |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
@@ -179,18 +191,18 @@ of a manifest changes the table in the same commit.
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
 | tehas-host-feed | tehas-core | tehas-core |
-| tehas-items | attach, tehas-core | |
+| tehas-items | attach, tehas-core, tehas-ports | |
 | tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-plugin-api |
 | tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-dispatch | attach, tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-dispatch | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
 | tehas-xtask | tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
 | console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
-| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach |
-| tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api |
+| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api |
+| tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
@@ -276,7 +288,6 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | --- | --- | --- | --- |
 | gh-argv, tests-stub-gh | 1 each | `console/tests/top_snapshot.rs` | the short name "gh" of a process in a fixture of /proc (`"name":"gh"`, #2859), which tehas top shows. Nothing runs gh. A pattern that skipped it would be fragile and allowing the file would hide a later gh call there, so it stays counted as a floor |
 | gh-argv, tests-stub-gh | 3 and 2 | gh-argv: `console/ops/src/pins/tools.rs` 1 and `console/ops/src/pins/tests.rs` 2; tests-stub-gh: `console/ops/src/pins/tests.rs` 2 | the pinned tool named "gh" in the release's list of pinned tools (`host/versions.env`) and its tests (ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
-| adapter-link-rule | 1 | `console/github/Cargo.toml`, its `attach` line | the link rule of GitHub's store stays in `console/attach/src/link.rs`, written once, and the adapter takes it from there for `Blueprints::attachments` and `attachments_in` (the tehas lead's ruling for the alpha, 2026-11-24; ports spec, T4.8). dispatch (`text.rs`), items (`store.rs`), cycle (`gives.rs`) and the console (`src/attach.rs`) read the rule as well and may not name the adapter; core reads it only in its tests, since `issue_feed::refs` takes the links as a parameter. Stands for 2.0, the owner's A3 answer to OD 17 (2026-11-25): the one match is the adapter's `attach` line, its only way to the rule written once, and it stays while those four read the rule from `attach`. The way to 0 is #3335 (2.1): the readers move behind the ports, then the GitHub part of `link.rs` moves into the adapter and the row goes |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
 | gh-argv | 3, in the bash | `lib/adapter-app.sh` 1, `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
 | github-rest | 4, in the bash | `host/sandbox/gh-shim` 4 | T8's freeze, below |

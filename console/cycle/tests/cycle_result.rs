@@ -8,10 +8,11 @@ mod common;
 use common::{has, lacks, World};
 use serde_json::{json, Value};
 use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
-use tehas_ports::fake::{Clock, FakeSite, Faulty, World as FakeWorld};
+use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Faulty, Op, World as FakeWorld};
 use tehas_ports::{At, ChangeState, Mark, State, Write};
 
 /// The mark tehas work leaves on the directory of its workspaces.
@@ -379,4 +380,201 @@ fn another_issues_workspace_is_left_alone() {
     let _served = serve(&mut w, &merged_world("feature/x"));
     w.run7();
     assert!(there(&other));
+}
+
+/// A workspace with files of a cycle in it, and the copy an earlier stopped
+/// cycle of the issue left beside it.
+fn workspaces(w: &World) {
+    for dir in [w.workdir(), before_retry(w)] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "//\n").unwrap();
+    }
+}
+
+#[test]
+fn the_workspace_of_a_cycle_that_left_a_pull_request_is_removed() {
+    let mut w = World::new("res-rm-pr");
+    w.ended("handoff", "commit-pr", "feature/x", "");
+    mark(&w);
+    fs::write(w.workdir().join("README.md"), "#\n").unwrap();
+    let world = open_world("feature/x", "Fixes #7");
+    let _served = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&notes(&world), "Pull request waiting for a human");
+    assert!(!there(&w.workdir()));
+    // Only what is the cycle's goes: the directory and its mark stay.
+    assert!(there(&w.home.join("work/.tehas-workspaces")));
+    lacks(&r.out, "the workspace");
+}
+
+#[test]
+fn and_with_it_the_one_kept_from_an_earlier_stopped_cycle_of_the_issue() {
+    let mut w = World::new("res-rm-before");
+    w.ended("handoff", "commit-pr", "feature/x", "");
+    mark(&w);
+    workspaces(&w);
+    let _served = w.serves(&open_world("feature/x", "Fixes #7"));
+    w.run7();
+    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
+}
+
+#[test]
+fn so_is_the_workspace_of_a_merged_cycle() {
+    let mut w = World::new("res-rm-merged");
+    w.ended("merged", "done", "feature/x", "");
+    mark(&w);
+    workspaces(&w);
+    let world = merged_world("feature/x");
+    let _served = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&notes(&world), "The change was merged");
+    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
+}
+
+#[test]
+fn a_directory_tehas_work_did_not_mark_is_never_removed() {
+    // Both ends that remove a workspace leave one they cannot know as ours.
+    let ends = [
+        ("merged", "done", merged_world("feature/x")),
+        ("handoff", "commit-pr", open_world("feature/x", "Fixes #7")),
+    ];
+    for (status, step, world) in ends {
+        let mut w = World::new("res-unmarked");
+        w.ended(status, step, "feature/x", "");
+        workspaces(&w);
+        let _served = w.serves(&world);
+        let r = w.run7();
+        assert_eq!(r.rc, 0, "{status}: {}", r.out);
+        for dir in [w.workdir(), before_retry(&w)] {
+            assert!(there(&dir.join("src/lib.rs")), "{status}: {dir:?}");
+        }
+        has(
+            &r.out,
+            &format!(
+                "WARN: {} is not marked by tehas work, leaving the workspace {}",
+                w.home.join("work").display(),
+                w.workdir().display()
+            ),
+        );
+    }
+}
+
+// A removal goes by the name of the workspace: what a link of that name
+// points at was never tehas's.
+#[test]
+fn what_a_link_in_the_place_of_a_workspace_points_at_is_never_removed() {
+    let mut w = World::new("res-link-ws");
+    w.ended("merged", "done", "feature/x", "");
+    mark(&w);
+    fs::remove_dir_all(w.workdir()).unwrap();
+    let elsewhere = w.t().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("kept.txt"), "kept\n").unwrap();
+    symlink(&elsewhere, w.workdir()).unwrap();
+    symlink(&elsewhere, before_retry(&w)).unwrap();
+    let world = merged_world("feature/x");
+    let _served = w.serves(&world);
+    w.run7();
+    has(&notes(&world), "The change was merged");
+    assert!(there(&elsewhere.join("kept.txt")));
+}
+
+#[test]
+fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_removed() {
+    let claim = |w: &mut World| {
+        w.ended("merged", "done", "feature/x", "");
+        mark(w);
+        workspaces(w);
+    };
+    let mut w = World::new("res-claim");
+    claim(&mut w);
+    // Merged, but on another branch than the one the state names.
+    let world = merged_world("feature/y");
+    let (_served, site) = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(
+        site.calls(Op::CodeHost(CodeHostOp::Changes)) > 0,
+        "the branch's changes were not read"
+    );
+    let said = notes(&world);
+    has(&said, "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x`");
+    lacks(&said, "The change was merged");
+    for dir in [w.workdir(), before_retry(&w)] {
+        assert!(there(&dir.join("src/lib.rs")), "{dir:?}");
+    }
+    // The question the report asked is the park's, its id a number as the
+    // store keeps it.
+    let mut asked = World::new("res-claim-writes");
+    claim(&mut asked);
+    let said = asked.report_said();
+    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
+    has(&said, "Question(kind=Park blueprint=7 turn=1)");
+    assert_eq!(asked.park()["question"], 4002);
+}
+
+#[test]
+fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes() {
+    let mut w = World::new("res-closed");
+    w.ended("running", "review", "feature/x", "");
+    mark(&w);
+    workspaces(&w);
+    w.work("exit 2");
+    let at = At::new(tehas_core::time::now() + 120);
+    let world = plain_world()
+        .named("acme/widget")
+        .on_clock(Clock::new(at))
+        .change(9, "feature/x", |c| {
+            c.body("Fixes #7").state(ChangeState::Closed { at })
+        });
+    let _served = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let writes: Vec<Write> = world.wrote().into_iter().map(|x| x.what).collect();
+    let said = common::said(&writes);
+    assert_eq!(
+        marks(&said),
+        "unmark State(Running)\nmark State(NeedsPerson)"
+    );
+    has(&said, "Tehas cycle stopped: its pull request https://fake.test/acme/widget/c/9 was closed without being merged");
+    has(&said, &kept(&w));
+    let ready = tehas_core::label_pins::GRANTING[0];
+    has(&said, &format!("To retry, apply `{ready}`."));
+    lacks(&said, "Question(");
+    assert!(w.park()["question"].is_null());
+    for dir in [w.workdir(), before_retry(&w)] {
+        assert!(there(&dir.join("src/lib.rs")), "{dir:?}");
+    }
+}
+
+#[test]
+fn a_workspace_that_cannot_be_removed_is_said_so() {
+    let mut w = World::new("res-stuck");
+    w.ended("merged", "done", "feature/x", "");
+    mark(&w);
+    let _served = w.serves(&merged_world("feature/x"));
+    let work = w.home.join("work");
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o555)).unwrap();
+    let r = w.run7();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(there(&w.workdir()));
+    has(
+        &r.out,
+        &format!(
+            "WARN: could not remove the workspace {}",
+            w.workdir().display()
+        ),
+    );
+}
+
+#[test]
+fn a_progress_older_than_the_cycles_start_is_not_on_record_as_its_own() {
+    let w = World::new("res-stale");
+    w.ended("handoff", "commit-pr", "feature/x", "");
+    w.work(r#"touch -d "@$(($(date +%s) - 3600))" "$T_CYCLES/7.progress.json""#);
+    let r = w.run7();
+    has(&r.out, "WARN: the progress of #7 is not on record: stale");
+    lacks(&r.out, "the result of #7 is not on record");
 }

@@ -792,8 +792,6 @@ mod tests {
     fn the_work_record_promises_from_the_text_as_the_site_holds_it() {
         use crate::snapshot::{Snapshot, Work};
         let promise = "screenshot goes here";
-        let link =
-            "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
         let said = |body: &str, raw: &str| {
             let open = raw_page(|b| {
                 b[0].body = body.into();
@@ -808,9 +806,44 @@ mod tests {
             (held, crate::text::promise_of(&w.strings))
         };
         assert_eq!(
-            [said("plain words", promise), said(promise, link)],
-            [(true, Some(promise.to_string())), (true, None)]
+            [said("plain words", promise)],
+            [(true, Some(promise.to_string()))]
         );
+    }
+
+    /// The work record holds its files on the site's word, stamped at the
+    /// queue read, not on the text's shape: a listed file answers for every
+    /// promise, an empty list lets the promise speak, and a list the poll
+    /// could not read holds the judge. An unread list is never taken for an
+    /// empty one.
+    #[test]
+    fn the_work_record_holds_files_on_the_sites_word_not_the_texts_shape() {
+        use crate::snapshot::{Snapshot, Work};
+        let promise = "screenshot goes here";
+        let link =
+            "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
+        let said = |attachments: Value| {
+            let mut open = raw_page(|b| {
+                let said = format!("It looks like this: ![s]({link}), {promise}");
+                b[0].body = said.clone();
+                b[0].raw = Some(said);
+            });
+            open.node["attachments"] = attachments;
+            let page = github::issue(&open);
+            let s = Snapshot::parse(&json!({"issues": {"21": page}}));
+            let Some(Work::Issue(w)) = &s.issues[&21].work else {
+                panic!("#21 is read");
+            };
+            (w.linked(), w.promised())
+        };
+        // The site answers an empty list: the promise says it all.
+        assert_eq!(said(json!([])), (Some(false), Some(promise.to_string())));
+        // The site lists the file the text links: the file answers for the
+        // promise.
+        assert_eq!(said(json!([link])), (Some(true), None));
+        // A list the poll could not read is neither an answer nor an empty
+        // one: the judge holds.
+        assert_eq!(said(Value::Null), (None, None));
     }
 
     /// A record with no raw body and one with a null are read the same, as

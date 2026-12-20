@@ -1,0 +1,68 @@
+# Written by bootstrap.sh for the instance 0a1b2c3d (/srv/tehas/instances/example). Run it again to change this file: an edit here is lost.
+# The adapter host: the one process of the instance that reaches the network
+# for an adapter plugin, as a user of its own (plugin spec 10.5). It serves
+# the callers of the login user worker on sockets in /var/lib/tehas/0a1b2c3d/sock, which only
+# that user's group for the instance can open.
+[Unit]
+Description=Tehas: the adapter host of the instance 0a1b2c3d
+# Installed before the program is: until install.sh puts it in place, a start
+# is skipped, not failed.
+ConditionFileIsExecutable=/home/worker/tehas/libexec/tehas-adapter
+
+[Service]
+Type=simple
+User=tehas-ad-0a1b2c3d
+Group=tehas-ad-0a1b2c3d
+ExecStart=/home/worker/tehas/libexec/tehas-adapter
+Restart=on-failure
+# 78 is the host's stop for a setting or a record it cannot use, and 243
+# systemd's when it cannot load a credential the unit names: a restart would
+# meet the same fault, so the unit stays stopped until the operator fixes it
+# and starts it again.
+RestartPreventExitStatus=78 243
+UMask=0007
+# The login user's home is empty here: the programs come back read-only, and
+# the settings, the state store and the instance directory are hidden in case
+# a bind ever reaches them.
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/worker/tehas/libexec
+InaccessiblePaths=-/home/worker/.config/tehas -/home/worker/tehas/state -/srv/tehas/instances/example
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tehas/0a1b2c3d/sock
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# The host works out its callers from this uid and the passwd, and asks the
+# instance directory nothing: the home above hides exactly that directory.
+Environment=TEHAS_ADAPTER_LOGIN_UID=1000
+# The instance's repository, which the route table's calls name: bootstrap.sh
+# renders it from its --repo, held to owner/name.
+Environment=TEHAS_REPO=acme/widgets
+Environment=TEHAS_ADAPTER_UPSTREAM=https://api.tehas.example
+Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+LoadCredential=upstream-cert:/etc/tehas/upstream/worker/cert.pem
+LoadCredential=upstream-key:/etc/tehas/upstream/worker/key.pem
+# A token in its memory never reaches a core file or swap (spec 10.10).
+LimitCORE=0
+MemorySwapMax=0
+MemoryMax=1G
+CPUQuota=100%
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# The laws of the live-run script's record: a failed-only method keeps
+# its empty day, a served method takes its day once, the turn dates a
+# held row without moving a day, a method the ledger does not hold gets
+# no row, a root with instance/ runs, the unit word missing stops the
+# run with the printed commands and nothing run, and the word there lets
+# both records date their methods. The first step walks under the host
+# user's start; a missing named record ends the run.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+fail=0
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/root/instance" "$tmp/root/upgrade-21" "$tmp/state" "$tmp/bin" && touch "$tmp/tarball.tgz"
+record=$tmp/state/live-calls.tsv ad_record=$tmp/unit-calls.tsv ledger=$tmp/ledger.tsv
+printf 'method\tfirst_served_day\ntickets.law_seen\t\ncode-host.law_failed\t\nboard.law_host\t\ntickets.law_late\t\ntickets.law_step1\t\n' >"$ledger"
+printf '1766116800\ttickets\tlaw_seen\tdispatch\tok\t1\n1766203200\tcode-host\tlaw_failed\tcycle\trefused\t0\n1766203200\tcode-host\tlaw_ghost\tcycle\tok\t1\n1766376000\tboard\tlaw_host\tad\tok\t1\n' >"$ad_record"
+cat >"$tmp/bin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+case $* in
+  *list-units*) echo tehas-ad-1234abcd.service loaded active running the adapter host ;;
+  *User*) echo tehas-ad-1234 ;;
+  *Environment*) [ "${UNIT_ENV:-}" = on ] && echo "TEHAS_LIVE_CALLS=$AD_RECORD" ;;
+esac
+exit 0
+STUB
+chmod +x "$tmp/bin/systemctl"
+run() { AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh --ledger "$ledger" --record "$record" --record "$ad_record" "$tmp/tarball.tgz" "$(id -un)" "$tmp/root" 2>&1; }
+law() { grep -qxF -- "$1" "$ledger" || { echo "LAW FAIL: $2" >&2; fail=1; }; }
+out=$(run)
+if grep -q 'is not empty' <<<"$out"; then echo 'LAW FAIL: the steps own trees were refused' >&2; fail=1; fi
+law "$(printf 'code-host.law_failed\t')" 'a failed-only method lost its empty day'
+law "$(printf 'tickets.law_seen\t2025-12-19')" 'the served method missed its line day'
+if grep -qF -- 'code-host.law_ghost' "$ledger"; then
+  echo 'LAW FAIL: the run wrote a row the ledger did not hold' >&2; fail=1
+fi
+printf '1766289600\ttickets\tlaw_seen\tmcp\tok\t1\n1766289600\ttickets\tlaw_late\tmcp\tok\t0\n' >"$ad_record.1"
+run >/dev/null
+law "$(printf 'tickets.law_seen\t2025-12-19')" 'a day already in the ledger moved'
+law "$(printf 'tickets.law_late\t2025-12-21')" 'the turn missed its own method'
+
+# The unit's side over a systemctl stub: no word, stop at 64 with the printed commands and nothing run; the word there, both files dated.
+args=(--ledger "$ledger" --record "$record" --record "$ad_record" "$tmp/tarball.tgz" "$(id -un)" "$tmp/root")
+out=$(AD_RECORD=$ad_record UNIT_ENV='' PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh "${args[@]}" 2>&1); rc=$?
+if [ "$rc" != 64 ] || ! grep -qF "cat > /etc/systemd/system/tehas-ad-1234abcd.service.d/tehas-live-run-record.conf <<EOF" <<<"$out" ||
+  ! grep -q "Environment=TEHAS_LIVE_CALLS=$ad_record" <<<"$out" || ! grep -q "ReadWritePaths=${ad_record%/*}" <<<"$out" ||
+  ! grep -q 'systemctl restart tehas-ad-1234abcd.service' <<<"$out" || grep -q sudo <<<"$out" || [ -s "$tmp/root/tehas-live-run/status.tsv" ] ||
+  ! grep -q 'mkdir -p /etc/systemd/system/tehas-ad-1234abcd.service.d' <<<"$out" ||
+  ! grep -q "install -d -m 0750 -o tehas-ad-1234 -g $(id -gn) ${ad_record%/*}" <<<"$out" || ! grep -q "install -m 0640 -o tehas-ad-1234 -g $(id -gn) /dev/null $ad_record" <<<"$out" ||
+  sed -n '/BEFORE this script/,/AFTER the run/p' <<<"$out" | grep -qF 'rm -f' || ! sed -n '/AFTER the run/,$p' <<<"$out" | grep -qF "rm -f /etc/systemd/system/tehas-ad-1234abcd.service.d/tehas-live-run-record.conf"; then
+  echo 'LAW FAIL: the missing word did not stop the run with the printed commands' >&2; fail=1
+fi
+AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh "${args[@]}" >/dev/null 2>&1
+law "$(printf 'board.law_host\t2025-12-22')" 'the unit record missed its day'
+mkdir -p "$tmp/seed/tehas-rel/libexec/adapter" && touch "$tmp/root/instance/seed"
+cat >"$tmp/seed/tehas-rel/install.sh" <<'INSTALL'
+umask 077; printf '1766462400\ttickets\tlaw_step1\tdispatch\tok\t1\n' >"$TEHAS_LIVE_CALLS"
+INSTALL
+chmod +x "$tmp/seed/tehas-rel/install.sh" && : >"$tmp/seed/tehas-rel/libexec/adapter/adapter.wasm"
+tar -czf "$tmp/real.tgz" -C "$tmp/seed" tehas-rel && rm -f "$record" "$record.1"
+out=$(AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh --ledger "$ledger" --record "$record" --record "$ad_record" "$tmp/real.tgz" "$(id -un)" "$tmp/root" 2>&1)
+if ! grep -q 'step 1 clean_install status=served' <<<"$out" || grep -q 'the run refuses: the named record' <<<"$out" || [ "$(stat -c %a "$record" 2>/dev/null)" != 600 ]; then echo 'LAW FAIL: the first step did not walk with a child record of its own at 0600' >&2; fail=1; fi
+law "$(printf 'tickets.law_step1\t2025-12-23')" 'the step-one line missed its day'
+rm -f "$ad_record"
+out=$(AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh "${args[@]}" 2>&1); rc=$?
+if [ "$rc" != 1 ] || ! grep -q 'the run refuses: the named record' <<<"$out" || ! grep -qF -- "$ad_record" <<<"$out"; then
+  echo 'LAW FAIL: the missing unit record passed in silence' >&2; fail=1
+fi
+rm -f "$record"; out=$(scripts/riphub-live-run.sh --ledger "$ledger" --record "$record" "$tmp/tarball.tgz" "$(id -un)" "$tmp/root" 2>&1); rc=$?
+if [ "$rc" != 1 ] || ! grep -q 'the run refuses: the named record' <<<"$out" || ! grep -qF -- "$record" <<<"$out"; then echo 'LAW FAIL: the missing child record passed in silence' >&2; fail=1; fi
+out=$(scripts/riphub-live-run.sh "$tmp/tarball.tgz" nobody "$tmp/root" 2>&1); rc=$?
+if [ "$rc" != 64 ] || ! grep -q 'must be started by the host user nobody' <<<"$out"; then echo 'LAW FAIL: a foreign starter was not stopped at 64' >&2; fail=1; fi
+[ "$fail" = 0 ] && echo 'the laws of the live-run record stand'
+exit "$fail"

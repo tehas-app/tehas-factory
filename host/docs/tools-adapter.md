@@ -153,8 +153,10 @@ of the same installation for the repository of `TEHAS_REPO` alone, with
 Contents and Pull requests write, Issues read and nothing else; on a
 [read-only](/operating#read-only) instance all three are read. It is kept
 apart, in `~/tehas/state/adapter-cycle`, and made again the same way. A planning
-turn and a manual session get a token of the same body, made when the command
-starts and kept in `~/tehas/state/adapter-session` (`--session`). The command
+turn and a manual session ask this command for a token of the same body with
+`--session`, exactly as `tehas work` asks `--cycle`: no program mints a token
+in its own process; the command makes it, holds it to the project on record and
+keeps it in `~/tehas/state/adapter-session`. The asking program
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
 

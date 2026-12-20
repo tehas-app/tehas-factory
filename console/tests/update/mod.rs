@@ -998,7 +998,7 @@ exec '{}' "$@""#,
                  \x20 [ \"$prev\" != --socket ] || sock=$a\n\
                  \x20 [ \"$prev\" != --for ] || forw=$a\n\
                  \x20 prev=$a\ndone\n\
-                 if [ \"$sock\" != console.sock ]; then echo \"fake child: no console socket asked ($sock)\" >&2; exit 64; fi\n\
+                 case \"$sock\" in console.sock|mcp.sock) ;; *) echo \"fake child: no console socket asked ($sock)\" >&2; exit 64 ;; esac\n\
                  owner=${{forw%%/*}}\nname=${{forw#*/}}\n\
                  if [ -z \"$owner\" ] || [ -z \"$name\" ] || [ \"$owner\" = \"$forw\" ]; then\n\
                  \x20 echo \"fake child: --for names no owner/name ($forw)\" >&2; exit 64; fi\n\
@@ -1022,9 +1022,11 @@ exec '{}' "$@""#,
 /// room to be a socket path.
 static CHILD_N: AtomicU32 = AtomicU32::new(0);
 
-/// The child host a served case stands: its ready directory, whose one
-/// console socket the test process itself serves, and the word that ends
-/// the accepting thread when the case is over.
+/// The child host a served case stands: its ready directory, whose console
+/// socket the test process itself serves with the child's answers and whose
+/// mcp socket it serves with the site's own reads (the release reads of
+/// `tehas update`), and the word that ends the accepting threads when the
+/// case is over.
 struct ChildHost {
     dir: PathBuf,
     stop: Arc<AtomicBool>,
@@ -1034,8 +1036,11 @@ impl Drop for ChildHost {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         // The word alone does not wake a blocking accept: one visit on
-        // the socket lets the loop see it and end.
-        let _ = std::os::unix::net::UnixStream::connect(self.dir.join("acme/widget/console.sock"));
+        // each socket lets the loop see it and end.
+        for sock in ["console.sock", "mcp.sock"] {
+            let _ =
+                std::os::unix::net::UnixStream::connect(self.dir.join("acme/widget").join(sock));
+        }
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -1055,9 +1060,10 @@ fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
     let folder = dir.join("acme/widget");
     fs::create_dir_all(&folder).unwrap();
     let listener = UnixListener::bind(folder.join("console.sock")).expect("the child socket binds");
+    let mcp_listener = UnixListener::bind(folder.join("mcp.sock")).expect("the mcp socket binds");
     let stop = Arc::new(AtomicBool::new(false));
     let site: Arc<dyn tehas_ports::Site + Send + Sync> = Arc::new(ChildSite {
-        inner: faulty,
+        inner: faulty.clone(),
         refused,
     });
     let accepted = stop.clone();
@@ -1073,6 +1079,30 @@ fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
                             stream,
                             tehas_adapter_api::sockets::Socket::Console,
                             &*site,
+                            &desk,
+                        );
+                    });
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    // The read-only door the release reads ask for: the site's own answers,
+    // so a release list and its assets come back over the child socket.
+    let reads: Arc<dyn tehas_ports::Site + Send + Sync> = faulty;
+    let reading = stop.clone();
+    std::thread::spawn(move || {
+        let desk = tehas_adapter_api::lend::Desk::new(std::time::Duration::from_secs(60));
+        while !reading.load(Ordering::Relaxed) {
+            match mcp_listener.accept() {
+                Ok((stream, _)) => {
+                    let reads = reads.clone();
+                    let desk = desk.clone();
+                    std::thread::spawn(move || {
+                        tehas_adapter_api::serve::answer(
+                            stream,
+                            tehas_adapter_api::sockets::Socket::Mcp,
+                            &*reads,
                             &desk,
                         );
                     });
@@ -1392,7 +1422,7 @@ pub fn s(p: &Path) -> String {
     p.display().to_string()
 }
 
-fn cp(from: &[&Path], to: &Path) {
+pub fn cp(from: &[&Path], to: &Path) {
     let out = Command::new("cp")
         .arg("-R")
         .args(from)

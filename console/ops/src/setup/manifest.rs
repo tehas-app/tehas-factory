@@ -126,43 +126,6 @@ pub fn new_state() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// What is kept of GitHub's answer to the conversion. The webhook secret is
-/// not kept. No Debug: the key and the client secret are in it.
-pub struct Made {
-    pub id: String,
-    pub slug: String,
-    pub pem: String,
-    /// The client id and secret, for the plugins' sign-in; none when the
-    /// answer has no good pair.
-    pub client: Option<(String, String)>,
-}
-
-pub fn made(answer: &[u8]) -> Option<Made> {
-    let answer: Value = serde_json::from_slice(answer).ok()?;
-    let id = answer["id"].as_u64()?.to_string();
-    let slug = answer["slug"].as_str()?;
-    let good_slug = tehas_core::settings::rules::is_login(slug);
-    let pem = answer["pem"].as_str()?;
-    let client = match (
-        answer["client_id"].as_str(),
-        answer["client_secret"].as_str(),
-    ) {
-        (Some(id), Some(secret))
-            if tehas_core::plugin::is_client_value(id)
-                && tehas_core::plugin::is_client_value(secret) =>
-        {
-            Some((id.to_string(), secret.to_string()))
-        }
-        _ => None,
-    };
-    (good_slug && pem.starts_with("-----BEGIN")).then(|| Made {
-        id,
-        slug: slug.to_string(),
-        pem: pem.to_string(),
-        client,
-    })
-}
-
 /// A directory that is a directory, not a link to one.
 fn real_parent(file: &Path) -> io::Result<()> {
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -380,31 +343,6 @@ mod tests {
         assert!(a.len() >= 32, "{a}");
         assert_ne!(a, b);
         assert!(a.bytes().all(|c| c.is_ascii_alphanumeric()));
-    }
-
-    #[test]
-    fn a_conversion_answer_gives_the_id_slug_and_key() {
-        let m = made(br#"{"id":9,"slug":"acme-factory","pem":"-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----\n","client_secret":"cs","webhook_secret":"ws"}"#).unwrap();
-        assert_eq!(m.id, "9");
-        assert_eq!(m.slug, "acme-factory");
-        assert!(m.pem.starts_with("-----BEGIN"));
-        // A secret without its id is no client.
-        assert!(m.client.is_none());
-        let pem = r#""pem":"-----BEGIN x""#;
-        let both =
-            format!(r#"{{"id":9,"slug":"a",{pem},"client_id":"Iv1.ab","client_secret":"cs"}}"#);
-        assert_eq!(
-            made(both.as_bytes()).unwrap().client,
-            Some(("Iv1.ab".to_string(), "cs".to_string()))
-        );
-        let spaced =
-            format!(r#"{{"id":9,"slug":"a",{pem},"client_id":"Iv1.ab","client_secret":"c s"}}"#);
-        let m = made(spaced.as_bytes()).unwrap();
-        assert!(m.client.is_none(), "the app is kept, its client is not");
-        assert!(made(br#"{"id":9,"slug":"acme-factory"}"#).is_none());
-        assert!(made(br#"{"id":9,"slug":"a b","pem":"-----BEGIN x"}"#).is_none());
-        assert!(made(br#"{"slug":"a","pem":"-----BEGIN x"}"#).is_none());
-        assert!(made(br#"{"id":9,"slug":"a","pem":"not a key"}"#).is_none());
     }
 
     #[test]

@@ -19,19 +19,21 @@ use std::str::FromStr;
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_ports::{
-    At, Author, BlueprintNo, Board, Branch, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
-    CodeHost, Filter, HappenedKind, KeyText, Mark, Site, TicketKey, Tickets, Window,
+    At, Author, BlueprintNo, Blueprints, Board, BoardAsk, Branch, ChangeAsk, ChangeFilter,
+    ChangeNo, ChangeStates, CodeHost, Depth, Filter, HappenedKind, KeyText, Mark, Site, TicketKey,
+    Tickets, Window,
 };
 
 use super::loaded_tests::{data, Seen};
 use super::sent_tests::common::{bound, full, shim, Kind, C, GRAPHQL};
 use super::table_tests::{all_ops, carrier, laws_doc, laws_word, load_at, provider};
-use super::Table;
+use super::{Table, REST_WRITE_BODY};
 
 /// The route table and the persisted operations of the first provider, as
 /// the pin job's copy keeps them under the recorded fixtures.
-const ROUTES: &str = include_str!("../../tests/fixtures/recorded/github-replay/routes.json");
-const OPERATIONS: &str =
+pub(super) const ROUTES: &str =
+    include_str!("../../tests/fixtures/recorded/github-replay/routes.json");
+pub(super) const OPERATIONS: &str =
     include_str!("../../tests/fixtures/recorded/github-replay/operations.json");
 
 /// The port methods of the replayed reads, each with the operations the
@@ -41,7 +43,7 @@ const OPERATIONS: &str =
 /// of the repository alone where the method's own route takes a word no
 /// call gives. Each asks no credential: the laws' host holds no token, and
 /// what the gate fills is the subject.
-const METHODS: [(&str, &[&str]); 14] = [
+const METHODS: [(&str, &[&str]); 20] = [
     ("code-host.tags", &["Tags"]),
     ("code-host.branch", &["Branch"]),
     ("tickets.history", &["IssueEvents"]),
@@ -61,9 +63,17 @@ const METHODS: [(&str, &[&str]); 14] = [
     ("tickets.count", &["Repository"]),
     ("tickets.closed_since", &["ClosedSince"]),
     ("board.open_work", &["OpenWork"]),
-    ("board.work_item", &["Repository"]),
+    ("board.work_item", &["Repository", "IssuesWithClosers"]),
     ("board.closed_work", &["ClosedSince"]),
     ("tickets.ticket", &["IssueFirst"]),
+    // The roads the batched reads of tehas-app/tehas-factory#5604 cure,
+    // each on the aliased document its plain call asks by number words.
+    ("tickets.what_is", &["Items"]),
+    ("tickets.what_are", &["Items"]),
+    ("tickets.several", &["IssuesWithClosers"]),
+    ("tickets.several_with_closers", &["IssuesWithClosers"]),
+    ("board.as_blockers", &["ItemsWithState"]),
+    ("blueprints.body_edits_together", &["BodiesHistory"]),
 ];
 
 /// 2026-01-03T00:00:00Z and 2026-01-05T00:00:00Z, the plugin's times.
@@ -99,7 +109,7 @@ pub(super) fn provider_origins(text: &str) -> Vec<tehas_core::plugin::vetted::Or
 }
 
 /// The origins of the recorded route table.
-fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
+pub(super) fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
     provider_origins(ROUTES)
 }
 
@@ -113,6 +123,12 @@ fn replay_origins() -> Vec<tehas_core::plugin::vetted::Origin> {
 /// label, whose name the component gives.
 pub(super) fn replay_reach() -> tehas_ports::Reach {
     let mut reach = provider(tehas_ports::Class::Factory);
+    // The release entry's own exact rows, so the replay entry carries
+    // what the release entry carries: the standing pair's routes leave
+    // the plan only when their rows stand, and a factory-credential
+    // route on a credentialless origin rides its row alone
+    // (tehas-app/tehas-factory#5608).
+    reach.exact.extend(entry_rows());
     reach.chosen.push(tehas_ports::Chosen {
         method: "PATCH".to_string(),
         path: laws_doc("labels_write"),
@@ -131,6 +147,27 @@ pub(super) fn replay_reach() -> tehas_ports::Reach {
     reach
 }
 
+/// The exact rows of the release's own default entry, the way
+/// `table_beside` reads it: the pin, the defaults, the one adapter entry.
+/// The rows are the entry's, never written down here: the standing pair
+/// of the host's own read stands on them (DS7 3.4), and so does every
+/// route of the factory's credential on an origin the table gives no
+/// credential, whose token rides its row alone.
+fn entry_rows() -> Vec<tehas_ports::Exact> {
+    let pin = tehas_core::features::AdapterPin::parse(super::Release::SHIPPED.pin)
+        .expect("the release's pin parses");
+    let defaults = tehas_core::plugin::vetted::parse_defaults(super::Release::SHIPPED.defaults)
+        .expect("the release's defaults parse");
+    let one = tehas_core::plugin::vetted::default_adapter(&defaults, &pin)
+        .expect("the release names its default adapter");
+    one.entry
+        .reach
+        .as_ref()
+        .expect("the entry carries its reach")
+        .exact
+        .clone()
+}
+
 /// A first provider's route table as the load laws read it: on every
 /// route of no persisted operation the component gives the value of its
 /// path, never the port call, so each `argument` source of a rest route
@@ -139,9 +176,40 @@ pub(super) fn replay_reach() -> tehas_ports::Reach {
 /// every other byte stands as the file has it.
 pub(super) fn fix_component_words(text: &str) -> String {
     let mut all = json(text, tehas_core::call::store_failed);
+    // The standing pair is the host's own read beside the credential
+    // rows: the component gives no word of it, so its bytes stand as the
+    // file has them and the entry's rows fit it whole (DS7 3.4).
+    let standing: Vec<String> = all["methods"][tehas_adapter_api::shim::STANDING_PORT]
+        ["operations"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|o| o.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
     let routes = all["routes"].as_array_mut().expect("a list of routes");
     for r in routes {
         if r["kind"].as_str() == Some(laws_word("kind_graphql")) {
+            continue;
+        }
+        if standing
+            .iter()
+            .any(|o| Some(o.as_str()) == r["operation"].as_str())
+        {
+            continue;
+        }
+        // The credential ports' own rows are no component's either: the
+        // ports answer them from the entry's rows whole.
+        let ports = r["operation"]
+            .as_str()
+            .is_some_and(|o| o.starts_with("credentials."))
+            || matches!(r["credential"].as_str(), Some("app") | Some("taken"))
+            || r["variables"].as_array().is_some_and(|vs| {
+                vs.iter()
+                    .any(|v| matches!(v["source"].as_str(), Some("taken") | Some("holder")))
+            });
+        if ports {
             continue;
         }
         if let Some(vars) = r["variables"].as_array_mut() {
@@ -218,8 +286,11 @@ fn replay_carried() -> std::collections::BTreeMap<String, Vec<String>> {
 }
 
 /// The recorded route table as the load laws read it: the component
-/// words fixed, the plugin's own `methods` object left out, and every
-/// persisted variable the replay never carries taken from the port call.
+/// words fixed, the plugin's own `methods` object left out but for the
+/// standing port method, whose two rows the reader admits under that
+/// name alone and whose place in the plan the entry's standing rows keep
+/// empty (DS7 3.4, tehas-app/tehas-factory#5608), and every persisted
+/// variable the replay never carries taken from the port call.
 /// The load reads a table's methods from the vetted entry alone, and the
 /// registry's rows of this file answer no entry of these laws: their
 /// standing is the plugin's own, held at the acceptance of its entry, not
@@ -238,7 +309,17 @@ fn replay_carried() -> std::collections::BTreeMap<String, Vec<String>> {
 fn replay_routes_text() -> String {
     let mut all = json(&fix_component_words(ROUTES), tehas_core::call::store_failed);
     if let Some(top) = all.as_object_mut() {
-        top.remove("methods");
+        // Only the standing port method stands in the rewritten map: the
+        // reader admits the pair's rows under its name alone, and the
+        // load leaves them out of every plan on the entry's rows.
+        let standing = top
+            .get("methods")
+            .and_then(|m| m.get(tehas_adapter_api::shim::STANDING_PORT))
+            .cloned()
+            .expect("the shipped table names its standing method");
+        let mut kept = serde_json::Map::new();
+        kept.insert(tehas_adapter_api::shim::STANDING_PORT.to_string(), standing);
+        top.insert("methods".to_string(), serde_json::Value::Object(kept));
     }
     let carried = replay_carried();
     let routes = all["routes"].as_array_mut().expect("a list of routes");
@@ -290,9 +371,10 @@ fn replay_routes_text() -> String {
     all.to_string()
 }
 
-/// The recorded route table with the `methods` of `METHODS` added, and
-/// nothing else changed, loaded by the host against an entry of the
-/// replay's own origins, for the instance `repository`.
+/// The recorded route table with the `methods` of `METHODS` and the
+/// standing port method added, and nothing else changed, loaded by the
+/// host against an entry of the replay's own origins, for the instance
+/// `repository`.
 fn table(repository: &str) -> Table {
     let methods: Vec<String> = METHODS
         .iter()
@@ -306,18 +388,23 @@ fn table(repository: &str) -> Table {
         .collect();
     let mut routes = json(&replay_routes_text(), tehas_core::call::store_failed);
     let top = routes.as_object_mut().expect("the routes are one object");
-    let methods = json(
+    let standing = top["methods"][tehas_adapter_api::shim::STANDING_PORT].clone();
+    let mut methods = json(
         &format!("{{{}}}", methods.join(", ")),
         tehas_core::call::store_failed,
-    );
-    top.insert("methods".to_string(), methods);
+    )
+    .as_object()
+    .expect("the methods are one object")
+    .clone();
+    methods.insert(tehas_adapter_api::shim::STANDING_PORT.to_string(), standing);
+    top.insert("methods".to_string(), serde_json::Value::Object(methods));
     load_table(&routes.to_string(), repository)
 }
 
 /// The documents of the replay entry: the laws' list, with the recorded
 /// corpus rows over them, so the load holds every served text to the
 /// digest the corpus gives its name.
-fn replay_documents() -> std::collections::BTreeMap<String, String> {
+pub(super) fn replay_documents() -> std::collections::BTreeMap<String, String> {
     let mut documents = all_ops();
     let all = json(OPERATIONS, tehas_core::call::store_failed);
     for o in all["operations"].as_array().expect("a list of operations") {
@@ -336,12 +423,13 @@ fn replay_documents() -> std::collections::BTreeMap<String, String> {
 fn load_table(routes: &str, repository: &str) -> Table {
     let documents = replay_documents();
     let origins = replay_origins();
+    let reach = replay_reach();
     load_at(
         routes,
         Some(OPERATIONS.as_bytes()),
         &documents,
         &origins,
-        &replay_reach(),
+        &reach,
         Some(repository),
     )
     .expect("the plugin's table loads")
@@ -353,6 +441,7 @@ enum Port {
     Tickets(fn(&mut dyn Tickets)),
     CodeHost(fn(&mut dyn CodeHost)),
     Board(fn(&mut dyn Board)),
+    Blueprints(fn(&mut dyn Blueprints)),
 }
 
 /// What the gate sent for the port call `port` of the instance
@@ -365,6 +454,7 @@ fn sent(repository: &str, op: &'static str, port: Port) -> Vec<(String, Vec<u8>)
         Port::Tickets(call) => call(site.tickets(&full(), C).expect("opens").as_mut()),
         Port::CodeHost(call) => call(site.code_host(&full(), C).expect("opens").as_mut()),
         Port::Board(call) => call(site.board(&full(), C).expect("opens").as_mut()),
+        Port::Blueprints(call) => call(site.blueprints(&full(), C).expect("opens").as_mut()),
     }
     seen.all()
 }
@@ -476,15 +566,19 @@ fn number(n: u64) -> TicketKey {
 /// whose value it does not take holds the call and sends nothing: a word
 /// outside its ty (a ticket's key that is no number), a number past its
 /// range (eleven digits), a text past its max (a branch whose ref is 256
-/// bytes), more items than a list admits (eleven numbers of ten aliases),
-/// and a narrowing no word carries (a mark of a change filter, a closed
-/// mark of a ticket filter, which no name of the call spells, a board's
-/// ask of changes narrowed past its states and head, a history of no kind
-/// or of a kind no item type gives), each beside the call one step inside
-/// it.
+/// bytes), and a narrowing no word carries (a board's ask of changes
+/// narrowed past its states and head, a history of no kind or of a kind
+/// no item type gives), each beside the call one step inside it. More
+/// keys than the ten aliases are no such value: the read asks them part
+/// by part before it enters (tehas-app/tehas-factory#5604). The marks a
+/// ticket filter carries and the author a board ask names narrow at the
+/// plugin after each page, so those calls send with the rest, as the
+/// polls of the round do; the marks a changes filter carries stay held
+/// in the shim, the plugin's carried reads refusing what they cannot do
+/// (tehas-app/tehas-factory#5608).
 #[test]
 fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
-    let cases: [(&str, &'static str, Port, bool); 21] = [
+    let cases: [(&str, &'static str, Port, bool); 20] = [
         (
             "number",
             "IssueEvents",
@@ -522,12 +616,6 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
             true,
         ),
         (
-            "eleven numbers",
-            "PullsByNumber",
-            Port::CodeHost(|c| by_numbers(c, 11)),
-            false,
-        ),
-        (
             "no mark",
             "PullsList",
             Port::CodeHost(|c| carrying(c, Vec::new())),
@@ -549,7 +637,7 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
             "a closed mark",
             "IssueList",
             Port::Tickets(|t| marked(t, vec![Mark::Epic])),
-            false,
+            true,
         ),
         (
             "a plain board ask",
@@ -569,7 +657,7 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
                     }),
                 )
             }),
-            false,
+            true,
         ),
         (
             "a board ask carrying a mark",
@@ -583,7 +671,7 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
                     }),
                 )
             }),
-            false,
+            true,
         ),
         (
             "a board ask of closing blueprints",
@@ -738,16 +826,28 @@ fn a_held_call_names_its_reason() {
 /// the load laws say its file owes them (the component gives the value of
 /// a rest route's path, and the load reads the methods from the entry
 /// alone, [`replay_routes_text`]): its sinks are no request the gate
-/// begins, so they are no route of its plan. It names no port method to
-/// the load, so it routes nothing: every method's call begins with no
-/// route, and its request is refused. (Ruled with the join's second wave:
+/// begins, so they are no route of its plan. It names no port method of
+/// its own to the load, so it routes nothing but the standing pair the
+/// adopted entry carries and the reader admits by its name alone: every
+/// other method's call begins with no route, and its request is refused.
+/// (Ruled with the join's second wave:
 /// where the table names no route for a method's sink, the gate may answer
 /// the unsent refusal of the outbound step instead of the route rule; both
 /// forms keep the same teeth, no request begins and nothing is sent.)
 #[test]
 fn the_plugin_table_loads_on_the_laws_reach_and_routes_nothing() {
     let t = load_table(&replay_routes_text(), "acme/widgets");
-    assert!(t.methods.is_empty(), "no method is routed");
+    // The adopted entry carries the standing pair, whose rows the reader
+    // admits under its name alone: it is the one method this load routes,
+    // and the host plans that pair itself beside the table. Every other
+    // method names nothing to the load and routes nothing.
+    let mut routed: Vec<&str> = t.methods.keys().map(String::as_str).collect();
+    routed.sort_unstable();
+    assert_eq!(
+        routed,
+        [tehas_adapter_api::shim::STANDING_PORT],
+        "only the standing pair the reader admits is routed"
+    );
     let seen = Seen::default();
     let mut d = data(Some(t), &seen);
     let soon = At::new(super::now_secs() + 30);
@@ -779,4 +879,284 @@ fn ask_of(name: &str) -> wh::Outbound {
         headers: Vec::new(),
         body: Some(format!("{{\"operation\":\"{name}\",\"variables\":{{}}}}").into_bytes()),
     }
+}
+
+/// The sent body of a request the gate sent, read as JSON. The untyped
+/// document rides inside this name: no signature of these laws gives or
+/// takes it, as the typed seams of the standard ask.
+struct Body {
+    document: serde_json::Value,
+}
+
+impl Body {
+    /// Read the body of `sent` as JSON.
+    fn read(sent: &(String, Vec<u8>)) -> Self {
+        let text = String::from_utf8(sent.1.clone()).expect("the body is text");
+        Body {
+            document: json(&text, tehas_core::call::store_failed),
+        }
+    }
+
+    /// The number behind the variable word `name`, when a number
+    /// stands there.
+    fn number(&self, name: &str) -> Option<u64> {
+        self.document["variables"][name].as_u64()
+    }
+
+    /// The truth behind the variable word `name`, when a truth stands
+    /// there.
+    fn truth(&self, name: &str) -> Option<bool> {
+        self.document["variables"][name].as_bool()
+    }
+
+    /// The name of the operation the call speaks.
+    fn operation(&self) -> Option<String> {
+        self.document["operationName"].as_str().map(str::to_string)
+    }
+}
+
+/// Three numbers, as a plain list read asks them.
+fn three() -> Vec<NonZeroU64> {
+    (1..=3).filter_map(NonZeroU64::new).collect()
+}
+
+/// Ten numbers, the most one aliased question asks.
+fn ten() -> Vec<NonZeroU64> {
+    (1..=10).filter_map(NonZeroU64::new).collect()
+}
+
+/// Three blueprints, as a plain bodies read asks them.
+fn three_bps() -> Vec<BlueprintNo> {
+    (1..=3).filter_map(BlueprintNo::new).collect()
+}
+
+/// A plain read of each cured road, named as the law's table knows it.
+fn r_what_is(t: &mut dyn Tickets) {
+    let _ = t.what_is(NonZeroU64::new(7).expect("a number"));
+}
+fn r_what_are(t: &mut dyn Tickets) {
+    let _ = t.what_are(&three());
+}
+fn r_ten_are(t: &mut dyn Tickets) {
+    let _ = t.what_are(&ten());
+}
+fn r_several(t: &mut dyn Tickets) {
+    let _ = t.several(&[number(3)]);
+}
+fn r_closers(t: &mut dyn Tickets) {
+    let _ = t.several_with_closers(&[number(3)]);
+}
+fn r_blockers(b: &mut dyn Board) {
+    let _ = b.as_blockers(&three());
+}
+fn r_together(p: &mut dyn Blueprints) {
+    let _ = p.body_edits_together(&three_bps(), bound(50));
+}
+
+/// The numbers of `first` to `last` asked as their own part's aliases,
+/// and `0` beside false past them: the words of the one giver, read as
+/// they leave (tehas-app/tehas-factory#5604).
+fn alias_words(body: &Body, part: usize, first: u64, last: u64) {
+    for k in 0..10u64 {
+        let on = first + k <= last;
+        let want = if on { first + k } else { 0 };
+        assert_eq!(body.number(&format!("n{k}")), Some(want), "part {part}");
+        assert_eq!(body.truth(&format!("use{k}")), Some(on), "part {part}");
+    }
+}
+
+/// The batched read of a list past the ten aliases asks the aliased
+/// document part by part (tehas-app/tehas-factory#5604): the twenty-three
+/// numbers of `what_are` leave as three port calls, of ten, ten and
+/// three, every asked key answers once in the asked order, and every
+/// call that leaves carries the number words of its own part beside its
+/// `usek` truths, the words the route table of `Items` asks: a call
+/// without them rides no route at all and not one ticket is read.
+#[test]
+fn a_read_of_twentythree_numbers_leaves_three_calls_with_their_words() {
+    let seen = Seen::default();
+    let (_engine, site) = shim(
+        data(Some(table("acme/widget")), &seen),
+        Kind::Graphql("Items"),
+    );
+    let mut t = site.tickets(&full(), C).expect("opens");
+    let numbers: Vec<NonZeroU64> = (1..=23).filter_map(NonZeroU64::new).collect();
+    let asked = t.what_are(&numbers);
+    let got = seen.all();
+    assert_eq!(got.len(), 3, "of ten, ten and three, three calls leave");
+    let keys: Vec<u64> = asked.iter().map(|(n, _)| n.get()).collect();
+    assert_eq!(
+        keys,
+        (1..=23).collect::<Vec<u64>>(),
+        "every asked key answers once, in the asked order"
+    );
+    for (part, first, last) in [(0usize, 1u64, 10u64), (1, 11, 20), (2, 21, 23)] {
+        alias_words(&Body::read(&got[part]), part, first, last);
+    }
+}
+
+/// A list that fits the ten aliases is one call as today, and a single
+/// number is asked as a number word too (tehas-app/tehas-factory#5604):
+/// `what_is` gives `n0` the number beside `use0` true, and no other
+/// alias stands used.
+#[test]
+fn a_read_of_ten_numbers_is_one_call() {
+    let got = sent("acme/widget", "Items", Port::Tickets(r_ten_are));
+    assert_eq!(
+        got.len(),
+        1,
+        "ten asked is one call, split only past the ten"
+    );
+    alias_words(&Body::read(&got[0]), 0, 1, 10);
+    let got = sent("acme/widget", "Items", Port::Tickets(r_what_is));
+    assert_eq!(got.len(), 1, "what_is is one call");
+    let body = Body::read(&got[0]);
+    assert_eq!(body.number("n0"), Some(7), "its number as a word");
+    assert_eq!(body.truth("use0"), Some(true));
+    assert_eq!(body.truth("use1"), Some(false), "no other alias used");
+}
+
+/// No cured road is dropped on the shipped table (tehas-app/tehas-factory#5604):
+/// each plain read of the roads the batched reads cure gets a route and
+/// leaves, where before the cure the host dropped their route for the
+/// missing number words and not one ticket was read. Eleven numbers of
+/// `change_filter`, held whole before, leave as two calls of ten and one.
+#[test]
+fn no_cured_read_is_dropped_from_the_shipped_table() {
+    let cases: [(&str, &'static str, Port, usize); 7] = [
+        ("what_is", "Items", Port::Tickets(r_what_is), 1),
+        ("what_are", "Items", Port::Tickets(r_what_are), 1),
+        ("several", "IssuesWithClosers", Port::Tickets(r_several), 1),
+        (
+            "with_closers",
+            "IssuesWithClosers",
+            Port::Tickets(r_closers),
+            1,
+        ),
+        ("as_blockers", "ItemsWithState", Port::Board(r_blockers), 1),
+        (
+            "body_edits_together",
+            "BodiesHistory",
+            Port::Blueprints(r_together),
+            1,
+        ),
+        (
+            "changes by number",
+            "PullsByNumber",
+            Port::CodeHost(|c| by_numbers(c, 11)),
+            2,
+        ),
+    ];
+    for (road, op, port, calls) in cases {
+        let got = sent("acme/widget", op, port);
+        assert_eq!(got.len(), calls, "{road} gets its route: {got:?}");
+    }
+}
+
+/// The board's ask of the changes that close the one ticket's blueprints.
+fn changes_item() -> BoardAsk {
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.changes = Some((ChangeStates::Open, Window::Whole(bound(5))));
+    ask
+}
+
+/// The ask of changes of `work_item` is one road more of the aliased
+/// question (tehas-app/tehas-factory#5604): the read is not dropped on
+/// the shipped table, and its one ticket, which plugin alpha.16 asks
+/// with the closers, leaves as the one giver gives it, `n0` its number
+/// beside `use0` true and every other alias `0` beside false. A key of
+/// no number gives no word of the group: its entry is held, and
+/// nothing leaves.
+#[test]
+fn the_work_item_ask_of_changes_leaves_the_one_ticket_as_the_giver_gives_it() {
+    let got = sent(
+        "acme/widget",
+        "IssuesWithClosers",
+        Port::Board(|b| {
+            let _ = b.work_item(&number(7), &changes_item());
+        }),
+    );
+    assert_eq!(
+        got.len(),
+        1,
+        "the ask of changes keeps its route, where the missing words once dropped it: {got:?}"
+    );
+    let body = Body::read(&got[0]);
+    assert_eq!(
+        body.operation().as_deref(),
+        Some("IssuesWithClosers"),
+        "the closers of the one ticket are the call the ask of changes asks"
+    );
+    alias_words(&body, 0, 7, 7);
+    let held = sent(
+        "acme/widget",
+        "IssuesWithClosers",
+        Port::Board(|b| {
+            let key = TicketKey::Key(KeyText::new("ABC-1").expect("a key"));
+            let _ = b.work_item(&key, &changes_item());
+        }),
+    );
+    assert!(
+        held.is_empty(),
+        "a key of no number gives no word of the group: held, nothing leaves: {held:?}"
+    );
+}
+
+#[test]
+fn the_propose_call_carries_the_bound_of_its_files() {
+    // The host sets the bound of the proposal call from the files it
+    // was given: every write row of the call that carries a body rises
+    // together, the host naming no path of the site, the five writes
+    // with the ceiling holding it; a call of no such word and every
+    // other method keeps the cap (tehas-app/tehas-factory#5609). The
+    // replay text keeps the standing method alone, so this law puts
+    // the book's own entry of the method beside it.
+    let book = json(&fix_component_words(ROUTES), tehas_core::call::store_failed);
+    let entry = book["methods"]["code-host-writes.propose"].clone();
+    let mut routes = json(&replay_routes_text(), tehas_core::call::store_failed);
+    routes["methods"]["code-host-writes.propose"] = entry;
+    let t = load_table(&routes.to_string(), "acme/widgets");
+    let bodies = |word: &[&str]| {
+        let call = t
+            .call(
+                "code-host-writes.propose",
+                &super::table_tests::given(&[
+                    ("files-bytes", word),
+                    ("ref", &["heads/feat/x"][..]),
+                ]),
+            )
+            .expect("the proposal is routed");
+        assert_eq!(
+            call.writes, 5,
+            "the method keeps its five writes, the ceiling's other half"
+        );
+        assert!(
+            call.routes
+                .iter()
+                .filter(|r| !r.write)
+                .all(|r| r.body.is_none()),
+            "a reading row of the call carries no body to rise"
+        );
+        let risen: Vec<u32> = call
+            .routes
+            .iter()
+            .filter(|r| r.write && r.body.is_some())
+            .map(|r| r.body.unwrap_or_default())
+            .collect();
+        assert!(risen.len() >= 3, "the call carries its body rows");
+        risen
+    };
+    assert!(bodies(&["3145728"]).iter().all(|b| *b == 3145728));
+    assert!(
+        bodies(&["99999999"]).iter().all(|b| *b == 4 << 20),
+        "the ceiling"
+    );
+    assert!(
+        bodies(&["1024"]).iter().all(|b| *b == REST_WRITE_BODY),
+        "the floor"
+    );
+    assert!(
+        bodies(&[]).iter().all(|b| *b == REST_WRITE_BODY),
+        "a call of no files stays at the standing bound"
+    );
 }

@@ -7,13 +7,13 @@
 mod common;
 
 use common::{
-    bot_by_login, has, jq, park_body, patched_of, pins_saved, plan_body, said_of, served_world,
-    PLAN_PIN,
+    add_account, bot_by_login, has, jq, park_body, patched_of, pins_saved, plan_body, said_of,
+    served_world, PLAN_PIN,
 };
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
-use tehas_ports::{At, Mark, State, Write};
+use tehas_ports::{AccountKind, At, Mark, Standing, State, Write};
 
 /// The time of the fixture's question, and of a reply one hour after it.
 const AT: i64 = 1767225600;
@@ -157,6 +157,44 @@ fn host(
     (w, served)
 }
 
+/// The usual host, with `more` instance lines after the served ones: the
+/// same settings `served_world` wrote, with the extras last, as the
+/// approval laws write them.
+fn host_more(
+    world: &tehas_ports::fake::World,
+    name: &str,
+    more: &[&str],
+) -> (common::World, tehas_adapter_api::serve::Served) {
+    let (w, served) = host(world, name);
+    let repo = world.project().as_str().to_string();
+    let mut lines = vec![
+        format!("TEHAS_REPO={repo}"),
+        format!("TEHAS_WORK_REPO={}", w.checkout().display()),
+    ];
+    lines.extend(more.iter().map(|l| l.to_string()));
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    w.slots(1, &refs);
+    (w, served)
+}
+
+/// The site of a stopped #7 whose talk holds three authors besides the
+/// bot's question: a writer, a reader, and one the site knows no account
+/// of. Their words stand before the question's time, so each is of the
+/// tick's window.
+fn park_site_writers() -> tehas_ports::fake::World {
+    let world = tehas_ports::fake::World::new();
+    world.ticket(7, |t| {
+        t.title("Seven")
+            .text("Words.")
+            .mark(Mark::State(State::Question))
+            .mark(Mark::State(State::NeedsPerson))
+            .note(4001, "tehas-bot", At::new(AT), &park_body(&[" ", " "]))
+            .note(4002, "alice", At::new(AT - 600), "write words")
+            .note(4003, "bob", At::new(AT - 540), "read words")
+            .note(4004, "carol", At::new(AT - 480), "unread words")
+    })
+}
+
 #[test]
 fn an_answered_retry_starts_a_cycle_as_a_tick_does_and_counts_once() {
     let world = park_site(None);
@@ -257,6 +295,52 @@ fn an_answer_for_an_account_that_may_not_authorise_work_starts_nothing() {
         "the account may not authorise work for this factory",
     );
     assert_eq!(waiting(&w), "none");
+    common::no_pinned_tool_ran(&w);
+}
+
+/// The write question of an answered retry decides who counts
+/// (tehas-app/tehas-factory#5587): the writer rides the record, the
+/// reader whose standing is read drops without a word, and the author
+/// whose permission cannot be read is left out with the WARN that says
+/// so. The three are asked as the shipped files give the dispatcher:
+/// over the served site, by the accounts of the served world.
+#[test]
+fn an_answered_retry_keeps_the_writer_and_leaves_out_the_reader_and_the_unread() {
+    let world = park_site_writers();
+    add_account(&world, "alice", AccountKind::Person, Standing::Write);
+    add_account(&world, "bob", AccountKind::Person, Standing::Read);
+    // carol stands with no account at all: her permission cannot be read.
+    let (w, served) = host_more(
+        &world,
+        "answer-writers",
+        &[r#"TEHAS_ALLOWED_LABELERS="alice bob carol""#],
+    );
+    stopped(&w);
+    answered(&w, "alice", &["retry"]);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(started(&w), "7");
+    // Only the writer's comment rides the retry: the reader's no and
+    // the unread's failure both keep their authors out of the record.
+    assert_eq!(
+        w.approval("[.retry_context[].by]", 7),
+        r#"["alice"]"#,
+        "the writer alone is kept: the reader drops and the unread is left out"
+    );
+    // The unreadable author is said; the reader's no needs no word.
+    let repo = world.project().as_str().to_string();
+    has(
+        &r.out,
+        &format!(
+            "the permission of carol on {repo} could not be read, so its comments are left out of the retry"
+        ),
+    );
+    assert!(
+        !r.out.contains("the permission of bob"),
+        "a no of the write answer says nothing: {:?}",
+        r.out
+    );
     common::no_pinned_tool_ran(&w);
 }
 

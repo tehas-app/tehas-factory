@@ -9,7 +9,7 @@
 /// `Ok(Some(site))` names the operator's site, over the console's own
 /// caller socket, at the socket directory this instance's operator is
 /// asked at, `Ok(None)` means this instance has no adapter host to ask and
-/// the caller reads GitHub directly, as the poll's callers do, and `Err`
+/// the caller stops and says so, as the poll's callers do, and `Err`
 /// is the line naming what stands in the way, so a person can act on it.
 /// `pin` is the project's id on record as the caller read it, which the
 /// site holds its writes to. The rule is the one the reads follow: the gh
@@ -18,8 +18,8 @@
 /// host does there; the adapter host is taken only where it is installed
 /// and on for this home (`tehas_core::features::adapter_installed_in`, the
 /// half the poll's callers check through `adapter_host_in` before them),
-/// so a host with no adapter program reads GitHub directly whatever a
-/// drop in names; and the socket directory is the one `adapter_sock_dir`
+/// so a host with no adapter program asks GitHub none of its own whatever
+/// a drop in names; and the socket directory is the one `adapter_sock_dir`
 /// settles, from the environment or the plugin part's drop in, its
 /// refusals passing through in the drop in's own words. A caller refuses
 /// on an `Err` and asks GitHub no other way; on `Ok(None)` its own handle
@@ -41,7 +41,7 @@ pub fn operator_site_in(
     // helper's way: the adapter host is taken only where it is installed
     // and on for this home, the half the poll's callers check through
     // adapter_host_in before them. Where no host is installed, the caller
-    // reads GitHub directly whatever a drop in names, as the poll does.
+    // is stopped and told whatever a drop in names, as the poll is.
     if !tehas_core::features::adapter_installed_in(lookup, home) {
         return Ok(None);
     }
@@ -118,10 +118,64 @@ fn operator_site(
         tehas_adapter_api::sockets::Socket::Console,
         pin,
         bot.flatten(),
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+        operator_lender(lookup)?,
     )
     .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
     .map_err(|down| down.why)
+}
+
+/// The one lender of the operator's connect, as the dispatcher's arm
+/// shapes it: the stamp's where the environment names an upstream, and
+/// else the entry's lender of `direct.rs` over the host row's kept token.
+/// The else runs only where the instance's own file says there is no
+/// upstream, the law that keeps a factory behind an industry from being
+/// answered a direct handle by a shell that knows nothing; where the file
+/// names one and the stamp could not be made, the Err is the sentence
+/// naming what is missing, and the well host is never called down.
+fn operator_lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String> {
+    if let Some(keys) =
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup)
+    {
+        return Ok(Some(keys));
+    }
+    tehas_core::features::direct_allowed(lookup)?;
+    Ok(tehas_adapter_api::direct::lender(
+        tehas_core::features::release_entry_hosts(),
+        operator_token(lookup),
+        &|why| eprintln!("tehas: {why}, so the console dials no host"),
+    ))
+}
+
+/// The token the direct arm lends: the host row's kept token through the
+/// holder, which says its refusal once and never prints the token. The
+/// ask is the console's own command of this host; where that command is
+/// this very process, the ask is the function in the process and the own
+/// program is not started as its own child.
+pub(crate) fn operator_token(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    use tehas_core::token_ask::{Program, Row};
+    let program = Program::of_this_host(lookup);
+    // The desk asks only where the row's folder stands to keep answers
+    // in: with none the call carries no token, as the connect did before
+    // the arm, and the token command is started for no one.
+    if !tehas_core::token_ask::kept_folder(&program, Row::Host).is_some_and(|dir| dir.is_dir()) {
+        return None;
+    }
+    let in_process = program.is_this_process();
+    let ask = move || {
+        if in_process {
+            return crate::github::host_whole_token();
+        }
+        tehas_core::token_ask::whole_token(&program, Row::Host, None)
+    };
+    Some(tehas_adapter_api::holder::lender(
+        Box::new(ask),
+        Box::new(|why| eprintln!("tehas: {why}, so this call carries no token")),
+        Box::new(std::time::Instant::now),
+    ))
 }
 
 /// The project's id on record of setup's record (#3437, `store

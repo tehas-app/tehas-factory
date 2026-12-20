@@ -1409,6 +1409,11 @@ mod tests {
         fn secret_in(&self, _bytes: &[u8]) -> bool {
             true
         }
+        fn longest_secret(&self) -> usize {
+            usize::MAX
+        } // any bytes are a secret here: the hold-back never sums this
+          // length, it only takes one from it and the smaller of that and
+          // the bytes in hand, so nothing overflows the stream
         fn stamp(&self) -> Stamp {
             Stamp {
                 request: None,

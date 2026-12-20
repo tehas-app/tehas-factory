@@ -192,6 +192,7 @@ mod remote;
 mod render;
 mod review;
 mod run;
+mod session;
 mod snapshot;
 mod start;
 mod state;
@@ -469,35 +470,9 @@ mod wiring {
             return None;
         }
         Some(Box::new(|login: &str, token: &str| {
-            use tehas_adapter_api::site::{AdapterSite, Lender};
+            use tehas_adapter_api::site::AdapterSite;
             use tehas_ports as p;
             use tehas_ports::Site;
-
-            /// The caller's desk of the one question: it lends no factory
-            /// token, and the brought one for this login alone, which is
-            /// what the handle opened as that person asks with.
-            struct Brought {
-                login: String,
-                token: String,
-            }
-
-            impl Lender for Brought {
-                fn lend(&self) -> Option<p::Token> {
-                    None
-                }
-
-                fn person(&self, key: &p::PersonKey) -> Option<p::PersonToken> {
-                    (key.as_str() == self.login).then(|| {
-                        p::PersonToken::new(
-                            p::Token::new(
-                                p::Secret::new(self.token.clone()),
-                                p::At::new(tehas_core::time::now() + 600),
-                            ),
-                            p::AccountId::new(self.login.clone()),
-                        )
-                    })
-                }
-            }
 
             let gone = || p::Outcome::Unavailable {
                 why: p::Passing::Unreachable,
@@ -505,14 +480,18 @@ mod wiring {
             };
             let dir = tehas_adapter_api::operator::sock_dir(&tehas_core::features::env_lookup)
                 .map_err(|_| gone())?;
+            let keys = login_keys(
+                &tehas_core::features::env_lookup,
+                login.to_string(),
+                token.to_string(),
+                None,
+            )
+            .ok_or_else(gone)?;
             let site = AdapterSite::connect_lending(
                 &dir,
                 tehas_adapter_api::sockets::Socket::Console,
                 Ok(None),
-                std::sync::Arc::new(Brought {
-                    login: login.to_string(),
-                    token: token.to_string(),
-                }),
+                keys,
             )
             .map_err(|_| gone())?;
             let mut identity = site.identity(
@@ -522,6 +501,111 @@ mod wiring {
             let account = identity.me()?;
             Ok(account.login.as_str().to_string())
         }))
+    }
+
+    /// The resolver of an upstream's name: the system's answers for a
+    /// real run, and a law hands in its own, which sees no real DNS.
+    type Resolve = std::sync::Arc<dyn Fn(&str) -> Vec<std::net::IpAddr> + Send + Sync>;
+
+    /// The one settle of the login check: the lender its connect carries,
+    /// lending the person's brought token alone and never a kept one.
+    /// `resolve` is the answer of the upstream's name the laws hand in;
+    /// the system's resolver answers for a real run. None when nothing
+    /// stands to be dialed with the brought token.
+    pub(crate) fn login_keys(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        login: String,
+        token: String,
+        resolve: Option<Resolve>,
+    ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+        use tehas_adapter_api::site::Lender;
+        use tehas_ports as p;
+
+        /// The caller's desk of the one question: it lends no factory
+        /// token, and the brought one for this login alone, which is
+        /// what the handle opened as that person asks with.
+        struct Brought {
+            login: String,
+            token: String,
+        }
+
+        impl Lender for Brought {
+            fn lend(&self) -> Option<p::Token> {
+                None
+            }
+
+            fn person(&self, key: &p::PersonKey) -> Option<p::PersonToken> {
+                (key.as_str() == self.login).then(|| {
+                    p::PersonToken::new(
+                        p::Token::new(
+                            p::Secret::new(self.token.clone()),
+                            p::At::new(tehas_core::time::now() + 600),
+                        ),
+                        p::AccountId::new(self.login.clone()),
+                    )
+                })
+            }
+        }
+
+        let person = Brought { login, token };
+        // Behind an industry the host dials only the addresses it is
+        // handed, so the stamp's lender rides with the brought token: its
+        // scope and its resolved names go along, the person's own token
+        // stays the only one this desk lends.
+        if let Some(stamped) = tehas_adapter_api::stamp::Stamped::of(
+            tehas_adapter_api::sockets::Socket::Console,
+            lookup,
+            resolve,
+        ) {
+            /// The desk of the login check behind an industry: token
+            /// from the person's desk, scope and addresses from the
+            /// stamp, each whole and neither replaced.
+            struct Along {
+                person: Brought,
+                along: tehas_adapter_api::stamp::Stamped,
+            }
+
+            impl Lender for Along {
+                fn lend(&self) -> Option<p::Token> {
+                    None
+                }
+
+                fn person(&self, key: &p::PersonKey) -> Option<p::PersonToken> {
+                    self.person.person(key)
+                }
+
+                fn scope(&self) -> Option<p::Scope> {
+                    self.along.scope()
+                }
+
+                fn resolved(
+                    &self,
+                    within: Option<Duration>,
+                ) -> Vec<(String, Vec<std::net::IpAddr>)> {
+                    self.along.resolved(within)
+                }
+            }
+
+            return Some(std::sync::Arc::new(Along {
+                person,
+                along: stamped,
+            }) as std::sync::Arc<dyn Lender>);
+        }
+        // The plain shell's question: the instance's own file keeps the
+        // direct path off a factory behind an industry, refusal said in
+        // its own sentence naming what is missing.
+        if let Err(why) = tehas_core::features::direct_allowed(lookup) {
+            eprintln!("tehas: {why}, so the login check dials no host");
+            return None;
+        }
+        // The addresses of the entry ride with the brought token and
+        // never replace it: the person's own token is the only one this
+        // desk lends.
+        tehas_adapter_api::direct::lender(
+            tehas_core::features::release_entry_hosts(),
+            Some(std::sync::Arc::new(person)),
+            &|why| eprintln!("tehas: {why}, so the login check dials no host"),
+        )
     }
 
     /// The three answers of the operator's site kept apart for the console's
@@ -779,17 +863,16 @@ mod wiring {
         CHILDREN.get_or_init(Default::default)
     }
 
-    /// The adapter program of the command's own `libexec`: the installed
-    /// one for `tehas update`, as DS4 3.2 has it. A checkout carries no
+    /// The adapter program of the release the command belongs to, else the
+    /// installed one of the home, as DS4 3.2 has it. A checkout carries no
     /// component beside the program, and the feature's own words say which
     /// tree lacks it.
     fn child_program() -> Result<std::path::PathBuf, String> {
         let home = tehas_core::home::Home::from_env()
             .ok_or_else(|| "the release reads ask an installed host: no TEHAS_HOME".to_string())?;
         let program = home.root().join("libexec").join("tehas-adapter");
-        program
-            .is_file()
-            .then_some(program)
+        tehas_ops::ids::release_program(home.root())
+            .or_else(|| program.is_file().then_some(program))
             .ok_or_else(|| tehas_core::features::ADAPTER_LEFT_OUT.to_string())
     }
 

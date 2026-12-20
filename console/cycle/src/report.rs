@@ -16,7 +16,7 @@ use crate::loose::Node;
 use crate::runner::{self, cut, kept, names_issue};
 use serde_json::{json, Map, Value};
 use tehas_core::driver::Driver;
-use tehas_core::question::{q_clean, q_render, Kind};
+use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
 use tehas_core::text::disarm;
 use tehas_core::verb::{EndByReport, Verb};
 use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, ParkMarker, Sha256, State};
@@ -286,7 +286,9 @@ impl Park {
         } else {
             " To retry, apply `tehas:ready`."
         };
-        let words = q_clean(
+        // What the handed-back usage leaves open is closed before the
+        // park's marker goes in after it.
+        let words = close_open_fence(&q_clean(
             &format!(
                 "{}{retry}{}\n\n{}",
                 self.parked(stuck, on_record),
@@ -294,7 +296,7 @@ impl Park {
                 self.usage
             ),
             60000,
-        );
+        ));
         let park = if self.park_marker.is_empty() {
             String::new()
         } else {
@@ -2237,6 +2239,35 @@ mod tests {
         assert!(!has_marker(&said), "{said}");
         assert!(markers.is_empty());
         assert!(!said.is_empty());
+    }
+
+    /// The fallback note of a park whose handed-back text leaves a code
+    /// fence open: the fence is closed where the text ends, before the
+    /// marker that travels beside it; a closed fence stays as it is. The
+    /// law of the marker reader taking such a note is the GitHub plugin's.
+    #[test]
+    fn a_park_note_closes_an_open_fence_before_its_marker() {
+        let open = Park {
+            text: "Stopped.".into(),
+            usage: "It stopped here:\n```sh\nmake test".into(),
+            park_marker: park_marker(7, "develop", "cap", "why", "kind", "cause", false),
+            park: park_typed(7, "develop", "cap", "why", "kind", "cause", false),
+            ..Park::default()
+        };
+        let (said, markers) = open.comment_parts(false, true);
+        assert_eq!(markers.len(), 1);
+        // The line closing the fence ends the text: the marker travels
+        // beside it, outside the fence.
+        assert!(said.ends_with("make test\n```"));
+        // A genuinely closed fence is left byte for byte: the note holds
+        // its two fence lines and no other.
+        let closed = Park {
+            usage: "It stopped here:\n```sh\nmake test\n```".into(),
+            ..open
+        };
+        let (said, _) = closed.comment_parts(false, true);
+        assert!(said.ends_with("make test\n```"));
+        assert_eq!(said.lines().filter(|l| l.starts_with("```")).count(), 2);
     }
 
     /// The number the report leaves for the hooks is the one the code

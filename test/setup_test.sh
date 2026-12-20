@@ -24,7 +24,14 @@ build=$T/home/tehas/sandbox/build.sh
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n' >"$plat/install.sh"
 mkdir -p "$T/home/tehas/bin"
 printf '#!/usr/bin/env bash\necho $* >>"$T/calls/steps"\n' >"$T/home/tehas/bin/tehas"
-printf '#!/usr/bin/env bash\necho $* >>"$T/calls/tehasbot"\n' >"$T/home/tehas/bin/tehasbot"
+# The token command of the rig: the asker runs it with a cleared
+# environment, so the record's path is baked in at write time. It answers
+# every row ask with one line of a token; the check says nothing. It looks
+# for itself, as the law of the fresh setup asks: the settings and the key
+# stand on the disk before the labels ask the token, so it answers only
+# where instance.env names the app and the key file stands, and ends 78
+# else (tehas-app/tehas-factory#5240).
+printf '#!/usr/bin/env bash\necho "$*" >>"%s/calls/tehasbot"\ncase "$*" in *--check) exit 0 ;; esac\ngrep -q "^TEHAS_ADAPTER_APP_ID=" "%s/instance.env" 2>/dev/null && [ -e "%s/adapter-app.pem" ] || exit 78\necho ghs_rig_token\n' "$T" "$cfg" "$cfg" >"$T/home/tehas/bin/tehasbot"
 mkdir -p "$(dirname "$build")"
 printf '#!/usr/bin/env bash\necho build $* >>"$T/calls/steps"\n' >"$build"
 # The credential helper install.sh carries: the road asks for it first.
@@ -83,9 +90,11 @@ esac' | sed -e "s|@GIT@|$GIT_REAL|g")"
 # the app's JWT and the URL of a manifest's conversion. For the app: GET /app
 # answers APP_ANSWER, by default the slug tehas-app; a minted token has the
 # permissions PERMS, by default write on all three that setup needs; the app is
-# installed on APP_REPOS (acme/widget acme/other), else GitHub answers 404;
-# GET /users/<owner> says OWNER_TYPE (Organization); a conversion answers
-# CONVERSION, or 404 with CONVERT_FAIL=1.
+# installed on APP_REPOS (acme/widget acme/other), holding write on the same
+# three, which the check of the App reads, else GitHub answers 404.
+# The owner question and the conversion no longer call curl: the child's
+# credential port answers them from the world file (tehas-app/
+# tehas-factory#5240).
 stub_curl() {
   t_stub curl 'in=$(cat)
 case "$*" in
@@ -95,19 +104,11 @@ case "$*" in
   printf "%s\n" "$in" >>"$T/calls/app-auth"
   all="$*"; repo=${all##*/repos/}; repo=${repo%/installation}
   for r in ${APP_REPOS:-acme/widget acme/other}; do
-    [ "$r" != "$repo" ] || { echo "{\"id\":88}"; exit 0; }
+    [ "$r" != "$repo" ] || { echo "{\"id\":88,\"permissions\":{\"contents\":\"write\",\"issues\":\"write\",\"pull_requests\":\"write\"}}"; exit 0; }
   done
   echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
 */app) printf "%s\n" "$in" >>"$T/calls/app-auth"; printf "%s\n" "${APP_ANSWER:-{\"slug\":\"tehas-app\"\}}"; exit 0 ;;
 */installation/repositories*) printf "{\"repositories\":[{\"id\":123456,\"full_name\":\"acme/widget\"}]}\n"; exit 0 ;; # the id setup records (#3437)
-esac
-case $in in
-*/app-manifests/*)
-  printf "%s\n" "$in" >>"$T/calls/conversion"
-  [ -z "${CONVERT_FAIL:-}" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
-  printf "%s\n" "${CONVERSION:-{\"id\":9,\"slug\":\"widget-factory\",\"pem\":\"-----BEGIN RSA PRIVATE KEY-----\\nk\\n-----END RSA PRIVATE KEY-----\\n\",\"client_secret\":\"cs_secret\",\"webhook_secret\":\"wh_secret\"\}}"
-  exit 0 ;;
-*/users/*) printf "{\"type\":\"%s\"}\n" "${OWNER_TYPE:-Organization}"; exit 0 ;;
 esac
 printf "%s\n" "$in" >"$T/curl-stdin"
 printf "{\"data\":["
@@ -146,8 +147,94 @@ run_setup_given() {
 # The page in the one data link a run printed.
 linked_page() { grep -o 'data:text/html;base64,[A-Za-z0-9+/=]*' <<<"$t_out" | head -n 1 | sed 's/^data:text\/html;base64,//' | base64 -d; }
 
+# The setup asks the adapter child for the App's facts, the group question
+# and the manifest's conversion since tehas-app/tehas-factory#5240: the
+# platform's libexec gets the program and the fake the laws of adapter-api
+# serve with answers over the project's folder, the road plant_adapter of
+# test/serve_lib.sh plants for the install's home.
+# shellcheck source=test/serve_lib.sh
+. "$(dirname "$0")/serve_lib.sh" || exit 1
+WORLD=$T/world.json
+# world_write [no-made]: the groups, the App's bot with its id, and the
+# answer of a made app; with no-made the made answer stands nowhere and
+# the port refuses the conversion as GitHub refuses a spent code.
+world_write() {
+  # The made login is the slug bare: the App's bot suffix comes with the
+  # account read, as it did when the conversion rode curl.
+  local made=
+  [ "${1:-}" = no-made ] || made=',"made_id":"9","made_login":"widget-factory","made_key":"-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----","made_client_id":"ci_client_1","made_client_secret":"cs_secret"'
+  printf '{"cred":{"groups":["acme"],"app_id":"9191","app_login":"tehas-app[bot]"%s}}\n' "$made" >"$WORLD"
+}
+# plant_child <dir>: the child planter of one libexec. On the child start
+# it records the arguments it was started with (the check says no code
+# and no key stands among them), stands a served fake of the world under
+# a fresh directory, says ready as child.rs reads it, and holds the
+# caller's pipe; the fake appends each credential call's method word.
+plant_child() {
+  [ -n "${T_SERVE_BIN:-}" ] || t_bad "serve-fake did not build offline: $(tail -n 1 "$T/serve-build.log" 2>/dev/null)"
+  cat >"$1/tehas-adapter" <<EOF
+#!/bin/sh
+PATH=/usr/bin:/bin
+for a in "\$@"; do printf '%s\\n' "\$a" >>"$T/calls/child"; done
+[ "\$1" = --child ] || { echo "plant: not the child start" >&2; exit 64; }
+sock=
+forw=
+prev=
+for a in "\$@"; do
+  [ "\$prev" = --socket ] && sock=\$a
+  [ "\$prev" = --for ] && forw=\$a
+  prev=\$a
+done
+owner=\${forw%%/*}
+name=\${forw#*/}
+if [ -z "\$sock" ] || [ -z "\$owner" ] || [ -z "\$name" ] || [ "\$owner" = "\$forw" ]; then
+  echo "plant: --child asks no socket or --for names no owner/name (\$forw)" >&2
+  exit 64
+fi
+d=\$(mktemp -d "$T/child-XXXXXX")
+s="\$d/\$owner/\$name"  # the caller reads the child's sockets under the project's two steps
+mkdir -p "\$s"
+chmod 700 "\$d/\$owner" "\$s"
+mkfifo "\$d/in"
+TEHAS_TEST_SERVE_CRED_FILE="$T/calls/cred" $T_SERVE_BIN "$WORLD" "\$s" <"\$d/in" 2>>"$T/serve-child.log" &
+sf=\$!
+exec 3<>"\$d/in"
+for w in \$(seq 200); do [ -e "\$s/ready" ] && break; kill -0 "\$sf" 2>/dev/null || { echo "plant: the served fake died before binding, its words were: \$(cat "$T/serve-child.log" 2>/dev/null | tail -n 3)" >&2; exit 78; }; sleep 0.05; done
+[ -e "\$s/ready" ] || { echo "plant: the served fake wrote no ready line, its words were: \$(cat "$T/serve-child.log" 2>/dev/null)" >&2; exit 78; }
+echo "ready \$d"
+cat >/dev/null
+exec 3>&-
+wait \$sf
+EOF
+  chmod +x "$1/tehas-adapter"
+}
+world_write
+plant_child "$plat/libexec"
+
+# The five files of the account that a plugins run of bootstrap.sh writes
+# for it: the four callers' drop ins and the person's own socket file.
+# While one of them is missing the setup says the root step and starts no
+# dispatcher, so the rig plants them as standing, as the host whose root
+# step has gone has them; the case of the fresh install takes them away
+# (tehas-app/tehas-factory#5605).
+plug_home=$T/home/.config/systemd/user
+plugins_files() {
+  local u
+  for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do
+    mkdir -p "$plug_home/$u.d"
+    printf '# Written by bootstrap.sh for the instance aaaaaaaa (%s). Run it again to change this file: an edit here is lost.\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s\n' \
+      "$T/inst" "$T/sock" >"$plug_home/$u.d/tehas-adapter.conf"
+  done
+  mkdir -p "$cfg" "$T/sock"
+  printf '# Written by bootstrap.sh for the instance aaaaaaaa (%s). Run bootstrap.sh again to change this file: an edit here is lost.\nTEHAS_ADAPTER_SOCK_DIR=%s\n' \
+    "$T/inst" "$T/sock" >"$cfg/adapter-sock.env"
+}
+
 t_case "a first run with an app writes the settings, the model list and the app's key, and starts the factory"
 fresh
+# The files of a host whose root step has gone: they stand through the
+# runs that follow, so those see the dispatcher they know.
+plugins_files
 run_setup "${args[@]}"
 t_eq "$t_rc" 0
 t_eq "$(grep -v -e '^#' -e '^$' "$cfg/instance.env")" 'TEHAS_REPO=acme/widget
@@ -168,7 +255,10 @@ t_eq "$([ -d "$T/home/tehas/repos/widget/.git" ] && echo cloned)" cloned
 t_eq "$(t_calls steps)" "install.sh
 labels
 build --if-moved"
-t_eq "$(t_calls tehasbot)" "adapter-token --check"
+# The clone asks the read row, then the App check runs: the row's answer,
+# not an in-process mint, signs the clone.
+t_eq "$(t_calls tehasbot)" "adapter-token --read
+adapter-token --check"
 t_contains "$(t_calls systemctl)" "--user enable --now tehas-dispatch.timer tehas-dispatch.path"
 t_contains "$t_out" "the app tehas-app is installed on acme/widget and may write to it"
 t_contains "$t_out" "bin/tehas is not installed, so the product's gates were not run"
@@ -176,8 +266,6 @@ t_contains "$t_out" "http://127.0.0.1:8080/"
 t_contains "$(t_calls curl)" "https://api.github.com/repos/acme/widget/installation"
 t_contains "$(t_calls curl)" '--data {} -H Accept: application/vnd.github+json https://api.github.com/app/installations/88/access_tokens'
 t_contains "$(t_calls git)" "credential.helper=!$T/home/tehas/sandbox/tehas-git-credential https://github.com clone -q https://github.com/acme/widget.git $T/home/tehas/repos/widget"
-# The clone's ask reads the product alone: the mint that answers it says so.
-t_contains "$(t_calls curl)" '--data {"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}'
 t_lacks "$(t_calls shim)" "repo clone"
 t_eq "$(t_calls app-auth | grep -c 'Authorization: Bearer ')" "$(t_calls app-auth | grep -c .)"
 
@@ -202,15 +290,25 @@ run_setup --endpoint http://gb1:8086/v1
 t_eq "$t_rc" 0
 t_eq "$(cd "$cfg" && sha256sum instance.env models.json adapter-app.pem; git config -f "$T/home/.gitconfig" -l)" "$before"
 
-t_case "an assignee with no child host standing is 78 before the clone, with no gh of the person's asked"
+t_case "an assignee with no adapter program standing is 78 before the clone, with no gh of the person's asked"
 stub_all
 cp "$cfg/instance.env" "$T/instance.env.kept"
 echo TEHAS_ASSIGNEE=alice >>"$cfg/instance.env"
+# A checkout of the real kind: the platform's libexec carries no adapter
+# program. Setup looks once, before its first call of the child (the
+# App check, the group question, the made app, the assignee and the
+# labels), and ends 78 with the advice, before anything is written,
+# cloned or asked of GitHub (tehas-app/tehas-factory#5240).
+mv "$plat/libexec/tehas-adapter" "$T/tehas-adapter.kept"
 run_setup --endpoint http://gb1:8086/v1
+mv "$T/tehas-adapter.kept" "$plat/libexec/tehas-adapter"
 t_eq "$t_rc" 78
-t_contains "$t_out" "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance"
+t_contains "$t_out" "no adapter host stands for this instance"
+t_contains "$t_out" "install tehas from a release package"
 t_lacks "$(t_calls shim)" "assignees"
 t_lacks "$(t_calls steps)" "install.sh"
+t_lacks "$(t_calls git)" "clone"
+t_eq "$(t_calls gh)$(t_calls app-auth)" ""
 mv "$T/instance.env.kept" "$cfg/instance.env"
 
 t_case "a different setting is refused with 78 and nothing changes, until --force"
@@ -349,15 +447,24 @@ t_lacks "$(t_calls steps)" "build"
 t_lacks "$(t_calls steps)" "check-product"
 rm -f "$plat/bin/tehas"
 
-t_case "a sandbox step install.sh left owed rebuilds the image outright and is taken off the record"
+t_case "the follow-ups install.sh left owed are run and taken off the record; --no-build leaves the image's"
 fresh
-# As install.sh records it when the instance's sandbox.Dockerfile changed.
-printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\nmkdir -p "$T/home/tehas/state"\nprintf "units tehas-dispatch.timer\\nsandbox\\n" >"$T/home/tehas/state/update-pending"\n' >"$plat/install.sh"
+# As install.sh records them when a unit file, the instance's sandbox.Dockerfile
+# and the labels changed. The timer runs, so its step restarts it.
+printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\nmkdir -p "$T/home/tehas/state"\nprintf "units tehas-dispatch.timer\\nsandbox\\nlabels\\n" >"$T/home/tehas/state/update-pending"\n' >"$plat/install.sh"
+t_stub systemctl '[ "$2" != is-active ] || echo active'
 run_setup "${args[@]}"
 t_eq "$t_rc" 0
 t_eq "$(t_calls steps | tail -n 1)" "build"
 t_lacks "$(t_calls steps)" "build --if-moved"
-t_eq "$(cat "$T/home/tehas/state/update-pending")" "units tehas-dispatch.timer"
+t_contains "$(t_calls systemctl)" "--user restart tehas-dispatch.timer"
+t_eq "$([ -e "$T/home/tehas/state/update-pending" ] && echo there)" ""
+fresh
+t_stub systemctl '[ "$2" != is-active ] || echo inactive'
+run_setup "${args[@]}" --no-build
+t_eq "$t_rc" 0
+t_lacks "$(t_calls systemctl)" "restart"
+t_eq "$(cat "$T/home/tehas/state/update-pending")" "sandbox"
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n' >"$plat/install.sh"
 rm -f "$T/home/tehas/state/update-pending"
 
@@ -566,7 +673,8 @@ t_contains "$t_out" "made the GitHub App widget-factory: TEHAS_ADAPTER_APP_ID=9 
 t_contains "$t_out" "Install the app on acme: https://github.com/apps/widget-factory/installations/new"
 t_contains "$t_out" "new-app.html on this host is the same page. Copy it to the machine your browser runs on"
 t_eq "$([ -e "$cfg/new-app.html" ] && echo kept)" ""
-t_eq "$(t_calls tehasbot)" "adapter-token --check"
+t_eq "$(t_calls tehasbot)" "adapter-token --read
+adapter-token --check"
 
 t_case "the link posts the manifest to the organisation's new-app form, and names the app after the repository"
 page=$(linked_page)
@@ -578,9 +686,9 @@ t_eq "$(jq -c '[.name, .url, .redirect_url, .hook_attributes.active, .default_ev
 state=$(sed -n 's/.*?state=\([0-9a-f]*\)".*/\1/p' <<<"$page")
 t_eq "$([ "${#state}" -ge 32 ] && echo long)" long
 
-t_case "the code goes to curl on standard input only, and no key or secret is printed"
-t_contains "$(t_calls conversion)" "https://api.github.com/app-manifests/abc123/conversions"
-t_lacks "$(t_calls curl)" "abc123"
+t_case "the code goes to the child's port on standard input only, and no key or secret is printed"
+t_lacks "$(t_calls child)" "abc123"
+t_lacks "$(t_calls child)" "BEGIN"
 t_lacks "$t_out" "BEGIN"
 t_lacks "$t_out" "cs_secret"
 t_lacks "$t_out" "wh_secret"
@@ -593,7 +701,8 @@ run_setup "${new_args[@]}"
 T_ENV=()
 t_eq "$t_rc" 0
 t_contains "$t_out" "instance.env names the app 9 and its key is at $cfg/adapter-app.pem: it is checked, no new app is made"
-t_eq "$(t_calls conversion)" ""
+t_lacks "$t_out" "made the GitHub App"
+t_lacks "$(t_calls cred)" "app-made"  # the port was asked no made app
 t_lacks "$t_out" "data:text/html"
 
 t_case "a key with no app ID in instance.env refuses --new-app and points to --app-id"
@@ -620,24 +729,24 @@ for pasted in "https://github.com/acme?code=abc123&state=0123456789abcdef0123456
   run_setup_given "$pasted" "${new_args[@]}"
   t_eq "$t_rc" 78
   t_contains "$t_out" "no app was made, run tehas setup --new-app again"
-  t_eq "$(t_calls conversion)" ""
+  t_lacks "$(t_calls cred)" "app-made"  # a foreign state never spends the code
   t_eq "$([ -e "$cfg/adapter-app.pem" ] && echo written)" ""
 done
 
 t_case "a code GitHub does not take is exit 1, says a code works once, and writes no key or ID"
 fresh
-T_ENV=(CONVERT_FAIL=1)
+world_write no-made  # the port holds no made answer: the code is refused
 run_setup_given abc123 "${new_args[@]}"
-T_ENV=()
+world_write
 t_eq "$t_rc" 1
 t_contains "$t_out" "a code lasts one hour and works once"
-t_eq "$(t_calls conversion | grep -c conversions)" 1
+t_eq "$(t_calls cred | grep -c '^app-made$')" 1  # the port was asked, once, and refused
 t_eq "$([ -e "$cfg/adapter-app.pem" ] && echo written)" ""
 t_lacks "$(cat "$cfg/instance.env" 2>/dev/null)" "TEHAS_ADAPTER_APP_ID"
 
 t_case "a user's app posts to the user's form, with the name given"
 fresh
-T_ENV=("APP_ANSWER=$manifest_app" OWNER_TYPE=User)
+T_ENV=("APP_ANSWER=$manifest_app")  # the world names no alice: the group question answers a person
 run_setup_given abc123 "${new_args[@]}" --app-owner alice --app-name "Widget bot"
 T_ENV=()
 t_eq "$t_rc" 0
@@ -667,7 +776,7 @@ run_setup_given abc123 "${new_args[@]}"
 t_eq "$t_rc" 78
 t_contains "$t_out" "the new app's key cannot go to $cfg/adapter-app.pem"
 t_lacks "$t_out" "data:text/html"
-t_eq "$(t_calls conversion)" ""
+t_lacks "$(t_calls cred)" "app-made"  # a key that cannot be written spends no code
 t_eq "$([ -e "$T/nowhere.pem" ] && echo written)" ""
 
 t_case "--new-app with the model key on standard input is 78: the code comes there"
@@ -683,6 +792,7 @@ run_setup "${args[@]}" --no-build
 t_eq "$t_rc" 78
 t_contains "$t_out" "install.sh"
 t_eq "$(t_calls systemctl)" ""
+printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n' >"$plat/install.sh"
 
 t_case "an unknown option is 64"
 run_setup --bogus
@@ -703,6 +813,7 @@ fresh
 tree=$T/checkout
 mkdir -p "$tree/libexec" "$tree/console"
 cp "$T_ROOT/libexec/setup" "$tree/libexec/setup"
+plant_child "$tree/libexec"
 cp -R "$T_ROOT/lib" "$tree/lib"
 : >"$tree/console/Cargo.toml"
 printf '#!/usr/bin/env bash\necho "install.sh hook=${TEHAS_SETTINGS_CMD:-none}" >>"$T/calls/steps"\n' >"$tree/install.sh"
@@ -722,5 +833,45 @@ t_eq "$t_rc" 0
 t_lacks "$t_out" "no console at"
 t_eq "$(t_calls steps)" "install.sh hook=none
 labels"
+
+# The root step of the adapter host: the unit of the host and the files
+# that lead the programs to it are root's to write, and the installer ran
+# the plugins part before there was an instance. Over the served child of
+# the rig, a fresh install with no upstream walks to the end of the setup,
+# says the command with the account and the repository filled in as the
+# last thing it prints, and starts no dispatcher (tehas-app/tehas-factory#5605).
+t_case "a fresh install without an upstream ends with the root step and starts no dispatcher"
+fresh
+rm -rf "$plug_home" && rm -f "$cfg/adapter-sock.env"
+run_setup "${args[@]}"
+t_eq "$t_rc" 0
+t_contains "$t_out" "tehas setup: the last step is root's:"$'\n  sudo git '
+t_contains "$(tail -n 2 <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
+t_lacks "$(t_calls systemctl)" "dispatch"
+t_case "a setup with the real install.sh owes no follow-up after it, and install.sh --check exits 0"
+fresh
+# A checkout's files: the install copies them and records the follow-ups of
+# each. The recipe and the gates stand in for Docker, the labels for a site.
+real=$T/real
+mkdir -p "$real" && cp -R "$T_ROOT/install.sh" "$T_ROOT/lib" "$T_ROOT/host" "$T_ROOT/bin" "$T_ROOT/libexec" "$real/"
+t_console_source "$real"
+cp "$T_CONSOLE" "$real/libexec/console"
+printf '#!/usr/bin/env bash\necho build $* >>"$T/calls/steps"\n' >"$real/host/sandbox/build.sh"
+sed -i '1a case ${1-} in check-product | labels) exit 0 ;; esac' "$real/bin/tehas"
+rm -rf "$T/home/tehas" && t_store_home "$T/home/tehas" && behind_origin
+plant_child "$real/libexec"
+t_stub_cargo
+t_stub docker
+# gh as bootstrap.sh installs it, behind the installed shim.
+mkdir -p "$T/home/tehas/bin" && ln -s "$T/bin/gh" "$T/home/tehas/bin/gh"
+t_stub systemctl '[ "$2" != is-active ] || echo inactive'
+T_ENV=(BOOTSTRAP_ETC="$T/etc" BOOTSTRAP_BIN="$T/usr-local-bin" T_IN_TEST=1 CONSOLE_BIN="$T_CONSOLE")
+t_run "$real/libexec/setup $(printf '%q ' "${args[@]}") </dev/null"
+t_eq "$t_rc" 0
+t_eq "$([ -e "$T/home/tehas/state/update-pending" ] && echo there)" ""
+t_run "$real/install.sh --check"
+t_eq "$t_rc" 0
+t_lacks "$t_out" "Follow-ups"
+T_ENV=()
 
 t_done

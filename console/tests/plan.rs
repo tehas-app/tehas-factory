@@ -1663,6 +1663,12 @@ fn with_no_attachment_checker_only_a_reply_that_links_a_file_is_refused() {
     assert_eq!(p.w.site_world().wrote().len(), wrote);
 
     p.reply_is(&format!("![b]({ASSETS}/2222)"));
+    // The site holds that file as the issue's: its list is what stops the
+    // turn, not the shape of the reply.
+    assert!(p.w.site_world().list_file(
+        &tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+        &format!("{ASSETS}/2222")
+    ));
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 4, "{}", r.out);
     let comments = posted(&p.w);
@@ -1750,4 +1756,135 @@ fn comment_where_it_does_not_belong_is_refused() {
         let r = p.plan(&words);
         assert_eq!(r.rc, 64, "{bad:?}: {}", r.out);
     }
+}
+
+/// The stone of the lenders' move (tehas-app/tehas-factory#5237): a
+/// planning turn starts from the command's own main over the test world,
+/// and the session's token for its container arrives through the token
+/// command alone, over the port: the law's fake host answers the mint,
+/// the session's folder is kept under the upstream mark, the other kept
+/// folders stand untouched, no token of the load stands in any child,
+/// and no in-process mint road is reached, so no ask of GitHub goes out.
+#[test]
+fn the_turn_s_session_token_arrives_through_the_token_command_over_the_port() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use tehas_adapter_api::credential::Minter;
+    use tehas_adapter_api::http::wire::{Fault, Stamp};
+    use tehas_ports::{At, Secret, Token};
+
+    /// The fake host's mint service: it records every ask of the token
+    /// command and answers with a token of the law.
+    struct Stone {
+        asked: Mutex<Vec<bool>>,
+    }
+
+    impl Minter for Stone {
+        fn cycle(
+            &self,
+            read_only: bool,
+            _stamp: &Stamp,
+            _until: Option<i64>,
+        ) -> Result<Token, Fault> {
+            self.asked.lock().unwrap().push(read_only);
+            Ok(Token::new(
+                Secret::new("ghs_stone_session"),
+                At::new(tehas_core::time::now() + 3600),
+            ))
+        }
+    }
+
+    let p = Plan::new("stone-token");
+    p.runner_keeps("{\"turn\":1}");
+    // The fake host beside a short socket directory of its own.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("stone-{n}"));
+        match std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&d)
+        {
+            Ok(()) => break d,
+            Err(_) if d.exists() => continue,
+            Err(e) => panic!("the socket directory: {e}"),
+        }
+    };
+    let stone = std::sync::Arc::new(Stone {
+        asked: Mutex::new(Vec::new()),
+    });
+    let site = std::sync::Arc::new(tehas_ports::fake::FakeSite::new(
+        &tehas_ports::fake::World::new(),
+    ));
+    let served = tehas_adapter_api::serve::Served::start_minting(&dir, site, stone.clone())
+        .expect("the host binds");
+    // The instance names the upstream, and the ask runs over the port.
+    p.w.minimal(&[
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+    ]);
+    p.w.env_always("TEHAS_ADAPTER_SOCK_DIR", &dir.to_string_lossy());
+    p.w.env_always("TEHAS_ADAPTER_RENEW_EVERY", "3600");
+    // The ask stands witnessed: the road asks the console it is given,
+    // so the law wraps that console with its own record.
+    let t = p.t().display().to_string();
+    p.w.stub(
+        "console-token",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"{t}/calls/console-token\"\nexec \"$TEHAS_CONSOLE\" \"$@\"\n"
+        ),
+    );
+    p.w.env_always(
+        "TEHAS_CONSOLE_CMD",
+        &p.t().join("bin/console-token").to_string_lossy(),
+    );
+    let r = p.plan(&p.turn());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    drop(served);
+    let _ = fs::remove_dir_all(&dir);
+    // The token command ran, once, for the session's row alone.
+    assert_eq!(
+        p.w.calls("console-token").trim(),
+        "tehasbot adapter-token --session",
+        "the road asked the token command, and its session row alone"
+    );
+    // The fake wire saw one mint of the writable table.
+    assert_eq!(
+        *stone.asked.lock().unwrap(),
+        vec![false],
+        "the port saw the session's mint alone"
+    );
+    // The session's folder was kept by the command, under the upstream
+    // mark, and the other folders stand as the world planted them.
+    let session = p.w.at().token_dir(tehas_core::home::TokenDir::Session);
+    assert_eq!(
+        fs::read_to_string(session.join("token")).unwrap().trim(),
+        "ghs_stone_session",
+        "the command kept the minted token in the session's folder"
+    );
+    assert!(
+        session.join("token.upstream").exists(),
+        "the kept token carries the upstream's mark"
+    );
+    for (dir, token) in [
+        (tehas_core::home::TokenDir::Cycle, "ghs_cycle"),
+        (tehas_core::home::TokenDir::App, "ghs_app"),
+    ] {
+        let kept = p.w.at().token_dir(dir).join("token");
+        assert_eq!(
+            fs::read_to_string(&kept).unwrap().trim(),
+            token,
+            "the kept folders stay apart: the mint touched {}",
+            kept.display()
+        );
+    }
+    // No token of the load stands in any child of the turn.
+    let env = fs::read_to_string(p.t().join("calls/docker.env")).unwrap_or_default();
+    assert!(!env.is_empty(), "the clients recorded their environment");
+    for line in env.lines() {
+        assert_eq!(line, "GH_TOKEN=none", "a child was given the load token");
+    }
+    // No in-process mint road was reached: no ask of GitHub went out.
+    assert_eq!(p.w.calls("curl"), "", "a mint road was reached");
 }

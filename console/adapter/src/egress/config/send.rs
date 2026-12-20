@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::MultiGzDecoder;
 use http_body_util::{BodyExt, Full};
@@ -34,15 +34,17 @@ use hyper::{HeaderMap, Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use rustls::{AlertDescription, ClientConfig};
+use tehas_adapter_api::caller::SINK_QUIET;
 use tehas_adapter_api::http::grant::Credential;
 use tehas_adapter_api::http::wire::{dns_name, unservable, Cause, Fault, Incoming, Outgoing, Wire};
-use tehas_ports::Sent;
+use tehas_ports::{json::write, Sent};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use super::app::App;
-use super::mint::Mint;
+use super::mint::{Mint, Word};
+use super::signin::SignIn;
 use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_MAX};
 
 /// The `User-Agent` of a request whose adapter named none: the upstream
@@ -56,9 +58,9 @@ const CALL_MAX: usize = 128;
 /// The whole bounds this client's fixed table names, each with the one
 /// scope word its request carries. A bound is taken pair for pair, in
 /// order: a list that only covers one of these, or whose nearest this
-/// one is, is not it. The writer's bound, the cycle's two and the
-/// adapter's reads are the only bounds the road knows; the table stands
-/// here whole so the refusals can read it too.
+/// one is, is not it. The writer's bound, the cycle's two, the adapter's
+/// reads and the files reads are the only bounds the road knows; the
+/// table stands here whole so the refusals can read it too.
 const SCOPES: &[(&str, &[(&str, &str)])] = &[
     (
         "full",
@@ -96,14 +98,11 @@ const SCOPES: &[(&str, &[(&str, &str)])] = &[
             ("pull_requests", "read"),
         ],
     ),
+    (FILES, &[("contents", "read")]),
 ];
 
-/// How long a streamed file may hold its peace before the read is cut:
-/// a file that sends no byte for this long is a dead connection, not a
-/// slow one, and a sink's body of many megabytes can idle far past the
-/// bound of an answer read whole (tehas-app/tehas-factory#5174). The
-/// call's own deadline still bounds the whole of it.
-const SINK_QUIET: Duration = Duration::from_secs(30);
+/// The word of the files reads: a mint's alone, on no port call.
+const FILES: &str = "files";
 
 /// The adapter header names the wire never sends: the request's framing,
 /// its upgrade, the upstream's own words, a credential and what names a
@@ -752,9 +751,12 @@ fn head(
     own.push(("tehas-port-method", value(call)?));
     // The scope word rides the adapter class alone: a person's call and
     // a call of no credential carry no scope, and a bound the fixed
-    // table does not name is refused here, before a socket opens.
+    // table does not name is refused here, before a socket opens, and so
+    // is the files word, which no port call carries.
     if out.class == Credential::Factory {
-        let scope = scope_of(out.bound).ok_or_else(unformed)?;
+        let scope = scope_of(out.bound)
+            .filter(|word| *word != FILES)
+            .ok_or_else(unformed)?;
         own.push(("tehas-scope", value(scope)?));
     }
     if let Some(token) = out.credential {
@@ -851,7 +853,7 @@ fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>
 /// core resolved, and one exchange. Kept beside `head` and `answered`
 /// so the mint's request cannot drift from a port call's (#4421 G2a).
 pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fault> {
-    let request = mint_head(inner, ask, (inner.clock)())?;
+    let request = mint_head(inner, ask)?;
     let addresses = resolved_addresses(inner, ask.resolved)?;
     answered(
         &Dial::from(inner),
@@ -867,41 +869,19 @@ pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fau
 /// which carries the asked scope as its last part. The scope is the
 /// fixed table's word for the bound the caller handed: a bound the
 /// table does not name is refused before a socket opens, and nothing
-/// of the bound leaves as words of its own. No scope header, no
-/// `Tehas-Permissions`, no `Authorization`, no `Idempotency-Key`, no
-/// port method: the mint is the host's own request, not a port call,
-/// and nothing in it crosses further.
-fn mint_head(
-    inner: &Inner,
-    ask: &Mint<'_>,
-    now: SystemTime,
-) -> Result<Request<Full<Bytes>>, Fault> {
-    let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
-    let scope = scope_of(Some(ask.bound)).ok_or_else(unformed)?;
-    let uri: Uri = format!("/v2/mint/{scope}")
-        .parse()
-        .map_err(|_| unformed())?;
-    let id = ask.request.ok_or_else(unformed)?;
-    let secs = deadline_secs(ask.until, now)?;
-    let own = stamped_headers(inner, id, secs)?;
-    let mut request = Request::builder()
-        .method(Method::POST)
-        .uri(uri)
-        .version(Version::HTTP_11)
-        .body(Full::new(Bytes::new()))
-        .map_err(|_| unformed())?;
-    let headers = request.headers_mut();
-    for (name, v) in own {
-        headers.append(HeaderName::from_static(name), v);
-    }
-    client_tail(headers, true, Some(0), false);
-    Ok(request)
+/// of the bound leaves as words of its own.
+fn mint_head(inner: &Inner, ask: &Mint<'_>) -> Result<Request<Full<Bytes>>, Fault> {
+    let scope = scope_of(Some(ask.bound)).ok_or(Fault::Upstream(Sent::No, Cause::Unformed))?;
+    let path = format!("/v2/mint/{scope}");
+    let stamp = (ask.request, ask.until);
+    own_head(inner, Method::POST, &path, stamp, Some(&[]))
 }
 
 /// The host's own App question and its answer, kept beside
 /// `mint_answer` so its head cannot drift (tehas-app/tehas-industry#3100).
 pub(super) fn app_answer(inner: &Inner, ask: &App<'_>) -> Result<Incoming, Fault> {
-    let request = app_head(inner, ask, (inner.clock)())?;
+    let stamp = (ask.request, ask.until);
+    let request = own_head(inner, Method::GET, "/v2/app", stamp, None)?;
     let addresses = resolved_addresses(inner, ask.resolved)?;
     answered(
         &Dial::from(inner),
@@ -912,25 +892,65 @@ pub(super) fn app_answer(inner: &Inner, ask: &App<'_>) -> Result<Incoming, Fault
     )
 }
 
-/// The App question: the header order of any other request of this
-/// client, no body, no credential, no port method.
-fn app_head(inner: &Inner, ask: &App<'_>, now: SystemTime) -> Result<Request<Full<Bytes>>, Fault> {
+/// The sign-in's one exchange and its answer, beside the two above so
+/// its head cannot drift. The body is the code and the back and nothing
+/// else, written by the strict reader's own writer, so neither can
+/// leave its string.
+pub(super) fn sign_in_answer(inner: &Inner, ask: &SignIn<'_>) -> Result<Incoming, Fault> {
+    let text = |name: &str, value: &str| (name.to_string(), Word::Text(value.to_string()));
+    let body = write(&Word::Object(vec![
+        text("code", ask.code.expose()),
+        text("back", ask.back),
+    ]));
+    let path = "/v2/signin/exchange";
+    let stamp = (ask.request, ask.until);
+    let request = own_head(inner, Method::POST, path, stamp, Some(&body))?;
+    let addresses = resolved_addresses(inner, ask.resolved)?;
+    answered(
+        &Dial::from(inner),
+        request,
+        ask.deadline,
+        ask.answer,
+        addresses,
+    )
+}
+
+/// The head of a request the host makes of its own, under the request id
+/// and the deadline of `stamp`: the header order of any other request of
+/// this client, and `body` as JSON where it holds any. No scope header,
+/// no `Tehas-Permissions`, no `Authorization`, no `Idempotency-Key`, no
+/// port method: it is no port call, and nothing in it crosses further.
+fn own_head(
+    inner: &Inner,
+    method: Method,
+    path: &str,
+    stamp: (Option<[u8; 16]>, SystemTime),
+    body: Option<&[u8]>,
+) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
-    let uri: Uri = "/v2/app".parse().map_err(|_| unformed())?;
-    let id = ask.request.ok_or_else(unformed)?;
-    let secs = deadline_secs(ask.until, now)?;
+    let uri: Uri = path.parse().map_err(|_| unformed())?;
+    let id = stamp.0.ok_or_else(unformed)?;
+    let secs = deadline_secs(stamp.1, (inner.clock)())?;
     let own = stamped_headers(inner, id, secs)?;
+    let bytes = body.unwrap_or_default();
+    if bytes.len() > REQUEST_MAX {
+        return Err(unformed());
+    }
     let mut request = Request::builder()
-        .method(Method::GET)
+        .method(method)
         .uri(uri)
         .version(Version::HTTP_11)
-        .body(Full::new(Bytes::new()))
+        .body(Full::new(Bytes::copy_from_slice(bytes)))
         .map_err(|_| unformed())?;
     let headers = request.headers_mut();
     for (name, v) in own {
         headers.append(HeaderName::from_static(name), v);
     }
-    client_tail(headers, true, None, false);
+    if !bytes.is_empty() {
+        let json = HeaderValue::from_static("application/json");
+        headers.append(hyper::header::CONTENT_TYPE, json);
+    }
+    client_tail(headers, true, body.map(<[u8]>::len), false);
     Ok(request)
 }
 

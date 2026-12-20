@@ -8,7 +8,7 @@
 mod work;
 
 use std::fs;
-use work::{absent, git_out, has, World};
+use work::{absent, git_out, git_rc, has, World};
 
 /// Twenty commits on main and a branch of the product beside it.
 fn twenty(name: &str) -> World {
@@ -98,3 +98,89 @@ fn a_depth_that_is_no_whole_number_stops_the_start_with_78_and_names_it_before_a
 }
 
 // --- A refresh of a pull request that started beyond the depth -------------
+
+/// A pull request's branch off main of `n` commits, the first writing `file`,
+/// then main moved on by 8 commits, the last writing `file` too for a
+/// conflict. The branch's first head and its last.
+fn old_pr(w: &World, branch: &str, file: &str, n: u32, conflict: bool) -> (String, String) {
+    let up = &w.upstream;
+    git_out(up, &["checkout", "-q", "-b", branch, "main"]);
+    w.commit_upstream("the pull request", Some((file, "the pull request's line")));
+    let first = git_out(up, &["rev-parse", "HEAD"]);
+    for k in 2..=n {
+        w.commit_upstream(&format!("the pull request {k}"), None);
+    }
+    let last = git_out(up, &["rev-parse", "HEAD"]);
+    git_out(up, &["checkout", "-q", "main"]);
+    for k in 1..=7 {
+        w.commit_upstream(&format!("main moves {k}"), None);
+    }
+    w.commit_upstream("main moves 8", conflict.then_some((file, "main moved on")));
+    w.fetched();
+    (first, last)
+}
+
+fn refreshed(name: &str) -> World {
+    let w = twenty(name);
+    w.caps_continue();
+    w.minimal(&["TEHAS_CLONE_DEPTH=3"]);
+    w
+}
+
+#[test]
+fn a_conflict_refresh_on_a_branch_that_started_beyond_the_depth_is_judged_and_names_the_file() {
+    let w = refreshed("depth-conflict");
+    let (_, head) = old_pr(&w, "feature/far", "far.txt", 2, true);
+    let base = git_out(&w.upstream, &["merge-base", "main", &head]);
+    w.refresh_start(&head);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert!(w.cycle_args().is_empty());
+    has(
+        &r.out,
+        "pull request #50 conflicts with origin/main in 1 file(s)",
+    );
+    assert_eq!(
+        w.refresh_conflict(),
+        r#"{"branch":"main","more":0,"paths":["far.txt"],"pr":50}"#
+    );
+    // The workspace holds the start of the branch, and is still shallow below it.
+    assert_eq!(git_out(&w.ws, &["merge-base", "origin/main", &head]), base);
+    assert_eq!(
+        git_out(&w.ws, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+}
+
+#[test]
+fn a_pull_request_picked_up_again_its_head_reviewed_earlier_beyond_the_depth_is_an_ancestor_of_its_head(
+) {
+    let w = refreshed("depth-again");
+    let (first, head) = old_pr(&w, "feature/long", "long.txt", 12, false);
+    w.refresh_start(&head);
+    let r = w.work7();
+    assert_eq!(r.rc, 2, "{}", r.out);
+    has(&w.cycle_args().join(" "), "--continue-pr");
+    assert_eq!(
+        git_rc(&w.ws, &["merge-base", "--is-ancestor", &first, &head]),
+        0
+    );
+    assert_eq!(
+        git_out(&w.ws, &["merge-base", "origin/main", &head]),
+        git_out(&w.upstream, &["merge-base", "main", &head])
+    );
+}
+
+#[test]
+fn a_refresh_whose_head_the_checkout_does_not_hold_starts_no_container_78_and_says_why() {
+    let w = refreshed("depth-unheld");
+    w.refresh_start(&"b".repeat(40));
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert!(w.cycle_args().is_empty());
+    has(
+        &r.out,
+        "the workspace of the refresh of pull request #50 cannot hold the commit its branch started from",
+    );
+    assert_eq!(w.refresh_conflict(), "");
+}

@@ -44,7 +44,7 @@ t_stub systemctl 'case $1 in
     else echo NeedDaemonReload=no; fi ;;
   daemon-reload) rm -f "$T/db/stale"
     [ "${T_HOW:-}" != plant ] || { mkdir -p "$T/bob/.config/systemd/user/tehas-mcp.service.d" && echo usersown >"$T/bob/.config/systemd/user/tehas-mcp.service.d/tehas-adapter.conf"; } ;;
-  enable) [ ! -e "$T/enable-fails" ] || exit 1; shift 2; printf "%s\n" "$@" >>"$T/db/enabled" ;;
+  enable) [ ! -e "$T/enable-fails" ] || exit 1; shift 2; printf "%s\n" "$@" >>"$T/db/enabled" ;; disable) shift 2; for u in "$@"; do [ -f "$T/db/enabled" ] && { grep -vx "$u" "$T/db/enabled" >"$T/db/e"; mv "$T/db/e" "$T/db/enabled"; }; done ;;
 esac'
 
 # A host with alice and bob, no records and nothing of the plugin part.
@@ -98,6 +98,7 @@ t_eq "$(owner "$var/tehas/$a/view")" "1001 $(gid "tehas-op-$a") 2750"
 t_eq "$(owner "$var/tehas/$a/sock")" "$(uid "tehas-ad-$a") $(gid "tehas-$a") 2750"
 t_eq "$(owner "$var/tehas/$a/fetch")" "0 $(gid "tehas-$a") 770"
 t_eq "$(owner "$var/tehas/$a/staged")" "$(uid "tehas-ad-$a") $(gid "tehas-$a") 750"
+t_eq "$(owner "$var/tehas/$a/mcp")" "$(uid "tehas-ad-$a") $(gid "tehas-$a") 2711"
 t_eq "$(owner "$var/tehas/$a/op")" "$(uid "tehas-op-$a") $(gid "tehas-op-$a") 700"
 # The operator's user is in no group that opens the adapter host's sockets.
 t_lacks "$(getent_db group "tehas-$a" 4)" "tehas-op-$a"
@@ -106,6 +107,12 @@ tehas-af-$a.service" "tehas-af-$a.timer" "tehas-op-$a.service")"
 unit=$etc/systemd/system/tehas-ad-$a.service
 t_contains "$(cat "$unit")" "User=tehas-ad-$a"
 t_eq "$(grep '^Restart' "$unit")" $'Restart=on-failure\nRestartPreventExitStatus=78 243'
+# Every folder the host binds in is named writable by its unit, for the
+# unit runs with ProtectSystem=strict and a bind into a read-only folder
+# stops the host: the folder of the five caller sockets and the folder of
+# the server's own socket. Striking either ReadWritePaths line makes this
+# law fall (tehas-app/tehas-factory#5606).
+t_eq "$(grep '^ReadWritePaths=' "$unit")" "$(printf '%s\n' "ReadWritePaths=$var/tehas/$a/sock" "ReadWritePaths=$var/tehas/$a/mcp")"
 t_contains "$(cat "$unit")" "ProtectHome=tmpfs"
 t_contains "$(cat "$unit")" "BindReadOnlyPaths=$T/alice/tehas/libexec"
 t_eq "$(grep ^InaccessiblePaths= "$unit")" "InaccessiblePaths=-$T/alice/.config/tehas -$T/alice/tehas/state -$T/srv/a"
@@ -119,12 +126,12 @@ t_eq "$(grep '^Restart=' "$opu")" "Restart=on-failure"
 t_eq "$(grep '^RestartPreventExitStatus=' "$opu")" "RestartPreventExitStatus=78"
 t_eq "$(grep '^StartLimit' "$opu")" $'StartLimitIntervalSec=300\nStartLimitBurst=5'
 t_contains "$(cat "$etc/systemd/system/tehas-af-$a.service")" "ReadOnlyPaths=$var/tehas/$a/fetch"
-for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"; done
+for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/systemd/user/$u.d/tehas-adapter.conf")" "$(printf 'mark\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's|^ReadWritePaths=\(.*/sock\)$|\1|p' "$unit")")"; done
 t_contains "$t_out" "alice's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once alice's user manager has the group tehas-$a, after a reboot or with no program of alice's left running and a new login, and after a daemon-reload of alice's user manager and a restart of those units"
 # The person's file beside the credential file carries the same socket
 # directory, marked the same way: host/env.sh exports from it, so alice's
 # own commands reach the adapter host the way her units do.
-t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/tehas/adapter-sock.env")" "$(printf 'mark\nTEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's/^ReadWritePaths=//p' "$unit")")"
+t_eq "$(sed "1s/^# Written by bootstrap.sh for the instance $a .*/mark/" "$T/alice/.config/tehas/adapter-sock.env")" "$(printf 'mark\nTEHAS_ADAPTER_SOCK_DIR=%s' "$(sed -n 's|^ReadWritePaths=\(.*/sock\)$|\1|p' "$unit")")"
 # The adapter host's units carry the login uid: their ProtectHome and
 # InaccessiblePaths hide the instance directory the host could otherwise
 # take it from, so the render is where the host learns its callers.
@@ -153,11 +160,11 @@ t_run "$bootstrap plugins alice --repo acme/widget"
 stops "could not enable the units of the instance $a"
 rm -f "$T/enable-fails" "$T"/calls/*
 t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer")"
+t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service")"
 sed -i "/^tehas-op-$a.service\$/d" "$db/enabled"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer")"
+t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service")"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$(changes)" ""
@@ -169,7 +176,7 @@ echo "# an older line" >>"$etc/systemd/system/tehas-op-$a.service"
 echo "# an older line" >>"$etc/systemd/system/tehas-af-$a.timer"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer" "try-restart tehas-af-$a.timer tehas-op-$a.service")"
+t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service" "try-restart tehas-af-$a.timer tehas-op-$a.service")"
 t_lacks "$(cat "$etc/systemd/system/tehas-op-$a.service")" "an older line"
 
 t_case "a unit the system manager has not read since its text changed is read and restarted"
@@ -179,16 +186,16 @@ t_run "$bootstrap plugins alice --repo acme/widget"
 echo "tehas-op-$a.service" >"$db/stale"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer" "try-restart tehas-op-$a.service")"
+t_eq "$t_rc:$(changes)" "0:$(printf '%s\n' "daemon-reload" "enable --now tehas-ad-$a.service tehas-op-$a.service" "try-restart tehas-op-$a.service")"
 rm -f "$T"/calls/*
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$(changes)" ""
 
-t_case "the runner of the instance's units runs only its three verbs, and only on the instance's own units"
+t_case "the runner of the instance's units runs only its four verbs, and only on the instance's own units"
 fresh
 t_run '. <(sed -n "/^plugin_unit_names=/p;/^plugin_units_do()/,/^}/p" "$T_ROOT/bootstrap.sh"); plug_id='"$a"' o=tehas-op-'"$a"'.service
 plugin_units_do try-restart tehas-af-'"$a"'.service tehas-af-'"$a"'.timer "$o" tehas-ad-'"$a"'.service && plugin_units_do enable --now "$o" && plugin_units_do is-enabled --quiet "$o" || exit 1
-for ask in daemon-reload "enable $o" "stop $o" "is-enabled $o" try-restart "is-enabled --quiet" "try-restart $o ssh.service" "enable --now tehas-op-'"$b"'.service" "try-restart tehas-op-'"$a"'.socket"; do ! plugin_units_do $ask || exit 1; done; for plug_id in "*" "" "'"$a"'*" "x'"$a"'"; do ! plugin_units_do try-restart "tehas-ad-$plug_id.service" || exit 1; done'
+for ask in daemon-reload "enable $o" "stop $o" "disable $o" "is-enabled $o" try-restart "is-enabled --quiet" "disable --now ssh.service" "disable --now tehas-op-'"$b"'.service" "try-restart $o ssh.service" "enable --now tehas-op-'"$b"'.service" "try-restart tehas-op-'"$a"'.socket"; do ! plugin_units_do $ask || exit 1; done; for plug_id in "*" "" "'"$a"'*" "x'"$a"'"; do ! plugin_units_do try-restart "tehas-ad-$plug_id.service" || exit 1; done'
 t_eq "$t_rc:$(t_calls systemctl)" "0:try-restart tehas-af-$a.service tehas-af-$a.timer tehas-op-$a.service tehas-ad-$a.service
 enable --now tehas-op-$a.service
 is-enabled --quiet tehas-op-$a.service"
@@ -553,11 +560,11 @@ t_eq "$t_rc:$(grep '^Environment=TEHAS_REPO=' "$unit")" "0:Environment=TEHAS_REP
 t_case "root goes on over a host with an instance, no adapter host unit and no known repository, twice in a row, and names the command that adds them; plugins asked by name and a call naming an upstream still stop"
 upfresh
 t_run "$bootstrap root alice --root-only"
-t_eq "$t_rc:$([ -e "$unit" ] && echo there):$([ -e "$etc/systemd/system/tehas-ad-$a.service.d" ] && echo there):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0:::0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.service tehas-af-$a.timer")"
+t_eq "$t_rc:$([ -e "$unit" ] && echo there):$([ -e "$etc/systemd/system/tehas-ad-$a.service.d" ] && echo there):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0:::0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.service")"
 t_contains "$t_out" "so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub"
 t_contains "$t_out" "run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
-t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.service -p NeedDaemonReload" "show tehas-af-$a.timer -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.service" "is-enabled --quiet tehas-af-$a.timer")"
+t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.service -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.service" "is-enabled --quiet tehas-af-$a.timer")"
 before=$(state) && rm -f "$T"/calls/* && t_run "$bootstrap plugins alice --upstream direct"
 t_eq "$t_rc:$(changes):$(state)" "1::$before" && t_contains "$t_out" "there is no adapter host unit $unit to take it from: run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 before=$(state) && rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only --upstream direct"
@@ -584,19 +591,19 @@ t_eq "$t_rc:$(upl):$(t_calls systemctl | grep try-restart)" "0:RestartPreventExi
 p4() { printf '%d.%d.%d.%d/%d' "$1" "$2" "$3" "$4" "$5"; }; deny="IPAddressDeny=$(p4 127 0 0 0 8) ::1/128 $(p4 169 254 0 0 16) fe80::/10 $(p4 10 0 0 0 8) $(p4 172 16 0 0 12) $(p4 192 168 0 0 16) $(p4 100 64 0 0 10) $(p4 224 0 0 0 4) ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96" # the prefixes from numbers, as the generic lint's rule asks
 upfresh; t_run "$bootstrap plugins alice --repo acme/widget --upstream direct"; t_eq "$t_rc:$(upl):$(grep '^IPAddressDeny=' "$unit")" "0:RestartPreventExitStatus=78 243:$deny" # a_direct_unit_denies_the_refused_ranges
 before=$(cat "$unit"); t_run "$bootstrap plugins alice --repo acme/widget"; t_eq "$t_rc:$(cat "$unit")" "0:$before"; t_run "$bootstrap plugins alice --repo acme/widget $up"; t_eq "$(grep -c '^IPAddressDeny=' "$unit")" "0"
-t_case "the callers' drop ins and the person's socket file come wherever the adapter host's unit stands, upstream named or none, and a run that leaves the unit out takes them out; the operator that runs plugins is not affected"
+t_case "the callers' drop ins and the person's socket file come wherever the adapter host's unit stands, upstream named or none, and a run that leaves the unit out takes them out; the fetch-only timer comes only with an upstream, and a run that names none takes it out; the operator that runs plugins is not affected"
 upfresh && t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(dropins alice):$(grep -c '^ExecStart=.*tehas-operator' "$etc/systemd/system/tehas-op-$a.service")" "0:4:there:1"
+t_eq "$t_rc:$(dropins alice):$(grep -c '^ExecStart=.*tehas-operator' "$etc/systemd/system/tehas-op-$a.service"):$(grep -c "tehas-af-$a.timer" "$db/enabled" || :)" "0:4:there:1:0"
 t_run "$bootstrap plugins alice --repo acme/widget --upstream direct"
-t_eq "$(dropins alice)" "4:there"
+t_eq "$(dropins alice):$(t_calls systemctl | grep -c disable || :)" "4:there:0"
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc:$(dropins alice):$(grep -c 'bootstrap: removed the drop ins' <<<"$t_out")" "0:4:there:0"
 upfresh && t_run "$bootstrap plugins alice --repo acme/widget $up"
-t_eq "$(dropins alice):$(tail -n 1 "$T/alice/.config/tehas/adapter-sock.env")" "4:there:TEHAS_ADAPTER_SOCK_DIR=$var/tehas/$a/sock"
+t_eq "$(dropins alice):$(tail -n 1 "$T/alice/.config/tehas/adapter-sock.env"):$(grep -c "tehas-af-$a.timer" "$db/enabled" || :)" "4:there:TEHAS_ADAPTER_SOCK_DIR=$var/tehas/$a/sock:1"
 t_run "$bootstrap plugins alice --upstream direct"
-t_eq "$t_rc:$(dropins alice):$(grep -c 'bootstrap: removed the drop ins' <<<"$t_out")" "0:4:there:0"
-t_run "$bootstrap plugins alice $up"
-t_eq "$t_rc:$(dropins alice)" "0:4:there"
+t_eq "$t_rc:$(dropins alice):$(grep -c 'bootstrap: removed the drop ins' <<<"$t_out"):$(t_calls systemctl | grep disable)" "0:4:there:0:disable --now tehas-af-$a.timer"
+rm -f "$T"/calls/* && t_run "$bootstrap plugins alice $up"
+t_eq "$t_rc:$(dropins alice):$(t_calls systemctl | grep ^enable)" "0:4:there:enable --now tehas-ad-$a.service tehas-op-$a.service tehas-af-$a.timer"
 t_case "the upgrade of a factory that stood alone since 2.1 gets the drop ins from the repository its installed unit carries, and hears the group word"
 fresh
 t_run "$bootstrap plugins alice --repo acme/widget"

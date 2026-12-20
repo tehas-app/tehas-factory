@@ -88,6 +88,7 @@ use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 use crate::config::Config;
 use crate::egress::config::app::{self, Reply as AppReply};
 use crate::egress::config::mint::DeskAnswer;
+use crate::egress::config::signin::{self, Answer as SignInAnswer};
 use crate::egress::config::Upstream;
 use crate::egress::{direct, Way};
 use crate::peer;
@@ -273,8 +274,10 @@ impl Minter for CycleMint {
 /// The host's side of the credential port: the desk that answers the
 /// five calls of the credential export, entering the component once per
 /// call, arming the gate with the call's values, and reading the taken
-/// row back into the end's item (tehas-app/tehas-factory#5179). The
-/// settings row's host is the only one that takes `for`.
+/// row back into the end's item (tehas-app/tehas-factory#5179). On an
+/// upstream row the App, the mint and the sign-in are the host's own
+/// questions of the gateway, and the component is entered for none of
+/// them. The settings row's host is the only one that takes `for`.
 pub struct CredentialDesk {
     rt: Arc<Runtime>,
     way: Option<Way>,
@@ -358,24 +361,16 @@ impl CredentialDesk {
         let Way::Upstream(up) = self.way.as_ref()? else {
             return None;
         };
-        let stamp = desk.stamp();
-        let Some(request) = stamp.request else {
-            return Some(AppReply::Unreachable(Sent::No, Cause::Unformed));
+        let (request, stamp) = match asked_under(desk) {
+            Ok(asked) => asked,
+            Err(cause) => return Some(AppReply::Unreachable(Sent::No, cause)),
         };
-        if stamp.resolved.is_empty() {
-            return Some(AppReply::Unreachable(Sent::No, Cause::NoAddress));
-        }
-        let now = SystemTime::now();
-        let now_secs = now
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        let secs = end.secs().min(now_secs + limits().request.as_secs() as i64);
-        let left = secs.saturating_sub(now_secs).max(1) as u64;
+        let (until, deadline) = leaves_by(end);
         let ask = app::App {
             request: Some(request),
             resolved: &stamp.resolved,
-            until: UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64),
-            deadline: Instant::now() + Duration::from_secs(left),
+            until,
+            deadline,
             answer: limits().answer,
             repository: self.rt.repository.as_deref(),
         };
@@ -383,18 +378,16 @@ impl CredentialDesk {
     }
 
     /// The host's own mint, asked of its upstream on an upstream row
-    /// (tehas-app/tehas-factory#5589): the one read-scope token the
-    /// gateway mints, asked the way the App is asked, under the call's
-    /// own id and the addresses its stamp names. The gateway answers of
-    /// the host's own repository alone, and the end names that project
-    /// with the answer's id and name, and the scope it minted: the
-    /// bound comes from the scope that was asked, never a constant.
-    /// The gateway serves three scope words, full, session and read,
-    /// and the desk asks it the one its callers prove with: a call
-    /// asking any other scope, or none, is refused before a socket
-    /// opens, Files among them, until the gateway serves it. This desk
-    /// mints no wider token than the gateway's one, and never a token
-    /// of one scope under the name of another.
+    /// (tehas-app/tehas-factory#5589), the way the App is asked, under
+    /// the call's own id and the addresses its stamp names. The gateway
+    /// answers of the host's own repository alone, and the end names
+    /// that project with the answer's id and name, and the scope it
+    /// minted: the bound comes from the scope that was asked, never a
+    /// constant. The desk asks two scopes: the reads its callers prove
+    /// with, and, on the settings row's host alone, the files reads the
+    /// settings are pulled with. A call asking any other scope, or none,
+    /// is refused before a socket opens, and no token of one scope goes
+    /// under the name of another.
     fn ask_mint(
         &self,
         up: &Upstream,
@@ -402,22 +395,16 @@ impl CredentialDesk {
         scope: Option<p::Scope>,
         end: At,
     ) -> Result<Item, p::Outcome> {
-        let Some(scope) = scope.filter(|s| matches!(s, p::Scope::Read)) else {
+        let Some(scope) = scope.filter(|s| match s {
+            p::Scope::Read => true,
+            p::Scope::Files => self.settings_row,
+            _ => false,
+        }) else {
             return Err(p::Outcome::Refused(p::Refusal::Unsupported));
         };
-        let stamp = desk.stamp();
-        let Some(request) = stamp.request else {
-            return Err(cred::outcome(Fault::Upstream(Sent::No, Cause::Unformed)));
-        };
-        if stamp.resolved.is_empty() {
-            return Err(cred::outcome(Fault::Upstream(Sent::No, Cause::NoAddress)));
-        }
-        let now = SystemTime::now();
-        let now_secs = now
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        let secs = end.secs().min(now_secs + limits().request.as_secs() as i64);
-        let left = secs.saturating_sub(now_secs).max(1) as u64;
+        let (request, stamp) =
+            asked_under(desk).map_err(|cause| cred::outcome(Fault::Upstream(Sent::No, cause)))?;
+        let (until, deadline) = leaves_by(end);
         let bound: Vec<(String, String)> = permissions(scope, false)
             .iter()
             .map(|(name, level)| (name.to_string(), level.to_string()))
@@ -426,8 +413,8 @@ impl CredentialDesk {
             request: Some(request),
             bound: &bound,
             resolved: &stamp.resolved,
-            until: UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64),
-            deadline: Instant::now() + Duration::from_secs(left),
+            until,
+            deadline,
             answer: limits().answer,
             repository: self.rt.repository.as_deref(),
         };
@@ -463,6 +450,83 @@ impl CredentialDesk {
             }
         }
     }
+
+    /// The person behind a finished sign-in, asked of the upstream on an
+    /// upstream row: the gateway holds the App's client secret, so the
+    /// host asks it for the exchange, and neither the component nor the
+    /// caller's holder is asked anything. A refused code ends
+    /// `Forbidden`, as the direct path ends it. One request and no
+    /// second: a code is spent by its first.
+    fn ask_sign_in(
+        &self,
+        up: &Upstream,
+        desk: &Desk,
+        args: &cred::Args,
+        end: At,
+    ) -> Result<Item, p::Outcome> {
+        let (Some(code), Some(back)) = (&args.code, &args.back) else {
+            return Err(p::Outcome::Refused(p::Refusal::Invalid));
+        };
+        let (until, deadline) = leaves_by(end);
+        let answer = asked_under(desk)
+            .map_err(|cause| Fault::Upstream(Sent::No, cause))
+            .and_then(|(request, stamp)| {
+                up.sign_in(&signin::SignIn {
+                    request: Some(request),
+                    code,
+                    back,
+                    resolved: &stamp.resolved,
+                    until,
+                    deadline,
+                    answer: limits().answer,
+                })
+            });
+        let (cause, why) = match answer {
+            Ok(SignInAnswer::Person(signed)) => return Ok(cred::end_signed_in(&signed)),
+            Ok(SignInAnswer::Refused) => return Err(p::Outcome::Forbidden),
+            Ok(SignInAnswer::NotYet) => (
+                Some(Cause::NotServed),
+                p::Outcome::Refused(p::Refusal::Unsupported),
+            ),
+            Err(Fault::Upstream(sent, cause)) => {
+                (Some(cause), cred::outcome(Fault::Upstream(sent, cause)))
+            }
+            Err(why) => (None, cred::outcome(why)),
+        };
+        if let Some(cause) = cause {
+            // Kept for the call's end and told in the host's own words,
+            // as the App's and the mint's are.
+            desk.clone().failed(cause);
+            (self.log)(format!("sign-in: {cause}"));
+        }
+        Err(why)
+    }
+}
+
+/// The stamp of the call in flight and its request id: every question
+/// the host asks of its upstream goes out under that id, to the stamp's
+/// addresses, and with either missing none can, for the named cause.
+fn asked_under(desk: &Desk) -> Result<([u8; 16], Stamp), Cause> {
+    let stamp = desk.stamp();
+    let request = stamp.request.ok_or(Cause::Unformed)?;
+    if stamp.resolved.is_empty() {
+        return Err(Cause::NoAddress);
+    }
+    Ok((request, stamp))
+}
+
+/// When a question of the host's own leaves by and stops waiting: the
+/// earlier of the call's `end` and the cap of a served call.
+fn leaves_by(end: At) -> (SystemTime, Instant) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let secs = end.secs().min(now + limits().request.as_secs() as i64);
+    let left = secs.saturating_sub(now).max(1) as u64;
+    (
+        UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64),
+        Instant::now() + Duration::from_secs(left),
+    )
 }
 
 /// The end of the host's own App answer, one row per kind, in the ends
@@ -555,11 +619,10 @@ impl CredentialHost for CredentialDesk {
             }
         }
         // On an upstream row the mint is the host's own to ask too: the
-        // gateway mints the one read-scope token and names its own
-        // repository alone, so a `for` naming another is refused before
-        // anything is asked, as the App's is. The component is entered
-        // for nothing of it, and the direct path keeps the rows and
-        // their laws (tehas-app/tehas-factory#5589).
+        // gateway names its own repository alone, so a `for` naming
+        // another is refused before anything is asked, as the App's is.
+        // The component is entered for nothing of it, and the direct path
+        // keeps the rows and their laws (tehas-app/tehas-factory#5589).
         if matches!(method, Method::Mint) {
             if let Some(Way::Upstream(up)) = self.way.as_ref() {
                 let own = self
@@ -572,6 +635,11 @@ impl CredentialHost for CredentialDesk {
                 }
                 return self.ask_mint(up, desk, args.scope, end);
             }
+        }
+        // And so is the sign-in's exchange there: only the gateway holds
+        // the client's secret, so the question below is never asked.
+        if let (Method::SignedIn, Some(Way::Upstream(up))) = (method, self.way.as_ref()) {
+            return self.ask_sign_in(up, desk, args, end);
         }
         // The exchange row of the sign-in reads the App's client from
         // the caller's holder: the desk asks the desk's own connection
@@ -898,6 +966,16 @@ fn credential_item(
             Ok(cred::end_signed_in(&signed))
         }
         Method::AppMade => {
+            // The component itself reads the status of the conversion:
+            // its verdict ends the call, so a site that does not know
+            // the code ends with the site's word and never with the
+            // hosts unread of a row that was left empty. The taken row
+            // answers the made App.
+            match answer.ok_or_else(unread)? {
+                Ok(shim::CredentialAnswer::Unit) => {}
+                Ok(_) => return Err(unread()),
+                Err(why) => return Err(why),
+            }
             let row = taken.ok_or_else(unread)?;
             // The made App's figure stands taken as a number, as the
             // row reads the answer's id: the end carries it as text,
@@ -1123,9 +1201,170 @@ fn rooted_for_person(call: &Call, reach: Option<&p::Reach>) -> bool {
                         !w.is_empty() && (key == w || key.starts_with(&w))
                     })
                 });
-            !names_one || matches!(var, Var::Instance(_))
+            !names_one
+                || matches!(var, Var::Instance(_))
+                || key == "name" && reach.is_some_and(|r| name_is_the_label(&route.path, r))
         })
     })
+}
+
+/// Whether a `name` variable of a route stands past a root that names
+/// the repository by both its words: there the `name` is the label's.
+/// A `name` that stands at a place of the root itself, or before it,
+/// names no label: the root's places belong to the instance alone.
+fn name_is_the_label(path: &str, reach: &p::Reach) -> bool {
+    let given: Vec<&str> = path.split('/').collect();
+    let is_name = |g: &&str| {
+        g.strip_prefix('{')
+            .and_then(|g| g.strip_suffix('}'))
+            .is_some_and(|w| w.eq_ignore_ascii_case("name"))
+    };
+    reach.roots.iter().any(|root| {
+        let t: Vec<&str> = root.path.split('/').collect();
+        t.iter().filter(|s| s.starts_with('{')).count() == 2
+            && t.len() < given.len()
+            && t.iter().zip(&given).all(|(x, g)| {
+                (x.starts_with('{') && g.starts_with('{')) || (!x.starts_with('{') && x == g)
+            })
+            && !given[..t.len()].iter().any(is_name)
+            && given[t.len()..].iter().any(is_name)
+    })
+}
+
+/// The allow test of the person rule: a route lies with the instance
+/// when its origin and path stand under one of the reach's roots and
+/// every variable place of such a root is held by a variable the
+/// instance holds, it is no persisted document and no search route and
+/// hits no search word, and every variable naming a repository or
+/// account holds the instance's word. The rule holds by itself: a root
+/// brace matched by no variable of the instance, be it a word of
+/// another repository or a name from the wire, opens nothing.
+fn lies_within(
+    origin: &str,
+    path: &str,
+    persisted: bool,
+    search_row: bool,
+    keys: &[String],
+    vars: &[(&String, bool)],
+    reach: &p::Reach,
+) -> bool {
+    if persisted || search_row {
+        return false;
+    }
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let given: Vec<&str> = path.split('/').collect();
+    let opens = reach.roots.iter().any(|root| {
+        let t: Vec<&str> = root.path.split('/').collect();
+        origin == root.origin
+            && given.len() >= t.len()
+            && t.iter()
+                .zip(&given)
+                .all(|(x, g)| x.starts_with('{') || x == g)
+            && t.iter().enumerate().all(|(i, x)| {
+                !x.starts_with('{')
+                    || given[i]
+                        .strip_prefix('{')
+                        .and_then(|g| g.strip_suffix('}'))
+                        .is_some_and(|w| {
+                            let w = fold(w);
+                            vars.iter().any(|(name, bound)| *bound && fold(name) == w)
+                        })
+            })
+    });
+    if !opens {
+        return false;
+    }
+    if let Some(field) = reach.search.as_ref().and_then(|s| s.field.as_deref()) {
+        let field = fold(field);
+        if given.iter().any(|s| {
+            let word = fold(s.split(';').next().unwrap_or(s));
+            !word.is_empty() && !s.starts_with('{') && word == field
+        }) {
+            return false;
+        }
+    }
+    if let Some(key) = reach.search.as_ref().and_then(|s| s.key.as_deref()) {
+        let key = fold(key);
+        if keys.iter().any(|q| fold(q) == key) {
+            return false;
+        }
+    }
+    vars.iter().all(|(name, bound)| {
+        let key = fold(name);
+        let names_one = matches!(
+            key.as_str(),
+            "owner" | "name" | "namewithowner" | "login" | "user" | "username"
+        ) || key.starts_with("repo")
+            || reach.locators.iter().any(|w| {
+                let w = fold(w);
+                !w.is_empty() && (key == w || key.starts_with(&w))
+            });
+        !names_one || *bound || key == "name" && name_is_the_label(path, reach)
+    })
+}
+
+/// Whether a planned route of a served method lies with the instance.
+fn route_lies(r: &Route, reach: &p::Reach) -> bool {
+    let keys: Vec<String> = r.query.iter().map(|(k, _)| k.clone()).collect();
+    let vars: Vec<(&String, bool)> = r
+        .vars
+        .iter()
+        .map(|(n, v)| (n, matches!(v, Var::Instance(_))))
+        .collect();
+    lies_within(
+        &r.origin,
+        &r.path,
+        r.persisted.is_some(),
+        false,
+        &keys,
+        &vars,
+        reach,
+    )
+}
+
+/// Whether a row of the entry naming a served method lies with the
+/// instance: a row like `GET /user/{id}` stands under no root and falls.
+fn row_lies(r: &p::Exact, reach: &p::Reach) -> bool {
+    let doc = reach.persisted.as_ref();
+    let stored =
+        doc.is_some_and(|d| d.origin == r.origin && d.path == r.path && r.method == "POST");
+    let keys: Vec<String> = r.keys.keys().cloned().collect();
+    let vars: Vec<(&String, bool)> = r
+        .vars
+        .iter()
+        .map(|(n, v)| (n, v.source == p::Source::Instance))
+        .collect();
+    lies_within(
+        &r.origin,
+        &r.path,
+        stored,
+        r.search == Some(true),
+        &keys,
+        &vars,
+        reach,
+    )
+}
+
+/// The gate's route of a person row of the vetted entry: the row's own
+/// template and method, its body the writer's cap.
+fn person_row(row: &p::Exact) -> Route {
+    let write = matches!(row.method.as_str(), "POST" | "PATCH" | "PUT" | "DELETE");
+    Route {
+        origin: row.origin.clone(),
+        method: row.method.clone(),
+        path: row.path.clone(),
+        vars: Vec::new(),
+        query: Vec::new(),
+        body: write.then_some(REST_WRITE_BODY),
+        write,
+        idempotent: !write,
+        persisted: None,
+    }
 }
 
 impl Data {
@@ -1223,6 +1462,58 @@ impl Data {
         })
     }
 
+    /// The person's plan of a served method, its routes read by the allow
+    /// test: without person rows the call goes whole only while every
+    /// planned route and every entry row of another class naming it lies,
+    /// the call standing rooted; with them, on the rows and the allowed
+    /// planned routes alone. A person row with vars or keys refuses whole.
+    fn person_call(&self, name: &str, args: Values<'_>) -> Option<Call> {
+        let table = self.table.as_ref()?;
+        let reach = table.reach.as_ref()?;
+        let fits = |w: &str| w == name || w.replace('_', "-") == name.replace('_', "-");
+        let names = |ms: &[String]| ms.iter().any(|m| fits(m));
+        let person = |r: &&p::Exact| r.credential == p::Class::Person;
+        let rows: Vec<Route> = reach
+            .exact
+            .iter()
+            .filter(|r| names(&r.methods) && person(r))
+            .map(person_row)
+            .collect();
+        let carries = reach
+            .exact
+            .iter()
+            .any(|r| names(&r.methods) && person(&r) && !(r.vars.is_empty() && r.keys.is_empty()));
+        let exact_bad = reach
+            .exact
+            .iter()
+            .any(|r| names(&r.methods) && !person(&r) && !row_lies(r, reach));
+        let mut call = table.call(name, args)?;
+        call.credential = Credential::Person;
+        let refuse = if rows.is_empty() {
+            !(call.routes.iter().all(|r| route_lies(r, reach))
+                && rooted_for_person(&call, Some(reach))
+                && !exact_bad)
+        } else if exact_bad || carries {
+            true
+        } else {
+            call.routes.retain(|r| route_lies(r, reach));
+            call.routes.extend(rows);
+            call.writes = call
+                .routes
+                .iter()
+                .filter(|r| r.write)
+                .count()
+                .try_into()
+                .ok()?;
+            false
+        };
+        if refuse {
+            call.routes.clear();
+            call.writes = 0;
+        }
+        Some(call)
+    }
+
     /// The entry of a port call, bound to end by `end`: the gate's call of
     /// the last entry ends, and this one begins with the call of the port
     /// method `method` names from the table, its variables filled from
@@ -1240,6 +1531,21 @@ impl Data {
             .and_then(|(_, args)| args("id"))
             .filter(|v| v.len() == 1)
             .map(|mut v| v.remove(0));
+        // The person rule, its own step above the standing arm: where the
+        // desk lends a person and the method is one a person is served,
+        // the call takes the plan of `Data::person_call`.
+        let mut planned = None;
+        let handed = self.desk.person();
+        #[cfg(test)]
+        let handed = handed.or_else(|| self.test_person.clone());
+        if !self.stranger && handed.is_some() {
+            planned = method.and_then(|(m, args)| {
+                let (port, method) = m.split_once('.')?;
+                tehas_adapter_api::lend::serves_person(port, method)
+                    .then(|| self.person_call(m, args))
+                    .flatten()
+            });
+        }
         // The five credential calls are the host's credential port's
         // alone: whatever a component, a caller on the socket or a
         // plugin asks by a credentials word, no route of it begins, for
@@ -1293,11 +1599,14 @@ impl Data {
             call.routes.clear();
             call.writes = 0;
         }
+        // The person's plan stands over the call the table named.
+        let carried = planned.is_some();
+        call = planned.unwrap_or(call);
         #[cfg(test)]
         {
             self.last = Some(call.clone());
         }
-        let person = rooted.then_some(lent).flatten();
+        let person = (carried || rooted).then_some(lent).flatten();
         #[cfg(test)]
         {
             self.lent_person = person.clone();
@@ -1692,7 +2001,7 @@ impl Given for Data {
 
     /// The comment-edit entry alone brings the factory's own account id:
     /// the gate takes it as the call begins, for the rule that holds a
-    /// comment write to the author GitHub's answer named.
+    /// comment write to the author the site's answer named.
     fn owner(&mut self, bot: Option<std::num::NonZeroU64>) {
         self.owner = bot;
     }
@@ -1709,8 +2018,10 @@ impl Given for Data {
     /// proved: the component's word of the level and the account rides
     /// no row here. An argument that speaks no account number reads no
     /// pair: a refusal, never a silence dressed as a result
-    /// (tehas-app/tehas-factory#5243).
-    fn standing_read(&self, asked: &str) -> Option<shim::StandingRead> {
+    /// (tehas-app/tehas-factory#5243). Where the caller asked under a
+    /// login, the rows answer that login too, letter case aside
+    /// (tehas-app/tehas-factory#5587).
+    fn standing_read(&self, asked: &str, login: Option<&str>) -> Option<shim::StandingRead> {
         let Ok(asked) = asked.parse::<u64>() else {
             return Some(shim::StandingRead::Missing);
         };
@@ -1720,6 +2031,7 @@ impl Given for Data {
             reach,
             taken,
             asked,
+            login,
             self.gate.credential_unread(),
         ))
     }
@@ -2692,6 +3004,9 @@ mod author_tests;
 mod replay_tests;
 
 #[cfg(test)]
+mod route_words_laws;
+
+#[cfg(test)]
 mod answer_tests;
 
 #[cfg(test)]
@@ -2707,7 +3022,13 @@ mod pinworld_downloads;
 mod end_laws;
 
 #[cfg(test)]
+mod person_laws;
+
+#[cfg(test)]
 mod pinworld_laws;
+
+#[cfg(test)]
+mod page_laws;
 
 #[cfg(test)]
 mod tests {
@@ -3108,6 +3429,175 @@ mod tests {
         };
         let got = wh::Host::request(&mut d.gate, asked);
         assert!(got.is_err(), "a call that never began sends nothing");
+    }
+
+    /// The person laws' table: the entry's one root of the instance's
+    /// repository and one planned write method, its route as the law
+    /// names it.
+    fn person_law_data(route: tehas_adapter_api::http::grant::Route) -> Data {
+        let reach = tehas_ports::Reach {
+            roots: vec![tehas_ports::Root {
+                origin: "up".to_string(),
+                path: "/repos/{owner}/{repo}".to_string(),
+                barred: vec!["repos".to_string(), "networks".to_string()],
+            }],
+            locators: Vec::new(),
+            exact: Vec::new(),
+            chosen: Vec::new(),
+            persisted: None,
+            search: None,
+            authored: None,
+            answers: None,
+            headers: Default::default(),
+        };
+        let fills = vec![Fill::Loaded; route.vars.len()];
+        let mut methods = BTreeMap::new();
+        methods.insert(
+            "tickets.file".to_string(),
+            Routed {
+                credential: Credential::Factory,
+                writes: 1,
+                routes: vec![Planned {
+                    operation: String::new(),
+                    route,
+                    fills,
+                    sink: None,
+                }],
+            },
+        );
+        let table = Arc::new(Table {
+            origins: Vec::new(),
+            repository: None,
+            reach: Some(reach),
+            uses_instance: false,
+            methods,
+            carrier: None,
+        });
+        Data::new(
+            "p",
+            "tehas-app/tehas-factory",
+            Some(table),
+            &[],
+            Desk::new(limits().renew),
+            Way::Direct(direct::Direct::empty()),
+        )
+        .expect("the data starts")
+    }
+
+    /// The allow test holds by itself: a `name` from the wire standing
+    /// at the root's own place is no label, and the method goes whole
+    /// nowhere, planning no route.
+    #[test]
+    fn a_name_from_the_wire_at_the_roots_place_refuses_the_whole_method() {
+        let mut route = plain_route("/repos/{owner}/{name}/issues");
+        route.method = "POST".to_string();
+        route.write = true;
+        route.idempotent = false;
+        route.body = Some(1024);
+        route.vars = vec![
+            (
+                "owner".to_string(),
+                tehas_adapter_api::http::grant::Var::Instance("tehas-app".to_string()),
+            ),
+            (
+                "name".to_string(),
+                tehas_adapter_api::http::grant::Var::Adapter(
+                    tehas_adapter_api::http::grant::Type::Text(100),
+                ),
+            ),
+        ];
+        let none = |_name: &str| None;
+        let call = person_law_data(route).person_call("tickets.file", &none);
+        let call = call.expect("the plan is made and refused");
+        assert!(
+            call.routes.is_empty() && call.writes == 0,
+            "a name from the wire at the root's place is no label"
+        );
+    }
+
+    /// A route that fills the root's braces with words of another
+    /// repository refuses the whole method: the rule of the instance's
+    /// word holds by itself, not only at the gate's filled path.
+    #[test]
+    fn a_literal_of_another_repository_refuses_the_whole_method() {
+        let mut route = plain_route("/repos/other/place/issues");
+        route.method = "POST".to_string();
+        route.write = true;
+        route.idempotent = false;
+        route.body = Some(1024);
+        let none = |_name: &str| None;
+        let call = person_law_data(route).person_call("tickets.file", &none);
+        let call = call.expect("the plan is made and refused");
+        assert!(
+            call.routes.is_empty() && call.writes == 0,
+            "words of another repository at the root's places open nothing"
+        );
+    }
+
+    /// An `owner` from the wire refuses the whole method, wherever else
+    /// the route stands with the instance.
+    #[test]
+    fn an_owner_from_the_wire_refuses_the_whole_method() {
+        let mut route = plain_route("/repos/{owner}/{repo}/issues");
+        route.method = "POST".to_string();
+        route.write = true;
+        route.idempotent = false;
+        route.body = Some(1024);
+        route.vars = vec![
+            (
+                "owner".to_string(),
+                tehas_adapter_api::http::grant::Var::Adapter(
+                    tehas_adapter_api::http::grant::Type::Login,
+                ),
+            ),
+            (
+                "repo".to_string(),
+                tehas_adapter_api::http::grant::Var::Instance("tehas-factory".to_string()),
+            ),
+        ];
+        let none = |_name: &str| None;
+        let call = person_law_data(route).person_call("tickets.file", &none);
+        let call = call.expect("the plan is made and refused");
+        assert!(
+            call.routes.is_empty() && call.writes == 0,
+            "an owner from the wire is no word of the instance"
+        );
+    }
+
+    /// The label route of the writers goes whole under the person: a
+    /// `name` past the root's length, its braces elsewhere held by the
+    /// instance, is the label's own and rides.
+    #[test]
+    fn the_label_route_of_the_writers_goes_whole_under_the_person() {
+        let mut route = plain_route("/repos/{owner}/{repo}/labels/{name}");
+        route.method = "PATCH".to_string();
+        route.write = true;
+        route.idempotent = false;
+        route.body = Some(1024);
+        route.vars = vec![
+            (
+                "owner".to_string(),
+                tehas_adapter_api::http::grant::Var::Instance("tehas-app".to_string()),
+            ),
+            (
+                "repo".to_string(),
+                tehas_adapter_api::http::grant::Var::Instance("tehas-factory".to_string()),
+            ),
+            (
+                "name".to_string(),
+                tehas_adapter_api::http::grant::Var::Adapter(
+                    tehas_adapter_api::http::grant::Type::Label,
+                ),
+            ),
+        ];
+        let none = |_name: &str| None;
+        let call = person_law_data(route).person_call("tickets.file", &none);
+        let call = call.expect("the plan is made");
+        assert_eq!(
+            call.routes.len(),
+            1,
+            "a name past the root's length is the label's and rides"
+        );
     }
 
     /// The rooted person call reaches the wire under their token: the
@@ -3667,6 +4157,32 @@ mod tests {
         let client = made.client.expect("the row named a client");
         assert_eq!(client.id, "Iv1.abc123");
         assert_eq!(client.secret.expose(), "s3cr3t-v4lu3");
+    }
+
+    /// The direct path's conversion (tehas-app/tehas-factory#5240): the
+    /// component reads the status of the conversion itself, and its word
+    /// ends the call. A site that does not know the code ends with the
+    /// site's word, and the row that stayed empty never turns it into
+    /// the hosts unread.
+    #[test]
+    fn a_refused_conversion_ends_with_the_components_word_not_the_hosts_unread() {
+        for why in [
+            p::Outcome::NotFound,
+            p::Outcome::Forbidden,
+            p::Outcome::SignedOut,
+        ] {
+            assert_eq!(
+                credential_item(
+                    Method::AppMade,
+                    Some(Err(why.clone())),
+                    None,
+                    "acme/widgets",
+                    None
+                ),
+                Err(why),
+                "the component's own word ends the made-app call"
+            );
+        }
     }
 
     #[test]

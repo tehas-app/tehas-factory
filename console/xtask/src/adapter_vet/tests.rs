@@ -773,6 +773,45 @@ fn a_person_row_under_a_factory_method_is_refused() {
     said_idle(&refusals, "/v9/diary");
 }
 
+#[test]
+fn a_person_row_at_a_person_route_under_a_person_list_method_is_read_used() {
+    // One arm decides the person rows, the host's own list and nothing
+    // else: the route at the place wears person, a method of the row
+    // lists the route's operation, and the host serves that method to a
+    // person's handle. The method may carry another credential, as the
+    // published identity method does: the row is the person's, the
+    // table's methods word says how the host answers it, and the host
+    // list says whether a person may ask it at all. The published
+    // second GET user row of the person stands used this way.
+    let refusals = place_check(
+        "/v9/diary/{key}",
+        "person",
+        "person",
+        ("identity.me", "factory"),
+        "Diary",
+    );
+    assert!(
+        refusals.is_empty(),
+        "the person row its host list serves stands used: {refusals:?}"
+    );
+}
+
+#[test]
+fn a_person_row_under_a_person_method_outside_the_host_list_is_refused() {
+    // The other way of the same arm: the list admits, nothing else. A
+    // method that itself wears person does not carry a person row: the
+    // host would refuse the call under a lent person token before
+    // anything is sent, and an idle row is refused.
+    let refusals = place_check(
+        "/v9/ledger/{key}",
+        "person",
+        "person",
+        ("ledger.read", "person"),
+        "Ledger",
+    );
+    said_idle(&refusals, "/v9/ledger");
+}
+
 /// The root's arm answers a deep path by name and asks no credential:
 /// only a read of the factory's own credential may join under one unseen.
 #[test]

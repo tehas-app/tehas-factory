@@ -1746,6 +1746,18 @@ impl World {
         run(c)
     }
 
+    /// One poll started and left to the law, what it says in `poll.out`.
+    pub fn poll_begun(&self) -> std::process::Child {
+        let out = File::create(self.t.join("poll.out")).unwrap();
+        self.command(&self.t.join("front/bin/tehasbot").to_string_lossy())
+            .arg("dispatch")
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap()
+    }
+
     /// One poll: `tehasbot dispatch`.
     pub fn poll(&self) -> Run {
         self.dispatch(&[])
@@ -3299,6 +3311,20 @@ pub fn slot_lines(world: &tehas_ports::fake::World, w: &World) -> Vec<String> {
     ]
 }
 
+/// As [`served_world`], with the site refusing the ask for a text's files:
+/// every `attachments_in` answers with `fault` and nothing else changes.
+pub fn served_world_ask_faults(
+    world: &tehas_ports::fake::World,
+    name: &str,
+    slots: u32,
+    fault: tehas_ports::fake::Fault,
+) -> (World, tehas_adapter_api::serve::Served) {
+    let fake = tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(world))
+        .on_attachments_in(fault);
+    let site = std::sync::Arc::new(CleanIds::new(std::sync::Arc::new(fake)));
+    served_over(site, world, name, slots)
+}
+
 pub fn served_world(
     world: &tehas_ports::fake::World,
     name: &str,
@@ -3306,6 +3332,15 @@ pub fn served_world(
 ) -> (World, tehas_adapter_api::serve::Served) {
     let fake = std::sync::Arc::new(tehas_ports::fake::FakeSite::new(world));
     let site = std::sync::Arc::new(CleanIds::new(fake));
+    served_over(site, world, name, slots)
+}
+
+fn served_over(
+    site: std::sync::Arc<dyn tehas_ports::Site>,
+    world: &tehas_ports::fake::World,
+    name: &str,
+    slots: u32,
+) -> (World, tehas_adapter_api::serve::Served) {
     let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
     let w = World::new(name);
     // No stub gh: the denied one is the first on the PATH.

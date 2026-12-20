@@ -180,7 +180,16 @@ without it), and nothing else: no Docker socket, no SSH key, no token, nothing f
 `~/.config/tehas` but the keys. With `TEHAS_MCP_CHECKOUT` set, it is also
 given that directory at `/checkout` and `~/tehas/run/mcp-fetch` at
 `/run/tehas/fetch`, both read only, and `--checkout /checkout
---checkout-fetch /run/tehas/fetch/fetch.sock`.
+--checkout-fetch /run/tehas/fetch/fetch.sock`. When the instance's adapter
+host stands installed, the folder of the server's own adapter socket,
+`/var/lib/tehas/<id>/mcp` (made by `bootstrap.sh plugins`, mode 2711,
+holding that one socket), is given too at `/run/tehas/adapter` read only,
+with `--adapter-dir /run/tehas/adapter`: the links are read at the one
+socket inside the folder, and nothing of the folder of the five caller
+sockets enters the container. Where the host stands installed and cannot
+be answered, the server says so once in its log and leaves the links out;
+a server started before the adapter host has ever started is given no
+mount, and the command that starts it says so.
 It is on a network of its own, `tehas-mcp`,
 made without masquerade, so it cannot reach the internet; the host itself is
 still one hop away. The command makes the network, and refuses to start on a

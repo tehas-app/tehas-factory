@@ -2070,10 +2070,10 @@ The rest is library code that nothing in core calls yet:
 
 | Kept | Where | For |
 | --- | --- | --- |
-| The store of an item's files and the page writer | `console/items` | the lab plugin |
+| The store of an item's files and the page writer; its caller hands it a blueprints handle with read scope; the zip by address | `console/items` | the lab plugin |
 | Which open issues carry a mark from an allowed account | `console/core/src/issue_feed.rs` | the lab plugin |
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
-| Fetch, limits, sniff, zip unpack and manifest; zip by address | `console/attach` | the lab and `given` plugins |
+| Fetch, limits, sniff, zip unpack and manifest | `console/attach` | the lab and `given` plugins |
 | The describe prompt and its quoting | `console/describe` | the `given` plugin |
 | The wiki's collector, check and render | `console/wiki-collect`, `console/wiki-render` | the `wiki` plugin |
 | The mesh read | `console/mesh-feed` | the `energy` plugin |
@@ -2089,11 +2089,13 @@ release while the selector is unset, empty, or names that default.
 
 The adapter has no switch. `TEHAS_ADAPTER` is its selector, one for every
 role: unset, empty, or the one plugin name the release's default entries
-carry selects the adapter the release names as its default, and choosing
+carry selects the adapter the release names as its default, and `off` and
+`0`, the words the 2.0 manual wrote for that default, load as unset
+(tehas-app/tehas-factory#5110). Choosing
 that default by its name does what the line taken out does. The name is
 the entry's own word, never the label it shows a screen. This release takes
-no other value: any value,
-`on`, `off`, `1` and `0` among them, and any `plugin:` form, stops every
+no other value: any other value,
+`on` and `1` among them, and any `plugin:` form, stops every
 command with exit 78 and names `TEHAS_ADAPTER` with the reason, a line
 naming the one value it takes, before any call or write. Values are only added within 2.x: a value refused today may
 be accepted by a later 2.x release, and a value once accepted never changes
@@ -2190,8 +2192,19 @@ writes them on it; the host then loads them when it starts, the
 certificate and its key as systemd credentials, stops with exit 78 when
 one is missing or malformed. With an upstream named the host sends
 through it, over the pinned mutual TLS those files hold, the requests
-its adapters make and the token mint the factory asks for; with
-`direct` it sends nothing to an upstream.
+its adapters make, the token mint the factory asks for, and the code of
+a person's sign-in to the plugins' views; with
+`direct` it sends nothing to an upstream. The gateway holds the App's
+client secret and trades the code with it, so the factory needs no
+secret of its own for the sign-in. A code works once, and the host sends
+it once: after a failed sign-in the person signs in again. Signing in to
+the workshop goes this way too. The adapter host's log names the cause:
+`sign-in: upstream request unformed` comes from an industry too old to
+know the exchange, which has to be upgraded, and `sign-in: upstream does
+not serve it` from one that holds no sign-in client, where the App's
+client id and client secret are set in the industry's secrets. A token
+that only reads files is minted on the adapter host of the settings
+repository alone, and for that repository alone.
 
 - `tehas api --json` has the words `adapter-upstream` and
   `adapter-upstream-login` in `features`.

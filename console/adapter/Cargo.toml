@@ -62,6 +62,10 @@ sha2 = "0.10"
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+# The route-words laws ride the shim's own entry supply (src/host/
+# route_words_laws.rs): the same crate the host links, opened by the
+# default-off `law-entries` feature (tehas-app/tehas-factory#5608).
+tehas-adapter-api = { path = "../adapter-api", features = ["law-entries"] }
 # The laws write their fixture components from the world's own WIT, the
 # way the component's own build does: WAT for the core module, the world's
 # types around it (tests/fixture).

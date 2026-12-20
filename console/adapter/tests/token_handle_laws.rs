@@ -77,6 +77,9 @@ impl Keys for Wrap {
     fn secret_in(&self, bytes: &[u8]) -> bool {
         self.0.secret_in(bytes)
     }
+    fn longest_secret(&self) -> usize {
+        self.0.longest_secret()
+    }
     fn stamp(&self) -> Stamp {
         self.0.stamp()
     }

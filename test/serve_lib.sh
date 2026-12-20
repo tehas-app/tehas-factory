@@ -20,7 +20,14 @@ fi
 
 # The directory the sockets of the case stand in: exported, as the sourcing
 # tests read it to place the run's sockets and to read the served account.
-export SERVE_DIR=$T/site
+# The root stands where the whole socket path fits sun_path: the temp base
+# where it and the deepest socket path of a case hold within 107, else /tmp,
+# as the Rust laws of the child choose it (tehas-app/tehas-factory#5580).
+T_SOCK_ROOT=${TMPDIR:-/tmp}
+[ $(( ${#T_SOCK_ROOT} + 62 )) -lt 107 ] || T_SOCK_ROOT=/tmp
+T_SOCK=$(mktemp -d "$T_SOCK_ROOT/ts-XXXXXX")
+trap 'rm -rf "$T" "$T_SOCK"' EXIT
+export SERVE_DIR=$T_SOCK/site
 
 # t_serve <world.json>: answer the ports from the world until the case
 # ends it. The run is given the directory by TEHAS_ADAPTER_SOCK_DIR and
@@ -105,7 +112,7 @@ if [ -z "\$sock" ] || [ -z "\$owner" ] || [ -z "\$name" ] || [ "\$owner" = "\$fo
   echo "plant: --child asks no socket or --for names no owner/name (\$forw)" >&2
   exit 64
 fi
-d=\$(mktemp -d "$T/child-XXXXXX")
+d=\$(mktemp -d "$T_SOCK/child-XXXXXX")
 s="\$d/\$owner/\$name"  # the caller reads the child's sockets under the project's two steps
 mkdir -p "\$s"
 # The child host binds only where no group or other may write, as its own

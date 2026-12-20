@@ -1,12 +1,15 @@
 //! What the poll reads off an issue's own text: the hash an approval binds
-//! (tehas_core::approval), the files its body names (tehas_core::size), and the
-//! attachments it links or promises (console/attach).
+//! (tehas_core::approval), the files its body names (tehas_core::size), and
+//! the links and promises of attachments the text itself shows. Which links
+//! the site holds as its files is the site's own word, asked on the
+//! blueprints port at the queue read.
 
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::{LazyLock, OnceLock};
 pub use tehas_core::approval::{body_sha256, body_sum, title_sha256, title_sum};
+
 /// The info string of the block, the one name the reader of a body and the
 /// writer of one both use.
 pub use tehas_core::plan::SPEC_INFO;
@@ -16,15 +19,36 @@ pub fn size_files(body: &str, max_bytes: usize, max_lines: usize) -> usize {
     tehas_core::size::files(body.as_bytes(), max_bytes, max_lines)
 }
 
-/// Every attachment link in a text.
-pub fn links(text: &str) -> usize {
-    link_list(text).len()
-}
+/// The shape of a link of the site's storage, kept here for the two reads
+/// that split a text on their own: the start's record of the links its body
+/// held, and the plan's check that the brief approved every link the new
+/// body holds. It is a text splitter and nothing more: which links the site
+/// holds as its files is the site's own word, asked on the blueprints port
+/// at the queue read. Nothing fetches by this shape, and no start is judged
+/// by it. Two decisions still turn on it: the plan's check refuses a plan
+/// whose body links what the brief did not hold, and the links the start
+/// writes into its record are what the cycle's checker with a record may
+/// take: a record that names links starts no checker without the program.
+/// tehas-app/tehas-factory#5613 is filed to take those two onto the site's
+/// word too.
+const LINK_RULE: &str = r"https://(?:github\.com/user-attachments/(?:assets|files)/|github\.com/\.*[A-Za-z0-9_-][A-Za-z0-9_.-]*/\.*[A-Za-z0-9_-][A-Za-z0-9_.-]*/(?:assets|files)/[0-9]+/|user-images\.githubusercontent\.com/)\.*(?:[A-Za-z0-9_~&=+-]|%(?:[013-46-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))(?:[A-Za-z0-9._~?&=+-]|%(?:[013-46-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))*(?:/\.*(?:[A-Za-z0-9_~&=+-]|%(?:[013-46-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))(?:[A-Za-z0-9._~?&=+-]|%(?:[013-46-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-d]|5[0-9ABabD-Fd-f]))*)*";
 
-/// The attachment links, each once, in the order the text has them, by the
-/// one link rule of console/attach.
+static LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(LINK_RULE).unwrap());
+
+/// The links of the site's storage in a text, each once, in the order the
+/// text has them: what the start records and the plan's check compares,
+/// where the caller already owns the found set. Which of a text's links the
+/// site holds as its files is the site's own word, asked on the blueprints
+/// port at the queue read. What still turns on this split is named beside
+/// the rule above (tehas-app/tehas-factory#5613).
 pub fn link_list(text: &str) -> Vec<String> {
-    attach::link::links(text)
+    let mut out: Vec<String> = Vec::new();
+    for m in LINK_RE.find_iter(text) {
+        if !out.iter().any(|have| have == m.as_str()) {
+            out.push(m.as_str().to_string());
+        }
+    }
+    out
 }
 
 /// The `pi-spec v1` block a lean start needs, asked of an issue's body. The
@@ -226,8 +250,8 @@ pub(crate) fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// The word a text of the answer promises when
-/// none of its texts links an attachment.
+/// The word a text of the answer promises, read as a text alone: whether
+/// the site lists files of it is the judge's question, asked of the site.
 pub fn promise(answer: &Value) -> Option<String> {
     let mut texts = Vec::new();
     strings(answer, &mut texts);
@@ -237,9 +261,6 @@ pub fn promise(answer: &Value) -> Option<String> {
 /// promise over the texts of an answer, in the order it walks them.
 pub fn promise_of<T: AsRef<str>>(texts: &[T]) -> Option<String> {
     let texts: Vec<&str> = texts.iter().map(AsRef::as_ref).collect();
-    if texts.iter().any(|t| links(t) > 0) {
-        return None;
-    }
     // jq writes the word as JSON: a form feed comes out as the two
     // characters \f, and any other control character as an escape the bash
     // refuses.
@@ -310,17 +331,6 @@ mod tests {
             promise(&json!({"body": "The Mockup goes here."})).as_deref(),
             Some("Mockup goes here")
         );
-    }
-
-    #[test]
-    fn a_text_that_links_an_attachment_answers_for_them_all() {
-        for v in [
-            json!({"body": "SCREENSHOT GOES HERE: ![s](https://github.com/user-attachments/assets/aa)"}),
-            json!({"title": "SCREENSHOT GOES HERE",
-                "body": "See ![s](https://github.com/user-attachments/files/9/spec.md)."}),
-        ] {
-            assert_eq!(promise(&v), None, "{v}");
-        }
     }
 
     #[test]
@@ -762,12 +772,6 @@ mod tests {
         assert_eq!(
             promise(&json!({"body": "SCREENSHOT\u{c}GOES HERE"})).as_deref(),
             Some("SCREENSHOT\\fGOES HERE")
-        );
-        assert_eq!(
-            promise(
-                &json!({"body": "image goes here ![a](https://github.com/user-attachments/assets/0f3e-41)"})
-            ),
-            None
         );
     }
 }

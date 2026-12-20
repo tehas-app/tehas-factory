@@ -44,6 +44,7 @@ use x509_cert::Certificate;
 pub(crate) mod app;
 pub(crate) mod mint;
 pub(crate) mod send;
+pub(crate) mod signin;
 
 #[cfg(test)]
 pub(crate) mod tests;

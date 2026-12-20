@@ -8,7 +8,7 @@
 use super::file::{self, Filed};
 use super::turn::{self, Turn};
 use super::{descriptor, update};
-use crate::{account, attach, github, label, review};
+use crate::{account, attach, label, review};
 use std::env;
 use std::fs;
 use std::io::Read;
@@ -591,11 +591,13 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     let images_given = format!("{tree}.images");
     let images_inside = format!("{repo}.images");
 
-    // The tokens of the turn's container, from the one owner: they stay
-    // in the kept folders on the host, which the container's git asks
-    // through its credential helper; no token goes to the container by
-    // name, by argument or by environment.
-    github::give_session_tokens("tehas plan")?;
+    // The session's token for the turn's container, had from the token
+    // command: it stays in the kept folder on the host, which the
+    // container's git asks through its credential helper; no token goes
+    // to the container by name, by argument or by environment, and no
+    // token of the App's own and none of the load stands in the
+    // environment any child inherits.
+    crate::session::tokens("tehas plan")?;
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
     if w.brief.is_empty() && chose_update(&w.keep, &w.answer) {
@@ -988,34 +990,33 @@ mod tests {
         assert_eq!(rc, 78);
     }
 
-    const LAW_APP: &str = "ghs_law_app_token";
     const LAW_SESSION: &str = "ghs_law_session_token";
-    const LAW_CYCLE: &str = "ghs_law_cycle_token";
+    /// The load's own App token, which the road must take out of the
+    /// environment: no load token stands in any child of a session.
+    const LAW_LOAD: &str = "ghs_law_load_token";
 
-    /// One kept token: the file pair the mint and the App read back, with
-    /// the upstream mark when it stands on the upstream's side.
-    fn plant(home: &Path, which: tehas_core::home::TokenDir, token: &str, upstream: bool) {
-        let dir = tehas_core::home::Home::new(home.to_path_buf()).token_dir(which);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("user"), "tehas-bot[bot]\n").unwrap();
-        fs::write(dir.join("token"), format!("{token}\n")).unwrap();
-        let until = tehas_core::time::now() + 3600;
-        fs::write(dir.join("token.expires"), until.to_string()).unwrap();
-        if upstream {
-            fs::write(dir.join("token.upstream"), "1\n").unwrap();
-        }
+    /// The token command of the law's home: the stub the law wrote beside
+    /// the console's place, recording each ask in `asked`.
+    fn law_console(home: &Path, body: &str) {
+        tehas_core::testing::write_exe(home.join("console"), body).unwrap();
     }
 
-    /// The child of this test binary runs `github::give_session_tokens`
-    /// with the law's home and path: the home goes into the child's
-    /// environment, as a process-wide set_var in the parallel run would
-    /// race any other test that reads it. The child says one `rc=` line
-    /// the law reads.
+    /// The child of this test binary runs the session road with the law's
+    /// home and token command: the home goes into the child's environment,
+    /// as a process-wide set_var in the parallel run would race any other
+    /// test that reads it. The child says one `rc=` line the law reads.
     fn tokens_cmd(home: &Path) -> std::process::Command {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        tokens_cmd_from(&std::env::current_exe().unwrap(), home)
+    }
+
+    /// The same child run from a program of the law's own choosing, so a
+    /// law can stand a copy of the test binary in the place of the console
+    /// beside itself, as an installed host has it.
+    fn tokens_cmd_from(exe: &Path, home: &Path) -> std::process::Command {
+        let mut cmd = std::process::Command::new(exe);
         cmd.args([
             "--exact",
-            "plan::start::tests::the_child_holds_the_plan_tokens",
+            "plan::start::tests::the_child_walks_the_plan_session_road",
             "--nocapture",
         ])
         .env("TEHAS_PLAN_TOKEN_CHILD", "1")
@@ -1024,9 +1025,11 @@ mod tests {
         .env("TEHAS_REPO", "acme/widget")
         .env("TEHAS_ADAPTER_APP_ID", "77")
         .env("TEHAS_ADAPTER_RENEW_EVERY", "3600")
+        .env("TEHAS_CONSOLE", home.join("console"))
+        .env("GH_TOKEN", LAW_LOAD)
+        .env_remove("TEHAS_CONSOLE_CMD")
         .env_remove("TEHAS_ADAPTER_UPSTREAM")
         .env_remove("TEHAS_ADAPTER_SOCK_DIR")
-        .env_remove("GH_TOKEN")
         .env_remove(sandbox::CYCLE_TOKEN)
         .stdin(std::process::Stdio::null());
         cmd
@@ -1041,38 +1044,13 @@ mod tests {
         )
     }
 
-    fn tokens_in_child(home: &Path, upstream: bool) -> (i32, String, String) {
-        let mut cmd = tokens_cmd(home);
-        if upstream {
-            cmd.env("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")
-                .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"));
-        }
-        ran(&mut cmd)
-    }
-
-    /// The child on the branch that keeps the adapter host: the feature
-    /// names the adapter, its program stands in the home's libexec and
-    /// the host's socket directory is given (tehas-factory #4986). The
-    /// App's key stands unreadable on purpose: this branch asks the App
-    /// nothing.
-    fn tokens_in_child_served(home: &Path) -> (i32, String, String) {
-        fs::create_dir_all(home.join("libexec")).unwrap();
-        fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
-        fs::create_dir_all(home.join("sock")).unwrap();
-        let mut cmd = tokens_cmd(home);
-        cmd.env(tehas_core::features::TEST_VAR, "adapter")
-            .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"))
-            .env("TEHAS_ADAPTER_APP_KEY", home.join("no-such-key.pem"));
-        ran(&mut cmd)
-    }
-
     #[test]
-    fn the_child_holds_the_plan_tokens() {
+    fn the_child_walks_the_plan_session_road() {
         // Only the laws above run it with the marker; alone it is nothing.
         if std::env::var("TEHAS_PLAN_TOKEN_CHILD").is_err() {
             return;
         }
-        let line = match github::give_session_tokens("tehas plan") {
+        let line = match crate::session::tokens("tehas plan") {
             Ok(()) => {
                 let gh = env::var("GH_TOKEN").unwrap_or_else(|_| "(none)".to_string());
                 let cycle = env::var(sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
@@ -1094,69 +1072,71 @@ mod tests {
             .to_string()
     }
 
-    /// With an upstream named the plan takes the session's mint alone:
-    /// the cycle's kept token is not in the environment under any name,
-    /// and no ask of the App is made.
+    fn asked(home: &Path) -> String {
+        fs::read_to_string(home.join("asked")).unwrap_or_default()
+    }
+
+    /// The plan session's token arrives through the token command alone:
+    /// one ask of the session's row, the answer under the container's
+    /// name, and no load token left in the environment for any child.
     #[test]
-    fn the_plan_gives_the_session_mint_alone_when_the_upstream_is_named() {
-        let d = tehas_core::testdir::TestDir::new("plan-token-upstream");
-        plant(d.path(), tehas_core::home::TokenDir::Cycle, LAW_CYCLE, true);
-        plant(
+    fn the_plan_session_token_arrives_through_the_token_command() {
+        let d = tehas_core::testdir::TestDir::new("plan-token-road");
+        law_console(
             d.path(),
-            tehas_core::home::TokenDir::Session,
-            LAW_SESSION,
-            true,
+            "#!/bin/sh\necho \"$*\" >>\"$TEHAS_HOME/asked\"\ncase \"$*\" in *--session*) echo ghs_law_session_token ;; *) echo ghs_other ;; esac\n",
         );
-        let (rc, out, err) = tokens_in_child(d.path(), true);
+        let (rc, out, err) = ran(&mut tokens_cmd(d.path()));
         assert_eq!(rc, 0, "{out}{err}");
         assert_eq!(
             said(d.path()),
             format!("rc=ok gh=(none) cycle={LAW_SESSION}"),
-            "the plan asked the App or lost the session's mint: {out}{err}"
+            "the plan session kept a token of its own or lost the command's answer: {out}{err}"
+        );
+        assert_eq!(
+            asked(d.path()),
+            "tehasbot adapter-token --session\n",
+            "the road asked the token command once, for the session's row"
         );
     }
 
-    /// On a host that keeps the adapter host the plan start holds the
-    /// session's token core minted, under the container's name alone:
-    /// the kept pair beside the mount answers, no name of the App's own
-    /// stands in the environment, and the turn starts with the App's key
-    /// nowhere readable (#4986).
+    /// A session whose token the command will not give starts nothing:
+    /// 1, and the line names the path the token was asked along and never
+    /// the token.
     #[test]
-    fn the_plan_on_a_host_that_keeps_the_adapter_holds_the_session_mint_alone() {
-        let d = tehas_core::testdir::TestDir::new("plan-token-served");
-        plant(
-            d.path(),
-            tehas_core::home::TokenDir::Session,
-            LAW_SESSION,
-            false,
-        );
-        let (rc, out, err) = tokens_in_child_served(d.path());
+    fn the_plan_refuses_when_the_token_command_gives_no_session_token() {
+        let d = tehas_core::testdir::TestDir::new("plan-token-none");
+        law_console(d.path(), "#!/bin/sh\nexit 1\n");
+        let (rc, out, err) = ran(&mut tokens_cmd(d.path()));
         assert_eq!(rc, 0, "{out}{err}");
-        assert_eq!(
-            said(d.path()),
-            format!("rc=ok gh=(none) cycle={LAW_SESSION}"),
-            "the plan start on the adapter host lost the session's mint or took the App's own: {out}{err}"
+        assert_eq!(said(d.path()), "rc=1", "the road refused without a token");
+        assert!(err.contains("no session token from the app"), "{err}");
+        assert!(
+            !err.contains(LAW_SESSION) && !err.contains(LAW_LOAD),
+            "{err}"
         );
     }
 
-    /// With no upstream the plan asks as it did: the App's token stands
-    /// in GH_TOKEN, the session's narrowed one in the container's name.
+    /// On an installed host `bin/tehas` sets the console without exporting
+    /// it, so neither name reaches the program: the road finds the console
+    /// beside itself, as dev finds itself, and never stops at 78 for a
+    /// name unset. The ask then runs this test binary as the console,
+    /// which refuses: the stop is the ask's 1, not the 78.
     #[test]
-    fn the_plan_asks_the_app_as_it_did_with_no_upstream_named() {
-        let d = tehas_core::testdir::TestDir::new("plan-token-direct");
-        plant(d.path(), tehas_core::home::TokenDir::App, LAW_APP, false);
-        plant(
-            d.path(),
-            tehas_core::home::TokenDir::Session,
-            LAW_SESSION,
-            false,
-        );
-        let (rc, out, err) = tokens_in_child(d.path(), false);
+    fn the_plan_finds_the_console_beside_itself_with_neither_name_set() {
+        let d = tehas_core::testdir::TestDir::new("plan-console-self");
+        let beside = d.join("bin/console");
+        fs::create_dir_all(beside.parent().unwrap()).expect("the bin folder stands");
+        tehas_core::testing::copy_exe(std::env::current_exe().unwrap(), &beside)
+            .expect("a console stands beside the program");
+        let (rc, out, err) = ran(tokens_cmd_from(&beside, d.path())
+            .env_remove("TEHAS_CONSOLE")
+            .env_remove("TEHAS_CONSOLE_CMD"));
         assert_eq!(rc, 0, "{out}{err}");
         assert_eq!(
             said(d.path()),
-            format!("rc=ok gh={LAW_APP} cycle={LAW_SESSION}"),
-            "the plan stopped asking the App or lost a token: {out}{err}"
+            "rc=1",
+            "the console was found beside the program, only the ask refused: {out}{err}"
         );
     }
     // The laws of the writes: the notices and the filing follow the branch

@@ -681,3 +681,50 @@ fn a_stop_during_the_record_step_ends_it_after_the_command_it_is_in() {
     w.rm("rm-slow");
     lacks(&w.calls(DOCKER_BIN), "image inspect");
 }
+
+/// A start that waits for the adapter host ends with the stop, not with the
+/// host's bound of the call, and nothing is said on the issue for it.
+#[test]
+fn a_stop_while_the_start_waits_for_the_adapter_host_ends_it_at_once() {
+    use tehas_adapter_api::{serve, sockets::Socket};
+    use tehas_ports::fake::{FakeSite, World as Site};
+    let w = world("stop-in-a-call");
+    w.fresh();
+    // An approved start reads the issue it is held to.
+    w.approve(7, "alice", "approved", 1_700_000_000, &[]);
+    w.started(7, &[]);
+    w.env("TEHAS_CYCLE_ATTEMPT", &w.attempt(7).to_string());
+    let fake = Site::new().ticket(7, |t| t.text("Fix it."));
+    let _stand = w.serve(fake.clone());
+    let served = serve::Served::temp(std::sync::Arc::new(FakeSite::new(&fake))).unwrap();
+    let hung = serve::Hung::on(served, Socket::Cycle, "blueprint").unwrap();
+    w.env(
+        tehas_adapter_api::operator::SOCK_DIR,
+        &hung.dir().to_string_lossy(),
+    );
+    let mut run = w.sh_spawn(&format!(
+        "exec \"{}\" 7 >\"$T/work.out\" 2>&1",
+        w.work_cmd().display()
+    ));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while hung.asked() == 0
+        && run.try_wait().unwrap().is_none()
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(hung.asked(), 1, "{}", w.read("work.out"));
+    let told = std::time::Instant::now();
+    let pid = run.id().to_string();
+    assert!(std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
+    let rc = run.wait().unwrap();
+    let took = told.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    assert_eq!(rc.code(), Some(143), "{}", w.read("work.out"));
+    has(&w.read("work.out"), "stopped, not going on with the start");
+    assert!(fake.wrote().is_empty(), "{:?}", fake.wrote());
+}

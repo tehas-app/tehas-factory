@@ -134,13 +134,19 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
 # either. The adapter's config law runs its own test binary again as a child,
 # with TEHAS_ADAPTER_LAW_FROM_ENV set, no sibling's program. The adapter's agent
 # config law runs its own test binary again as a child that answers the agent's
-# environment, no sibling's program. The operator site's
+# environment, no sibling's program. The token asker's finding laws run their
+# own test binary again as a child that stands in the law's own folder and
+# names the program beside it, behind the mask feature that builds the asker,
+# no sibling's program. The operator site's
 # session laws run their own test binary again as a child that holds the site
 # and reads the environment, no sibling's program. The entry's package laws
 # run their own test binary again as a child that holds the staged package and
-# stubs the host's reads, no sibling's program. The adapter's confine laws run
+# stubs the host's reads, no sibling's program. The laws of the judged store run
+# their own test binary again as a child that moves the version, no sibling's
+# program. The adapter's confine laws run
 # their own test binary again as a child that fences itself under a marker
-# word, no sibling's program.
+# word, no sibling's program. The ids' two calls ask for the adapter of a
+# release's tree, which a test's build folder never is.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -161,10 +167,20 @@ own_view=$T_ROOT/console/ops/src/plugin/narrow_tests.rs
 t_contains "$(grep -A8 current_exe "$own_view")" 'plugin::narrow::tests::the_view_has_no_other_bits'
 own_setup=$T_ROOT/console/ops/src/setup.rs
 t_contains "$(grep -A3 current_exe "$own_setup")" 'setup::tests::the_files_home_child'
-own_session=$T_ROOT/console/ops/src/github/tests/served_session_tests.rs
-t_contains "$(grep -A3 current_exe "$own_session")" 'github::tests::served_session_tests::the_child_gives_a_served_session'
+own_asker=$T_ROOT/console/core/src/token_ask.rs
+t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'
+own_dev=$T_ROOT/console/src/dev.rs
+t_contains "$(grep -A3 current_exe "$own_dev")" 'tokens_cmd_from'
+t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_dev")" 'dev::tests::the_child_walks_the_dev_session_road'
+own_plan=$T_ROOT/console/src/plan/start.rs
+t_contains "$(grep -A3 current_exe "$own_plan")" 'tokens_cmd_from'
+t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_plan")" 'plan::start::tests::the_child_walks_the_plan_session_road'
 own_entry=$T_ROOT/console/ops/src/update/entry.rs
 t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
+own_ids=$T_ROOT/console/ops/src/ids.rs
+t_contains "$(grep -A5 current_exe "$own_ids")" 'program_of_the_release('
+own_judge=$T_ROOT/console/ops/src/update/judge.rs
+t_contains "$(grep -A3 current_exe "$own_judge")" 'update::judge::tests::the_move_child'
 own_confine=$T_ROOT/console/adapter/src/confine.rs
 t_contains "$(grep -A3 current_exe "$own_confine")" 'confine::tests::{name}'
 t_contains "$(grep 'const MARK' "$own_confine")" '"TEHAS_ADAPTER_CONFINE_LAW"'
@@ -172,7 +188,7 @@ own_agent=$T_ROOT/console/adapter/src/config/agent_tests.rs
 t_contains "$(grep -A3 current_exe "$own_agent")" 'config::agent_tests::agent_env_in_a_child'
 t_contains "$(grep 'const CHILD' "$own_agent")" '"TEHAS_ADAPTER_LAW_AGENT_ENV"'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_session" -e "$own_entry" -e "$own_confine" -e "$own_agent" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

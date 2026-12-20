@@ -164,10 +164,12 @@ mod tests {
         vars
     }
 
-    /// The read ask's directory as the road keeps it, with the name beside
-    /// it, and the helper the road asks for.
+    /// The App's folder as the token command keeps it, the command of the
+    /// home answering from what stands there, and the helper the road
+    /// asks for.
     fn plant_read(home: &Path) {
-        let dir = tehas_core::home::Home::new(home.to_path_buf()).git_token_dir(false);
+        let dir = tehas_core::home::Home::new(home.to_path_buf())
+            .token_dir(tehas_core::home::TokenDir::App);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("user"), "x-access-token\n").unwrap();
         fs::write(dir.join("token"), "ghs_planted\n").unwrap();
@@ -176,7 +178,15 @@ mod tests {
             format!("{}\n", tehas_core::time::now() + 3600),
         )
         .unwrap();
-        fs::write(dir.join("token.app"), "77 acme/widget\n").unwrap();
+        fs::create_dir_all(home.join("bin")).unwrap();
+        tehas_core::testing::write_exe(
+            home.join("bin/tehasbot"),
+            format!(
+                "#!/bin/sh\nd={}\nif [ \"$(cat \"$d/token.expires\")\" -le \"$(date +%s)\" ]; then echo 'the kept token has reached its time' >&2; exit 1; fi\ncat \"$d/token\"\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
         let helper = home.join("sandbox/tehas-git-credential");
         fs::create_dir_all(helper.parent().unwrap()).unwrap();
         tehas_core::testing::write_exe(helper, "#!/bin/sh\necho helper\n").unwrap();
@@ -329,23 +339,25 @@ mod tests {
         );
     }
 
-    /// The law of the road before the git: an expired file does not
-    /// start the fetch, and a checkout that the fetch would move stays
-    /// where it is. The read ask's directory is the only one the fetch
-    /// reads, and only what the road has just vouched for answers.
+    /// The law of the road before the git: a kept token past its time
+    /// answers nothing to the token command, the fetch does not start,
+    /// and a checkout that the fetch would move stays where it is. The
+    /// fetch has no token of its own: the command's refusal is the road's.
     #[test]
     fn an_expired_token_leaves_the_checkout_as_it_is() {
         let d = scratch("expired");
         let (work, _) = behind(d.path());
         plant_read(d.path());
-        let dir = tehas_core::home::Home::new(d.path().to_path_buf()).git_token_dir(false);
+        let dir = tehas_core::home::Home::new(d.path().to_path_buf())
+            .token_dir(tehas_core::home::TokenDir::App);
         fs::write(dir.join("token.expires"), "1\n").unwrap();
         let v = vars_at(d.path());
         let w = work.to_str().unwrap();
         let before = head(&v, &work);
         let said = fast_forward(&v, w);
         assert!(
-            said.contains("no token to lend") || said.contains("made no token"),
+            said.contains("gave the factory's git no token")
+                && said.contains("the kept token has reached its time"),
             "the refusal of the road is said beside the left: {said}"
         );
         assert_eq!(head(&v, &work), before);

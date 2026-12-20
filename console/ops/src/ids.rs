@@ -23,10 +23,11 @@
 //! confirms the bot's id with --accept-id; the pair stays as it is. This
 //! holds for 1.x lines and realm lines alike.
 //!
-//! On a host that carries the adapter's program in its own libexec the
-//! ids are not asked through gh at all: the record starts the adapter's
-//! child host for `TEHAS_REPO` and asks the identity port for the account
-//! of each login, lending it the factory's token. A login the port answers
+//! Where an adapter program stands beside this console with its component,
+//! or in the home's libexec (`child_program`), the ids are not asked through
+//! gh at all: the record starts that program as the child host for
+//! `TEHAS_REPO` and asks the identity port for the account of each login,
+//! lending it the factory's token. A login the port answers
 //! without is `Missing`, any other refusal is `Failed`; the child's own
 //! words are its reasons. Where the host carries no such program, and
 //! under the suites' gh stub, the record keeps the gh road above.
@@ -56,10 +57,11 @@
 //! TEHAS_HOME unset or the file cannot be read or written.
 
 use crate::forge::CALL_BOUND;
+use crate::update::findings::{not_ours, Me};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tehas_adapter_api::site::Lender;
 use tehas_core::accounts::{self, account, folded, key};
 use tehas_core::forge::{Bounded, GhRunner};
@@ -222,10 +224,13 @@ fn logins() -> Vec<String> {
 
 /// Give gh the token this record acts with, set through `put` under the
 /// two names gh and the factory's shim read. With an upstream named the
-/// token is the one minted through the upstream, asked the way the
-/// cycle's calls ask it: neither the App's credential nor the person's
-/// is used, and a token the person left in the environment is replaced,
-/// so every ask answers as the factory's own. On the direct path the
+/// token is the one minted through the upstream, by `token_env` in this
+/// process: the record is not among the programs that ask the token
+/// command (plan, dev, the cycle, setup's git and pair, and the gate),
+/// and #5246 moves this mint to the command too. Neither the App's
+/// credential nor the person's is used, and a token the person left in
+/// the environment is replaced, so every ask answers as the factory's
+/// own. On the direct path the
 /// App's credential is given, and a token of the person's own stands.
 /// The error is the exit status the refusal deserves, whether an
 /// adapter host was reached, and the one line saying what could not be
@@ -327,15 +332,94 @@ fn ask_github(gh: &mut dyn GhRunner, login: &str) -> Asked {
     }
 }
 
-/// Whether this record asks the adapter's child host rather than gh: the
-/// adapter's program stands in the home's own libexec, and the run is not
-/// one of the suites under their gh stub. Where the host carries no such
-/// program the record asks gh as ever, and under the suites' stub their
-/// stub answers, as every other caller of the adapter host is asked there.
-fn asks_the_child(home: &Path) -> bool {
-    let get = |name: &str| tehas_core::features::env_lookup(name).unwrap_or_default();
-    !tehas_core::features::gh_stub_in(&get)
-        && tehas_core::features::adapter_installed_in(&tehas_core::features::env_lookup, Some(home))
+/// The adapter program this record starts as its child, None where it asks
+/// gh: the one answer the look and the start both take. It is the program of
+/// the running console's own tree while the component, the table and the
+/// operations stand there with it, since that program knows the words this
+/// console starts it with: on the first update from 2.1 the home still holds
+/// the program of 2.1, which knows no `--child`. For the home's own console
+/// it is the tree current names, under the same terms: a first update that
+/// was cut between its copies leaves the console of this release beside the
+/// program of 2.1, and the next update starts here. Else it is the home's, as for
+/// a console built from a checkout, whose folder has no component. Where
+/// neither stands the record asks gh as ever, and under the suites' stub
+/// their stub answers, as every other caller of the adapter host is asked
+/// there.
+fn child_program(home: &Path) -> Option<PathBuf> {
+    let console = env::current_exe().ok();
+    child_program_of(
+        &tehas_core::features::env_lookup,
+        console.as_deref(),
+        home,
+        &Me::this_account(),
+    )
+}
+
+/// `child_program` for the console at `console`, run by `me`. A folder of the
+/// console that another account may write is said and passed over: the console
+/// in it can be safe from that account where a new name beside it is not, as
+/// in a folder with the sticky bit. The home's program is judged as it always
+/// was.
+fn child_program_of(
+    look: &dyn Fn(&str) -> Option<String>,
+    console: Option<&Path>,
+    home: &Path,
+    me: &Me,
+) -> Option<PathBuf> {
+    use tehas_core::features;
+    if features::gh_stub_in(&|name| look(name).unwrap_or_default()) {
+        return None;
+    }
+    program_of_the_release(look, console, home, me).or_else(|| {
+        features::adapter_installed_in(look, Some(home))
+            .then(|| home.join("libexec").join("tehas-adapter"))
+    })
+}
+
+/// The adapter program of the running console's own tree, or of the tree
+/// current names for the home's own console, None where that tree does not
+/// carry all of it. The release reads of `tehas update` take it before the
+/// home's as well: a home that was cut between its copies still holds the
+/// program of the version before.
+pub fn release_program(home: &Path) -> Option<PathBuf> {
+    let console = env::current_exe().ok();
+    program_of_the_release(
+        &tehas_core::features::env_lookup,
+        console.as_deref(),
+        home,
+        &Me::this_account(),
+    )
+}
+
+fn program_of_the_release(
+    look: &dyn Fn(&str) -> Option<String>,
+    console: Option<&Path>,
+    home: &Path,
+    me: &Me,
+) -> Option<PathBuf> {
+    use tehas_core::features;
+    console
+        .and_then(Path::parent)
+        .filter(|dir| dir.ends_with("libexec"))
+        .and_then(Path::parent)
+        .and_then(|tree| match home.canonicalize() {
+            Ok(home) if home == tree => home.join("current").canonicalize().ok(),
+            _ => Some(tree.to_path_buf()),
+        })
+        .filter(|tree| {
+            features::adapter_installed_in(look, Some(tree))
+                && features::adapter_left_out(tree).is_none()
+        })
+        .filter(
+            |tree| match not_ours(&tree.join("libexec").to_string_lossy(), me) {
+                None => true,
+                Some(line) => {
+                    eprintln!("{line}, so the adapter program in it is not started");
+                    false
+                }
+            },
+        )
+        .map(|tree| tree.join("libexec").join("tehas-adapter"))
 }
 
 /// The token the child host lends its calls with, held for the length of
@@ -368,11 +452,12 @@ impl Lender for ChildToken {
 
 /// The token the child host acts with, on the same two roads the record's
 /// gh was given its: with an upstream named the mint port of the host's
-/// service answers and the App is never entered; on the direct path a
-/// token the person left stands and the App's is made when they left
-/// none, given to the environment as `give_gh_the_app` gives it. The
-/// error is the ending the refusal deserves, of the same shape the gh
-/// road's `Missed` takes.
+/// service answers through `token_env`, in this process, until
+/// tehas-app/tehas-factory#5246 moves this ask to the token command, and
+/// the App is never entered; on the direct path a token the person left
+/// stands and the App's is made when they left none, given to the
+/// environment as `give_gh_the_app` gives it. The error is the ending the
+/// refusal deserves, of the same shape the gh road's `Missed` takes.
 fn give_the_child_the_token(
     upstream: bool,
     mint: &mut dyn FnMut() -> Result<String, u8>,
@@ -492,12 +577,13 @@ fn open_child(
     Ok(std::sync::Arc::new(site))
 }
 
-/// What a child record carries along: the home whose libexec holds the
-/// adapter's program, the logins to record and the accepts they stand under,
-/// whether the road runs upstream, the environment words read, and the
-/// opener the law hands its own site with.
+/// What a child record carries along: the home the pairs are recorded in,
+/// the adapter's program `child_program` named, the logins to record and the
+/// accepts they stand under, whether the road runs upstream, the environment
+/// words read, and the opener the law hands its own site with.
 struct Carried<'a> {
     home: &'a Path,
+    program: &'a Path,
     logins: &'a [String],
     accept: &'a [String],
     upstream: bool,
@@ -505,10 +591,9 @@ struct Carried<'a> {
     open: &'a ChildOpener<'a>,
 }
 
-/// `record` asked of the adapter's child host: the program of the home's
-/// own libexec bound for the instance's repository, the factory's token
-/// lent with each call, and the identity port asked for every login. The
-/// token is had first, as on the gh road; then `first` runs once, and the
+/// `record` asked of the adapter's child host: the program bound for the
+/// instance's repository, the factory's token lent with each call, and the
+/// identity port asked for every login. The token is had first, as on the gh road; then `first` runs once, and the
 /// child stands only after both. A child that cannot be started, a name
 /// that is no repository, and an answer that carries no id each stop the
 /// record with its own line and nothing written; a mint that cannot be had
@@ -550,9 +635,8 @@ fn record_over_child(
     if rc != 0 {
         return Ended::Status(rc);
     }
-    let program = carried.home.join("libexec").join("tehas-adapter");
     let keys = std::sync::Arc::new(ChildToken::new(&token));
-    let site = match (carried.open)(&program, &repo, keys) {
+    let site = match (carried.open)(carried.program, &repo, keys) {
         Ok(site) => site,
         Err(why) => {
             eprintln!(
@@ -712,13 +796,14 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
         return Ended::Status(code);
     }
     let upstream = crate::github::names_upstream();
-    // On a host that carries the adapter's program the ids ride the child
-    // host the adapter gives; the gh below answers where it does not, and
-    // under the suites' stub.
-    if asks_the_child(Path::new(&home)) {
+    // With an adapter program to start, the ids ride the child host it
+    // gives; the gh below answers where there is none, and under the suites'
+    // stub.
+    if let Some(program) = child_program(Path::new(&home)) {
         return record_over_child(
             &Carried {
                 home: Path::new(&home),
+                program: &program,
                 logins: &logins,
                 accept,
                 upstream,
@@ -729,7 +814,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
             &mut |up| {
                 give_the_child_the_token(
                     up,
-                    &mut crate::github::token_env,
+                    &mut crate::github::token_of_the_record,
                     &mut crate::github::give_gh_the_app,
                     &tehas_core::features::env_lookup,
                 )
@@ -786,7 +871,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
     }
     if let Err(missed) = give_gh_the_token(
         upstream,
-        &mut crate::github::token_env,
+        &mut crate::github::token_of_the_record,
         &mut crate::github::give_gh_the_app,
         &mut |k, v| match children.as_mut() {
             Some(children) => children.give(k, std::ffi::OsStr::new(v)),
@@ -1681,8 +1766,8 @@ mod tests {
         })
     }
 
-    /// `record_over_child` with the law's site: the program of the home's
-    /// own libexec, the repository `acme/widget`, and a child that hands
+    /// `record_over_child` with the law's site: the program it is handed,
+    /// the repository `acme/widget`, and a child that hands
     /// over the law's site.
     fn over_child(
         h: &Path,
@@ -1695,6 +1780,7 @@ mod tests {
         record_over_child(
             &Carried {
                 home: h,
+                program: Path::new("/new/libexec/tehas-adapter"),
                 logins: &logins
                     .iter()
                     .map(|s| s.to_string())
@@ -1710,10 +1796,10 @@ mod tests {
                 },
                 open: &|program, repo, keys| {
                     r.events.lock().unwrap().push("child".to_string());
-                    assert_eq!(program.file_name().unwrap(), "tehas-adapter");
-                    assert!(
-                        program.starts_with(h),
-                        "the child is the program of the home's own libexec"
+                    assert_eq!(
+                        program,
+                        Path::new("/new/libexec/tehas-adapter"),
+                        "the child is the program the look named"
                     );
                     assert!(
                         keys.lend().is_some(),
@@ -1732,6 +1818,137 @@ mod tests {
                 Ok("tok".to_string())
             },
         )
+    }
+
+    /// A tree or a home at `root` with an adapter program and, when
+    /// `whole`, what the program reads beside it.
+    fn adapter_at(root: &Path, whole: bool) -> std::path::PathBuf {
+        use tehas_core::features;
+        let libexec = root.join("libexec");
+        for file in [
+            "tehas-adapter",
+            features::ADAPTER_COMPONENT,
+            features::ADAPTER_ROUTES,
+            features::ADAPTER_OPERATIONS,
+        ]
+        .iter()
+        .take(if whole { 4 } else { 1 })
+        {
+            let file = libexec.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        libexec.join("tehas-adapter")
+    }
+
+    /// The one answer the look and the start take: the program beside the
+    /// running console while all it reads stands with it, else the home's,
+    /// else none.
+    #[test]
+    fn the_child_is_the_whole_adapter_beside_the_console_then_the_homes_then_none() {
+        use tehas_core::features;
+        let me = Me::this_account();
+        let d = tehas_core::testdir::TestDir::new("child-program");
+        let (release, old, bare) = (d.join("release"), d.join("old"), d.join("bare"));
+        let new = adapter_at(&release, true);
+        let homes = adapter_at(&old, false);
+        std::fs::create_dir_all(&bare).unwrap();
+        let console = release.join("libexec/console");
+        let ask =
+            |console: &Path, home: &Path| child_program_of(&|_| None, Some(console), home, &me);
+        assert_eq!(ask(&console, &old), Some(new.clone()));
+        assert_eq!(ask(&console, &bare), Some(new.clone()));
+        assert_eq!(
+            child_program_of(&|_| None, None, &old, &me),
+            Some(homes.clone())
+        );
+
+        // The suites' stub, and a selector that turns the adapter off.
+        for (name, value) in [(features::GH_STUB_VAR, "1"), ("TEHAS_ADAPTER", "on")] {
+            let look = |n: &str| (n == name).then(|| value.to_string());
+            assert_eq!(child_program_of(&look, Some(&console), &old, &me), None);
+        }
+
+        // A build in a checkout has the program beside it and no component,
+        // and so has a package that lacks any of the three.
+        let build = d.join("target/release");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join("tehas-adapter"), "").unwrap();
+        assert_eq!(ask(&build.join("console"), &old), Some(homes.clone()));
+        assert_eq!(ask(&build.join("console"), &bare), None);
+        for lost in [
+            features::ADAPTER_COMPONENT,
+            features::ADAPTER_ROUTES,
+            features::ADAPTER_OPERATIONS,
+        ] {
+            let tree = d.join(lost.replace('/', "-"));
+            adapter_at(&tree, true);
+            std::fs::remove_file(tree.join("libexec").join(lost)).unwrap();
+            let console = tree.join("libexec/console");
+            assert_eq!(ask(&console, &old), Some(homes.clone()), "{lost}");
+            assert_eq!(ask(&console, &bare), None, "{lost}");
+        }
+    }
+
+    /// A folder of the console that another account may write to lends no
+    /// program: not a name anyone put there, and not one of another owner's
+    /// folder. The home's own console asks for the program of the tree current
+    /// names, on the same terms, and else for the home's.
+    #[test]
+    fn a_program_beside_the_console_counts_only_in_a_folder_of_our_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut me = Me::this_account();
+        let d = tehas_core::testdir::TestDir::new("child-folder");
+        let (release, old) = (d.join("release"), d.join("old"));
+        let new = adapter_at(&release, true);
+        let homes = adapter_at(&old, true);
+        let libexec = release.join("libexec");
+        let console = libexec.join("console");
+        let mode = |m| {
+            std::fs::set_permissions(&libexec, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(0o1777);
+        assert_eq!(
+            child_program_of(&|_| None, Some(&console), &old, &me),
+            Some(homes.clone())
+        );
+        mode(0o755);
+        assert_eq!(
+            child_program_of(&|_| None, Some(&console), &old, &me),
+            Some(new)
+        );
+        me.uid = me.uid.map(|uid| uid + 1);
+        assert_eq!(
+            child_program_of(&|_| None, Some(&console), &old, &me),
+            Some(homes.clone())
+        );
+        let own = old.canonicalize().unwrap().join("libexec/console");
+        assert_eq!(
+            child_program_of(&|_| None, Some(&own), &old, &me),
+            Some(homes.clone())
+        );
+        // The home's own console takes the tree current names, on the same
+        // terms.
+        std::os::unix::fs::symlink(&release, old.join("current")).unwrap();
+        let ask = |me: &Me| child_program_of(&|_| None, Some(&own), &old, me);
+        assert_eq!(ask(&me), Some(homes.clone()), "another account's");
+        me = Me::this_account();
+        assert_eq!(
+            ask(&me),
+            Some(
+                release
+                    .canonicalize()
+                    .unwrap()
+                    .join("libexec/tehas-adapter")
+            )
+        );
+        std::fs::remove_file(
+            release
+                .join("libexec")
+                .join(tehas_core::features::ADAPTER_ROUTES),
+        )
+        .unwrap();
+        assert_eq!(ask(&me), Some(homes), "a tree that lacks a part");
     }
 
     #[test]
@@ -1796,6 +2013,7 @@ mod tests {
         let ended = record_over_child(
             &Carried {
                 home: &h,
+                program: &h,
                 logins: &logins(&["alice"]),
                 accept: &[],
                 upstream: false,
@@ -1849,6 +2067,7 @@ mod tests {
         let ended = record_over_child(
             &Carried {
                 home: &h,
+                program: &h,
                 logins: &logins(&["alice"]),
                 accept: &[],
                 upstream: false,

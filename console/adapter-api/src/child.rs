@@ -69,6 +69,31 @@ pub fn socket_folder(project: &RepoName) -> PathBuf {
     Path::new(project.owner()).join(project.name())
 }
 
+/// Whether the whole path of the `socket` in `folder` under `dir` fits the
+/// bound of `sun_path`: 107 characters and the zero that ends them.
+fn socket_fits(dir: &Path, folder: &Path, socket: Socket) -> bool {
+    dir.as_os_str().len() + 1 + folder.as_os_str().len() + 1 + socket.name().len() <= 107
+}
+
+/// The folder of one `--for` inside a child's directory `dir`, for the one
+/// `socket` bound in it: the readable two steps where the socket's whole
+/// path fits, else 40 lower case hex characters of the sha256 of
+/// `owner/name` as it stands, under a `~` no owner can begin with, so no
+/// two repositories meet (tehas-app/tehas-factory#5615); `None` says the
+/// base itself stands too deep for either.
+pub fn socket_folder_for(dir: &Path, project: &RepoName, socket: Socket) -> Option<PathBuf> {
+    if socket_fits(dir, &socket_folder(project), socket) {
+        return Some(socket_folder(project));
+    }
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(project.as_str().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let hashed = PathBuf::from(format!("~{}", &hash[..40]));
+    socket_fits(dir, &hashed, socket).then_some(hashed)
+}
+
 /// A child host and the site over it. Dropping it ends the child: the
 /// caller holds the other end of the pipe the child serves until, and
 /// the child's directory is taken away when it is gone.
@@ -210,11 +235,19 @@ impl Child {
                 });
             }
         };
+        // A base too deep for either folder is the caller's Down, named.
+        let folder = socket_folder_for(&dir, project, socket).ok_or_else(|| {
+            let _ = process.kill();
+            let _ = process.wait();
+            Down {
+                why: format!("{} is too deep a base for a socket", dir.display()),
+            }
+        })?;
         Ok(Child {
             process: Some(process),
             stdin: Some(stdin),
             dir,
-            folder: socket_folder(project),
+            folder,
             socket,
             handed: AtomicBool::new(false),
         })
@@ -243,6 +276,12 @@ impl Child {
     /// Where the child's directory stands, said by its ready line.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The repository's folder as the child made it: it comes from here,
+    /// never from a look at the name.
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 }
 
@@ -322,6 +361,65 @@ mod tests {
         // neither step is `.` or `..`, by the ports' own rule.
         let up = socket_folder(&RepoName::new("a/..b").expect("a name"));
         assert!(!up.starts_with(".."));
+    }
+
+    /// The longest names GitHub allows, 39 of owner and 100 of name, are
+    /// served at one hashed step that binds where the readable two steps
+    /// cannot; a last character of letter or case takes another folder, and
+    /// a base too deep for even the hashed step answers None (tehas-app/tehas-factory#5615).
+    #[test]
+    fn a_long_project_binds_at_its_own_hashed_step() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = if std::env::temp_dir().as_os_str().len() + 68 < 107 {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let dir = root.join(format!("l615-{}", std::process::id()));
+        let owner = "o".repeat(39);
+        let repo =
+            RepoName::new(format!("{owner}/{}a", "n".repeat(99))).expect("a name as GitHub allows");
+        let folder =
+            socket_folder_for(&dir, &repo, Socket::Console).expect("the long name is served");
+        let step = folder.to_str().expect("one step reads");
+        assert!(
+            folder.components().count() == 1
+                && step.starts_with('~')
+                && step.len() == 41
+                && step[1..]
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "{step} is not one hashed step of 41 lower case hex characters"
+        );
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(dir.join(&folder))
+            .expect("the hashed folder stands");
+        let path = dir.join(&folder).join(Socket::Console.name());
+        assert!(
+            std::os::unix::net::UnixListener::bind(&path).is_ok(),
+            "{path:?} binds"
+        );
+        let readable = dir.join(socket_folder(&repo)).join(Socket::Console.name());
+        assert!(
+            std::os::unix::net::UnixListener::bind(&readable).is_err(),
+            "{readable:?} stands past the bound"
+        );
+        let other =
+            RepoName::new(format!("{owner}/{}A", "n".repeat(99))).expect("the ports keep case");
+        assert_ne!(
+            folder,
+            socket_folder_for(&dir, &other, Socket::Console).expect("served too"),
+            "two projects never meet in one folder"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let deep = PathBuf::from(format!("/{}", "t".repeat(80)));
+        assert_eq!(
+            socket_folder_for(&deep, &repo, Socket::Console),
+            None,
+            "a base too deep is refused by its name"
+        );
     }
 
     /// The ready line owns the directory: only `ready <directory>`, and

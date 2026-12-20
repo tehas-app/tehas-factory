@@ -300,12 +300,21 @@ pub fn writes_of(home: &Path, repo: &str, of: WritesOf) -> Writes {
 /// gives the handle runs none.
 pub struct Via {
     pub writes: Writes,
+    /// Whether the run writes nothing to the forge: the answer to the
+    /// setting, taken once when the wiring stands up, so no case has to
+    /// move the one name of the process the whole test process shares.
+    pub read_only: bool,
 }
 
 impl Via {
     /// The Via of a run, over the program's wiring of the write handles.
+    /// The run's read-only answer is the setting as the process holds it
+    /// when the wiring stands.
     pub fn new(writes: Writes) -> Via {
-        Via { writes }
+        Via {
+            writes,
+            read_only: tehas_core::read_only::on(),
+        }
     }
 }
 
@@ -532,9 +541,11 @@ fn answer_request(
 ) -> Result<(String, String, i32), String> {
     let ask = plan(fields, project)?;
     scope.permits(&ask)?;
-    // On a read-only instance nothing is written to the forge: the ask is
-    // answered as the container's gh answers a write it refused.
-    if tehas_core::read_only::refuse(&format!("{} a blueprint of {project}", ask.verb())) {
+    // On a read-only run nothing is written to the forge: the run's own
+    // answer says it, and the ask is answered as the container's gh
+    // answers a write it refused.
+    if via.read_only {
+        tehas_core::read_only::tell(&format!("{} a blueprint of {project}", ask.verb()));
         return Ok((String::new(), no("read-only: nothing was written"), 0));
     }
     scope.run += 1;
@@ -2006,28 +2017,45 @@ mod tests {
         assert!(!d.join("gh.log").exists(), "{}", read(d.join("gh.log")));
     }
 
-    /// On a read-only instance the ask reaches no write: it is answered as
-    /// the container's gh answers a refused write, empty out, one line in
-    /// err, status 0, and the cycle's write count does not rise.
+    /// On a read-only run the ask reaches no write: the run carries its own
+    /// answer, so the case names nothing in the process the other cases
+    /// share, and the ask is answered as the container's gh answers a
+    /// refused write: empty out, one line in err, status 0, and the cycle's
+    /// write count does not rise.
     #[test]
     fn a_read_only_instance_relays_nothing() {
         let d = TestDir::new("relay-read-only");
         let w = world();
-        let via = via(&d, writes_on(&w));
+        let mut via = via(&d, writes_on(&w));
+        via.read_only = true;
         let mut scope = Scope::new(3);
-        std::env::set_var("TEHAS_READ_ONLY", "1");
-        let got = answer_request(
+        let (out, err, rc) = answer_request(
             &fields("comment", Some("3"), None, Some("x")),
             REPO,
             &via,
             &mut scope,
-        );
-        std::env::remove_var("TEHAS_READ_ONLY");
-        let (out, err, rc) = got.unwrap();
+        )
+        .unwrap();
         assert_eq!((out.as_str(), rc), ("", 0));
         assert!(err.contains("read-only: nothing was written"), "{err}");
         assert_eq!(scope.run, 0, "the write was not counted");
         assert_eq!(wrote(&w), vec![], "nothing was written");
+    }
+
+    /// The read-only answer of the relay is the run's own, never a name in
+    /// the shared process: no case of this file sets or removes the
+    /// setting, so a neighbour case can neither see it nor be seen by it.
+    #[test]
+    fn no_relay_case_moves_the_read_only_name_of_the_process() {
+        let text = std::fs::read_to_string(format!("{}/src/relay.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("the relay's own file is readable");
+        for verb in ["set_var", "remove_var"] {
+            let needle = format!("{verb}(\"TEHAS_READ_ONLY\"");
+            assert!(
+                !text.contains(needle.as_str()),
+                "a relay case moved the read-only name of the process the whole test process shares"
+            );
+        }
     }
 
     #[test]

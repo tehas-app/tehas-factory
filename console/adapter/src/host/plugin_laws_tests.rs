@@ -3604,3 +3604,48 @@ fn the_published_component_names_a_whole_address_where_the_readers_look() {
         "the component answers its project page: saw {page:?}"
     );
 }
+
+/// The files law (tehas-app/tehas-factory#5578): every reader of an item's
+/// files hangs on the blueprints port's `attachments_in`, and no law had
+/// shown that call through the true component. The method table of the
+/// replayed setting routes nothing of it, so the host lets the call in with
+/// no route and refuses only its requests: the component answers this one
+/// from the text alone, asking nothing, and the law stands on that. The
+/// component of the staged release gives the file a text links to the
+/// site's store, and an empty list as an answer, not a failure, to a text
+/// that links none. With no staged release standing the law says SKIPPED
+/// by its name, never silently.
+#[test]
+fn the_staged_component_answers_a_texts_files_from_the_text_alone() {
+    const LAW: &str = "the_staged_component_answers_a_texts_files_from_the_text_alone";
+    let Some(laws) = Laws::pinworld(LAW) else {
+        return;
+    };
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    // The readers hold a handle with read scope alone.
+    let h = s
+        .blueprints(&Actor::Ours(Scope::Read), C)
+        .unwrap_or_else(|why| panic!("the blueprints handle did not open: {}", why.line()));
+    // A text with a link to an attached file gives that file, with the
+    // link as it stands in the text.
+    let link = "https://github.com/user-attachments/files/12/proto.zip";
+    let held = h
+        .attachments_in(&format!("the plan sits in {link} beside the build"))
+        .unwrap_or_else(|why| panic!("a text with a link must answer, not fail: {}", why.line()));
+    assert_eq!(
+        held.iter().map(|a| a.link.as_str()).collect::<Vec<_>>(),
+        [link],
+        "the text's file is given once, whole"
+    );
+    // A text with no link gives an empty list: an answer, not a failure.
+    let none = h
+        .attachments_in("plain words about the plan, with no address in them")
+        .unwrap_or_else(|why| {
+            panic!(
+                "a text with no link answers an empty list, not a failure: {}",
+                why.line()
+            )
+        });
+    assert!(none.is_empty(), "plain words gave {none:?}");
+}

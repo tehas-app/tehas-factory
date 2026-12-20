@@ -7,7 +7,10 @@
 
 mod common;
 
-use common::{has, lacks, no_gh_ran, root, served_world, World, MINIMAL};
+use common::{
+    credited_mark, has, lacks, no_gh_ran, pin_ready, ready_mark, root, served_world, World,
+    MINIMAL, READY_PIN,
+};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -755,5 +758,60 @@ fn an_old_record_file_stops_the_poll_and_a_dry_run_at_78_before_any_call_to_gith
             fs::remove_file(&path).unwrap();
         }
     }
+    drop(served);
+}
+
+/// A sandbox build that failed leaves the step owed until `tehas update
+/// --pending` ends well. The poll holds its starts, its line names that
+/// command, and state/starts.json gives the held issue the reason; once the
+/// command has ended well, which takes the record away, the next poll starts
+/// the issue (#5125).
+#[test]
+fn starts_held_by_a_failed_sandbox_build_name_the_command_and_go_on_after_it() {
+    // The poll reads the queue by the board, so the site stands with #7
+    // ready by alice, as in the served cases that reach the decision.
+    let world = tehas_ports::fake::World::new().named("acme/widget");
+    let ready = ready_mark(&world);
+    let ev = credited_mark(
+        &world,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    let world = world.ticket(7, |t| {
+        t.title("Go").text("Body.").mark(ready.clone()).seeded(ev)
+    });
+    let (w, served) = served_world(&world, "guard", 1);
+    pin_ready(&w);
+    let owed = Home::new(&w.home).state(home::State::UpdatePending);
+    w.home_file(&owed, "sandbox\n");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    has(&r.out, "until tehas update --pending has ended well");
+    let starts = w.json_home(Home::new(&w.home).state(home::State::Starts));
+    let seven = starts["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["issue"] == 7)
+        .unwrap_or_else(|| panic!("{starts}"));
+    assert_eq!(seven["start"], false, "{starts}");
+    assert_eq!(seven["reason"]["code"], "update-pending", "{starts}");
+    assert!(
+        seven["reason"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("tehas update --pending")),
+        "{starts}"
+    );
+    // What a pending run that ended well leaves: no record.
+    fs::remove_file(&owed).unwrap();
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    lacks(&r.out, "owes the sandbox image");
+    let starts = w.json_home(Home::new(&w.home).state(home::State::Starts));
+    lacks(&starts.to_string(), "update-pending");
     drop(served);
 }

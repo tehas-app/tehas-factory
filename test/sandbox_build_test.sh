@@ -379,13 +379,13 @@ t_eq "$t_rc" 0
 t_lacks "$(t_calls git)" "ls-remote"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_COMMIT=$commit40"
 
-t_case "an instance whose PI_RUKAS_FOLLOW is not valid builds nothing, with 78"
-for bad in main "commit:${commit40:0:39}" ""; do
+t_case "an instance whose PI_RUKAS_FOLLOW is not valid, or has no image here, builds nothing, with 78"
+for bad in main "commit:${commit40:0:39}" "" release release:2 release:0.16; do
   reset
   t_instance "${T_MINIMAL[@]}" "PI_RUKAS_FOLLOW=$bad"
   t_run "$build"
   t_eq "$t_rc" 78
-  t_contains "$t_out" "PI_RUKAS_FOLLOW is not valid"
+  case $bad in release*) t_contains "$t_out" "PI_RUKAS_FOLLOW=$bad follows" ;; *) t_contains "$t_out" "PI_RUKAS_FOLLOW is not valid" ;; esac
   t_eq "$(t_calls git)$(t_calls docker)" ""
 done
 

@@ -137,6 +137,17 @@ fn a_step_after_commit_pr_that_is_no_branch_of_this_issue_asks_the_code_host_not
 }
 
 #[test]
+fn a_runner_that_died_before_commit_pr_asks_github_about_no_branch_and_is_parked() {
+    let (w, stand, r) = launched("crash-early", |w| w.died(&["explore", "plan", "develop"]));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(stand.change_asks(), 0, "the list of a branch was asked");
+    stand.denied_nothing(&w);
+    let said = stand.notes();
+    has(&said, "Tehas cycle stopped without a pull request");
+    has(&said, "last step `develop` read from its run log");
+}
+
+#[test]
 fn a_pull_request_of_the_bot_that_names_another_issue_is_said_not_taken_as_this_cycles() {
     let w = World::new("crash-other");
     died_pushed(&w, &[]);
@@ -344,6 +355,81 @@ fn a_row_with_a_word_in_place_of_one_of_its_counts_is_not_summed_into_the_totals
     let said = w.report_said();
     has(&said, "| planner | 2 | 0 | 7 | 0 | 0 |");
     has(&said, "| **total, all dispatches** | 0 | 0 | 0 | 0 | 0 |");
+}
+
+/// A run log of #7 named for `ago` seconds before now, of these steps.
+fn run_log(w: &World, ago: i64, steps: &[&str]) {
+    let iso = tehas_core::time::iso(tehas_core::time::now() - ago);
+    // 2026-10-19T01:21:00Z is 261019-012100 in the name of a log.
+    let digits: String = iso.chars().filter(char::is_ascii_digit).collect();
+    let name = format!("work-7-{}-{}.jsonl", &digits[2..8], &digits[8..14]);
+    let text: String = steps
+        .iter()
+        .map(|s| format!("{{\"v\":1,\"kind\":\"step-started\",\"issue\":7,\"event\":{{\"step\":\"{s}\"}}}}\n"))
+        .collect();
+    fs::write(w.home.join("logs").join(name), text).unwrap();
+}
+
+#[test]
+fn a_runner_exit_and_a_status_of_an_earlier_cycle_are_not_this_cycles_end() {
+    const DAY: i64 = 86400;
+    let (w, stand, r) = launched("crash-earlier", |w| {
+        // What a cycle killed outright before its report left: the notes go
+        // when the next one takes the lock, before tehas work starts.
+        let s = w.state();
+        fs::create_dir_all(&s).unwrap();
+        fs::write(s.join("7.runner_exit"), "134\n").unwrap();
+        fs::write(s.join("7.status"), "killed\n").unwrap();
+        fs::write(s.join("7.result.json"), "").unwrap();
+        fs::write(
+            s.join("7.progress.json"),
+            "{\"roles\":[],\"reason\":\"\",\"reviewHeld\":false}\n",
+        )
+        .unwrap();
+        run_log(w, 2 * DAY, &["lied-step", "commit-pr", BRANCH]);
+        fs::create_dir_all(w.workdir()).unwrap();
+        // This cycle's tehas work leaves no note of its own.
+        w.touch("no-progress");
+        w.work(r#"ls "$T_CYCLES" >"$T/calls/notes""#);
+    });
+    assert_eq!(r.rc, 0, "{}", r.out);
+    stand.denied_nothing(&w);
+    assert_eq!(stand.change_asks(), 0, "the list of a branch was asked");
+    let said = stand.notes();
+    has(&said, "Tehas cycle");
+    lacks(&said, "lied-step");
+    lacks(&said, "read from its run log");
+    lacks(&said, "(runner exit 134)");
+    lacks(&said, "handed off with its pull request open");
+    let seen = w.calls("notes");
+    for note in ["runner_exit", "status", "result.json", "progress.json"] {
+        lacks(&seen, &format!("7.{note}"));
+        assert!(!w.state().join(format!("7.{note}")).exists(), "{note}");
+    }
+}
+
+#[test]
+fn of_several_run_logs_of_the_issue_only_the_newest_is_read() {
+    let (w, stand, r) = launched("crash-newest", |w| {
+        died_pushed(w, &[]);
+        // Two earlier logs, one a day old and one two days: the newest name
+        // decides, and no step of the others is said.
+        run_log(w, 86400, &["lied-step"]);
+        run_log(w, 2 * 86400, &["another-lied-step"]);
+    });
+    assert_eq!(r.rc, 0, "{}", r.out);
+    stand.denied_nothing(&w);
+    assert!(
+        stand.change_asks() > 0,
+        "the branch's changes were not read"
+    );
+    let said = stand.notes();
+    lacks(&said, "lied-step");
+    has(
+        &said,
+        &format!("last step `{BRANCH}` read from its run log"),
+    );
+    has(&said, "handed off with its pull request open");
 }
 
 /// A cycle of #7 launched on the ports' fake served: the setup first, then

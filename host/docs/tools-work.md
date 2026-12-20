@@ -125,7 +125,8 @@ text. Run by hand with no approval record and no attach program, the start
 reads the issue only for links to images, with the same second question. A
 pull request's number fails that read, and the start stops with `the issue
 could not be read for its images`.
-The read may take `TEHAS_TEXT_WAIT` seconds (60), and every comment that names
+The read may take `TEHAS_TEXT_WAIT` seconds (60), and never more than the 29
+seconds of a call to the adapter host. Every comment that names
 why a start stopped is bounded the same way: a read that did not end in time is
 said as a timeout and one GitHub refused is said as that. How the read failed is
 kept as one line in `work-<issue>-<stamp>.jsonl.err`: `tehas work: the read of

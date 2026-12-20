@@ -10,6 +10,7 @@
 use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +23,10 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::words::Stamp;
 use tehas_adapter_api::{serve, sockets};
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{At, Credentials, Outcome, Passing, Refusal, Scope, Secret, Sent};
+use tehas_ports::{
+    At, CredentialHolder, Credentials, Outcome, Passing, Refusal, Scope, Secret, Sent, SignInCode,
+    WebLink,
+};
 
 use crate::egress::config::tests::{
     answer_bytes, fake, today, upstream_on, Act, Fake, A, HERE, NAME, UNSERVED,
@@ -183,9 +187,12 @@ fn five_rows(group: bool) -> Vec<tehas_ports::Exact> {
         .exact
         .into_iter()
         .filter(|r| {
-            wanted
-                .iter()
-                .any(|(verb, path)| *verb == r.method.as_str() && *path == r.path)
+            // The person's own read of `GET /user` stands in the entry
+            // too and is no row of the credential calls.
+            r.methods.iter().all(|m| m.starts_with("credentials."))
+                && wanted
+                    .iter()
+                    .any(|(verb, path)| *verb == r.method.as_str() && *path == r.path)
         })
         .collect();
     assert_eq!(
@@ -775,31 +782,72 @@ fn the_older_gateway_is_refused_by_name_and_records_its_cause() {
     );
 }
 
-/// The gateway mints one scope word the desk asks and no other: Files,
-/// every further scope and none at all are refused before a socket
-/// opens, until the gateway serves them. The desk mints no wider token
-/// than the gateway's one, and never a token of one scope under the
-/// name of another (tehas-app/tehas-factory#5589).
+/// The desk asks the gateway for the read scope, and for the files one
+/// on the settings row's host alone: every further scope and none at
+/// all are refused before a socket opens, on either row, and files is
+/// where the row is not the settings row's. No token of one scope goes
+/// under the name of another (tehas-app/tehas-factory#5589).
 #[test]
-fn the_upstream_mint_refuses_every_scope_the_gateway_does_not_serve() {
-    let up = upstream_rig(vec![], RIG_REPO, false);
-    for scope in [
-        Some(Scope::Files),
-        Some(Scope::Full),
-        Some(Scope::Cycle),
-        Some(Scope::CycleMerge),
-        Some(Scope::Session),
-        Some(Scope::Agent),
-        Some(Scope::Unknown),
-        None,
-    ] {
-        assert_eq!(
-            mint_call(&up, scope, None),
-            Err(Outcome::Refused(Refusal::Unsupported)),
-            "only the read scope goes to the gateway, {scope:?} does not"
-        );
+fn the_upstream_mint_refuses_every_scope_the_row_may_not_ask() {
+    for settings_row in [false, true] {
+        let up = upstream_rig(vec![], RIG_REPO, settings_row);
+        for scope in [
+            (!settings_row).then_some(Scope::Files),
+            Some(Scope::Full),
+            Some(Scope::Cycle),
+            Some(Scope::CycleMerge),
+            Some(Scope::Session),
+            Some(Scope::Agent),
+            Some(Scope::Unknown),
+            None,
+        ] {
+            assert_eq!(
+                mint_call(&up, scope, None),
+                Err(Outcome::Refused(Refusal::Unsupported)),
+                "{scope:?} is not asked, settings row: {settings_row}"
+            );
+        }
+        assert_eq!(up.fake.accepts(), 0, "refused before a socket opened");
     }
-    assert_eq!(up.fake.accepts(), 0, "refused before a socket opened");
+}
+
+/// The settings row's host mints the files reads for its own repository,
+/// named by a `for` or not: the gateway is asked the files word, and the
+/// end carries the scope and the project the answer named. An answer of
+/// another scope or of another repository mints nothing.
+#[test]
+fn the_settings_row_mints_the_files_reads_of_its_own_repository() {
+    let files = mint_body().replace("\"read\"", "\"files\"");
+    let act = |body: &str| Act::Answer(answer_bytes(200, &[], body.as_bytes()));
+    let up = upstream_rig(vec![act(&files), act(&files)], RIG_REPO, true);
+    for own in [None, Some(RIG_REPO)] {
+        let got = mint_call(&up, Some(Scope::Files), own).expect("the files reads are minted");
+        let minted = cred::of_mint(&got).expect("the caller reads the mint back");
+        assert_eq!(minted.scope, Scope::Files);
+        assert_eq!(minted.project.as_str(), RIG_REPO);
+        assert_eq!(minted.token.secret.expose(), MINTED);
+    }
+    let saw = String::from_utf8_lossy(&up.fake.plain()).into_owned();
+    assert_eq!(
+        saw.matches("POST /v2/mint/files HTTP/1.1\r\n").count(),
+        2,
+        "{saw}"
+    );
+    for (what, body) in [
+        ("another scope", mint_body()),
+        (
+            "another repository",
+            files.replace(RIG_REPO, "someone/else"),
+        ),
+    ] {
+        let up = upstream_rig(vec![act(&body)], RIG_REPO, true);
+        assert_eq!(
+            mint_call(&up, Some(Scope::Files), None),
+            Err(lost(Sent::Maybe)),
+            "an answer of {what} mints nothing"
+        );
+        assert_eq!(told(&up), ["mint: mint failed"]);
+    }
 }
 
 /// A `for` naming another project is refused before the mint asks
@@ -1099,4 +1147,251 @@ fn the_typed_client_walks_the_upstream_row_end_to_end() {
     );
     assert!(!saw.contains("authorization"), "no credential rides: {saw}");
     assert_eq!(fake.accepts(), 2, "one question each, and no more");
+}
+
+// The sign-in on an upstream row: the gateway holds the App's client
+// secret, so the host asks it for the exchange.
+
+/// What a sign-in law sends and gets back; none of it may be told.
+const PERSON_TOKEN: &str = "law-fixture-person-token-never-real";
+const BACK: &str = "https://plugins.example/_auth/callback";
+
+fn person_answer() -> Act {
+    let body = format!(
+        r#"{{"token": "{PERSON_TOKEN}", "expires_at": "{MINTED_UNTIL}", "account": {{"id": 583231, "login": "ann-lee"}}}}"#
+    );
+    Act::Answer(answer_bytes(200, &[], body.as_bytes()))
+}
+
+/// The end of a question that failed on the way.
+fn lost(sent: Sent) -> Outcome {
+    Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent,
+    }
+}
+
+/// The lines the desk told.
+fn told(up: &UpstreamRig) -> Vec<String> {
+    up.lines.lock().expect("one lock").clone()
+}
+
+/// One sign-in of an upstream law, on the gate's own socket.
+fn sign_in(up: &UpstreamRig, at: Option<At>) -> Result<Item, Outcome> {
+    let args = Args {
+        scope: None,
+        name: None,
+        code: Some(Secret::new(CODE)),
+        back: Some(BACK.to_string()),
+    };
+    up.d.credential(
+        Socket::PluginGate,
+        Method::SignedIn,
+        &args,
+        None,
+        at,
+        &up.desk,
+    )
+}
+
+/// A caller's holder that counts what it is asked.
+struct Counting(AtomicU32);
+
+impl CredentialHolder for Counting {
+    fn assertion(&self) -> Option<tehas_ports::Token> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+    fn client(&self) -> Option<tehas_ports::Client> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Some(tehas_ports::Client::new(
+            "law-client".to_string(),
+            Secret::new("law-client-secret"),
+        ))
+    }
+}
+
+/// The typed client's sign-in over `up`'s sockets, as the plugin gate
+/// makes it, and how often its holder was asked.
+fn typed_sign_in(up: &UpstreamRig) -> (Result<tehas_ports::SignedIn, Outcome>, u32) {
+    let socks = temp();
+    serve_credentials(&socks, &up.d);
+    let holder = Arc::new(Counting(AtomicU32::new(0)));
+    let mut port = cred::AdapterCredentials::new(
+        &socks,
+        Socket::PluginGate,
+        Arc::new(RigLender),
+        Some(holder.clone()),
+    );
+    let back = WebLink::new(BACK).expect("the law's callback is a link");
+    let got = port.signed_in(&SignInCode::new(CODE), &back);
+    (got, holder.0.load(Ordering::SeqCst))
+}
+
+/// A sign-in on an upstream row is the one exchange of the gateway's
+/// route and no other request: the component is not entered, the caller
+/// is not asked for a client, and the person comes back with their
+/// token.
+#[test]
+fn the_sign_in_on_an_upstream_row_is_the_one_exchange() {
+    let up = upstream_rig(vec![person_answer(), person_answer()], RIG_REPO, false);
+    let (got, asked) = typed_sign_in(&up);
+    assert_eq!(asked, 0, "the caller's holder is asked nothing");
+    let signed = got.expect("the sign-in ends at the person");
+    assert_eq!(signed.account.login.as_str(), "ann-lee");
+    let id = signed.account.id.as_ref().map(|id| id.as_str());
+    assert_eq!(id, Some("583231"));
+    assert_eq!(signed.account.kind, tehas_ports::AccountKind::Person);
+    assert_eq!(signed.token.secret.expose(), PERSON_TOKEN);
+    assert_eq!(signed.token.until.secs(), MINTED_SECS);
+    assert_eq!(up.fake.accepts(), 1, "one exchange, one crossing");
+    let saw = String::from_utf8_lossy(&up.fake.plain()).into_owned();
+    assert!(
+        saw.starts_with("POST /v2/signin/exchange HTTP/1.1\r\n"),
+        "{saw}"
+    );
+    let body = format!("\r\n\r\n{{\"code\":\"{CODE}\",\"back\":\"{BACK}\"}}");
+    assert!(
+        saw.ends_with(&body),
+        "the body is the code and the back: {saw}"
+    );
+    assert_eq!(up.d.witness(), "", "the component was not entered");
+    assert_eq!(told(&up), [""; 0], "a good sign-in tells nothing");
+}
+
+/// Each word the gateway refuses a sign-in with has its one end. A
+/// refused code ends as the direct path ends it; a gateway that does not
+/// serve the exchange is the industry to upgrade, as the mint says it;
+/// every other word is a failure of the way that may have spent the
+/// code, `signin` too, which is the App's key refused on the App's own
+/// route alone. No end and no line tells the code, the token or the
+/// body.
+#[test]
+fn each_word_of_a_refused_sign_in_has_its_end() {
+    let direct = super::credential_end(
+        Method::SignedIn,
+        Err(lost(Sent::Maybe)),
+        None,
+        super::GateReads {
+            unread: true,
+            refused: true,
+            gate_refused: false,
+            asked: true,
+            out: true,
+        },
+    );
+    assert_eq!(direct, Err(Outcome::Forbidden));
+    let cases = [
+        (502, "code", direct, None),
+        (
+            502,
+            "signin",
+            Err(lost(Sent::Maybe)),
+            Some("sign-in: upstream error"),
+        ),
+        (
+            UNSERVED,
+            "not-served",
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            Some("sign-in: upstream does not serve it"),
+        ),
+        (
+            400,
+            "protocol",
+            Err(lost(Sent::Maybe)),
+            Some("sign-in: upstream request unformed"),
+        ),
+        (
+            504,
+            "deadline",
+            Err(lost(Sent::Maybe)),
+            Some("sign-in: upstream error"),
+        ),
+        (
+            502,
+            "planted-word",
+            Err(lost(Sent::Maybe)),
+            Some("sign-in: upstream error"),
+        ),
+    ];
+    for (status, word, end, line) in cases {
+        let body = format!("planted {CODE} {PERSON_TOKEN}");
+        let headers = [("tehas-upstream-error", word)];
+        let refused = Act::Answer(answer_bytes(status, &headers, body.as_bytes()));
+        let up = upstream_rig(vec![refused, person_answer()], RIG_REPO, false);
+        let got = sign_in(&up, None);
+        assert_eq!(got, end, "{word}");
+        assert_eq!(told(&up), Vec::from_iter(line), "{word}");
+        let all = format!("{got:?} {:?} {}", told(&up), up.d.witness());
+        for secret in [CODE, PERSON_TOKEN, BACK, "planted"] {
+            assert!(!all.contains(secret), "{word}: {all} tells {secret}");
+        }
+        assert_eq!(up.fake.accepts(), 1, "{word}: asked once");
+    }
+}
+
+/// A code is spent by its first exchange: whatever failed after the
+/// request left, no layer between the caller and the wire sends it
+/// again, though a second exchange here would sign the person in. An
+/// answer that does not read is told in the host's own words alone.
+#[test]
+fn a_failed_exchange_is_not_sent_twice() {
+    let half = b"HTTP/1.1 200 x\r\ncontent-length: 99\r\n\r\n{\"token\": \"planted".to_vec();
+    let bad = Act::Answer(answer_bytes(200, &[], b"{\"token\": \"planted\"}"));
+    for (what, act, line) in [
+        ("a reset", Act::Reset, "sign-in: upstream down"),
+        (
+            "an answer that broke",
+            Act::AnswerThenReset(half),
+            "sign-in: upstream error",
+        ),
+        (
+            "an answer that does not read",
+            bad,
+            "sign-in: upstream error",
+        ),
+    ] {
+        let up = upstream_rig(vec![act, person_answer()], RIG_REPO, false);
+        let (got, _) = typed_sign_in(&up);
+        let Err(end) = got else {
+            panic!("{what}: a second exchange signed the person in");
+        };
+        assert_eq!(end, lost(Sent::Maybe), "{what}: the code may be spent");
+        assert_eq!(up.fake.accepts(), 1, "{what}: sent once");
+        assert_eq!(told(&up), [line], "{what}");
+    }
+}
+
+/// A sign-in that cannot leave says so and spends no code: a call with
+/// no request id, one that names no host, one with no address to dial,
+/// and a deadline gone by.
+#[test]
+fn a_sign_in_that_cannot_leave_ends_unsent() {
+    for (request, line) in [
+        (None, "sign-in: upstream request unformed"),
+        (Some([9; 16]), "sign-in: upstream address missing"),
+    ] {
+        let up = upstream_rig(vec![], RIG_REPO, false);
+        let stamp = Stamp {
+            request,
+            scope: None,
+            resolved: Vec::new(),
+        };
+        up.desk.open(1, None, None, None, stamp, None);
+        assert_eq!(sign_in(&up, None), Err(lost(Sent::No)), "{line}");
+        assert_eq!(told(&up), [line]);
+        assert_eq!(up.fake.accepts(), 0, "{line}: nothing left");
+    }
+    let up = upstream_rig_asks(vec![], RIG_REPO, false, Vec::new());
+    assert_eq!(sign_in(&up, None), Err(lost(Sent::No)));
+    assert_eq!(told(&up), ["sign-in: upstream address missing"]);
+    let late = upstream_rig(vec![], RIG_REPO, false);
+    assert_eq!(
+        sign_in(&late, Some(At::new(1))),
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No,
+        })
+    );
+    assert_eq!(up.fake.accepts() + late.fake.accepts(), 0, "nothing left");
 }

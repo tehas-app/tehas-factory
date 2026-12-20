@@ -164,25 +164,32 @@ fn init(w: &World, words: &[&str]) -> Run {
     w.sh(&snippet)
 }
 
-/// The token road answers the factory's git from its kept directories, one
-/// per ask: the clone's read and the push's contents write. The laws of the
-/// one host function (#5560) are tested in ops; here the road must answer
-/// offline, so both directories are planted with a fresh expiry, as `keep`
-/// leaves them.
+/// The token command of the home answers the pair the road asks it, bare
+/// as the gh shim asks it: the command keeps the App's folder, so the
+/// folder is planted with a fresh expiry, as `keep` leaves it, and the
+/// command of the law answers from it offline. The laws of the one host
+/// function (#5560, #5237) are tested in ops.
 fn plant_road(w: &World) {
-    for push in [false, true] {
-        let dir = tehas_core::home::Home::new(&w.home).git_token_dir(push);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("user"), "x-access-token\n").unwrap();
-        fs::write(dir.join("token"), "ghs_factory\n").unwrap();
-        fs::write(
-            dir.join("token.expires"),
-            format!("{}\n", tehas_core::time::now() + 3600),
-        )
-        .unwrap();
-        // The keep names this App (the minimal instance's 1) and project.
-        fs::write(dir.join("token.app"), "1 acme/widget\n").unwrap();
-    }
+    let dir = tehas_core::home::Home::new(&w.home).token_dir(tehas_core::home::TokenDir::App);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("user"), "x-access-token\n").unwrap();
+    fs::write(dir.join("token"), "ghs_factory\n").unwrap();
+    fs::write(
+        dir.join("token.expires"),
+        format!("{}\n", tehas_core::time::now() + 3600),
+    )
+    .unwrap();
+    // The token command of the home, answering from the kept folder as
+    // the row does: a token past its time answers nothing.
+    fs::create_dir_all(w.home.join("bin")).unwrap();
+    write_exe(
+        w.home.join("bin/tehasbot"),
+        format!(
+            "#!/bin/sh\nd={}\nif [ \"$(cat \"$d/token.expires\")\" -le \"$(date +%s)\" ]; then echo 'the kept token has reached its time' >&2; exit 1; fi\ncat \"$d/token\"\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
     // The helper the road asks for before it lends a token.
     let helper = w.home.join("sandbox/tehas-git-credential");
     fs::create_dir_all(helper.parent().unwrap()).unwrap();

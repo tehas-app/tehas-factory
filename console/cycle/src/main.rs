@@ -522,9 +522,9 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
 }
 
 /// Whether the verb takes the operator's adapter host: only where it is
-/// installed and the host's own units give the verb its socket directory,
-/// and otherwise it reads GitHub directly
-/// (`tehas_core::features::adapter_host_in`).
+/// installed and the host's own units give the verb its socket directory;
+/// otherwise it keeps no site and its steps stop with the ports' own
+/// refusal (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
     tehas_core::features::adapter_host_in(lookup, Some(home))
 }
@@ -582,11 +582,27 @@ fn cycle_lender(
         || {
             tehas_adapter_api::direct::lender(
                 tehas_core::features::release_entry_hosts(),
-                None,
+                cycle_token(lookup),
                 &|why| eprintln!("tehas-cycle: {why}, so the supervisor dials no host"),
             )
         },
     )
+}
+
+/// The supervisor's token half of the direct arm: the cycle's row asked
+/// of the console of this host, through the one lender of the holder.
+fn cycle_token(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    let program = tehas_core::token_ask::Program::of_this_host(lookup);
+    let ask = move || {
+        tehas_core::token_ask::whole_token(&program, tehas_core::token_ask::Row::Cycle, None)
+    };
+    Some(tehas_adapter_api::holder::lender(
+        Box::new(ask),
+        Box::new(|why| eprintln!("tehas-cycle: {why}, so this call carries no token")),
+        Box::new(std::time::Instant::now),
+    ))
 }
 
 /// The operator's adapter, asked before the verb's work: the realm question
@@ -681,16 +697,22 @@ fn finish_ports(
     })
 }
 
-/// The handles a cycle's report writes through, from the operator's site,
-/// under the bounds it serves.
+/// The handles a cycle's report writes through, from the operator's site.
+/// Their calls end `bound` from now: the deadline goes with each call to the
+/// host. A bound at or past the host's own of one call names no deadline,
+/// since each call ends by the host's and the handles serve the next one.
 fn handles(
     _home: &Path,
     _repo: &str,
-    _bound: Duration,
-    _grace: Duration,
+    bound: Duration,
 ) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
-    use tehas_ports::{Actor, Caller, Scope, Site};
-    let site = ports_site()?;
+    use tehas_ports::{Actor, At, Caller, Scope, Site};
+    let mut site = ports_site()?;
+    if bound < tehas_adapter_api::caller::SERVED_CALL_CAP {
+        // A deadline is whole seconds: the one begun is not taken off.
+        let secs = i64::try_from(bound.as_secs()).unwrap_or(i64::MAX);
+        site = site.until(At::new(tehas_core::time::now() + secs + 1));
+    }
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("report"));
     let writes: Box<dyn tehas_ports::Writes> = if tehas_core::read_only::on() {
         Box::new(tehas_ports::ReadOnly)
@@ -718,7 +740,7 @@ fn merge_at(home: &Path) -> Box<dyn FnMut(tehas_ports::ChangeNo) -> Option<tehas
     let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
     // The very handles the report writes through: a cycle holds one set of
     // runner settings, and a read that cannot even be wired answers nothing.
-    let mut h = match handles(home, &repo, Duration::from_secs(30), Duration::from_secs(5)) {
+    let mut h = match handles(home, &repo, Duration::from_secs(30)) {
         Ok(h) => h,
         Err(_) => return Box::new(|_| None),
     };
@@ -1163,6 +1185,124 @@ mod tests {
         assert_eq!(keys.scope(), None, "and stamps no scope");
     }
 
+    /// A token of the laws: about 520 characters of a real shape,
+    /// holding dots, as the longest answers of the host are.
+    fn law_token() -> String {
+        let head = "eyJhbGci0iJzdGEi0IJyczI10iIsInR5cCI6IkpXVCJ9";
+        let body = "eyJpYXQiOjE3NjAwMDAwMDAsImV4cCI6MTc2MDAwMzYwMH0";
+        format!(
+            "{head}.{body}.{}",
+            "Z".repeat(520 - head.len() - body.len() - 2)
+        )
+    }
+
+    /// The console of the laws: it records each ask and answers with a
+    /// token of the laws. It stands under `libexec`, as install.sh puts
+    /// it, so the home whose kept folder holds the pair is this directory.
+    fn law_console(dir: &std::path::Path, body: &str) -> PathBuf {
+        let bin = dir.join("libexec/console");
+        std::fs::create_dir_all(bin.parent().expect("the folder of the console"))
+            .expect("the libexec folder is made");
+        tehas_core::testing::write_exe(&bin, format!("#!/bin/sh\n{body}\n"))
+            .expect("the law's console stands");
+        bin
+    }
+
+    /// A console body that records each ask, keeps the token and its true
+    /// end in the row's folder as the host's console does, and answers
+    /// with a token.
+    fn answer(record: &std::path::Path, kept: &std::path::Path) -> String {
+        let until = tehas_core::time::now() + 86400;
+        format!(
+            "mkdir -p '{}'\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' '{}' > '{}/token'\nprintf '%s\\n' '{}' > '{}/token.expires'\nprintf '%s\\n' '{}'",
+            kept.display(),
+            record.display(),
+            law_token(),
+            kept.display(),
+            until,
+            kept.display(),
+            law_token()
+        )
+    }
+
+    /// The direct arm lends the cycle's row of the token command: the
+    /// record of the command shows the ask with the cycle's word, and
+    /// the entry's lender stands beside the token.
+    #[test]
+    fn the_direct_lender_lends_the_cycle_row_of_the_token_command() {
+        let dir = tehas_core::testdir::TestDir::new("token-row");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Cycle.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let keys = super::cycle_lender(&lookup(&[("TEHAS_CONSOLE_CMD", bin.to_str().unwrap())]))
+            .expect("the direct path lends the entry's hosts and the token");
+        let token = keys
+            .lend()
+            .expect("the token had under the cycle row is lent");
+        assert_eq!(
+            token.secret.expose(),
+            law_token(),
+            "the very token of the law"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&record)
+                .expect("the command said what it was asked")
+                .trim(),
+            format!("{} tehasbot adapter-token --cycle", bin.display()),
+            "the cycle's row alone"
+        );
+        assert_eq!(
+            keys.scope(),
+            None,
+            "the entry's lender still stamps no scope"
+        );
+        assert_eq!(
+            keys.resolved(Some(std::time::Duration::ZERO)),
+            Vec::new(),
+            "and answers past its time"
+        );
+    }
+
+    /// The whole law of the direct arm: a copy of this law binary beside
+    /// its own console, both test names unset, lends the token of that console.
+    #[test]
+    fn the_direct_lender_lends_the_console_beside_the_running_program() {
+        let dir = tehas_core::testdir::TestDir::new("token-beside");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Cycle.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let child = dir.join("libexec/law-child");
+        tehas_core::testing::copy_exe(std::env::current_exe().unwrap(), &child).expect("a copy");
+        let out = dir.join("found");
+        let ran = std::process::Command::new(&child)
+            .args(["--exact", "tests::the_child_lends_beside_it"])
+            .env("TEHAS_CYCLE_LAW_CHILD", &out)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        assert!(ran.status.success(), "the child law ran to its end");
+        let spoke = std::fs::read_to_string(&out).expect("the child spoke");
+        let kept = std::fs::read_to_string(&record).expect("the ask was kept");
+        let tok = law_token();
+        let cmd = bin.display().to_string();
+        let want = format!("{tok}|{cmd} tehasbot adapter-token --cycle");
+        assert_eq!(format!("{}|{}", spoke.trim(), kept.trim()), want, "one ask");
+    }
+
+    /// The child's half, run by the law above: lends from the console beside it.
+    #[test]
+    fn the_child_lends_beside_it() {
+        let out = match std::env::var("TEHAS_CYCLE_LAW_CHILD") {
+            Ok(o) if !o.is_empty() => o,
+            _ => return,
+        };
+        let keys = super::cycle_lender(&lookup(&[])).expect("the direct path lends");
+        let token = keys.lend().expect("the console beside the program answers");
+        let _ = std::fs::write(&out, token.secret.expose());
+    }
+
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
     /// the environment for a test.
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -1329,8 +1469,31 @@ mod tests {
             self.inner.read_page(page)
         }
         fn until(&self, until: At) -> Arc<dyn Site> {
+            self.note("until");
             self.inner.until(until)
         }
+    }
+
+    /// The bound of the report's calls goes to the site as a deadline. One
+    /// past the host's own bound of a call says nothing, or it would end the
+    /// calls after the first.
+    #[test]
+    fn a_bound_shorter_than_the_hosts_is_the_deadline_of_the_calls() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("home");
+        for (bound, asked) in [(20, 1), (60, 0), (120, 0)] {
+            let repo = format!("acme/bound-{bound}");
+            *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+                repo: repo.clone(),
+                inner: Arc::new(FakeSite::new(&World::new())),
+            }));
+            handles(&home, &repo, std::time::Duration::from_secs(bound)).expect("the handles");
+            let untils = opened(&repo).iter().filter(|p| **p == "until").count();
+            assert_eq!(untils, asked, "{bound}");
+        }
+        clear();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The variables of a case, the home, and whether the adapter is taken.
@@ -1487,13 +1650,7 @@ mod tests {
         let home = temp("nosite");
         let got = [
             writes(&home, REPO, Box::new(NoRun)).map(|_| ()),
-            handles(
-                &home,
-                REPO,
-                std::time::Duration::from_secs(30),
-                std::time::Duration::from_secs(5),
-            )
-            .map(|_| ()),
+            handles(&home, REPO, std::time::Duration::from_secs(30)).map(|_| ()),
             finish_ports(&home, accounts()).map(|_| ()),
         ];
         for o in got {
@@ -1564,13 +1721,8 @@ mod tests {
         assert_eq!(plan.title, "a plan");
         // The report's handles open over the socket too, its writer with
         // them: a read-only instance is not asked here.
-        let h = handles(
-            &home,
-            REPO,
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_secs(5),
-        )
-        .expect("the report gets its handles");
+        let h = handles(&home, REPO, std::time::Duration::from_secs(30))
+            .expect("the report gets its handles");
         assert!(!h.writes.read_only());
         assert_eq!(w.wrote().len(), 1, "the change write crossed the socket");
         clear();
@@ -1751,13 +1903,8 @@ mod tests {
         let home = temp("home");
         let _ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
         let _relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
-        let _report = handles(
-            &home,
-            REPO,
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_secs(5),
-        )
-        .expect("the report gets its handles");
+        let _report = handles(&home, REPO, std::time::Duration::from_secs(30))
+            .expect("the report gets its handles");
         // The finish opens the code host's two handles, the relay the
         // blueprints' write handle, the report the writes of all three and
         // the reads of tickets, blueprints, code host and board. Every one

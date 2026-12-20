@@ -1029,28 +1029,39 @@ was refused, the command said: <its first line>`.
 
 When the last GitHub steps of a cycle fail, the cycle's report records which
 one in `~/tehas/state/cycles/<n>.end-failed.json`: the push, the pull request
-or the handoff comment, and whether the failure was GitHub's. GitHub's is an
-HTTP 5xx, a 429, a 403 that names a rate limit, a timeout or a connection
-error. Any other 4xx, such as a 422 or a 403 for a missing permission, is the
-request's own, and so is a failure that names none of these. A later cycle of
-the issue replaces the record, or removes it when its end failed nothing. A
-record with a field missing or of the wrong type does not read: the poll tries
-nothing on it and `tehas status` does not list it. A record the report cannot
-write, or an earlier one it cannot remove, is `ERROR: the failed end of #N is
-not on record: <why>` or `ERROR: the failed end of an earlier cycle of #N is
-still on record: <why>`, where the why names the file and the error, and the
-cycle ends with exit 70 rather than 0: without the record the poll tries
+or the handoff comment. A later cycle of the issue replaces the record, or
+removes it when its end failed nothing. A record without its attempt, its
+tries or whether the issue was told, or with a field of the wrong type, does
+not read: the poll tries nothing on it and `tehas status` does not list it. A
+record the report cannot write, or an earlier one it cannot remove, is `ERROR:
+the failed end of #N is not on record: <why>` or `ERROR: the failed end of an
+earlier cycle of #N is still on record: <why>`, where the why names the file
+and the error, and the cycle ends with exit 70 rather than 0: without the
+record the poll tries
 nothing and `tehas status` shows nothing.
 
 The push and the pull request are made in the cycle's container, so the host
 knows of their failure only from the cycle's own result. The record says so
-(`"host": false`), and the poll finishes nothing on it: the cycle waits for an
-ask with `tehas:finish`, and `tehas status` says `only the cycle's own result
-says so`. The handoff comment is the host's own call (`"host": true`).
+(`"host": false`) and does not tell whose side the failure was on: its
+`"adapter": false` says nothing of that here. `why` keeps at most the HTTP
+status, limit, timeout or connection words of what the cycle wrote, and
+`tehas status` says `its push failed (<those words>)`, with no side named. The
+poll finishes nothing on such a record: the cycle waits for an ask with
+`tehas:finish`, as `tehas status` says too: `the host did not see the step
+fail, so only tehas:finish finishes it`.
 
-For a push or a pull request that the host saw fail on GitHub's side, the poll
-runs the same `tehas-cycle finish` an ask runs, from the kept workspace, with
-no ask:
+The handoff comment is the host's own call (`"host": true`), so its record
+tells the side. `"adapter": true` is the code host's: it gave no answer in
+time, could not be reached, failed itself, or its request budget was spent.
+Anything else, such as a refusal, a missing permission or an issue that is not
+found, is the request's own (`"adapter": false`). The poll finishes nothing for
+a handoff comment either.
+
+The poll has a finish of its own for a push or a pull request that the host
+itself saw fail on the code host's side. No cycle of this version leaves such a
+record, so it does not run on a failed push or pull request today. On such a
+record it runs the same `tehas-cycle finish` an ask runs, from the kept
+workspace, with no ask:
 
 - The first try is at the next poll, each next one at least 10 minutes after
   the one before, 3 tries at most, all within an hour of the failure.
@@ -1058,9 +1069,10 @@ no ask:
   `<!-- tehas:finish issue=<n> result=opened by=poll -->` with its URL. The
   issue keeps `needs-human-attention`, as after an ask: the draft's gate did
   not pass.
-- A try that GitHub fails again is counted. A refusal of anything else, the
-  third try failed, or the hour over, stops the tries. The issue is told once,
-  with `<!-- tehas:finish issue=<n> result=stopped by=poll -->`, and the cycle
+- A try that does not end within 600 seconds is counted. A refusal, whatever
+  its words, the third try failed, or the hour over, stops the tries. The
+  issue is told once, with
+  `<!-- tehas:finish issue=<n> result=stopped by=poll -->`, and the cycle
   waits for an ask with `tehas:finish`. The reply points to [Finishing a
   stopped cycle](#finishing-a-stopped-cycle) for the ask's marked comment.
 - The tries stop too when the approval the cycle rests on holds no proof, or
@@ -1074,12 +1086,12 @@ no ask:
   carries `tehas:ready`, `tehas:running` or `tehas:awaiting-merge`, has its
   record removed and nothing runs.
 
-Nothing else is finished on its own: a request's own 4xx, a handoff comment
-that failed, a failed test, a review or a park still wait for the ask. The
+Nothing else is finished on its own: a push or a pull request only the cycle's
+own result names, a failure of the request's own, a handoff comment that failed, a failed test, a review or a park still wait for the ask. The
 step runs where the ask's step runs, after it, and not on a poll that is
 paused, dry or that failed. Each try leaves one line in `dispatch.log`:
 `auto-finish #<n>: opened <url>, try <k> of 3: ...`, `auto-finish #<n>: try
-<k> of 3 failed on GitHub's side: ...`, `auto-finish #<n>: stopped: ...` or
+<k> of 3 failed on the code host's side: ...`, `auto-finish #<n>: stopped: ...` or
 `auto-finish #<n>: dropped: ...`. `tehas status` lists each record on a
 `finish` line, with the poll's next try or why it does not try.
 
@@ -1474,7 +1486,7 @@ With `TEHAS_READ_ONLY=on` in `instance.env` the instance reads its product's iss
 
 One setting decides every write. On the host each `gh` goes through the shim in `~/tehas/shim`, which `env.sh` puts first on `PATH` for a read-only instance whether or not it names a GitHub App, and its console runs no call that writes. It prints `read-only: would gh issue edit acme/widget#7` instead, exits 0 so the command goes on as if the write was made, and keeps the line in `state/read-only.log`. A read goes to GitHub as before. A shim with no console to ask runs nothing at all. The dispatcher's and a cycle's own writes to GitHub do not reach the shim: their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and goes on as if the write was made. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing. The line in `state/adapter-writes.log` is only for a write that reached GitHub, so none is written.
 
-A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. The image's `gh` refuses every call that may write, by the same rule: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, and a few more), and anything else is a write. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. The image's `gh` has this only from the release that brought the setting: rebuild the image with `install.sh` before you turn it on. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by GitHub. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
+A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. The image's `gh` refuses every call that may write, by the same rule: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, and a few more), and anything else is a write. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run either: one with a flag the guard does not know, for example, or with a header that carries a login. On the host and in the container it ends with exit 64 and a line that says why, so a script does not take its empty output for GitHub's answer. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. The image's `gh` has this only from the release that brought the setting: rebuild the image with `install.sh` before you turn it on. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by GitHub. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
 
 The labels that hold the queue are never written, so `tehas:ready` stays on an issue after its cycle starts. The dispatcher keeps each start that worked in `state/read-only/<issue>.json` instead, and starts nothing more on an issue that has one, a cycle or a planning session: a dry run says `skip #7: read-only, and this host started it before`. Remove the file to start the issue again. When `state/read-only` is there but cannot be read, the dispatcher's poll ends before any start, and `tehasbot status`, the dashboard's snapshot the poll runs, logs `WARN state/read-only cannot be read` in the dispatcher's log and lists no read-only start in `live/status.json`.
 
@@ -1998,6 +2010,13 @@ keeps the old file open and goes on writing to it. `tehas state check` must say
 on GitHub against what the copy holds; a cycle that ran after the copy was
 made is not in it.
 
+**To go back to an older release** after an update moved the store to a newer
+schema: `tehas update --to <version>` stops, switches nothing and names the newest
+copy that version reads, `tehas-<schema>-<time>.db`. Restore that copy with the
+commands above as far as `tehas state check`, run `tehas update --to <version>`
+again, and only then start the units. What was recorded after the copy was made
+is not in it, so there is no way back that keeps it.
+
 ## The millwright
 
 Optional. The millwright is an account that works beside the factory from
@@ -2354,7 +2373,11 @@ resume` after checking when the host should work. An update does not wait for
 the running cycles and needs no drain: each cycle and planning turn runs from
 its own copy of the code, so it ends on the version it began on, and the next
 one starts on the new version (see [Updating tehas](/host#updating-tehas)).
-The one exception is the update from 0.30.x to 1.0: see
+There are two exceptions. The update from 2.1 to 2.2 is refused while a cycle
+or a planning turn runs: run `tehas drain --wait 3600`, then `tehas update`,
+then `tehas limit clear` (see
+[The dispatcher's lock](/tools-update#installsh)). The other is the update from
+0.30.x to 1.0: see
 [Updating from 0.30.x to 1.0](#updating-from-030x-to-10).
 This release updates a host on v1.3.0 or later: its store is at schema 23,
 which v1.3.0 and later wrote. An older host installs a v1.4 release first:
@@ -2390,8 +2413,7 @@ has the rest and a known limit for a factory a program manages. The steps:
 3. **Drain.** Run `tehas drain --wait 3600` and wait for it to say no cycle
    runs. On 0.30.x it exits 1 when cycles still run at the end of the wait (3
    from 1.0 on): wait, and run it again. This update changes the store's schema
-   and the settings a running cycle reads, so it is the one update that asks
-   for a drain.
+   and the settings a running cycle reads, so it asks for a drain.
 4. **Update.** Run `tehas update`. It asks 1.0's settings check before it
    switches `~/tehas/current`. While a line is left to fix, it stops with 78,
    names every such line at once and switches nothing: fix them and run it

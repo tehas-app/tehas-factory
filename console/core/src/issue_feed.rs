@@ -7,10 +7,11 @@
 //!   which label    The label that carries the name must be the one
 //!                  `tehas labels` pinned: a label renamed to it would bring
 //!                  its old applications along.
-//!   which links    Only links of the link rule, in the issue text and its
-//!                  comments, written by an allowed account and last edited by
-//!                  none outside the list, on a line that is no quote. With
-//!                  zips on, a `Zip: <link> sha256:<hex>` line names a zip.
+//!   which links    Only links the site lists as its own files, in the issue
+//!                  text and its comments, written by an allowed account and
+//!                  last edited by none outside the list, on a line that is
+//!                  no quote. With zips on, a `Zip: <link> sha256:<hex>`
+//!                  line names a zip.
 //!
 //! Every call to GitHub goes through a [`GhRunner`]. Nothing here writes.
 
@@ -229,8 +230,13 @@ impl Refs {
 /// vouched. A link is fetched when an allowed account wrote the text, nobody
 /// off the list edited it last, and the line is no quote: a quote reply
 /// carries someone else's words. Any other link is only counted. With `zips`,
-/// a `Zip:` line is read by the same rule and its link is no attachment link.
-/// `links` is the link rule, `attach::link::links`.
+/// a `Zip:` line is read by the same words and its link is no file of the
+/// site. `links` is the site's word on a line: the links of the line that
+/// the site holds as its own files, answered on the blueprints port by the
+/// caller. The site's answer, not the shape of the line, decides what is
+/// fetched. A caller whose ask the site could not answer hands no list and
+/// holds the issue for the next read: an unread list is never carried here
+/// as an empty one.
 pub fn refs(
     issue: &Value,
     allowed: &dyn Fn(&str) -> bool,
@@ -300,7 +306,6 @@ mod feed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use attach::link::links;
 
     const LABEL: &str = crate::kinds::Kind::Improvement.label();
     const STAGE: &str = "the marked stage";
@@ -333,6 +338,34 @@ mod tests {
     const SHOT: &str =
         "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
 
+    /// A site of the ports' fake that holds each of `held` as an item's
+    /// file: the store behind the blueprints port, so the ask answers with
+    /// these links and no other.
+    fn site_with(held: &[&str]) -> tehas_ports::fake::World {
+        let w = tehas_ports::fake::World::new().ticket(1, |t| t.text("the feed item"));
+        let at = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(1).unwrap());
+        for link in held {
+            assert!(w.list_file(&at, link), "{link} is not a whole web address");
+        }
+        w
+    }
+
+    /// The site's word on a line, asked on the blueprints port: the links
+    /// of the line that the site holds as its own files.
+    fn asked(world: &tehas_ports::fake::World) -> impl Fn(&str) -> Vec<String> + '_ {
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let h = tehas_ports::fake::FakeSite::new(world)
+            .blueprints(&Actor::Ours(Scope::Read), Caller::new("feed"))
+            .unwrap();
+        move |line| {
+            h.attachments_in(line)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| a.link.as_str().to_string())
+                .collect()
+        }
+    }
+
     #[test]
     fn only_allowed_accounts_give_links_to_fetch() {
         let body = format!(
@@ -356,11 +389,18 @@ mod tests {
                 None
             ),
         ]);
+        let w = site_with(&[
+            SHOT,
+            "https://github.com/acme/widget/files/21/proto.html",
+            "https://github.com/user-attachments/files/31/vid.mp4",
+            "https://github.com/user-attachments/files/32/collab.html",
+            "https://github.com/user-attachments/files/33/bot.html",
+        ]);
         let got = refs(
             &issue(&body, "alice", None, comments),
             &alice,
             false,
-            &links,
+            &asked(&w),
         );
         assert_eq!(
             got.fetch,
@@ -385,11 +425,16 @@ mod tests {
                 Some("alice")
             ),
         ]);
+        let w = site_with(&[
+            SHOT,
+            link,
+            "https://github.com/user-attachments/files/9/mine.html",
+        ]);
         let got = refs(
             &issue(SHOT, "alice", Some("mallory"), comments),
             &alice,
             false,
-            &links,
+            &asked(&w),
         );
         assert_eq!(
             got.fetch,
@@ -398,18 +443,19 @@ mod tests {
         assert_eq!(got.outside, 2);
         // An editor with no login is nobody on the list.
         let ghost = serde_json::json!({"body": SHOT, "author": {"login": "alice"}, "editor": {}});
-        assert!(refs(&ghost, &alice, false, &links).fetch.is_empty());
+        assert!(refs(&ghost, &alice, false, &asked(&w)).fetch.is_empty());
     }
 
     #[test]
     fn a_link_on_a_quoted_line_is_someone_elses() {
         let theirs = "https://github.com/user-attachments/files/41/theirs.html";
         let body = format!("> {theirs}\n  >> [x]({theirs})\nmine: {SHOT}");
+        let w = site_with(&[theirs, SHOT]);
         let got = refs(
             &issue(&body, "alice", None, serde_json::json!([])),
             &alice,
             false,
-            &links,
+            &asked(&w),
         );
         assert_eq!(got.fetch, [SHOT]);
         assert_eq!(got.outside, 1);
@@ -417,11 +463,12 @@ mod tests {
 
     #[test]
     fn a_text_with_no_author_or_no_comments_is_read_as_far_as_it_goes() {
+        let w = site_with(&[SHOT]);
         let got = refs(
             &serde_json::json!({"body": SHOT, "author": null}),
             &alice,
             false,
-            &links,
+            &asked(&w),
         );
         assert!(got.fetch.is_empty());
         assert_eq!(got.outside, 1);
@@ -429,7 +476,7 @@ mod tests {
             &serde_json::json!({"body": SHOT, "author": {"login": "alice"}}),
             &alice,
             false,
-            &links,
+            &asked(&w),
         );
         assert_eq!(got.fetch, [SHOT]);
     }
@@ -500,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn a_zip_line_is_read_only_with_zips_on_and_by_the_rule_of_links() {
+    fn a_zip_line_is_read_only_with_zips_on_and_on_the_sites_word() {
         let line = format!("Zip: {ZIP} sha256:{}", *SUM);
         let github = format!(
             "Zip: https://github.com/user-attachments/files/5/p.zip sha256:{}",
@@ -513,15 +560,17 @@ mod tests {
             None
         )]);
         let ticket = issue(&body, "alice", None, comments);
-        let off = refs(&ticket, &alice, false, &links);
+        let w = site_with(&["https://github.com/user-attachments/files/5/p.zip"]);
+        let off = refs(&ticket, &alice, false, &asked(&w));
         assert!(off.zips.is_empty());
-        // Off, a Zip: line is text as before: its GitHub link is an attachment.
+        // Off, a Zip: line is text as before: its GitHub link is a file the
+        // site lists.
         assert_eq!(
             off.fetch,
             ["https://github.com/user-attachments/files/5/p.zip"]
         );
         assert_eq!(off.outside, 0);
-        let on = refs(&ticket, &alice, true, &links);
+        let on = refs(&ticket, &alice, true, &asked(&w));
         assert!(on.fetch.is_empty());
         assert_eq!(
             on.zips,
@@ -539,6 +588,28 @@ mod tests {
         );
         // The quoted line and mallory's line.
         assert_eq!(on.outside, 2);
+    }
+
+    /// The site's answer decides what is fetched, not the shape of the
+    /// line: a link of the site's storage that the site does not list is
+    /// fetched by no one, and one it lists is fetched on an allowed
+    /// account's word.
+    #[test]
+    fn the_sites_answer_not_the_shape_of_a_line_decides_what_is_fetched() {
+        let listed = "https://github.com/user-attachments/files/77/listed.html";
+        let unlisted = "https://github.com/user-attachments/files/78/unlisted.html";
+        let body = format!("see [a]({listed}) and [b]({unlisted})");
+        let w = site_with(&[listed]);
+        let got = refs(
+            &issue(&body, "alice", None, serde_json::json!([])),
+            &alice,
+            false,
+            &asked(&w),
+        );
+        assert_eq!(got.fetch, [listed]);
+        // The unlisted link is no file of the site: neither fetched nor a
+        // file of someone else either.
+        assert_eq!(got.outside, 0);
     }
 
     #[test]

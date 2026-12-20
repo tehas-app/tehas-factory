@@ -5295,7 +5295,7 @@ mod tests {
         refuses_under(&set(&bare(), "requires", json!({"tehas": "2.1"})), why);
     }
 
-    /// std4 §11, msg 5351: the claim is one key, the annex's own name, to
+    /// std4 §11: the claim is one key, the annex's own name, to
     /// that release version. Every other shape is refused, each with its
     /// own reason, and a name off the grammar is refused as surely as a
     /// name of another annex.

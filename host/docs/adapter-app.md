@@ -75,7 +75,9 @@ tehas setup --app-client-id <Client ID> --app-secret-file <file>
 Setup checks the rest as on any run, then writes the two files, mode 600.
 Remove the file you copied the secret into. Plugins has shipped and
 lifted: the gate reads the two files, so nothing reads them until the
-feature is on and the gate runs.
+feature is on and the gate runs. With an upstream named the gate reads the
+client id alone: the industry's gateway holds the client secret and trades
+the sign-in's code with it ([adapter-upstream](/contract#adapter-upstream)).
 
 [tehas setup](/tools-setup#tehas-setup) lists every step. Setup ends with
 `tehas adapter check`.

@@ -71,6 +71,7 @@ pub mod release;
 #[cfg(feature = "mask")]
 pub mod retry;
 pub mod rukas;
+pub mod runstream;
 pub mod sandbox;
 pub mod secret;
 pub mod settings;
@@ -87,6 +88,8 @@ pub mod testing;
 pub mod text;
 pub mod textcheck;
 pub mod time;
+#[cfg(feature = "mask")]
+pub mod token_ask;
 pub mod units;
 #[cfg(feature = "mask")]
 pub mod verb;

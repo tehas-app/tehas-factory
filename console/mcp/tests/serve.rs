@@ -1751,6 +1751,125 @@ fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
     s.stop();
 }
 
+// The container's shape of the links (tehas-app/tehas-factory#5606):
+// --adapter-dir names the folder of the server's own socket, mounted
+// read only, and no setting of the adapter or of the home is given.
+
+#[test]
+fn the_folder_word_carries_the_links_into_the_container() {
+    let provider = Provider::new("word");
+    let root = TestDir::new("mcp-serve-word");
+    let (live, sessions) = (Home::new(&*root).live_dir(), root.join("sessions"));
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        live.join("status.json"),
+        json!({"repo": "acme/widget"}).to_string(),
+    )
+    .unwrap();
+    let t = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let rows = [
+        json!({"api": 1, "days": 30, "generatedAt": iso(t), "sessions": SESSIONS_SHAPE}),
+        json!({"id": "work-7-1", "kind": "work", "issue": 7, "attempt": 1,
+               "started": iso(t - 600), "ended": iso(t - 540), "seconds": 60,
+               "outcome": "merged"}),
+    ];
+    let text: String = rows.iter().map(|r| format!("{}\n", r)).collect();
+    std::fs::write(sessions.join("sessions.jsonl"), text).unwrap();
+    let folder = provider.sock.1.display().to_string();
+    let mut command = Command::new(BIN);
+    command
+        .args([
+            "--live",
+            live.to_str().unwrap(),
+            "--sessions",
+            sessions.to_str().unwrap(),
+            "--logs",
+            &fixture("logs"),
+            "--listen",
+            "127.0.0.1:0",
+            "--server-version",
+            "v1.2.3",
+            "--adapter-dir",
+            &folder,
+        ])
+        .env("TEHAS_MCP_KEYS", K1)
+        .env_remove("TEHAS_MCP_DASHBOARD_KEYS")
+        .env_remove(tehas_core::features::ADAPTER_SOCK_VAR)
+        .env_remove("TEHAS_HOME")
+        .env_remove("TEHAS_MCP_MASK")
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut log = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    log.read_line(&mut first).unwrap();
+    let port = first
+        .split(" listening on ")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .and_then(|a| a.rsplit(':').next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("the server did not start: {first}"));
+    assert!(!first.contains("cannot be answered"), "{first}");
+    let s = Server {
+        child,
+        port,
+        log,
+        first,
+        _provider: provider,
+    };
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28"});
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "factory_sessions", "arguments": {}, "_meta": meta}})
+    .to_string();
+    let (status, out) = s.post_with(
+        Some(&format!("Bearer {K1}")),
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "factory_sessions"),
+        ],
+        body.as_bytes(),
+    );
+    assert_eq!(status, 200, "{out}");
+    // The link came over the one socket inside the folder the word named.
+    assert!(out.contains("https://fake.test/acme/widget/b/7"), "{out}");
+    s.stop();
+}
+
+#[test]
+fn a_folder_whose_host_cannot_be_answered_is_said_once() {
+    // The required words are given so the server reaches the links; the
+    // empty key lists then end it with 78, after the one word for the
+    // host that cannot be answered.
+    let (rc, err) = run_once(
+        None,
+        &[
+            "--live",
+            "/x",
+            "--sessions",
+            "/x",
+            "--logs",
+            "/x",
+            "--listen",
+            "127.0.0.1:0",
+            "--server-version",
+            "v1",
+            "--adapter-dir",
+            "/nonexistent-adapter-folder",
+        ],
+    );
+    assert_eq!(rc, 78, "{err}");
+    assert_eq!(err.matches("cannot be answered").count(), 1, "{err}");
+    assert!(
+        err.contains("no links to issues and pull requests"),
+        "{err}"
+    );
+    // The word is read, and the usage names it beside the flag.
+    assert!(!err.contains("unknown argument"), "{err}");
+    assert!(err.contains("[--adapter-dir <dir>]"), "{err}");
+}
+
 #[test]
 fn a_fetch_socket_without_a_checkout_is_78() {
     let (rc, err) = run_once(

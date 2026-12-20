@@ -105,8 +105,10 @@ enum Fill {
     /// The port call's list argument of the variable's name; `null` where
     /// the table's ty takes a null and the call gives none.
     Arguments { null: bool, turns: Vec<(String, String)> },
-    /// The port call's typed intent, its field of the variable's name.
-    Intent { turns: Vec<(String, String)> },
+    /// The port call's typed intent, its field of the variable's name:
+    /// the row's declared kind rides to the variable, so the fill holds
+    /// a ref intent to the ref rules where the write lets it stand.
+    Intent { ty: Type, turns: Vec<(String, String)> },
 }
 
 /// One route of the table as the gate takes it, its variables filled by
@@ -475,10 +477,34 @@ impl Table {
     /// repository. None for a method the table routes nothing of.
     fn call(&self, method: &str, args: Values<'_>) -> Option<Call> {
         let m = self.methods.get(method)?;
+        // The proposal call alone: the host sets the bound of THIS one
+        // call from the files it was given (the Entry's own word, never
+        // one the adapter speaks), held between the standing cap and
+        // 4 MiB; a call that gives no files, and every other method,
+        // keeps the bound the rows load with (tehas-app/tehas-factory#5609).
+        let room = if method == "code-host-writes.propose" {
+            args("files-bytes")
+                .and_then(|v| v.first()?.parse::<u32>().ok())
+                .map(|n| n.clamp(REST_WRITE_BODY, 4 << 20))
+        } else {
+            None
+        };
         let routes = m
             .routes
             .iter()
-            .filter_map(|p| filled(p, args, self.repository.as_deref()))
+            .filter_map(|p| {
+                let mut route = filled(p, args, self.repository.as_deref())?;
+                if let Some(n) = room {
+                    // Every write row of this call that carries a body
+                    // rises together: the host names no path of the
+                    // site, and the five writes with the ceiling of
+                    // four mebibytes hold the rise.
+                    if route.write {
+                        route.body = route.body.map(|b| b.max(n));
+                    }
+                }
+                Some(route)
+            })
             .collect();
         Some(Call {
             method: method.to_string(),
@@ -635,8 +661,8 @@ fn filled(p: &Planned, args: Values<'_>, repository: Option<&str>) -> Option<Rou
                     (None, false) => return None,
                 }
             }
-            (Fill::Intent { turns }, Var::Intent(_)) => match args(name)?.as_slice() {
-                [v] => Var::Intent(turn_one(v, turns)?),
+            (Fill::Intent { ty, turns }, Var::Intent(..)) => match args(name)?.as_slice() {
+                [v] => Var::Intent(*ty, turn_one(v, turns)?),
                 _ => return None,
             },
             _ => return None,
@@ -1114,7 +1140,7 @@ fn planned_of(
                 return Err(format!("{}: a holder value stands in no route", v.name))
             }
             (routes::Source::Intent, _, false) => {
-                (Var::Intent(String::new()), Fill::Intent { turns })
+                (Var::Intent(ty, String::new()), Fill::Intent { ty, turns })
             }
             (_, _, true) => return Err(format!("{}: a list the gate cannot fill", v.name)),
         };

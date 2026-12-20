@@ -251,6 +251,8 @@ fn newly(e: &Ev) -> Run {
 #[test]
 fn an_issue_that_is_newly_awaiting_or_newly_stopped_is_recorded_once_at_the_time_of_the_run() {
     let e = Ev::new("newly");
+    // The laws that ask what landed give one analytics call sixty seconds: five seconds on a busy machine can lose an event; the product keeps five (tehas-app/tehas-factory#5580).
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     let r = newly(&e);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(e.events_sorted(), "event 3 awaiting\nevent 6 stopped");
@@ -268,6 +270,7 @@ fn an_unchanged_snapshot_records_nothing() {
 #[test]
 fn a_merge_is_recorded_at_the_time_the_issue_was_closed_the_first_time_it_is_completed() {
     let e = Ev::new("merge");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     e.w.status();
     // Closed after the run before, within the hour each read goes back.
     e.done(&[e.merged(20, 600)]);
@@ -281,6 +284,7 @@ fn a_merge_is_recorded_at_the_time_the_issue_was_closed_the_first_time_it_is_com
 #[test]
 fn a_first_run_records_the_merges_of_the_last_ten_days_with_their_times_and_none_older() {
     let e = Ev::new("ten-days");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     e.done(&[e.merged(20, 3600), e.merged(19, 11 * 86400)]);
     e.w.status();
     assert_eq!(e.events(), format!("event 20 merged --at {}", e.at(3600)));
@@ -290,6 +294,7 @@ fn a_first_run_records_the_merges_of_the_last_ten_days_with_their_times_and_none
 fn an_issue_of_the_snapshot_before_that_is_closed_and_not_merged_is_recorded_as_closed_at_its_time()
 {
     let e = Ev::new("closed");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     e.open(&[
         e.issue(3, "tehas:ready"),
         e.issue(6, "needs-human-attention"),
@@ -321,6 +326,7 @@ fn an_issue_of_the_snapshot_before_that_is_closed_and_not_merged_is_recorded_as_
 #[test]
 fn an_issue_that_was_awaiting_a_merge_and_is_closed_not_yet_completed_is_not_recorded_as_closed() {
     let e = Ev::new("awaiting-closed");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     e.open(&[
         e.issue(5, "tehas:awaiting-merge"),
         e.issue(6, "needs-human-attention"),
@@ -354,6 +360,7 @@ fn an_issue_that_was_awaiting_a_merge_and_is_closed_not_yet_completed_is_not_rec
 #[test]
 fn a_first_run_records_the_closed_issues_it_is_shown_with_their_times() {
     let e = Ev::new("first-closed");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     e.open(&[]);
     e.done(&[
         e.closed(3, "tehas:ready", 120),
@@ -441,6 +448,7 @@ fn a_snapshot_with_a_part_kept_from_the_run_before_records_nothing() {
 #[test]
 fn a_closed_read_that_failed_keeps_the_lists_and_its_closed_event_is_recorded_on_the_next_run() {
     let e = Ev::new("closed-failed");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
     e.w.status();
     e.open(&[]);
     e.done(&[e.closed(3, READY, 120)]);

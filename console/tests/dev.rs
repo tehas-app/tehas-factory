@@ -828,7 +828,13 @@ fn no_token_to_be_had_starts_no_container() {
     d.env(&[&format!("TEHAS_ADAPTER_APP_KEY={}", key.display())]);
     let r = d.dev(&[]);
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "tehas dev: no GitHub token for the app");
+    // The token command says its own refusal, and dev says its own in
+    // its own words: nothing is left without a line.
+    has(&r.out, "the GitHub App's key is not readable");
+    has(
+        &r.out,
+        "tehas dev: no session token from the app, not starting",
+    );
     assert_eq!(d.containers(), 0);
     assert!(!d.devs.exists());
 }
@@ -2422,10 +2428,11 @@ fn a_marker_that_is_not_a_regular_file_is_not_taken_and_not_followed() {
 }
 
 /// The premise of the person's credential, proven over the shipped files
-/// alone before any of this head's code: the only row for `GET /user` in
-/// `api/plugins-default` carries the credential taken and stands under the
-/// credential port's own method, and its entry speaks its provider's name
-/// by its own label. A brought token is asked about with `identity.me` on
+/// alone before any of this head's code: `api/plugins-default` holds two
+/// rows for `GET /user`, the one that carries the credential taken under
+/// the credential port's own method and the person's own under
+/// `identity.me`, and its entry speaks its provider's name by its own
+/// label. A brought token is asked about with `identity.me` on
 /// a handle opened as the person, so the question crosses the served
 /// socket's table, the entry of the opened person and the person's law to
 /// the site's wire, and the token's bytes reach no line a person reads.
@@ -2456,16 +2463,21 @@ fn a_lent_person_token_reaches_the_wire_through_the_shipped_files() {
         .iter()
         .filter(|r| r.method == "GET" && r.path == "/user")
         .collect();
-    assert_eq!(user.len(), 1, "the only row for GET /user");
+    assert_eq!(user.len(), 2, "the two rows for GET /user");
+    let of = |class| {
+        user.iter()
+            .find(|r| r.credential == class)
+            .unwrap_or_else(|| panic!("no row for GET /user under {class:?}"))
+    };
     assert_eq!(
-        user[0].credential,
-        tehas_ports::reach::Class::Taken,
-        "its credential is the one taken from the answer"
+        of(tehas_ports::reach::Class::Taken).methods,
+        ["credentials.signed_in"],
+        "the one taken from the answer stands under the credential port alone"
     );
     assert_eq!(
-        user[0].methods,
-        ["credentials.signed_in"],
-        "and it stands under the credential port alone"
+        of(tehas_ports::reach::Class::Person).methods,
+        ["identity.me"],
+        "the person's own stands under the question of who they are alone"
     );
 
     const TOKEN: &str = "ghu_proof0000000000000";

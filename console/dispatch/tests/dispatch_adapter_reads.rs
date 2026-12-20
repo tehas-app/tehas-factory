@@ -42,6 +42,13 @@ fn poll_after(
 
 /// `poll_after` on a host already served.
 fn poll_on(served: &Served, repo: &str, seed: impl FnOnce(&World)) -> (World, Run) {
+    let w = world_on(served.dir(), repo, seed);
+    let r = w.poll();
+    (w, r)
+}
+
+/// The world of a poll whose adapter host's sockets are in `dir`.
+fn world_on(dir: &std::path::Path, repo: &str, seed: impl FnOnce(&World)) -> World {
     let w = World::new("adapter-reads");
     seed(&w);
     // No stub gh: the denied one is the first on the PATH.
@@ -54,8 +61,10 @@ fn poll_on(served: &Served, repo: &str, seed: impl FnOnce(&World)) -> (World, Ru
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
     )
     .unwrap();
-    let (sock, dir) = served.env();
-    w.env(sock, &dir.to_string_lossy());
+    w.env(
+        tehas_adapter_api::operator::SOCK_DIR,
+        &dir.to_string_lossy(),
+    );
     w.env(tehas_core::features::TEST_VAR, "adapter");
     w.env(tehas_core::features::GH_STUB_VAR, "");
     // The checkout is a clone of the setting, whatever the site names.
@@ -72,8 +81,34 @@ fn poll_on(served: &Served, repo: &str, seed: impl FnOnce(&World)) -> (World, Ru
             &format!("TEHAS_WORK_REPO={}", w.checkout().display()),
         ],
     );
-    let r = w.poll();
-    (w, r)
+    w
+}
+
+/// The poll takes no signal of its own, so a stop ends it in the middle of a
+/// wait for the adapter host, however long that may be.
+#[test]
+fn a_stop_ends_a_poll_that_waits_for_the_adapter_host_at_once() {
+    use std::time::{Duration, Instant};
+    let site = Arc::new(common::CleanIds::new(fake())) as Arc<dyn tehas_ports::Site>;
+    let served = Served::temp(site).expect("the sockets bind");
+    let hung = tehas_adapter_api::serve::Hung::on(served, Socket::Dispatch, "facts").unwrap();
+    let w = world_on(hung.dir(), PROJECT, |_| {});
+    let mut poll = w.poll_begun();
+    let until = Instant::now() + Duration::from_secs(60);
+    while hung.asked() == 0 && poll.try_wait().unwrap().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let said = || std::fs::read_to_string(w.t().join("poll.out")).unwrap();
+    assert_eq!(hung.asked(), 1, "{}", said());
+    let told = Instant::now();
+    let pid = poll.id().to_string();
+    let kill = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status();
+    assert!(kill.unwrap().success());
+    poll.wait().unwrap();
+    let took = told.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}\n{}", said());
 }
 
 fn fake() -> Arc<dyn tehas_ports::Site> {
@@ -92,9 +127,18 @@ fn no_gh_ran(w: &World) {
     assert!(!ran, "gh ran: {runs}");
 }
 
-/// (a) and (b): a whole poll runs no gh and asks for no App token.
+/// The times the poll asked this host's token command: one ask serves all.
+fn token_asks(w: &World) -> usize {
+    w.calls("tehasbot")
+        .lines()
+        .filter(|l| l.contains("adapter-token"))
+        .count()
+}
+
+/// (a) and (b): a whole poll runs no gh and mints no App token of its
+/// own: the token command of this host is asked once, the holder keeps it.
 #[test]
-fn a_poll_on_the_adapter_branch_runs_no_gh_and_asks_no_token() {
+fn a_poll_on_the_adapter_branch_runs_no_gh_and_asks_the_token_command_once() {
     let (w, r) = poll(fake(), PROJECT);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(
@@ -103,7 +147,12 @@ fn a_poll_on_the_adapter_branch_runs_no_gh_and_asks_no_token() {
         denied(&w),
         r.out
     );
-    lacks(&w.calls("tehasbot"), "adapter-token");
+    assert_eq!(
+        token_asks(&w),
+        1,
+        "one ask serves the lends: {}",
+        w.calls("tehasbot")
+    );
     lacks(&r.out, "the name of the repository could not be read");
 }
 
@@ -211,13 +260,19 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
     assert!(!file(&w).exists(), "the record of a finished cycle is kept");
     lacks(&r.out, "the issue could not be read");
     no_gh_ran(&w);
-    lacks(&w.calls("tehasbot"), "adapter-token");
+    assert_eq!(
+        token_asks(&w),
+        1,
+        "one ask serves the lends: {}",
+        w.calls("tehasbot")
+    );
 }
 
 /// A push fault past its wait, with an issue to start: the poll frees that
-/// one start, which asks again with its own push check. Nothing is asked of
-/// the App or the sandbox by the poll itself, and the record on disk stands
-/// untouched for that start's check to end or renew.
+/// one start, which asks again with its own push check. Nothing is minted
+/// of the App or asked of the sandbox by the poll itself; the token is had
+/// from the token command once, and the record on disk stands untouched
+/// for that start's check to end or renew.
 #[test]
 fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
     let site = tehas_ports::fake::World::new();
@@ -240,7 +295,12 @@ fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
         std::fs::write(file(w), format!("{fault}\n")).unwrap();
     });
     assert_eq!(r.rc, 0, "{}", r.out);
-    lacks(&w.calls("tehasbot"), "adapter-token");
+    assert_eq!(
+        token_asks(&w),
+        1,
+        "one ask serves the lends: {}",
+        w.calls("tehasbot")
+    );
     // No push is tried in the sandbox. The one run there is the question
     // every start puts to its image, whether it carries git's helper.
     let docker = w.calls(tehas_core::testing::DOCKER_BIN);
@@ -777,7 +837,7 @@ fn seed_stranger(w: &World) {
 
 /// The served poll asks its writer through the ports: the two writes the
 /// clear of a stranger's mark owes answer from the fake, no process named
-/// gh runs, and no App token is asked.
+/// gh runs, and the token is had from the token command alone.
 #[test]
 fn the_writes_of_a_served_clear_answer_from_the_fake() {
     let (w, r) = poll_after(
@@ -789,7 +849,12 @@ fn the_writes_of_a_served_clear_answer_from_the_fake() {
     has(&r.out, &format!("clear #7: {READY_MARK} off"));
     lacks(&r.out, "failed");
     no_gh_ran(&w);
-    lacks(&w.calls("tehasbot"), "adapter-token");
+    assert_eq!(
+        token_asks(&w),
+        1,
+        "one ask serves the lends: {}",
+        w.calls("tehasbot")
+    );
     assert_eq!(
         w.notes(7),
         1,
@@ -825,8 +890,8 @@ fn the_record_counts_the_writers_calls_among_the_port_calls() {
 }
 
 /// A write the operator's site refuses reads as the refusal it is today:
-/// the poll says the comment failed and goes on, and nothing runs gh and
-/// asks a token for the write.
+/// the poll says the comment failed and goes on, nothing runs gh, and the
+/// poll's token is the kept answer of the one ask of the token command.
 #[test]
 fn a_write_the_site_refuses_is_said_as_the_refusal_it_is_today() {
     let site = Faulty::new(FakeSite::new(&stranger_world())).on(
@@ -838,5 +903,10 @@ fn a_write_the_site_refuses_is_said_as_the_refusal_it_is_today() {
     has(&r.out, &format!("clear #7: {READY_MARK} off"));
     has(&r.out, "WARN: comment on #7 failed");
     no_gh_ran(&w);
-    lacks(&w.calls("tehasbot"), "adapter-token");
+    assert_eq!(
+        token_asks(&w),
+        1,
+        "one ask serves the lends: {}",
+        w.calls("tehasbot")
+    );
 }

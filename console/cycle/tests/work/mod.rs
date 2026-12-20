@@ -2097,6 +2097,45 @@ impl World {
             .stderr(Stdio::null());
         c.spawn().unwrap()
     }
+
+    // --- The refresh of a pull request --------------------------------------
+
+    /// A start on the approval of a refresh of pull request 50 at `head`, as
+    /// the dispatcher records it, of an issue with no text.
+    pub fn refresh_start(&self, head: &str) {
+        fs::create_dir_all(self.fx.join("net")).unwrap();
+        fs::create_dir_all(Home::new(&self.home).cycles_dir()).unwrap();
+        self.issue_is("", "NONE", "");
+        self.store_db();
+        let input = self.t.join("refresh-input.json");
+        let v = json!({"links": [], "refresh_of": {"pr": 50, "head_sha": head, "branch": "main"}});
+        fs::write(&input, v.to_string()).unwrap();
+        self.approve(
+            7,
+            "alice",
+            "refresh",
+            epoch("2026-10-01T00:00:00Z"),
+            &[
+                "--body-sha",
+                &body_sha256(""),
+                "--input-file",
+                &input.to_string_lossy(),
+                "--refresh-pr",
+                "50",
+                "--refresh-head",
+                head,
+            ],
+        );
+        self.started(7, &[]);
+    }
+
+    /// The note a start leaves the park of a refresh that conflicts, compact;
+    /// "" for none.
+    pub fn refresh_conflict(&self) -> String {
+        fs::read_to_string(Home::new(&self.home).cycle_note(7, "refresh-conflict"))
+            .map(|s| serde_json::from_str::<Value>(&s).unwrap().to_string())
+            .unwrap_or_default()
+    }
 }
 
 impl Drop for World {

@@ -711,3 +711,243 @@ fn the_settle_passes_the_drop_in_refusal_through() {
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&person);
 }
+
+/// The console of the laws: under `libexec` as install.sh puts it, it
+/// records each ask and keeps the token and its true end in the host
+/// row's folder beside its own home.
+fn law_console(home: &std::path::Path, record: &std::path::Path) -> PathBuf {
+    let bin = home.join("libexec/console");
+    std::fs::create_dir_all(bin.parent().expect("the folder of the console")).expect("made");
+    let kept = tehas_core::home::Home::new(home.to_path_buf())
+        .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+    std::fs::create_dir_all(&kept).expect("the row's folder stands");
+    let until = tehas_core::time::now() + 86400;
+    tehas_core::testing::write_exe(
+        &bin,
+        format!(
+            "#!/bin/sh\nmkdir -p '{k}'\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' 'ghs_law_line' > '{k}/token'\nprintf '%s\\n' '{until}' > '{k}/token.expires'\nprintf '%s\\n' 'ghs_law_line'",
+            record.display(),
+            k = kept.display()
+        ),
+    )
+    .expect("the law's console stands");
+    bin
+}
+
+/// What the shipped files of a factory that stands alone give a plain
+/// shell: the adapter host's program installed, the dispatcher's drop in
+/// under the person's home naming the served host, the console of the laws
+/// keeping the token beside its home, and the instance's own file naming
+/// no upstream. The environment carries no name of its own.
+struct Alone {
+    pairs: Vec<(String, String)>,
+    home: PathBuf,
+    person: PathBuf,
+    law_home: PathBuf,
+    record: PathBuf,
+    served: Served,
+}
+
+fn standing_alone(name: &str) -> Alone {
+    let served = Served::temp(Arc::new(FakeSite::new(&world()))).expect("the sockets bind");
+    let home = installed();
+    let person = person_home(name);
+    plant_drop_in(
+        &person,
+        &format!(
+            "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR={}\n",
+            served.dir().display()
+        ),
+    );
+    let law_home = temp(&format!("law-{name}"));
+    std::fs::write(law_home.join("instance.env"), "TEHAS_REPO=acme/widget\n")
+        .expect("the instance's file stands");
+    let record = law_home.join("asked");
+    let bin = law_console(&law_home, &record);
+    Alone {
+        pairs: vec![
+            home_pair(&person),
+            pair(tehas_core::features::TEST_VAR, "adapter"),
+            pair(
+                "TEHAS_INSTANCE_DIR",
+                law_home.to_str().expect("the path is plain text"),
+            ),
+            pair(
+                "TEHAS_CONSOLE_CMD",
+                bin.to_str().expect("the name is plain text"),
+            ),
+        ],
+        home,
+        person,
+        law_home,
+        record,
+        served,
+    }
+}
+
+impl Alone {
+    /// Take the world's folders away.
+    fn down(self) {
+        drop(self.served);
+        for dir in [self.home, self.person, self.law_home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The connect of `caller`: the served host answers the read, so the
+    /// healthy host is not answered unavailable, and the token command of
+    /// this host was asked once for the host row bare: the connect
+    /// carries the addresses and the token.
+    fn rode(self, caller: &'static str) {
+        let mut handle = operator_tickets(
+            &lookup(&self.pairs),
+            Some(&self.home),
+            caller,
+            Ok(None),
+            || -> Box<dyn Tickets> {
+                panic!("the adapter branch makes no built-in handle, gh runner included")
+            },
+        )
+        .expect("a factory that stands alone is answered by its healthy host");
+        assert!(
+            matches!(
+                handle.what_is(NonZeroU64::new(12).unwrap()),
+                Ok(Item::Ticket(_))
+            ),
+            "a healthy host is not answered unavailable"
+        );
+        let asked = std::fs::read_to_string(&self.record)
+            .expect("the connect asked the token command of the host");
+        let bin = self.law_home.join("libexec/console");
+        assert_eq!(
+            asked.trim(),
+            format!("{} tehasbot adapter-token", bin.display()),
+            "the host's own row, asked once"
+        );
+        self.down();
+    }
+}
+
+#[test]
+fn the_labels_connect_carries_the_addresses_and_the_token() {
+    standing_alone("labels").rode("labels");
+}
+
+#[test]
+fn the_stop_connect_carries_the_addresses_and_the_token() {
+    standing_alone("stop").rode("stop");
+}
+
+#[test]
+fn the_epics_connect_carries_the_addresses_and_the_token() {
+    standing_alone("epics").rode("epics");
+}
+
+#[test]
+fn the_start_connect_carries_the_addresses_and_the_token() {
+    standing_alone("start").rode("start");
+}
+
+#[test]
+fn the_plan_connect_carries_the_addresses_and_the_token() {
+    standing_alone("plan").rode("plan");
+}
+
+#[test]
+fn the_preview_connect_carries_the_addresses_and_the_token() {
+    standing_alone("preview").rode("preview");
+}
+
+#[test]
+fn the_tidy_connect_carries_the_addresses_and_the_token() {
+    standing_alone("tidy").rode("tidy");
+}
+
+#[test]
+fn the_carry_connect_carries_the_addresses_and_the_token() {
+    standing_alone("carry").rode("update carry");
+}
+
+/// The one lender of the operator's connect, both paths: with an upstream
+/// named it stamps the Console socket's scope and lends no token; with the
+/// files naming none it is the entry's lender over the host row's kept
+/// token, stamping no scope and asking no name past its time.
+#[test]
+fn the_operator_lender_follows_the_path() {
+    let upstream = vec![pair(
+        "TEHAS_ADAPTER_UPSTREAM",
+        "https://adapter.example.org",
+    )];
+    let keys = super::operator_lender(&lookup(&upstream))
+        .expect("an upstream named is no refusal")
+        .expect("the stamp lends");
+    assert!(keys.lend().is_none(), "the upstream path lends no token");
+    assert_eq!(
+        keys.scope(),
+        Some(Scope::Full),
+        "the Console socket's scope"
+    );
+    let w = standing_alone("lender");
+    let keys = super::operator_lender(&lookup(&w.pairs))
+        .expect("the file names no upstream")
+        .expect("the entry's lender stands");
+    assert_eq!(
+        keys.lend().expect("the kept token rides").secret.expose(),
+        "ghs_law_line",
+        "the token the console of the laws kept"
+    );
+    assert_eq!(keys.scope(), None, "the direct arm stamps no scope");
+    assert!(
+        keys.resolved(Some(std::time::Duration::ZERO)).is_empty(),
+        "past its time no name is asked"
+    );
+    w.down();
+}
+
+/// A plain shell that knows nothing: the factory stands behind an
+/// industry and the shell knows nothing of it. The instance's own file names the
+/// upstream and the environment holds no name: the command refuses with a
+/// sentence of its own, never calls the well host down, runs no gh runner.
+#[test]
+fn behind_an_industry_the_shell_that_knows_nothing_is_refused_by_name() {
+    let w = standing_alone("behind");
+    std::fs::write(
+        w.law_home.join("instance.env"),
+        "TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_UPSTREAM=https://industry.example\n",
+    )
+    .expect("the file names the industry");
+    let made = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&made);
+    let site = FakeSite::new(&World::new());
+    let handle = operator_tickets(
+        &lookup(&w.pairs),
+        Some(&w.home),
+        "start",
+        Ok(None),
+        move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            site.tickets(&Actor::Ours(Scope::Full), Caller::new("start"))
+                .ok()
+                .map(|h| h as Box<dyn Tickets>)
+                .expect("the caller's site serves the port")
+        },
+    );
+    let Err(why) = handle else {
+        panic!("a factory behind an industry answered a direct handle");
+    };
+    assert!(
+        why.contains("TEHAS_ADAPTER_UPSTREAM"),
+        "the line names what is missing: {why}"
+    );
+    assert!(why.contains("env.sh"), "the line names the cure: {why}");
+    assert!(
+        !why.contains("does not answer"),
+        "the host is well and is not called down: {why}"
+    );
+    assert_eq!(
+        made.load(Ordering::Relaxed),
+        0,
+        "no gh runner behind a refusal"
+    );
+    w.down();
+}

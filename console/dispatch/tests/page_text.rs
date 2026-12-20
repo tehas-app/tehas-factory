@@ -24,7 +24,9 @@ fn page() -> Open {
         number: 7,
         labels: Vec::new(),
         node: json!({"title": "Faster search", "body": READ, "lastEditedAt": null,
-            "editor": null, "rawBody": format!("{READ}\n\n{marker}")}),
+            "editor": null, "rawBody": format!("{READ}\n\n{marker}"),
+            // The site answered the queue's ask for the text's files: none.
+            "attachments": []}),
     }
 }
 

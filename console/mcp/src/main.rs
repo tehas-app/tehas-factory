@@ -3,6 +3,7 @@
 //!   tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port>
 //!             --server-version <v> [--io-timeout <seconds>] [--private <name>]...
 //!             [--checkout <dir> [--checkout-fetch <socket>]]
+//!             [--adapter-dir <dir>]
 //!
 //! --checkout serves, to full keys, the history of the shared checkout of
 //! the product at <dir> (mcp::git). A directory that is not a git repository
@@ -31,6 +32,12 @@
 //! connection before the server listens, and a host that is down, silent or
 //! unreadable stops the command there. Where the units give no socket
 //! directory, the server links nothing.
+//! --adapter-dir is the container's shape of the same reading: the folder
+//! of the server's own socket, mounted read only, is named as a word, and
+//! the links are read at the one socket inside it, with no token and no
+//! home. Where that host stands installed and cannot be answered, the
+//! server says so once in its log and leaves the links out, as it does
+//! with no adapter host.
 //!
 //! Exit 78 when the keys or the arguments are wrong, or when the adapter
 //! host is installed, its socket directory is given, and it is empty, not
@@ -65,7 +72,7 @@ fn of(setting: Setting) -> (&'static Setting, &'static str) {
 fn usage(why: &str) -> ! {
     eprintln!("tehas-mcp: {why}");
     eprintln!(
-        "usage: tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port> --server-version <v> [--io-timeout <seconds>] [--private <name>]... [--checkout <dir> [--checkout-fetch <socket>]]"
+        "usage: tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port> --server-version <v> [--io-timeout <seconds>] [--private <name>]... [--checkout <dir> [--checkout-fetch <socket>]] [--adapter-dir <dir>]"
     );
     std::process::exit(78);
 }
@@ -132,7 +139,15 @@ fn main() {
     let mut io_timeout: Option<String> = None;
     let mut private = Vec::new();
     let mut fetch: Option<PathBuf> = None;
+    let mut adapter: Option<PathBuf> = None;
     while let Some(a) = args.next() {
+        if a == "--adapter-dir" {
+            adapter = Some(PathBuf::from(
+                args.next()
+                    .unwrap_or_else(|| usage("--adapter-dir needs a directory")),
+            ));
+            continue;
+        }
         if a == "--checkout" {
             let dir = args
                 .next()
@@ -196,9 +211,17 @@ fn main() {
     // socket is served and before it listens.
     let home = tehas_core::home::Home::from_env();
     let home = home.as_ref().map(|h| h.root());
-    let links = match links_of(&tehas_core::features::env_lookup, home) {
-        Ok(links) => links,
-        Err(why) => stop(&format!("the adapter is not reachable: {why}")),
+    let links = match adapter {
+        // The container's shape: the folder of the server's own socket
+        // comes as a word, so the links are read at the one socket
+        // inside it, with no token and no home. A host that stands
+        // installed there and cannot be answered is said once, and the
+        // links stay out as they do with no adapter host.
+        Some(dir) => given_links(&dir),
+        None => match links_of(&tehas_core::features::env_lookup, home) {
+            Ok(links) => links,
+            Err(why) => stop(&format!("the adapter is not reachable: {why}")),
+        },
     };
     if let Some(socket) = fetch {
         if !mcp::git::serving() {
@@ -351,6 +374,32 @@ fn links_of(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> Res
     let site = adapter_site(lookup, home)?;
     let _ = OPERATOR.set(site);
     Ok(operator_links)
+}
+
+/// The links over the one socket inside the folder named as a word of
+/// the container's arguments: the same caller path as the host's reading,
+/// with no home to pin and no token to lend. The host was installed when
+/// the folder was mounted; where it cannot be answered, the server says
+/// so once in its log and leaves the links out, as it does with no
+/// adapter host.
+fn given_links(dir: &Path) -> Links {
+    let at = dir.join(tehas_adapter_api::sockets::Socket::Mcp.name());
+    let given = dir.display().to_string();
+    let lookup =
+        |name: &str| (name == tehas_adapter_api::operator::SOCK_DIR).then_some(given.clone());
+    match adapter_site(&lookup, None) {
+        Ok(site) => {
+            let _ = OPERATOR.set(site);
+            operator_links
+        }
+        Err(why) => {
+            eprintln!(
+                "tehas-mcp: the adapter host stands installed at {} and cannot be answered: {why}, so the answers carry no links to issues and pull requests",
+                at.display()
+            );
+            mcp::tools::no_links
+        }
+    }
 }
 
 #[cfg(test)]

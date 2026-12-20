@@ -10,8 +10,12 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
+use tehas_ports::fake::{Clock, FakeSite, World as FakeWorld};
+use tehas_ports::{At, ChangeState, Mark, State as PState};
 
 const STORE: &str = r#"#!/usr/bin/env bash
 d=$(dirname "$0")
@@ -116,6 +120,79 @@ impl Host {
         c
     }
 
+    /// The report of a cycle whose tehas work ended with `rc`, its ports
+    /// answered by `world` served: its output.
+    fn report_on(&self, world: &FakeWorld, rc: i64, status: &[&str]) -> Output {
+        self.served(world, self.report_cmd(rc, false, status))
+    }
+
+    /// The same on a host that keeps the analytics: a stub program that
+    /// takes every call, so the notes that only feed it are written.
+    fn report_with_analytics(&self, rc: i64) -> Output {
+        exe(&self.dir.join("libexec/analytics"), "#!/bin/sh\nexit 0\n");
+        let mut c = self.report_cmd(rc, false, STATUS);
+        c.env("TEHAS_ANALYTICS", "on");
+        self.served(&ticket_world(), c)
+    }
+
+    /// `c` run to its end, its ports answered by `world` served on the
+    /// sockets of its own, and no call past them.
+    fn served(&self, world: &FakeWorld, mut c: Command) -> Output {
+        let served = Served::temp(Arc::new(FakeSite::new(world))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        fs::write(self.dir.join("libexec/tehas-adapter"), "").unwrap();
+        let o = c
+            .env(name, dir)
+            .env(tehas_core::features::TEST_VAR, "adapter")
+            .env(tehas_core::features::GH_STUB_VAR, "")
+            .output()
+            .unwrap();
+        self.no_code_host_call();
+        o
+    }
+
+    /// Where the first call that starts with `what` stands among the calls.
+    fn at(&self, what: &str) -> usize {
+        self.calls()
+            .iter()
+            .position(|c| c.starts_with(what))
+            .unwrap_or_else(|| panic!("no call of {what}: {:#?}", self.calls()))
+    }
+
+    /// How many calls start with `what`.
+    fn count(&self, what: &str) -> usize {
+        self.calls().iter().filter(|c| c.starts_with(what)).count()
+    }
+
+    /// The path of a note of #7.
+    fn note(&self, name: &str) -> std::path::PathBuf {
+        Home::new(self.dir.path()).cycle_note(7, name)
+    }
+
+    /// The directory of the workspaces, marked as tehas work marks it.
+    fn marked_work(&self) -> std::path::PathBuf {
+        let work = self.dir.join("work");
+        fs::write(work.join(".tehas-workspaces"), "").unwrap();
+        work
+    }
+
+    /// The driver's record in the workspace of #7, of these steps.
+    fn lean_state(&self, steps: &str) {
+        let d = self.marked_work().join("widget-7/.pi/lean-state");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            d.join("7.json"),
+            format!(r#"{{"schema":1,"issue":7,"steps":[{steps}]}}"#),
+        )
+        .unwrap();
+    }
+
+    /// The record of a failed end is where a directory is: no write lands on
+    /// it and no remove takes it, whoever runs the test.
+    fn block_end_fault(&self) {
+        fs::create_dir_all(self.note("end-failed.json").join("x")).unwrap();
+    }
+
     /// `tehas-cycle after` as the cycle runs it, the words on its stdin.
     fn after(&self, words: &[&str]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tehas-cycle"));
@@ -147,6 +224,22 @@ impl Host {
         let denied = fs::read_to_string(self.dir.join("denied")).unwrap_or_default();
         assert!(denied.is_empty(), "a call reached the code host:\n{denied}");
     }
+}
+
+/// The status command of a report that has none to run.
+const STATUS: &[&str] = &["--status-cmd", "true"];
+
+/// #7 of a/b, running, its branch carrying no change of the bot.
+fn ticket_world() -> FakeWorld {
+    // Every report here began at 1000: the site's clock reads after it, so
+    // what it opened counts as this cycle's.
+    FakeWorld::new()
+        .named("a/b")
+        .on_clock(Clock::new(At::new(1200)))
+        .ticket(7, |t| {
+            t.title("Install.sh checks the instance env")
+                .mark(Mark::State(PState::Running))
+        })
 }
 
 fn out(o: &Output) -> String {
@@ -257,4 +350,221 @@ done
     assert_eq!(facts["line"]["step"].as_str(), Some(step.as_str()));
     assert!(Home::new(h.dir.path()).state(State::DispatchAgain).exists());
     h.no_code_host_call();
+}
+
+/// TEHAS_CYCLE_STOP_GH_WAIT bounds each call of a stopped cycle's report: a
+/// label change the host hangs on is one try, given up after it and read
+/// before anything else, and the calls after it have a bound of their own.
+#[test]
+fn after_a_stop_a_call_the_host_hangs_on_ends_at_the_setting_and_the_report_goes_on() {
+    use tehas_adapter_api::{serve, sockets::Socket};
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{Mark, State as PState};
+    let h = Host::new("stop-hangs");
+    h.result("handoff", "commit-pr", "feature/x", "");
+    fs::write(h.dir.join("libexec/tehas-adapter"), "").unwrap();
+    let world = World::new().ticket(7, |t| t.mark(Mark::State(PState::Running)));
+    let site = std::sync::Arc::new(FakeSite::new(&world));
+    let served = serve::Served::temp(site).unwrap();
+    let hung = serve::Hung::on(served, Socket::Cycle, "unmark").unwrap();
+    let began = std::time::Instant::now();
+    let out = h
+        .report_cmd(10, true, &["--status-cmd", "true"])
+        .env(tehas_adapter_api::operator::SOCK_DIR, hung.dir())
+        .env(tehas_core::features::TEST_VAR, "adapter")
+        .env(tehas_core::features::GH_STUB_VAR, "")
+        .output()
+        .unwrap();
+    let took = began.elapsed();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(took < std::time::Duration::from_secs(15), "{took:?}\n{err}");
+    assert_eq!(hung.asked(), 1, "one try after a stop\n{err}");
+    let wrote = world.wrote();
+    assert!(
+        wrote
+            .iter()
+            .any(|w| matches!(w.what, tehas_ports::Write::TicketNote { .. })),
+        "the report went on: {wrote:?}\n{err}"
+    );
+}
+
+#[test]
+fn the_status_command_of_the_end_of_a_cycle_gets_its_arguments() {
+    let h = Host::new("status-args");
+    h.result("merged", "", "", "");
+    let cmd = h.dir.join("status-cmd");
+    let said = h.dir.join("status-said");
+    exe(
+        &cmd,
+        &format!("#!/bin/sh\necho \"$*\" >>{}\n", said.display()),
+    );
+    let cmd = cmd.to_string_lossy().into_owned();
+    let words = [
+        "--status-cmd",
+        &cmd,
+        "--status-arg",
+        "tehasbot",
+        "--status-arg",
+        "status",
+    ];
+    h.report_on(&ticket_world(), 0, &words);
+    assert_eq!(fs::read_to_string(&said).unwrap(), "tehasbot status\n");
+}
+
+#[test]
+fn an_end_the_store_will_not_take_is_exit_70_and_what_follows_still_runs() {
+    let h = Host::new("end");
+    h.result("aborted", "develop", "", "");
+    fs::write(h.dir.join("store-fail"), "cycle-end").unwrap();
+    let o = h.report_on(&ticket_world(), 20, STATUS);
+    let said = out(&o);
+    assert_eq!(o.status.code(), Some(70), "{said}");
+    assert!(said.contains("ERROR: the end of #7 is not on record (refused: store: refused #7: not now): cycle-end 7 --attempt 1"), "{said}");
+    assert_eq!(h.count("store publish"), 1);
+    assert!(Home::new(h.dir.path()).state(State::DispatchAgain).exists());
+}
+
+#[test]
+fn a_failed_end_whose_record_cannot_be_written_is_exit_70_and_says_why() {
+    let h = Host::new("end-fault-unwritten");
+    h.result("handoff", "commit-pr", "feature/issue-7-a", "");
+    let r = json!({"schemaVersion": 5, "issues": [{"issue": 7, "status": "handoff",
+        "failedStep": "commit-pr", "branch": "feature/issue-7-a",
+        "failure": {"step": "commit-pr", "message": "the push failed: The requested URL returned error: 502"}}]});
+    fs::write(h.note("result.json"), r.to_string()).unwrap();
+    h.block_end_fault();
+    let o = h.report_on(&ticket_world(), 0, STATUS);
+    let said = out(&o);
+    assert_eq!(o.status.code(), Some(70), "{said}");
+    assert!(
+        said.contains("ERROR: the failed end of #7 is not on record: cannot rename it to "),
+        "{said}"
+    );
+    // The rest of the end still ran.
+    assert_eq!(h.count("store cycle-end"), 1);
+    assert_eq!(h.count("store publish"), 1);
+}
+
+#[test]
+fn a_clean_end_that_cannot_remove_an_earlier_record_is_exit_70_and_says_why() {
+    let h = Host::new("end-fault-unremoved");
+    h.result("aborted", "develop", "", "");
+    h.block_end_fault();
+    let o = h.report_on(&ticket_world(), 20, STATUS);
+    let said = out(&o);
+    assert_eq!(o.status.code(), Some(70), "{said}");
+    assert!(
+        said.contains(
+            "ERROR: the failed end of an earlier cycle of #7 is still on record: cannot remove "
+        ),
+        "{said}"
+    );
+    // The same end with nothing in the way is a clean one.
+    let h = Host::new("end-fault-none");
+    h.result("aborted", "develop", "", "");
+    let o = h.report_on(&ticket_world(), 20, STATUS);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+}
+
+#[test]
+fn the_park_of_a_parked_run_precedes_its_end_and_the_end_the_publish() {
+    let h = Host::new("park-order");
+    h.result("parked", "", "", "turns");
+    // As the runner leaves it on a cap hit: parked, the park naming its reason.
+    let r = json!({"schemaVersion": 5, "issues": [{"issue": 7, "status": "parked",
+        "failedStep": "", "branch": "", "cap": "turns", "parkReason": "quiet"}]});
+    fs::write(h.note("result.json"), r.to_string()).unwrap();
+    let o = h.report_on(&ticket_world(), 0, STATUS);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+    let park = h.at("store park");
+    let end = h.at("store cycle-end");
+    let publish = h.at("store publish");
+    assert!(
+        park < end && end < publish,
+        "park {park}, end {end}, publish {publish}: {:#?}",
+        h.calls()
+    );
+}
+
+#[test]
+fn a_merged_cycle_removes_its_workspace_and_its_notes() {
+    let h = Host::new("merged");
+    h.result("merged", "done", "feature/issue-7-x", "");
+    let work = h.marked_work();
+    fs::create_dir_all(work.join("widget-7/src")).unwrap();
+    fs::write(work.join("widget-7/src/lib.rs"), "//\n").unwrap();
+    fs::create_dir_all(work.join("widget-7.images")).unwrap();
+    fs::write(h.note("oom"), "2\n").unwrap();
+    fs::write(h.note("done"), "merged\n").unwrap();
+    let world = ticket_world().change(9, "feature/issue-7-x", |c| {
+        c.body("Fixes #7").state(ChangeState::Merged {
+            at: At::new(1200),
+            by: None,
+            commit: None,
+        })
+    });
+    let o = h.report_on(&world, 0, STATUS);
+    assert!(o.status.success(), "{}", out(&o));
+    assert!(!work.join("widget-7").exists());
+    assert!(!work.join("widget-7.images").exists());
+    assert!(!h.note("oom").exists());
+    assert!(!h.note("done").exists());
+    assert!(h.note("result.json").exists());
+    let end = h.at("store cycle-end");
+    assert!(h.calls()[end].contains("--oom 2"), "{}", h.calls()[end]);
+    assert!(h.calls()[end].contains("--pr 9"), "{}", h.calls()[end]);
+}
+
+#[test]
+fn a_lean_cycle_keeps_the_driver_record_before_it_clears_the_workspace() {
+    let h = Host::new("lean-kept");
+    h.result("handoff", "verify", "feature/issue-7-x", "build-blocked");
+    h.lean_state(r#"{"state":"ready","startedAt":1}, {"state":"verify","startedAt":2}"#);
+    let kept = h.note("lean-state.json");
+    assert!(!kept.exists());
+    h.approve_lean();
+    let o = h.report_with_analytics(10);
+    assert!(o.status.success(), "{}", out(&o));
+    let held: Value = serde_json::from_str(&fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(held["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn a_classic_cycle_keeps_no_lean_record_and_a_lean_one_of_no_file_is_no_warning() {
+    // Classic: no copy, whatever the workspace holds.
+    let classic = Host::new("lean-none");
+    classic.lean_state(r#"{"state":"ready","startedAt":1}"#);
+    // Lean, but the driver wrote no record: nothing to keep.
+    let no_file = Host::new("lean-no-file");
+    fs::create_dir_all(no_file.marked_work().join("widget-7")).unwrap();
+    no_file.approve_lean();
+    for h in [classic, no_file] {
+        h.result("handoff", "verify", "feature/issue-7-x", "build-blocked");
+        let o = h.report_with_analytics(10);
+        assert!(o.status.success(), "{}", out(&o));
+        assert!(!h.note("lean-state.json").exists());
+        assert!(!out(&o).contains("lean record"), "{}", out(&o));
+    }
+}
+
+#[test]
+fn a_lean_run_whose_record_cannot_be_kept_is_one_warning() {
+    let h = Host::new("lean-blocked");
+    h.lean_state(r#"{"state":"ready","startedAt":1}"#);
+    h.approve_lean();
+    // The notes directory cannot hold the copy.
+    fs::remove_dir_all(Home::new(h.dir.path()).cycles_dir()).unwrap();
+    fs::write(Home::new(h.dir.path()).cycles_dir(), "").unwrap();
+    let o = h.report_with_analytics(10);
+    let said = out(&o);
+    assert!(o.status.success(), "{said}");
+    assert_eq!(
+        common::count_having(&said, "WARN: the lean record of #7 is not with its run"),
+        1,
+        "{said}"
+    );
 }

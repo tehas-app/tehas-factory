@@ -963,6 +963,9 @@ impl Keys for FakeKeys {
     fn secret_in(&self, _bytes: &[u8]) -> bool {
         false
     }
+    fn longest_secret(&self) -> usize {
+        0
+    }
     fn stamp(&self) -> Stamp {
         self.stamp.clone()
     }
@@ -2979,9 +2982,9 @@ fn an_answer_that_names_another_scope_mints_nothing() {
 /// The upstream's own word names the cause on any status, a whole 200
 /// answer beside it: the header decides before the status and the body,
 /// and the token it would have carried crosses no socket. `mint` stays
-/// the mint's own cause here, the route's refusal words each stand as
-/// the upstream refusing this destination, and a word the shared table
-/// does not know folds as its catch-all.
+/// the mint's own cause here, the route's four refusal words each name
+/// their own true cause, the two the shared table names for them, and a
+/// word the table does not know folds as its catch-all.
 #[test]
 fn the_error_header_names_its_cause_on_any_status() {
     let cases = [
@@ -2992,10 +2995,10 @@ fn the_error_header_names_its_cause_on_any_status() {
         ("timeout", GATEWAY, Cause::Supplier),
         ("a word no one knows", FINE, Cause::Other),
         ("mint", GATEWAY, Cause::MintFailed),
-        ("permissions", DESTINATION, Cause::Destination),
-        ("scope", DESTINATION, Cause::Destination),
-        ("code", DESTINATION, Cause::Destination),
-        ("absent", FOUND, Cause::Destination),
+        ("permissions", DESTINATION, Cause::NotAllowed),
+        ("scope", DESTINATION, Cause::NotAllowed),
+        ("code", DESTINATION, Cause::NotAllowed),
+        ("absent", FOUND, Cause::NotInstalled),
         ("signin", FINE, Cause::Other),
         ("own-app", FINE, Cause::Other),
     ];
@@ -3216,22 +3219,14 @@ fn the_error_header_names_its_cause_over_an_answer_that_cannot_be_read() {
     refused("busy", "gzip", junk.as_bytes(), Cause::Busy);
 }
 
-/// The contract's words for a mint that did not happen name the mint's
+/// The contract's word for a mint that did not happen names the mint's
 /// own cause on the mint's route alone: an adapter call of another
-/// class answered with `mint` or any of the route's other words leaves
-/// the host's catch-all, as any word the shared table does not know,
-/// and not a mint failure of a call that mints nothing.
+/// class answered with `mint`, or a word of the route the table does
+/// not know, leaves the host's catch-all, and not a mint failure of a
+/// call that mints nothing. The four refusal words are proved beside.
 #[test]
 fn the_mint_words_name_only_the_mint_route() {
-    for word in [
-        "mint",
-        "permissions",
-        "scope",
-        "absent",
-        "code",
-        "signin",
-        "own-app",
-    ] {
+    for word in ["mint", "signin", "own-app"] {
         let act = Act::Answer(answer_bytes(
             UNSERVED,
             &[("tehas-upstream-error", word)],
@@ -3733,4 +3728,233 @@ fn an_answer_that_does_not_read_whole_is_unread() {
         matches!(ask(&f, 16), Reply::Unread),
         "an answer past the cap is no answer"
     );
+}
+
+// The sign-in's exchange: its one request, and its answer read as
+// strictly as the mint's.
+
+use tehas_ports::Scope;
+
+/// The code and the back of the laws; neither may be told by anything.
+const CODE: &str = "planted-code";
+const BACK: &str = "https://plugins.example/_auth/callback";
+
+fn exchange_of(f: &Fake, code: &str, back: &str, answer: u32) -> Result<signin::Answer, Fault> {
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    up.sign_in(&signin::SignIn {
+        request: Some([9; 16]),
+        code: &Secret::new(code),
+        back,
+        resolved: &[(NAME.to_string(), vec![IpAddr::V4(HERE)])],
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer,
+    })
+}
+
+/// The contract's answer, with each value as JSON.
+fn person_body(token: &str, end: &str, account: &str) -> String {
+    format!("{{\"token\": {token}, \"expires_at\": {end}, \"account\": {account}}}")
+}
+
+const ACCOUNT: &str = r#"{"id": 583231, "login": "ann-lee"}"#;
+
+fn good_person() -> String {
+    person_body(&format!("\"{TOKEN}\""), &format!("\"{FUTURE}\""), ACCOUNT)
+}
+
+/// The exchange leaves as one request of the client's own head, its
+/// JSON the code and the back and nothing else, and its answer is the
+/// person: the id as the direct path carries it, a person's account,
+/// and the token with its end.
+#[test]
+fn the_sign_in_request_is_the_exchange_and_its_answer_the_person() {
+    let f = fake(A, vec![answer(&good_person())]);
+    let got = exchange_of(&f, CODE, BACK, 1 << 20).expect("a whole answer signs in");
+    let told = format!("{got:?}");
+    assert!(!told.contains(TOKEN), "the token is told: {told}");
+    let signin::Answer::Person(signed) = got else {
+        panic!("a whole answer is the person, came {told}");
+    };
+    assert_eq!(signed.token.secret.expose(), TOKEN);
+    assert_eq!(signed.token.until.secs(), FUTURE_SECS);
+    assert_eq!(signed.account.login.as_str(), "ann-lee");
+    assert_eq!(signed.account.kind, tehas_ports::AccountKind::Person);
+    let id = signed.account.id.as_ref().map(|id| id.as_str());
+    assert_eq!(id, Some("583231"));
+    let body = format!("{{\"code\":\"{CODE}\",\"back\":\"{BACK}\"}}");
+    let want = format!(
+        "POST /v2/signin/exchange HTTP/1.1\r\n\
+         host: {NAME}:{}\r\n\
+         tehas-request-id: {}\r\n\
+         tehas-deadline: {}\r\n\
+         content-type: application/json\r\n\
+         user-agent: tehas-adapter\r\n\
+         accept-encoding: gzip\r\n\
+         connection: close\r\n\
+         content-length: {}\r\n\
+         \r\n{body}",
+        f.port,
+        "09".repeat(16),
+        tehas_core::time::iso(UNTIL as i64),
+        body.len()
+    );
+    assert_eq!(read_by(&f), want);
+    assert_eq!(f.accepts(), 1, "one exchange, one crossing");
+}
+
+/// A code or a back that would break out of its string stays in it: the
+/// body reads back as the two keys alone, with the very values given.
+#[test]
+fn a_code_never_leaves_its_string() {
+    let (code, back) = ("c\",\"back\":\"x\\", "https://a.example/\"}\r\n{");
+    let f = fake(A, vec![answer(&good_person())]);
+    exchange_of(&f, code, back, 1 << 20).expect("the fake answers whole");
+    let saw = read_by(&f);
+    let (_, body) = saw.split_once("\r\n\r\n").expect("a body follows the head");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).expect("the body reads"),
+        serde_json::json!({"code": code, "back": back}),
+    );
+}
+
+/// Every answer that is not the contract's own signs no one in: each is
+/// a failure of the way after the request left, and none of its bytes
+/// and no part of the request reach the fault.
+#[test]
+fn every_answer_that_is_not_the_exchanges_own_signs_no_one_in() {
+    let t = format!("\"{TOKEN}\"");
+    let end = format!("\"{FUTURE}\"");
+    let of = |account: &str| person_body(&t, &end, account);
+    let token = |token: &str| person_body(token, &end, ACCOUNT);
+    let ends = |end: &str| person_body(&t, end, ACCOUNT);
+    let long = format!(r#"{{"id": 7, "login": "{}"}}"#, "a".repeat(40));
+    let cases: Vec<(&str, String)> = vec![
+        ("no body", String::new()),
+        ("no JSON", "planted".to_string()),
+        ("a list", format!("[{}]", good_person())),
+        ("a trailing byte", format!("{}x", good_person())),
+        (
+            "a fourth key",
+            with_fifth(&good_person(), "scope", "\"read\""),
+        ),
+        (
+            "a token twice",
+            with_fifth(&good_person(), "token", "\"planted\""),
+        ),
+        (
+            "an account twice",
+            with_fifth(&good_person(), "account", ACCOUNT),
+        ),
+        (
+            "no token",
+            format!(r#"{{"expires_at": {end}, "account": {ACCOUNT}}}"#),
+        ),
+        (
+            "no end",
+            format!(r#"{{"token": {t}, "account": {ACCOUNT}}}"#),
+        ),
+        (
+            "no account",
+            format!(r#"{{"token": {t}, "expires_at": {end}}}"#),
+        ),
+        ("an empty token", token("\"\"")),
+        ("a token of a number", token("7")),
+        ("a token with a space", token("\"planted token\"")),
+        ("a token with a line end", token("\"planted\\ntoken\"")),
+        ("a token not ASCII", token("\"planted\u{e9}\"")),
+        ("an end gone by", ends("\"2000-01-01T00:00:00Z\"")),
+        ("an end of a number", ends("32503679999")),
+        (
+            "an end with an offset",
+            ends("\"2999-12-31T23:59:59+00:00\""),
+        ),
+        ("an end null", ends("null")),
+        ("an account of text", of("\"ann-lee\"")),
+        ("an account null", of("null")),
+        ("an id of text", of(r#"{"id": "7", "login": "ann-lee"}"#)),
+        ("an id of zero", of(r#"{"id": 0, "login": "ann-lee"}"#)),
+        ("an id below zero", of(r#"{"id": -7, "login": "ann-lee"}"#)),
+        (
+            "an id of a fraction",
+            of(r#"{"id": 7.5, "login": "ann-lee"}"#),
+        ),
+        (
+            "an id past its bits",
+            of(r#"{"id": 18446744073709551616, "login": "ann-lee"}"#),
+        ),
+        (
+            "an id twice",
+            of(r#"{"id": 7, "id": 8, "login": "ann-lee"}"#),
+        ),
+        (
+            "a login twice",
+            of(r#"{"id": 7, "login": "ann", "login": "lee"}"#),
+        ),
+        ("no id", of(r#"{"login": "ann-lee"}"#)),
+        ("no login", of(r#"{"id": 7}"#)),
+        (
+            "a third key of the account",
+            of(r#"{"id": 7, "login": "ann-lee", "type": "User"}"#),
+        ),
+        ("an empty login", of(r#"{"id": 7, "login": ""}"#)),
+        (
+            "a login with a slash",
+            of(r#"{"id": 7, "login": "ann/lee"}"#),
+        ),
+        (
+            "a login with a space",
+            of(r#"{"id": 7, "login": "ann lee"}"#),
+        ),
+        ("a login too long", of(&long)),
+        ("a bot's login", of(r#"{"id": 7, "login": "ann-lee[bot]"}"#)),
+    ];
+    for (what, body) in cases {
+        let f = fake(A, vec![answer(&body)]);
+        assert_unread(exchange_of(&f, CODE, BACK, 1 << 20), what);
+    }
+    for status in [201, 204, 302, 400, 500] {
+        let act = Act::Answer(answer_bytes(status, &[], good_person().as_bytes()));
+        let f = fake(A, vec![act]);
+        assert_unread(exchange_of(&f, CODE, BACK, 1 << 20), "no 200");
+    }
+    let f = fake(A, vec![answer(&good_person())]);
+    assert_unread(exchange_of(&f, CODE, BACK, 16), "an answer past the cap");
+}
+
+/// One refused answer: the fault of an answer that cannot be read, sent
+/// maybe, and nothing of the answer or the request in its text.
+fn assert_unread(got: Result<signin::Answer, Fault>, what: &str) {
+    let told = format!("{got:?}");
+    assert!(
+        matches!(got, Err(Fault::Upstream(Sent::Maybe, Cause::Other))),
+        "{what}: came {told}"
+    );
+    for secret in [TOKEN, CODE, BACK, "planted", "ann"] {
+        assert!(!told.contains(secret), "{what}: {told} tells {secret}");
+    }
+}
+
+/// The table of scope words and the mint's own permissions agree: the
+/// bound of a scope the gateway mints for is named by that scope's word,
+/// files as the contents read alone, and no other scope has a word.
+#[test]
+fn the_scope_words_are_the_mints_own_permissions() {
+    let word = |scope| {
+        let bound: Vec<(String, String)> = tehas_adapter_api::stamp::permissions(scope, false)
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        send::scope_of(Some(&bound))
+    };
+    assert_eq!(word(Scope::Full), Some("full"));
+    assert_eq!(word(Scope::Session), Some("session"));
+    assert_eq!(word(Scope::Read), Some("read"));
+    assert_eq!(word(Scope::Files), Some("files"));
+    for none in [Scope::Agent, Scope::CycleMerge, Scope::Unknown] {
+        assert_eq!(word(none), None, "{none:?} has no word of the gateway's");
+    }
+    let contents = |level: &str| vec![("contents".to_string(), level.to_string())];
+    assert_eq!(send::scope_of(Some(&contents("read"))), Some("files"));
+    assert_eq!(send::scope_of(Some(&contents("write"))), None);
 }

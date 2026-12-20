@@ -17,8 +17,6 @@ name = "tehas-dispatch"
 path = "src/main.rs"
 
 [dependencies]
-# The one link rule (src/text.rs).
-attach = { path = "../attach" }
 regex = "1"
 # The Serialize trait, for the page's timeline nodes (src/read/board.rs).
 serde = "1"

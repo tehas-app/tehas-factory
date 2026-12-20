@@ -887,6 +887,37 @@ fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
     assert!(config::instance_dir("/srv//i").is_none());
 }
 
+/// Root renders this release's unit only after the update, so a host that
+/// crosses runs the new program under the unit 2.1 left. The fixture is what
+/// the bootstrap.sh of v2.1.0 renders; a setting it does not give is absent
+/// here too, and only the places of the layout stand in for the host's own.
+#[test]
+fn the_2_1_unit_text_starts_the_host() {
+    let run = temp();
+    let layout = happy(&run, "0a1b2c3d");
+    let pem = Path::new("tests/fixtures/upstream");
+    fs::copy(pem.join("client-long.pem"), run.join("upstream-cert")).expect("the cert");
+    fs::copy(pem.join("client-long-key.pem"), run.join("upstream-key")).expect("the key");
+    let wasm = common::component(common::Kind::LeftBoard);
+    fs::write(run.join("adapter.wasm"), wasm).expect("the component");
+    let unit = include_str!("fixtures/v2.1.0-ad.service")
+        .replace("LOGIN_UID=1000", &format!("LOGIN_UID={}", own_uid()));
+    let lookup = |n: &str| match n {
+        SOCK_DIR | INSTANCE_RECORD | RUN | COMPONENT => layout(n),
+        "CREDENTIALS_DIRECTORY" => Some(run.display().to_string()),
+        _ => unit.lines().find_map(|l| {
+            let given = l.strip_prefix("Environment=")?.trim_matches('"');
+            Some(given.strip_prefix(n)?.strip_prefix('=')?.to_string())
+        }),
+    };
+    let cfg = config::load(&lookup, own_uid(), &system("tehas-ad-0a1b2c3d"), "")
+        .expect("the 2.1 unit starts the host");
+    assert_eq!(cfg.repo.as_deref(), Some("acme/widgets"));
+    assert!(cfg.upstream.is_some() && cfg.agent.is_none());
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    AdapterSite::connect(&cfg.sock_dir, Socket::Console, Ok(None)).expect("the host answers");
+}
+
 // The accept loop: the peer before a frame, the bound of what one host
 // holds, and the served side answering whole.
 
@@ -1049,6 +1080,97 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
         Some(Outcome::Forbidden)
     );
     assert_eq!(mcp.realms(), fake.realms());
+}
+
+/// The host's loop served by the fake's world, with the caller's view of
+/// one of its sockets: the handles are the host's own, never a stand-in
+/// (tehas-app/tehas-factory#5603).
+fn gate_serving(world: &World) -> (Temp, Vec<std::thread::JoinHandle<()>>, Arc<FakeSite>) {
+    let sock = temp();
+    let fake = Arc::new(FakeSite::new(world));
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    let make = {
+        let fake = fake.clone();
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
+    };
+    let threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
+    (sock, threads, fake)
+}
+
+/// A private project lets the account with the access in and no other:
+/// the gate asks its one question of the identity handle, the answer is
+/// false, and the account's own standing opens the door. The gate's own
+/// socket serves no code host, so it may not ask the facts itself
+/// (tehas-app/tehas-factory#5603).
+#[test]
+fn a_private_project_lets_the_account_with_the_access_in() {
+    let world = World::new()
+        .private()
+        .with_account("alice", p::AccountKind::Person, p::Standing::Read)
+        .with_account("bob", p::AccountKind::Person, p::Standing::None);
+    let alice = world
+        .account("alice", p::Realm::CodeHost)
+        .id
+        .clone()
+        .unwrap();
+    let bob = world.account("bob", p::Realm::CodeHost).id.clone().unwrap();
+    let (sock, _threads, _fake) = gate_serving(&world);
+    let gate = operator::site_at(&sock, Socket::PluginGate, Ok(None));
+    let by = Actor::Ours(Scope::Read);
+    let mut h = gate
+        .identity(&by, C)
+        .expect("the gate's socket serves the identity");
+    assert_eq!(
+        h.public(),
+        Ok(false),
+        "the private word: access decides, and it is the account's own"
+    );
+    assert_eq!(
+        h.standing(&alice),
+        Ok(p::Standing::Read),
+        "the account with the access enters through the same handle"
+    );
+    assert_eq!(
+        h.standing(&bob),
+        Ok(p::Standing::None),
+        "the account without it has nothing to be let in by"
+    );
+    assert_eq!(
+        gate.code_host(&by, C).err(),
+        Some(Outcome::Forbidden),
+        "the facts stay forbidden to the gate's own socket"
+    );
+}
+
+/// A public project admits everyone the access levels cover before any
+/// account is asked, and the person's handle and the stranger's get no
+/// more by the new word than the project's own fact: the person stays
+/// signed out on this socket and no other port opens for it
+/// (tehas-app/tehas-factory#5603).
+#[test]
+fn a_public_project_admits_before_any_account_is_asked() {
+    let world = World::new().person("p1", "carol");
+    let (sock, _threads, _fake) = gate_serving(&world);
+    let gate = operator::site_at(&sock, Socket::PluginGate, Ok(None));
+    let mut h = gate
+        .identity(&Actor::Ours(Scope::Read), C)
+        .expect("the gate's socket serves the identity");
+    assert_eq!(
+        h.public(),
+        Ok(true),
+        "the public word: everyone holds the read already"
+    );
+    assert_eq!(
+        gate.identity(&Actor::Person(p::PersonKey::new("p1")), C)
+            .map(|_| ()),
+        Err(Outcome::SignedOut),
+        "the person's handle stays signed out on the gate's socket, as today"
+    );
+    assert_eq!(
+        gate.tickets(&Actor::Ours(Scope::Read), C).err(),
+        Some(Outcome::Forbidden),
+        "the stranger's socket stays shut to every port the word does not open"
+    );
 }
 
 #[test]

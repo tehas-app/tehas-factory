@@ -4527,6 +4527,57 @@ fn a_refine_that_filed_replaces_its_issue() {
     assert!(t.w.plans_ended.is_empty(), "{:?}", t.w.plans_ended);
 }
 
+#[test]
+fn a_refine_that_filed_a_closing_slashed_address_stands_it_without_one() {
+    // The address of a filed refined plan keeps no closing slash, so a
+    // later reading by the whole address finds what stands in the store.
+    // This law files the refine's issue by an address whose raw form ends
+    // with a slash, and every word the store keeps of it names none.
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": refine_word()}),
+    );
+    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.",
+            "filed": ["https://fake.test/example-owner/example-product/t/9/"]}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    // The turn ends as a replace, as it does without the closing slash.
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.starts_with("planning #7 ended: tehas:replaced by")),
+        "{:?}",
+        a.log
+    );
+    assert!(
+        a.log.iter().any(|l| l == "done planning #7 turn=2 rc=0"),
+        "{:?}",
+        a.log
+    );
+    // The store keeps the refined line with the whole address: the url
+    // ends where the address ends, and a closing slash stands on none of
+    // it, so the reading back finds the line by the name it gives.
+    let ledger = fs::read_to_string(Home::new(&t.w.home).state(State::Refined)).unwrap();
+    let line = ledger
+        .lines()
+        .find(|l| l.contains(r#""source":7,"filed":9"#))
+        .unwrap_or_else(|| panic!("no refined line for the filed issue: {ledger}"));
+    assert!(
+        line.contains(r#""url":"https://fake.test/example-owner/example-product/t/9"}"#),
+        "the refined line does not stand the address whole: {line}"
+    );
+    assert!(
+        !line.contains("t/9/"),
+        "the refined line kept the closing slash of the raw address: {line}"
+    );
+}
+
 // The refine label, as `host/labels.tsv` names it: the table owns the word.
 fn refine_word() -> String {
     crate::read::board::fake::label_of_word("Act::Refine").expect("the table names refine")

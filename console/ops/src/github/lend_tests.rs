@@ -232,23 +232,27 @@ fn of_two_racing_mints_the_longer_lived_token_is_kept() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
-/// A lender with no settings to mint from is none: the program then
-/// connects lending nothing, and no request needs a token it lacks.
+/// A lender with no settings to ask the command from is none: the
+/// program then connects lending nothing, and no request needs a token
+/// it lacks. The ask road is the gate's only direct composition, so it
+/// answers for what the settings must hold.
 #[test]
 fn no_lender_is_made_without_the_settings_to_mint() {
-    assert!(super::lender_with(&|_| None, tehas_ports::Scope::Read).is_none());
+    assert!(super::read_ask_lender(&|_| None).is_none());
     let partial = |name: &str| (name == "TEHAS_REPO").then(|| "acme/widget".to_string());
-    assert!(super::lender_with(&partial, tehas_ports::Scope::Read).is_none());
+    assert!(super::read_ask_lender(&partial).is_none());
     let no_app = |name: &str| match name {
         "TEHAS_REPO" => Some("acme/widget".to_string()),
         "TEHAS_HOME" => Some("/srv/tehas".to_string()),
         "TEHAS_ADAPTER_APP_ID" => Some(String::new()),
         _ => None,
     };
-    assert!(super::lender_with(&no_app, tehas_ports::Scope::Read).is_none());
-    let bad = |name: &str| match name {
-        "TEHAS_REPO" => Some("widget".to_string()),
-        _ => Some("x".to_string()),
+    assert!(super::read_ask_lender(&no_app).is_none());
+    let no_home = |name: &str| match name {
+        "TEHAS_REPO" => Some("acme/widget".to_string()),
+        "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+        "TEHAS_HOME" => Some(String::new()),
+        _ => None,
     };
-    assert!(super::lender_with(&bad, tehas_ports::Scope::Read).is_none());
+    assert!(super::read_ask_lender(&no_home).is_none());
 }

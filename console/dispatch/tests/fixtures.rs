@@ -656,6 +656,16 @@ fn run_suite(name: &str) {
                 let body = r.get("body").filter(|b| !b.is_null());
                 let body = body.cloned().unwrap_or_else(|| json!(""));
                 r.entry("rawBody").or_insert(body);
+                // The site's word on the files of the text, as the queue
+                // read stamps it: the fixture world lists what its text
+                // links. A case may stamp its own, null included.
+                if k == "work" && !r.contains_key("attachments") {
+                    let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                    r.insert(
+                        "attachments".into(),
+                        json!(tehas_dispatch::text::link_list(raw)),
+                    );
+                }
             }
         }
         // drop: facts the snapshot lacks, as dotted paths.
@@ -1041,6 +1051,15 @@ fn held_and_the_rest_decided(name: &str) {
             let body = r.get("body").filter(|b| !b.is_null());
             let body = body.cloned().unwrap_or_else(|| json!(""));
             r.entry("rawBody").or_insert(body);
+            // The site's word, as the queue read stamps it; see the poll's
+            // loader.
+            if k == "work" && !r.contains_key("attachments") {
+                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                r.insert(
+                    "attachments".into(),
+                    json!(tehas_dispatch::text::link_list(raw)),
+                );
+            }
         }
     }
     let (s, settings) = (Snapshot::parse(&snap), Settings::parse(&settings));

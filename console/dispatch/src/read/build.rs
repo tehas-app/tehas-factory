@@ -240,6 +240,28 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         mark: &mark_name,
     };
     let mut m = board::queue(&work, pulls.as_deref(), kinds.as_deref(), &words);
+    // The site's word on which files of each open ticket's text it holds as
+    // its own, asked while the poll holds its handles and stamped beside the
+    // ticket. An answer that could not be read stamps null: the judge waits
+    // on it and never takes an unread list for an empty one.
+    if let Some(blues) = src.blueprints.as_mut() {
+        for o in m.queue.open.iter_mut() {
+            let text = o
+                .node
+                .get(tehas_core::events::RAW_BODY)
+                .or_else(|| o.node.get("body"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            o.node["attachments"] = match blues.attachments_in(text) {
+                Ok(list) => Value::Array(
+                    list.into_iter()
+                        .map(|a| Value::String(a.link.as_str().to_string()))
+                        .collect(),
+                ),
+                Err(_) => Value::Null,
+            };
+        }
+    }
     let unread = m
         .unread
         .iter()
