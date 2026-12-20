@@ -953,21 +953,18 @@ mod tests {
         assert_eq!(doc["why"], "the plan was not filed: refused");
     }
 
-    /// A home whose shim of the host's program cannot be run is a stop that
-    /// names it, before any turn of filing runs (#3694, hard rule 2). The
-    /// words of the stop are the Display of MissingShim, tested beside its
-    /// source in ops/src/forge.rs; the command paths print it in the tests
-    /// of labels and tidy. The home goes into the
-    /// environment of a child of this test binary: a process-wide set_var in
-    /// the parallel run would race any other test that reads TEHAS_HOME.
+    /// A home where no site stands is a stop before any turn of filing runs
+    /// (#3694, hard rule 2). The home goes into the environment of a child of
+    /// this test binary: a process-wide set_var in the parallel run would race
+    /// any other test that reads TEHAS_HOME.
     #[test]
-    fn a_home_whose_shim_cannot_be_run_stops_the_filing_exit_78() {
+    fn a_home_where_no_site_stands_stops_the_filing_exit_78() {
         let ran = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "plan::start::tests::the_child_filing_stops_78_with_no_shim",
+                "plan::start::tests::the_child_filing_stops_78_with_no_site",
             ])
-            .env("TEHAS_PLAN_SHIM_CHILD", "1")
+            .env("TEHAS_PLAN_SITE_CHILD", "1")
             .env_remove("TEHAS_HOME")
             .output()
             .unwrap();
@@ -982,12 +979,12 @@ mod tests {
     }
 
     #[test]
-    fn the_child_filing_stops_78_with_no_shim() {
+    fn the_child_filing_stops_78_with_no_site() {
         // Only the parent above runs it with the marker; alone it is nothing.
-        if std::env::var("TEHAS_PLAN_SHIM_CHILD").is_err() {
+        if std::env::var("TEHAS_PLAN_SITE_CHILD").is_err() {
             return;
         }
-        let dir = tehas_core::testdir::TestDir::new("plan-start-shim");
+        let dir = tehas_core::testdir::TestDir::new("plan-start-site");
         env::set_var("TEHAS_HOME", dir.path());
         let rc = file_plan(&Words::default());
         assert_eq!(rc, 78);

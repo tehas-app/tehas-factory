@@ -18,7 +18,7 @@
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.
 
-use crate::forge::{gh_program, repo, repo_shaped, CALL_BOUND};
+use crate::forge::{repo, repo_shaped};
 use std::env;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -181,21 +181,14 @@ pub fn allowed(
     }
 }
 
-/// The tickets handle of this host: the repository's, through the
-/// instance's gh. None when either is missing; the error is a home whose
-/// shim cannot be run, which is a setting's failure, not a missing handle.
+/// The tickets handle of this host: the repository's, from the operator's
+/// site. None with no repository; the error is a site that stands nowhere or
+/// refuses, which is a setting's failure, not a missing repository.
 fn handle() -> Result<Option<Box<dyn tehas_ports::TicketWrites>>, String> {
-    let Some(repository) = repo().filter(|r| repo_shaped(r)) else {
+    if !repo().is_some_and(|r| repo_shaped(&r)) {
         return Ok(None);
-    };
-    let path = env::var("PATH").unwrap_or_default();
-    let home = env::var("TEHAS_HOME").ok();
-    let Some(program) = gh_program(home.as_deref(), &path, crate::wiring::host_gh())
-        .map_err(|why| why.to_string())?
-    else {
-        return Ok(None);
-    };
-    crate::wiring::tickets(&repository, &program, CALL_BOUND, "label").map(Some)
+    }
+    crate::wiring::tickets("label").map(Some)
 }
 
 /// `console label allowed`, for a command of this program.

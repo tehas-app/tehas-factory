@@ -79,7 +79,6 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_FINISH_CMD",
     "TEHAS_DISPATCH_CMD",
     "TEHAS_HEALTH_CMD",
-    "TEHAS_TIDY_WAIT",
     "TEHAS_ANALYTICS_WAIT",
     "TEHAS_FROM_POLL",
     "TEHAS_GH_TOKEN",

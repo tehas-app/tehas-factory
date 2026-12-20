@@ -640,8 +640,7 @@ The causes, per area:
   `dispatch/tests/`).
 - **ops.** The App's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 0 since #3654), the pinned tools' release reads
-  (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
-  the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
+  (`pins/tools.rs` 2), setup, tidy and ids. Two written floors,
   counted inside github-rest as written floors, not `allowed` in
   `.tehas/architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test

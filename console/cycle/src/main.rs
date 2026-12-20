@@ -655,14 +655,9 @@ fn ports_site() -> tehas_ports::Got<Arc<dyn tehas_ports::Site>> {
     }
 }
 
-/// The relay's blueprints write handle, from the operator's site. The
-/// operator's adapter answers the handle and the runner is never asked for:
-/// no token of the relay crosses the socket.
-fn writes(
-    _home: &Path,
-    _repo: &str,
-    _gh: Box<dyn tehas_core::forge::GhRunner>,
-) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
+/// The relay's blueprints write handle, from the operator's site: no token
+/// of the relay crosses the socket.
+fn writes(_home: &Path, _repo: &str) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let site = ports_site()?;
     let writes: Box<dyn tehas_ports::BlueprintWrites> =
@@ -1147,7 +1142,6 @@ mod tests {
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
-    use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
@@ -1367,15 +1361,6 @@ mod tests {
             }
         });
         dir
-    }
-
-    /// A runner of gh that runs none: the wiring never asks for it.
-    struct NoRun;
-
-    impl GhRunner for NoRun {
-        fn run(&mut self, _: &[&str]) -> Result<String, String> {
-            Err("the test runs no gh".to_string())
-        }
     }
 
     /// The accounts a test hands the finish: one listed login, no ids.
@@ -1650,7 +1635,7 @@ mod tests {
         clear();
         let home = temp("nosite");
         let got = [
-            writes(&home, REPO, Box::new(NoRun)).map(|_| ()),
+            writes(&home, REPO).map(|_| ()),
             handles(&home, REPO, std::time::Duration::from_secs(30)).map(|_| ()),
             finish_ports(&home, accounts()).map(|_| ()),
         ];
@@ -1705,14 +1690,13 @@ mod tests {
                 closes: Vec::new(),
             })
             .expect("the served host opens the change");
-        // The relay's handle, its gh never asked for: a runner that runs
-        // none answers nothing, and the read still crossed. The handle's
+        // The relay's handle: the read crosses. The handle's
         // own write method is named `open`, which the in process host
         // reads as a port open before it looks at the handle (serve.rs),
         // so a blueprint write cannot cross this host yet: the change
         // write above is the proof that a write crosses, and the ask to
         // route the method by its handle is in the run's report.
-        let mut relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let mut relay = writes(&home, REPO).expect("the relay gets its handle");
         let plan = relay
             .blueprint(
                 tehas_ports::BlueprintNo::new(1).unwrap(),
@@ -1903,7 +1887,7 @@ mod tests {
         }));
         let home = temp("home");
         let _ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
-        let _relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let _relay = writes(&home, REPO).expect("the relay gets its handle");
         let _report = handles(&home, REPO, std::time::Duration::from_secs(30))
             .expect("the report gets its handles");
         // The finish opens the code host's two handles, the relay the

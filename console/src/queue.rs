@@ -844,23 +844,13 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
 /// drive: `lookup`, `home` and `pin` come from the caller. The operator's
 /// site answers these reads where one stands, asked as the factory by
 /// `status`; a site that serves no tickets port is refused, and where none
-/// stands the port's own refusal answers: the retried direct build left
-/// with the built-in code host crate, so the second answer, whether a
-/// direct build was asked, is always no.
+/// stands the port's own refusal answers.
 fn status_reads(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
-    _repo: &str,
-    _program: &str,
-) -> (Result<Box<dyn Tickets>, String>, bool) {
-    // The retried build of the direct path left with the built-in code host
-    // crate: the operator's site answers these reads alone, its own handles
-    // carry no runner of this process, so none is ever asked.
-    (
-        crate::wiring::tickets_read(lookup, home, pin, "status"),
-        false,
-    )
+) -> Result<Box<dyn Tickets>, String> {
+    crate::wiring::tickets_read(lookup, home, pin, "status")
 }
 
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
@@ -881,24 +871,17 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // stands these handles are refused and the pass says so. A second read
     // of the shipped issues, made only when that one did not serve them,
     // takes the write handle, as their only read did before.
-    let mut handle =
-        match crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT, "status") {
-            Ok(handle) => handle,
-            // The operator's site refuses: this pass of the snapshot says so and
-            // asks GitHub no other way; the next pass asks the site again.
-            Err(why) => {
-                eprintln!("tehas status: {why}");
-                return;
-            }
-        };
+    let mut handle = match crate::wiring::tickets("status") {
+        Ok(handle) => handle,
+        // The operator's site refuses: this pass of the snapshot says so and
+        // asks GitHub no other way; the next pass asks the site again.
+        Err(why) => {
+            eprintln!("tehas status: {why}");
+            return;
+        }
+    };
     let (read_home, pin) = crate::wiring::home_pin();
-    let (reads, _) = status_reads(
-        &tehas_core::features::env_lookup,
-        read_home.as_deref(),
-        pin,
-        repo,
-        crate::wiring::host_gh(),
-    );
+    let reads = status_reads(&tehas_core::features::env_lookup, read_home.as_deref(), pin);
     let mut reads = match reads {
         Ok(handle) => handle,
         // The operator's site refuses: say so, ask no other way, stop here.
@@ -1166,10 +1149,9 @@ mod tests {
     }
 
     /// The instance has a site standing: the served site answers the
-    /// retried reads, its own world answering the count, and the direct
-    /// build is never asked.
+    /// retried reads, its own world answering the count.
     #[test]
-    fn a_standing_site_answers_the_retried_reads_with_no_direct_build() {
+    fn a_standing_site_answers_the_retried_reads() {
         let world = World::new().ticket(12, |t| t.title("A title"));
         let served = tehas_adapter_api::serve::Served::temp(Arc::new(FakeSite::new(&world)))
             .expect("the sockets bind");
@@ -1183,20 +1165,13 @@ mod tests {
             (tehas_core::features::TEST_VAR, "adapter"),
             (tehas_adapter_api::operator::SOCK_DIR, dir),
         ];
-        let (answer, asked) = status_reads(
-            &fixed(&pairs),
-            Some(home.path()),
-            Ok(None),
-            "o/r",
-            "unasked",
-        );
+        let answer = status_reads(&fixed(&pairs), Some(home.path()), Ok(None));
         let mut reads = answer.expect("the standing site answers the retried reads");
         assert_eq!(
             reads.count(&Filter::default()).expect("the served count"),
             1,
             "the count is the served world's: the served site answered"
         );
-        assert!(!asked, "a served read asks no direct build");
         drop(served);
     }
 

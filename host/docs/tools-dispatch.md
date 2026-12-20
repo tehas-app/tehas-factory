@@ -124,9 +124,8 @@ tickets port (`Tickets::several_with_closers`, see [the forge page](/forge)),
 and only when there is a label to give. It reads the closer and the merged pull
 requests that [tehasbot status](/tools-health#tehasbot-status-and-the-console)
 reads, and the same console code decides its answer
-(`shipped::by_merge` in `console/ops/src/shipped.rs`). The read has the same
-bound as the search, `TEHAS_TIDY_WAIT` seconds, and is tried once more on a
-bad minute.
+(`shipped::by_merge` in `console/ops/src/shipped.rs`). The adapter bounds this
+read as it bounds the search.
 The search is asked about at most a hundred issues, the page of that read: past
 it an issue is not named and keeps its labels for a later poll. An issue whose
 closer the read answered as a person or an unmerged pull request, and which
