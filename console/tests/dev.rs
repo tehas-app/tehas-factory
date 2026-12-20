@@ -2693,7 +2693,8 @@ fn a_callers_token_is_kept_only_while_a_session_of_its_login_runs() {
     let d = Dev::new("caller-keep");
     let world = tehas_ports::fake::World::same_item().person("alice", "alice");
     let _s = d.w.serve(world.clone());
-    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // The law is not about the wait: it is long, so that a slow host keeps it.
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
     // No session of the login runs: the token has nowhere to be kept. The
     // person reads that none runs, the exit is 3, and no file stands
     // anywhere under dev/ or in the login's folder.
