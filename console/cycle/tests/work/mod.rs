@@ -1155,6 +1155,9 @@ impl World {
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TMPDIR", self.t.join("tmp"))
+            // Every name of the direct path answers one address at once, so
+            // no test waits for the machine's resolver.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, "192.0.2.1")
             // The slice check of every run waits long enough for a slow
             // machine; the bound has its laws elsewhere.
             .env("TEHAS_SLICE_WAIT", "120");

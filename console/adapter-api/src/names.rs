@@ -33,14 +33,39 @@ pub type Resolve = Arc<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
 /// The longest one answer serves: the most the host works on one call.
 pub const KEPT: Duration = SERVED_CALL_CAP;
 
+/// The variable that names the tests' resolver: the one address every name
+/// answers, and after a space the milliseconds each answer takes. Only a
+/// build with debug assertions reads it, so no release and no lab build
+/// does.
+pub const TEST_RESOLVER: &str = "TEHAS_TEST_RESOLVER";
+
 /// The system's resolver, asked for a connection to `port`: every address
 /// it gives, in its order, and none when it fails.
 pub fn system(port: u16) -> Resolve {
+    #[cfg(debug_assertions)]
+    if let Some(given) = std::env::var_os(TEST_RESOLVER) {
+        return planted(&given.to_string_lossy());
+    }
     Arc::new(move |name| {
         (name, port)
             .to_socket_addrs()
             .map(|addrs| addrs.map(|a| a.ip()).collect())
             .unwrap_or_default()
+    })
+}
+
+/// The tests' resolver of `given`. One that does not read answers no name:
+/// a test that names its resolver never asks the machine's.
+#[cfg(debug_assertions)]
+fn planted(given: &str) -> Resolve {
+    let (at, wait) = given.split_once(' ').unwrap_or((given, "0"));
+    let read = at.parse::<IpAddr>().ok().zip(wait.parse::<u64>().ok());
+    Arc::new(move |_| {
+        let Some((at, wait)) = read else {
+            return Vec::new();
+        };
+        std::thread::sleep(Duration::from_millis(wait));
+        vec![at]
     })
 }
 
@@ -204,5 +229,20 @@ mod tests {
         assert_eq!(of_one.of(&one, For::Handle, None), list(&[API]));
         assert_eq!(of_two.of(&two, For::Handle, None), list(&[other]));
         assert_eq!(of_one.of(&one, For::Handle, None), list(&[API]));
+    }
+
+    /// The tests' resolver gives every name its one address, after its
+    /// time, and one that does not read gives none.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_tests_resolver_answers_what_it_is_given() {
+        let at: IpAddr = "192.0.2.1".parse().unwrap();
+        assert_eq!(planted("192.0.2.1")("a.example"), [at]);
+        let began = Instant::now();
+        assert_eq!(planted("192.0.2.1 40")("a.example"), [at]);
+        assert!(began.elapsed() >= Duration::from_millis(40));
+        for wrong in ["", "none", "192.0.2.1 soon", "192.0.2.1  4"] {
+            assert!(planted(wrong)("localhost").is_empty(), "{wrong:?}");
+        }
     }
 }
