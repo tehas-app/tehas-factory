@@ -240,8 +240,11 @@ version to move to.
    It stops with 78 with nothing fetched and nothing switched. `release:0`,
    `release:1.0`, `branch:` and `commit:` stand: whether their pi-rukas runs is
    what the sandbox build asks the base image itself;
-2. download `tehas-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
-   `.minisig`, unless that version is still on the host. `<arch>` is the
+2. download `tehas-factory-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
+   `.minisig`, unless that version is still on the host. For a version before
+   v2.2.0-alpha.8 the file is `tehas-<version>-linux-<arch>.tar.gz`, the older
+   name. The version alone says which of the two it is: a release without that
+   file stops the update, and the other name is not tried. `<arch>` is the
    architecture `uname -m` answers. Releases are built for `x86_64` only,
    with `amd64` read as that. A machine whose `uname -m` says anything else,
    `aarch64` among them, has no release to download and stops with the words
@@ -255,7 +258,8 @@ version to move to.
    A download that fails one of these checks is not unpacked. With
    no `minisign` on the host it stops (`sudo apt-get install minisign`);
 4. unpack it into `~/tehas/versions/<version>`, refusing a tarball that holds
-   anything but files and directories under `tehas-<version>/`;
+   anything but files and directories under the one folder of its name,
+   `tehas-factory-<version>/` or `tehas-<version>/`;
 5. check the instance against that version's own console. A setting it
    requires and the instance lacks is named with the value of the release's
    `instances/example/instance.env`, and the update stops with 78 with nothing

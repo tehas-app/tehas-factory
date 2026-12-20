@@ -19,7 +19,8 @@ that is not there, so the update names both, changes nothing and exits 1.
 The tarball is checked against its .sha256 and its
 minisign signature with the key built into tehas, never a key on the host or
 in the download, the signature has to name this version and this file, and
-then it is unpacked into ~/tehas/versions/<version>. The instance is checked against that version's own lib/config.sh, with the
+then it is unpacked into ~/tehas/versions/<version>. The
+instance is checked against that version's own lib/config.sh, with the
 example value of any setting it is missing, and a TEHAS_ key that version
 never names is warned about. Only then is ~/tehas/current pointed at it, and
 install.sh runs from current, so the commands and the units are the copies it

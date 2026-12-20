@@ -1,13 +1,14 @@
 //! The release half of `tehas update`: the releases there are, a download and
-//! its two checks, the unpack beside the versions already on the host, the
+//! its checks, the unpack beside the versions already on the host, the
 //! instance checked against the target's own rules, and the switch of
 //! ~/tehas/current.
 //!
 //! The repository releases come from and the key a signature is checked with
 //! are built into tehas (tehas_core::release), never read from a file an
-//! earlier release left on the host or from the download. Nothing is unpacked before both checks pass, and current moves
-//! only after the unpack and the target's own settings check, so whatever
-//! fails leaves the host on the version it runs. An install.sh that says it
+//! earlier release left on the host or from the download. Nothing is unpacked
+//! before the checks pass, and current moves only after the unpack and the
+//! target's own settings check, so whatever fails leaves the host on the
+//! version it runs. An install.sh that says it
 //! installed nothing after the switch has current and the image tag put back
 //! (`undo`).
 //!
@@ -288,7 +289,7 @@ fn sum_names(sums: &str, tarball: &str) -> bool {
 }
 
 /// The members of `tar -tv` that a release does not hold: anything not a file
-/// or a directory, anything outside tehas-<tag>/, anything that climbs out.
+/// or a directory, anything outside `top`, anything that climbs out.
 fn strangers(listing: &str, top: &str) -> Vec<String> {
     listing
         .lines()
@@ -679,12 +680,12 @@ fn verify_with(dir: &Path, package: &Package, minisign: &str) -> bool {
     }
 }
 
-/// Every member under tehas-<tag>/, a file or a directory, no member that climbs
-/// out: what is unpacked is the release and nothing beside it. It goes into a
-/// directory beside the versions and is renamed into place, so a version that
-/// is there is whole.
-fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
-    let tarball = dir.join(tarball_name);
+/// Every member under the package's top folder, a file or a directory, no
+/// member that climbs out: what is unpacked is the release and nothing beside
+/// it. It goes into a directory beside the versions and is renamed into place,
+/// so a version that is there is whole.
+fn unpack(host: &Host, tag: &str, dir: &Path, package: &Package) -> bool {
+    let tarball = dir.join(&package.file);
     let versions = host.home.join("versions");
     let tree = versions.join(tag);
     if first_line(&tree.join("VERSION")) == tag {
@@ -699,7 +700,7 @@ fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
     let bad = if rc != 0 {
         vec!["(unreadable)".to_string()]
     } else {
-        strangers(&listing, &format!("tehas-{tag}/"))
+        strangers(&listing, &format!("{}/", package.top))
     };
     if !bad.is_empty() {
         let named: String = bad.iter().take(3).map(|n| format!("{n} ")).collect();
@@ -728,7 +729,7 @@ fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
         fault(&format!("could not unpack {}", tarball.display()));
         return false;
     }
-    let top = stage.join(format!("tehas-{tag}"));
+    let top = stage.join(&package.top);
     if first_line(&top.join("VERSION")) != tag {
         let _ = fs::remove_dir_all(&stage);
         fault(&format!(
@@ -1076,10 +1077,12 @@ fn bring(site: Releases, host: &Host, target: &str, tree: &Path, arch: &str) -> 
         tell("release: cannot make a directory to download into; nothing was changed");
         return 1;
     };
-    let package = release::old_package(target, arch);
+    // The tag alone says which file to ask for: one that is not there ends the
+    // update, and is never looked for under the other name.
+    let package = release::package(target, arch);
     let brought = fetch(site, target, &download, &package.file)
         && verify(&download, &package)
-        && unpack(host, target, &download, &package.file);
+        && unpack(host, target, &download, &package);
     let _ = fs::remove_dir_all(&download);
     if !brought {
         tell(&format!(
@@ -1809,32 +1812,57 @@ mod tests {
         );
     }
 
+    /// The tarball of `package` in `dl/`, everything under `top`.
+    fn tarred(d: &super::super::testing::Dir, package: &Package, top: &str) {
+        d.file("dl/.keep", "");
+        let (rc, said) = output(
+            Command::new("tar")
+                .args(["-czf", &format!("../dl/{}", package.file), top])
+                .current_dir(d.0.join("src")),
+        );
+        assert_eq!(rc, 0, "{said}");
+    }
+
     #[test]
     fn a_release_that_carries_the_engine_and_the_front_unpacks_whole() {
         // From v2.1.0-beta.3 the tarball holds them under libexec/; the
         // update takes them as it takes any member of the release.
-        let d = dir("unpack-carried");
         let carried = [
             "libexec/engine/engine.wasm",
             "libexec/engine/engine.wasm.wit",
             "libexec/front/tehas-front",
         ];
-        d.file("src/tehas-v1.2.0/VERSION", "v1.2.0\n");
-        for f in carried {
-            d.file(format!("src/tehas-v1.2.0/{f}"), f);
+        for package in [
+            release::old_package("v1.2.0", "x86_64"),
+            release::new_package("v1.2.0", "x86_64"),
+        ] {
+            let top = &package.top;
+            let d = dir(&format!("unpack-carried-{top}"));
+            d.file(format!("src/{top}/VERSION"), "v1.2.0\n");
+            for f in carried {
+                d.file(format!("src/{top}/{f}"), f);
+            }
+            tarred(&d, &package, top);
+            let home = d.0.join("home");
+            assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), &package));
+            for f in carried {
+                let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
+                assert_eq!(got.ok().as_deref(), Some(f));
+            }
         }
-        d.file("dl/.keep", "");
-        let (rc, said) = output(
-            Command::new("tar")
-                .args(["-czf", "../dl/t.tar.gz", "tehas-v1.2.0"])
-                .current_dir(d.0.join("src")),
-        );
-        assert_eq!(rc, 0, "{said}");
-        let home = d.0.join("home");
-        assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), "t.tar.gz"));
-        for f in carried {
-            let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
-            assert_eq!(got.ok().as_deref(), Some(f));
+    }
+
+    #[test]
+    fn a_file_with_the_other_top_folder_is_refused() {
+        let old = release::old_package("v1.2.0", "x86_64");
+        let new = release::new_package("v1.2.0", "x86_64");
+        for (package, other) in [(&old, &new.top), (&new, &old.top)] {
+            let d = dir(&format!("unpack-other-{other}"));
+            d.file(format!("src/{other}/VERSION"), "v1.2.0\n");
+            tarred(&d, package, other);
+            let home = d.0.join("home");
+            assert!(!unpack(&host(&home), "v1.2.0", &d.0.join("dl"), package));
+            assert!(!home.join("versions/v1.2.0").exists(), "{other}");
         }
     }
 
