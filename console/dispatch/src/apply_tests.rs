@@ -724,12 +724,12 @@ fn a_label_change_that_worked_is_followed_by_its_line_and_comment() {
     let a = t.apply(json!([label()]));
     assert_eq!(a.log, vec!["clear #7: done"]);
     assert!(a.left.is_empty());
-    // What comes off, then what goes on, one write each, then the note.
+    // What goes on, then what comes off, one write each, then the note.
     assert_eq!(
         t.writes(),
         vec![
-            marked(7, "tehas:ready", false),
             marked(7, "needs-human-attention", true),
+            marked(7, "tehas:ready", false),
             note(7, "Tehas took it off."),
         ]
     );
@@ -747,11 +747,12 @@ fn a_refused_label_change_logs_the_sites_reason() {
 }
 
 /// A part that fails stops the change there: what would follow it is not
-/// sent, and nothing is said.
+/// sent, and nothing is said. The mark that goes on is the first part, so
+/// an issue whose change stopped is never left with neither mark.
 #[test]
 fn a_failed_label_change_logs_its_line_and_says_nothing() {
     let mut t = world();
-    t.fail("send", r#""Unmark""#);
+    t.fail("send", r#""Mark""#);
     let a = t.apply(json!([label()]));
     assert_eq!(a.log.len(), 1);
     assert!(
@@ -759,7 +760,7 @@ fn a_failed_label_change_logs_its_line_and_says_nothing() {
         "{:?}",
         a.log
     );
-    assert_eq!(t.writes(), vec![marked(7, "tehas:ready", false)]);
+    assert_eq!(t.writes(), vec![marked(7, NHA, true)]);
 }
 
 /// A change that rests on a mark read again: the mark is gone from the
@@ -802,8 +803,8 @@ fn a_label_change_whose_reread_mark_is_still_on_goes_on() {
     assert_eq!(
         t.writes(),
         vec![
-            marked(7, READY, false),
             marked(7, NHA, true),
+            marked(7, READY, false),
             note(7, "Tehas took it off."),
         ]
     );
@@ -835,7 +836,7 @@ fn a_label_no_mark_has_is_not_sent() {
     let a = t.apply(json!([label()]));
     assert_eq!(
         a.log,
-        vec!["WARN: label change on #7 failed: --remove-label tehas:ready --add-label needs-human-attention: tehas:ready is no mark this poll knows"]
+        vec!["WARN: label change on #7 failed: --remove-label tehas:ready --add-label needs-human-attention: needs-human-attention is no mark this poll knows"]
     );
     assert!(t.writes().is_empty());
 }
@@ -868,13 +869,13 @@ fn the_ask_word_is_answered_by_the_map_the_site_open_made() {
     assert_eq!(
         t.writes(),
         vec![
-            sent(&tehas_ports::Write::Unmark {
-                ticket: key(7),
-                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
-            }),
             sent(&tehas_ports::Write::Mark {
                 ticket: key(7),
                 mark: tehas_ports::Mark::State(tehas_ports::State::NeedsPerson),
+            }),
+            sent(&tehas_ports::Write::Unmark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
             }),
             note(7, "Tehas took it off."),
         ]
@@ -920,13 +921,13 @@ fn a_projects_own_word_of_an_ask_reaches_the_ticket_as_its_mark() {
     assert_eq!(
         t.writes(),
         vec![
-            sent(&tehas_ports::Write::Unmark {
-                ticket: key(7),
-                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
-            }),
             sent(&tehas_ports::Write::Mark {
                 ticket: key(7),
                 mark: tehas_ports::Mark::Project(tehas_ports::MarkName::new("my-project").unwrap()),
+            }),
+            sent(&tehas_ports::Write::Unmark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
             }),
             note(7, "Tehas took it off."),
         ]
@@ -1046,13 +1047,13 @@ fn every_write_is_journaled_before_and_settled_after() {
     let row = ["record", "attempt", "send", "settle"];
     assert_eq!(steps, row.repeat(3));
     assert!(
-        c[0].contains(r#"--poll 1000 --write {"type":"Unmark""#),
+        c[0].contains(r#"--poll 1000 --write {"type":"Mark""#),
         "{}",
         c[0]
     );
     assert!(c[0].contains("--before 990"));
     assert!(c[3].ends_with("--action 1 --result ok"));
-    assert!(c[4].contains(r#"--write {"type":"Mark""#));
+    assert!(c[4].contains(r#"--write {"type":"Unmark""#));
     assert!(c[8].contains(r#"--write {"type":"TicketNote""#));
     assert!(c[11].ends_with("--action 3 --result read-failed"));
 }

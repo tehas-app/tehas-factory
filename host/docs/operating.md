@@ -896,8 +896,8 @@ so and asks no question.
 
 A cycle that was killed outright cannot report, for example when the host
 lost power. The next poll finds its issue: open, marked `tehas:running`, and
-no cycle on the host behind it. It takes `tehas:running` off, adds
-`needs-human-attention` and says so in a plain comment without boxes. Look for
+no cycle on the host behind it. It adds `needs-human-attention`, takes
+`tehas:running` off and says so in a plain comment without boxes. Look for
 a pull request the cycle may have opened, then apply `tehas:ready` to retry.
 The poll starts nothing for it by itself. A closed issue in that state only
 loses `tehas:running`. Once the cycle has not been heard from for two minutes,
