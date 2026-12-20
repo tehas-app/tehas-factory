@@ -3480,7 +3480,10 @@ mod tests {
             asked_credential: false,
             served_other: false,
             close_after: false,
-            record: Some(record::Live { path: path.clone() }),
+            record: Some(record::Live {
+                path: path.clone(),
+                held: None,
+            }),
         };
         let by = p::Actor::Ours(p::Scope::Full);
         let handle = site
@@ -3582,7 +3585,10 @@ mod tests {
             asked_credential: false,
             served_other: false,
             close_after: false,
-            record: Some(record::Live { path: path.clone() }),
+            record: Some(record::Live {
+                path: path.clone(),
+                held: None,
+            }),
         };
         let nos = |list: &[u64]| -> Vec<_> { list.iter().map(|n| number(*n)).collect() };
         let file = (
@@ -3688,7 +3694,7 @@ mod tests {
         let turned = dir.join("live-calls.tsv.1");
         std::fs::write(&path, "x".repeat(5 * 1024 * 1024 + 1)).expect("a full record");
         std::fs::write(&turned, "old").expect("an older turn");
-        record::Live { path }.line(0, ["tickets", "list", "dispatch", "ok"], 1);
+        record::Live { path, held: None }.line(0, ["tickets", "list", "dispatch", "ok"], 1);
         let fresh = std::fs::read_to_string(dir.join("live-calls.tsv")).expect("the new file");
         let turn = std::fs::read_to_string(&turned).expect("the turn");
         std::fs::remove_dir_all(&dir).expect("the scratch goes");

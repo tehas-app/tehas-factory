@@ -6,7 +6,9 @@
 //!
 //! The starter execs a stub that serves the ports' fakes through the
 //! test program `serve_fake`, on the real serving path, in the folder a
-//! child binds, and says the ready line a child owes.
+//! child binds, and says the ready line a child owes. The stub puts up
+//! no fence; the law of a fenced child is tehas-adapter's own, in
+//! `src/child_tests.rs`.
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

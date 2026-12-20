@@ -458,6 +458,18 @@ fn child_way() -> Result<egress::Way, String> {
         .map(egress::Way::Direct)
 }
 
+/// The record of served calls opened, then the fence: the fence lets
+/// the child open nothing by path outside its own folders, so the
+/// record the live run names is held open before it, and the fence
+/// gives it no rule of its own. A record that will not open is said
+/// once and stays off; the child serves on.
+fn held_then_fenced(read: &Path, write: &Path) -> Result<confine::Fenced, String> {
+    if let Err(why) = tehas_adapter_api::record::hold() {
+        eprintln!("live-calls: {why}");
+    }
+    confine::fence(read, write)
+}
+
 /// The child, from its arguments to its end: guards, directory,
 /// folders, the one socket, the fence, the runtime under it, the ready
 /// line, and the serving. Err is the reason the child stops with, and
@@ -498,7 +510,7 @@ fn child_run(words: &[&str]) -> Result<Over, String> {
         .component
         .parent()
         .ok_or_else(|| "the component sits where no folder can be fenced".to_string())?;
-    let fenced = confine::fence(read_dir, &dir).inspect_err(|_| {
+    let fenced = held_then_fenced(read_dir, &dir).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&dir);
     })?;
     let rt = match host::Runtime::open(

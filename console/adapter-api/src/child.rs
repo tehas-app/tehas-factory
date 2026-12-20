@@ -12,7 +12,8 @@
 //! host needs, so no proxy variable reaches it, as the unit clears them
 //! (DS4 3.2). The live run's word naming the record of served calls goes
 //! along where the caller holds it, so a child writes its served calls
-//! where the service writes its own. A caller that runs as root starts the child as another
+//! where the service writes its own; the child opens the record before
+//! its fence. A caller that runs as root starts the child as another
 //! account by uid and gid; the child's peer rule admits root beside it.
 //!
 //! Why new logic: these moments ran `gh` and curl as children; a wasm
