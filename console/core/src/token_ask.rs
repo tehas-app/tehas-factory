@@ -116,6 +116,32 @@ impl Row {
     }
 }
 
+/// The status the token command ends with when the App is not installed
+/// on the repository of the `--release` row: the one refusal after which
+/// the release read goes out as nobody (tehas-app/tehas-factory#5622).
+/// Every other failure of that row ends the read with its cause.
+pub const NOT_INSTALLED: u8 = 3;
+
+/// Why the command gave no token, in its own line: the App is not
+/// installed on the repository the row names ([`NOT_INSTALLED`]), or any
+/// other cause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The command ended [`NOT_INSTALLED`].
+    NotInstalled(String),
+    /// Any other refusal.
+    Failed(String),
+}
+
+impl Refused {
+    /// The command's own line, or what stands for it.
+    pub fn line(&self) -> &str {
+        match self {
+            Refused::NotInstalled(line) | Refused::Failed(line) => line,
+        }
+    }
+}
+
 /// The host's token, had from the command: the program's words with the
 /// row's word beside them, its standard input closed, [`TOKEN_BOUND`] of
 /// bound, and the child's environment as it stands or, when `vars` names
@@ -131,6 +157,17 @@ pub fn token_of_the_command(
     row: Row,
     vars: Option<&Vars>,
 ) -> Result<Secret, String> {
+    token_or_refused(program, row, vars).map_err(|why| why.line().to_string())
+}
+
+/// [`token_of_the_command`], with its refusal told apart: an end at
+/// [`NOT_INSTALLED`] says the App is not installed on the row's
+/// repository, and every other refusal is [`Refused::Failed`].
+pub fn token_or_refused(
+    program: &Program,
+    row: Row,
+    vars: Option<&Vars>,
+) -> Result<Secret, Refused> {
     let (path, mut words): (PathBuf, Vec<String>) = match program {
         Program::Console(console) => (
             console.clone(),
@@ -160,10 +197,13 @@ pub fn token_of_the_command(
         }
     };
     if ran.unread {
-        return Err(refuse("an answer that could not be read"));
+        return Err(Refused::Failed(refuse("an answer that could not be read")));
+    }
+    if ran.status == Some(i32::from(NOT_INSTALLED)) {
+        return Err(Refused::NotInstalled(refuse("no token, and failed")));
     }
     if !ran.ok() {
-        return Err(refuse("no token, and failed"));
+        return Err(Refused::Failed(refuse("no token, and failed")));
     }
     let mut lines = ran.out.trim_end().lines();
     let line = lines.next().unwrap_or("");
@@ -172,7 +212,7 @@ pub fn token_of_the_command(
         || line.len() > TOKEN_MAX
         || !line.bytes().all(|b| (0x21..=0x7e).contains(&b))
     {
-        return Err(refuse("no line of a token"));
+        return Err(Refused::Failed(refuse("no line of a token")));
     }
     for line in passed_on(&ran.err) {
         eprintln!("{line}");
@@ -452,6 +492,34 @@ mod tests {
         let why = token_of_the_command(&Program::Console(quiet), Row::Host, None)
             .expect_err("an exit without a line is still a refusal");
         assert!(why.starts_with("the token command gave"), "{why}");
+    }
+
+    /// The App not installed on the row's repository is its own answer,
+    /// told apart from every other failure, each with the command's line
+    /// (tehas-app/tehas-factory#5622).
+    #[test]
+    fn an_app_not_installed_is_told_apart_from_other_failures() {
+        let house = house("absent");
+        let absent = script(
+            &house,
+            "absent",
+            "echo 'the app is not installed on acme/releases' >&2; exit 3",
+        );
+        assert_eq!(
+            token_or_refused(&Program::Console(absent), Row::Release, None).map(|_| ()),
+            Err(Refused::NotInstalled(
+                "the app is not installed on acme/releases".to_string()
+            ))
+        );
+        let down = script(
+            &house,
+            "down",
+            "echo 'GitHub could not be reached' >&2; exit 1",
+        );
+        assert_eq!(
+            token_or_refused(&Program::Console(down), Row::Release, None).map(|_| ()),
+            Err(Refused::Failed("GitHub could not be reached".to_string()))
+        );
     }
 
     #[test]

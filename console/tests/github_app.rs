@@ -28,6 +28,8 @@ esac"#;
 /// GitHub's does, and the host's own empty ask is answered with none; the
 /// repository list names acme/widget, or a full page of others first when
 /// REPOS_PAGED; the URL of a later page of it is kept in `calls/pages`.
+/// With INSTALL_404 the installation lookup answers GitHub's 404, an App
+/// not installed on the repository.
 /// With APP_HELD naming the permissions one installation holds, a mint
 /// whose body asks a permission beyond them is refused with curl's own
 /// exit for a refused answer, as GitHub refuses one it was never given
@@ -58,7 +60,8 @@ case "$*" in
   repos=
   case "$*" in *'"permissions":{'*) repos=',"repositories":[{"id":123456,"full_name":"acme/widget"}]' ;; esac
   printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"%s}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)" "$repos"; fi ;;
-*/repos/*/installation*) if [ -n "${INSTALL_ANSWER:-}" ]; then printf "%s" "$INSTALL_ANSWER"; else printf '{"id":174742089,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}'; fi ;;
+*/repos/*/installation*) if [ -n "${INSTALL_404:-}" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; fi
+  if [ -n "${INSTALL_ANSWER:-}" ]; then printf "%s" "$INSTALL_ANSWER"; else printf '{"id":174742089,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}'; fi ;;
 */app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
 # The log holds each argument from its last space on, a trimmed view the
 # test reads for the page's query alone; this match is what holds the
@@ -675,6 +678,38 @@ fn the_release_ask_without_a_release_repository_stops_with_78() {
     has(&r.out, "TEHAS_RELEASE_REPO () is not <owner>/<name>");
     assert_eq!(mints(&w), 0);
     assert_eq!(w.calls("curl"), "");
+}
+
+/// `--release` tells an App that is not installed on the release
+/// repository apart with 3, the one answer after which the update reads
+/// as nobody; another failure of the lookup is 1, and the host's own ask
+/// answers 1 for an App not installed, as before (#5622).
+#[test]
+fn the_release_ask_tells_an_app_not_installed_apart_with_3() {
+    let w = host("release-absent");
+    let release = [
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_ADAPTER_APP_ID=5452597",
+        "TEHAS_RELEASE_REPO=acme/releases",
+    ];
+    w.instance(&release);
+    w.set_env(&["INSTALL_404=1"]);
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "is not installed on acme/releases");
+    assert_eq!(mints(&w), 0);
+    reset(&w);
+    w.instance(&release);
+    w.set_env(&["CURL_FAILS=1"]);
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    lacks(&r.out, "is not installed");
+    reset(&w);
+    fs::remove_file(app_dir(&w).join("installation")).unwrap();
+    w.set_env(&["INSTALL_404=1"]);
+    let r = token(&w, "");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "is not installed on acme/widget");
 }
 
 /// The files of the console that may hold the App's mint road at all:

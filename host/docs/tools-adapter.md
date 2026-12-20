@@ -143,7 +143,8 @@ pin stops no mint: a run that records is the one that refuses.
 
 Exit 0 a token or a check that passed; 1 no token could be had, the check
 found the app not installed here or named a permission it lacks, or the store
-is under the site limit lock; 64 an argument it does not know, or a flag that
+is under the site limit lock; 3 with `--release` alone, the app is not
+installed on `TEHAS_RELEASE_REPO`; 64 an argument it does not know, or a flag that
 goes out (`--access` names `--read`, and `--login` says `--check` prints the
 account); 78 settings that are missing, malformed or name
 no app, or a `TEHAS_RELEASE_REPO` that is not owner/name.

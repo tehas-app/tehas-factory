@@ -317,7 +317,14 @@ impl App {
     /// None, with the repo and the link to install the app said on standard
     /// error, when the app is not installed there.
     pub fn installation(&self, repo: &str, dir: &Path) -> Option<String> {
-        let (owner, _) = repo.split_once('/')?;
+        self.installation_of(repo, dir).ok()
+    }
+
+    /// [`App::installation`], with its failure told apart: GitHub's 404
+    /// says the app is not installed on `repo`, and anything else is a
+    /// lookup that failed (tehas-app/tehas-factory#5622).
+    fn installation_of(&self, repo: &str, dir: &Path) -> Result<String, Lookup> {
+        let (owner, _) = repo.split_once('/').ok_or(Lookup::Failed)?;
         let file = dir.join("installation");
         if let Some(id) = text(&file)
             .as_deref()
@@ -326,9 +333,9 @@ impl App {
                 (kept_owner == owner && digits(id)).then(|| id.to_string())
             })
         {
-            return Some(id);
+            return Ok(id);
         }
-        let jwt = self.jwt()?;
+        let jwt = self.jwt().ok_or(Lookup::Failed)?;
         let found = curl_why(&jwt, &[], &installation_place(repo)).and_then(|answer| {
             serde_json::from_slice::<Value>(&answer)
                 .ok()
@@ -343,7 +350,11 @@ impl App {
                     .flatten()
                     .map(|l| l.trim_end_matches("[bot]").to_string());
                 eprintln!("{}", not_found(repo, slug.as_deref(), &why));
-                return None;
+                return Err(if why == Outcome::NotFound {
+                    Lookup::NotInstalled
+                } else {
+                    Lookup::Failed
+                });
             }
         };
         if !keep_line(dir, "installation", &format!("{owner} {id}")) {
@@ -352,7 +363,7 @@ impl App {
                 dir.display()
             );
         }
-        Some(id.to_string())
+        Ok(id.to_string())
     }
 
     /// The login of the app, `<slug>[bot]`, kept in `dir/login` for the
@@ -478,6 +489,29 @@ impl tehas_ports::CredentialHolder for App {
 
 fn digits(word: &str) -> bool {
     !word.is_empty() && word.len() <= 20 && word.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// Why the app's installation on a repository was not had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lookup {
+    /// GitHub answered 404: the app is not installed there.
+    NotInstalled,
+    /// Any other failure of the lookup.
+    Failed,
+}
+
+impl Lookup {
+    /// The token command's status for it: [`NOT_INSTALLED`] for an app
+    /// not installed, 1 for the rest. `main` says 1 for both on every row
+    /// but `--release`.
+    ///
+    /// [`NOT_INSTALLED`]: tehas_core::token_ask::NOT_INSTALLED
+    fn status(self) -> u8 {
+        match self {
+            Lookup::NotInstalled => tehas_core::token_ask::NOT_INSTALLED,
+            Lookup::Failed => 1,
+        }
+    }
 }
 
 /// What is said when the installation on `repo` was not found: that the app
@@ -1117,13 +1151,13 @@ fn token(
         return Err(1);
     }
     let had_one = lookup.join("installation").exists();
-    let installation = app.installation(repo, lookup).ok_or(1)?;
+    let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
     let answer = match app.mint(&installation, narrowing) {
         Some(answer) => answer,
         None if had_one => {
             // The kept installation may be an old one: look it up once more.
             let _ = fs::remove_file(lookup.join("installation"));
-            let installation = app.installation(repo, lookup).ok_or(1)?;
+            let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
             app.mint(&installation, narrowing).ok_or(1)?
         }
         None => return Err(1),
@@ -2661,6 +2695,9 @@ pub fn main(given: &[String]) -> u8 {
     let home = PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default());
     let token = match token(&app, &dir, &lookup, &narrowing, None, &home) {
         Ok(token) => token,
+        // The App not installed is told apart on the release row alone
+        // (#5622): every other row answers 1 for it, as before.
+        Err(rc) if rc == tehas_core::token_ask::NOT_INSTALLED && !ask.release => return 1,
         Err(rc) => return rc,
     };
     say(&token);
@@ -3985,6 +4022,33 @@ mod tests {
             .is_none(),
             "the built-in repository gets no token"
         );
+    }
+
+    /// The token command tells a release repository the App is not on
+    /// from a lookup that failed: GitHub's 404 is [`NOT_INSTALLED`], and
+    /// a server that fails is 1 (#5622).
+    ///
+    /// [`NOT_INSTALLED`]: tehas_core::token_ask::NOT_INSTALLED
+    #[test]
+    fn a_release_ask_the_app_is_not_installed_for_answers_its_own_status() {
+        let release = || Narrowing::of("acme/releases", tehas_ports::Scope::Files, false).unwrap();
+        let d = dir("release-absent");
+        let app = app_of(&d);
+        let f = fake(&[SLUG]);
+        let tokens = d.join("tokens");
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &release(), None, d.path())
+        });
+        assert_eq!(got, Err(tehas_core::token_ask::NOT_INSTALLED));
+        assert_eq!(f.count("GET /repos/acme/releases/installation"), 1);
+        let d = dir("release-down");
+        let app = app_of(&d);
+        let f = fake(&[SLUG, ("GET /repos/acme/releases/installation", 502, "")]);
+        let tokens = d.join("tokens");
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &release(), None, d.path())
+        });
+        assert_eq!(got, Err(1));
     }
 
     /// The gate's stamp choice and its read ask read the one `lookup`:
