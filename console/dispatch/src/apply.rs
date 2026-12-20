@@ -31,6 +31,7 @@ use tehas_core::call;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State};
 use tehas_core::journal::{Journal, Journaled, Wrote};
+use tehas_core::poll_cost::Writes;
 use tehas_core::verb::{End, Verb};
 use tehas_ports::{Body, ChangeNo, NoBlobs, Outcome, Receipt, Refusal, TicketKey, Write};
 
@@ -76,6 +77,8 @@ pub struct Writer {
     /// wiring's runner counts them (`forge::Counted`), and on the adapter
     /// branch the handles count their own calls (`counted`).
     pub port_calls: Arc<AtomicU64>,
+    /// The writes of this poll the site took, for the poll's cost.
+    pub wrote: Writes,
     /// The issues marked running this poll, for the poll's cost.
     pub starts: u32,
     /// Set by the poll when a push fault has aged out and the poll may start:
@@ -632,6 +635,12 @@ impl Writer {
             &mut *ports.writes,
             &NoBlobs,
         );
+        if matches!(
+            sent,
+            Journaled::Answered(Ok(_)) | Journaled::AnsweredUnrecorded(_)
+        ) {
+            self.wrote.add(write.kind());
+        }
         let wrote = match sent {
             Journaled::Answered(Ok(Receipt::Comment(posted))) => {
                 Wrote::Done(posted.id.as_str().to_string())

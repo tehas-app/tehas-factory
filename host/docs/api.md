@@ -169,15 +169,15 @@ this release, and a factory that has to work names no upstream.
 | --- | --- |
 | `last.at` | The second the poll ended, Unix seconds. Its age is `ageMin`, so a program never subtracts two times |
 | `last.wallMs`, `last.cpuMs` | The wall time of the poll, and its CPU time with that of the commands it waited for, both in milliseconds |
-| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the commands it runs are not in it. 2.2 named it `calls`; `gh` is its old name, kept beside it with the same figure |
+| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the tidy at its end are in it, and those of the other commands it runs are not. 2.2 named it `calls`; `gh` is its old name, kept beside it with the same figure |
 | `last.gh` | The old name of `calls`: the same figure under the word the record carried before 2.2, printed beside it. The name stays through 2.x |
 | `last.adapter` | The calls the poll made through the adapter. Its `calls` figure counts those calls too, as before |
-| `last.writes` | The writes the host's `gh` shim logged while the poll ran, or `null` on a host with no write log, which is a host with no GitHub App. `null` is not 0 |
-| `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no write log, as `writes` is |
+| `last.writes` | The writes of the poll that the site took, the ones of its tidy among them, or `null` for a poll of an older tehas that kept no count. `null` is not 0 |
+| `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no count, as `writes` is |
 | `last.starts` | The cycles that poll started, 0 when it started none; `null` when the row keeps no answer, which is a poll of an older tehas and is not 0 |
 | `last.ageMin` | Whole minutes since the poll ended, counted from the second `tehas api` asked the store, and 0 for a poll that has not ended |
 | `hour.polls`, `hour.cpuMs` | How many polls ended in the last hour and their CPU time added up, both 0 when none did |
-| `hour.writes` | Their writes added up, or `null` when none of them had a write log |
+| `hour.writes` | Their writes added up, or `null` when none of them has a count |
 
 It reads the instance settings, `~/tehas/docs/version.txt`, which
 `install.sh` writes, and the state store, which it reads the way `tehas

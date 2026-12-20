@@ -578,7 +578,7 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
 Under its `factory` line, `tehas status` shows what the polls cost:
 
 ```
-poll      last 24 s wall, 3.1 s CPU, 12 gh (0 writes); last hour 14 polls, 41 s CPU, 2 writes
+poll      last 24 s wall, 3.1 s CPU, 12 calls (0 writes); last hour 14 polls, 41 s CPU, 2 writes
 ```
 
 Each poll that holds the dispatcher's lock records these figures in the state
@@ -587,19 +587,16 @@ store as it ends, however it ends. A dry run records nothing.
 - **wall**: the time from when the poll took the lock to its end.
 - **CPU**: user and system time of the poll and of the commands it waited for,
   as the kernel counts them for the dispatcher, `console tidy run` among them.
-- **gh**: the calls the dispatcher made to `gh` itself. Calls of the commands it
-  runs, such as `tehasbot status` and `console tidy run`, and a call under
-  `timeout`, are not counted.
-- **writes**: the lines of the host shim's write log,
-  `~/tehas/state/adapter-writes.log` (see [GitHub App identity](/adapter-app)),
-  dated from the second the poll started to its end, by kind: `label`,
-  `comment`, `edit` and other. They are the writes of the whole host in that
-  time, a cycle's included. What the shim counts as a write is what a call asks
-  GitHub to do, not how it asks it: a `gh api graphql` call sends POST whether
-  it reads or writes, and the shim logs it only when the query names a
-  `mutation`. An idle poll reads and writes nothing, and its figure is 0.
-  Without that log, on a host with no GitHub App, the writes are not counted
-  and the line leaves them out.
+- **calls**: the calls the poll made to the site through the adapter host, the
+  ones of the `console tidy run` at its end among them. Calls of the other
+  commands it runs, such as `tehasbot status`, are not counted.
+- **writes**: the calls of those that changed something on the site and that
+  the site took, by kind: `label` (a label put on or taken off), `comment`,
+  `edit` and other. A write that was refused, that failed or whose answer is
+  not known is a call and no write. A cycle's own writes, and those of a
+  command a person runs, are not the poll's and are not counted. An idle poll
+  writes nothing, and its figure is 0. A poll of an older tehas on a host with
+  no GitHub App kept no count, and the line leaves its writes out.
 - **starts**: the cycles the poll started, 0 when it started none. A poll of an
   older tehas keeps no answer for that, which is not the same as 0.
 - **last hour**: the polls that ended in the last hour, their CPU time and
@@ -616,8 +613,8 @@ other old rows of the store. With no poll on record there is no `poll` line.
 `~/tehas/libexec/store poll-idle --since <seconds> [--budget <spec>]` answers
 one object over the polls of the last `<seconds>` that started no cycle:
 `{"polls": n, "cpu_ms": m, "wall_ms": m, "writes": m}`, the three `m` being the
-median of those polls. The `writes` figure is left out when none of them had a
-write log, and `{"polls": 0, "over": []}` is the answer when no idle poll is on
+median of those polls. The `writes` figure is left out when none of them has a
+count of them, and `{"polls": 0, "over": []}` is the answer when no idle poll is on
 record. A poll with no `starts` on its row is not one of them.
 
 `--budget` is `cpu=<seconds>,wall=<seconds>,writes=<count>`, any part of it left

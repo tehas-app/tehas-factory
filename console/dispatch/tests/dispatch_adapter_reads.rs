@@ -887,6 +887,11 @@ fn the_record_counts_the_writers_calls_among_the_port_calls() {
         .sum();
     assert_eq!(notes, 1);
     assert_eq!(unmarks, 1);
+    // And the record names them as the poll's writes, by kind.
+    let shown: serde_json::Value = serde_json::from_str(&w.store(&["poll-show"]).out).unwrap();
+    assert_eq!(shown["last"]["writes"], 2, "{shown}");
+    assert_eq!(shown["last"]["kinds"]["label"], 1, "{shown}");
+    assert_eq!(shown["last"]["kinds"]["comment"], 1, "{shown}");
 }
 
 /// A write the operator's site refuses reads as the refusal it is today:

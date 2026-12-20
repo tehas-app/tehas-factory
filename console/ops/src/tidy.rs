@@ -7,7 +7,9 @@
 //!     tehas-dispatch runs this once a poll, after the rest of the poll, and
 //!     passes on --dry-run, which says what would change and changes nothing.
 //!     It reads TEHAS_REPO, TEHAS_HOME and TEHAS_TIDY_WAIT
-//!     from the environment tehas_load left. TEHAS_TIDY_WAIT seconds [60]
+//!     from the environment tehas_load left. `--tally <file>`, first, is the
+//!     poll's alone: what tidy asked of the site, for the poll's cost
+//!     (tehas_core::poll_cost). TEHAS_TIDY_WAIT seconds [60]
 //!     bound the runner the tickets maker is given; the operator's site
 //!     bounds its own answers, and its maker asks nothing of the runner.
 //!     Every read and every write of the poll goes through the operator's
@@ -50,10 +52,12 @@ use tehas_core::forge::{Bounded, GhRunner};
 use tehas_core::github_fails;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
+use tehas_core::poll_cost::Tally;
 use tehas_core::read_only;
 use tehas_core::time;
 use tehas_ports::{
-    Act, Filter, Mark, Outcome, State, TicketDigest, TicketKey, TicketState, TicketWrites, Tickets,
+    Act, Did, Filter, Got, Mark, Outcome, State, TicketDigest, TicketKey, TicketState,
+    TicketWrites, Tickets, Took, WithCloser, WriteKind,
 };
 
 /// The marks that say work is in progress or waiting: all that is ever
@@ -169,6 +173,10 @@ fn run(
             return 78;
         }
     };
+    let (tally, given) = match given {
+        [flag, file, rest @ ..] if flag == "--tally" => (Some(Path::new(file)), rest),
+        _ => (None, given),
+    };
     let dry = match arguments(given) {
         Ok(Some(dry)) => dry,
         Ok(None) => {
@@ -212,6 +220,13 @@ fn run(
             return 78;
         }
     };
+    // The count is for the poll's cost alone: without its file tidy works on.
+    let tally = tally.map_or_else(Tally::default, |file| {
+        Tally::at(file).unwrap_or_else(|why| {
+            eprintln!("console tidy: the calls are not counted: {why}");
+            Tally::default()
+        })
+    });
     let at = Home::new(&settings.home);
     // A lock that cannot be read is no free lock: the issue waits for a later poll.
     let running = |n: u64| {
@@ -224,8 +239,11 @@ fn run(
         &settings,
         &labels,
         dry,
-        &mut *closers,
-        &mut *writes,
+        &mut Asks {
+            tickets: &mut *closers,
+            writes: &mut *writes,
+            tally,
+        },
         &running,
         &mut |line| {
             let _ = writeln!(std::io::stdout(), "{} {line}", time::iso(time::now()));
@@ -304,14 +322,46 @@ fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
     Ok(Settings { repo, wait, home })
 }
 
+/// What tidy asks of the site, each call on the poll's tally.
+struct Asks<'a> {
+    tickets: &'a mut dyn Tickets,
+    writes: &'a mut dyn TicketWrites,
+    tally: Tally,
+}
+
+impl Asks<'_> {
+    fn recent(&mut self, filter: &Filter) -> Got<Took<TicketDigest>> {
+        let got = self.tickets.recent(filter, FIRST);
+        self.tally.call();
+        got
+    }
+
+    fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        let got = self.tickets.several_with_closers(keys);
+        self.tally.call();
+        got
+    }
+
+    fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let did = self.writes.mark(key, mark);
+        self.tally.write(WriteKind::Mark, did.is_ok());
+        did
+    }
+
+    fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        let did = self.writes.unmark(key, mark);
+        self.tally.write(WriteKind::Unmark, did.is_ok());
+        did
+    }
+}
+
 /// The two passes of one poll: `running` says whose cycle holds its lock, and
 /// `say` is the log. The status is the command's exit.
 fn tidy(
     settings: &Settings,
     labels: &Labels,
     dry: bool,
-    tickets: &mut dyn Tickets,
-    writes: &mut dyn TicketWrites,
+    site: &mut Asks,
     running: &dyn Fn(u64) -> bool,
     say: &mut dyn FnMut(&str),
 ) -> u8 {
@@ -323,7 +373,7 @@ fn tidy(
         // the status snapshot does.
         github_fails::note_outcome(home, time::now(), outcome);
     };
-    let found = match tickets.recent(&search(labels), FIRST) {
+    let found = match site.recent(&search(labels)) {
         Ok(found) => found.items,
         Err(outcome) => {
             failed(
@@ -347,7 +397,7 @@ fn tidy(
     let merged = if asked == 0 {
         Ok(Vec::new())
     } else {
-        closers(tickets, &rows)
+        closers(site, &rows)
     };
     let merged = match merged {
         Ok(m) => Some(m),
@@ -385,7 +435,7 @@ fn tidy(
         let mut broke = false;
         let mut held = false;
         for mark in &row.marks {
-            let took = writes.unmark(&row.key, mark);
+            let took = site.unmark(&row.key, mark);
             if read_only::was_held(&took) {
                 held = true;
             } else if took.is_err() {
@@ -396,7 +446,7 @@ fn tidy(
         if held {
             say(&format!("tidy #{n}: would remove {off}"));
             if ship {
-                let _ = writes.mark(&row.key, &shipped::MARK);
+                let _ = site.mark(&row.key, &shipped::MARK);
                 say(&format!("tidy #{n}: would add {shipped}"));
             }
             continue;
@@ -408,7 +458,7 @@ fn tidy(
         }
         say(&format!("tidy #{n}: removed {off}"));
         if ship {
-            if writes.mark(&row.key, &shipped::MARK).is_ok() {
+            if site.mark(&row.key, &shipped::MARK).is_ok() {
                 say(&format!("tidy #{n}: added {shipped}"));
             } else {
                 say(&format!("WARN: tidy #{n}: could not add {shipped}"));
@@ -434,14 +484,14 @@ fn search(labels: &Labels) -> Filter {
 /// by the rule `tehasbot status` reads with. Err with the port's own outcome
 /// when any one issue did not read: the read fails whole, and the record of
 /// failed calls keeps the kind that outcome names.
-fn closers(tickets: &mut dyn Tickets, rows: &[Row]) -> Result<Vec<u64>, Outcome> {
+fn closers(site: &mut Asks, rows: &[Row]) -> Result<Vec<u64>, Outcome> {
     let asked: Vec<TicketKey> = rows
         .iter()
         .filter(|row| row.ask)
         .map(|r| r.key.clone())
         .collect();
     let mut merged = Vec::new();
-    for (key, got) in tickets.several_with_closers(&asked) {
+    for (key, got) in site.several_with_closers(&asked) {
         let with = got?;
         if let TicketKey::Number(n) = key {
             if shipped::by_merge(with.closer.as_ref(), &with.merged) {
@@ -1096,12 +1146,49 @@ mod tests {
             &settings,
             &labels(),
             dry,
-            &mut *tickets,
-            &mut *writes,
+            &mut Asks {
+                tickets: &mut *tickets,
+                writes: &mut *writes,
+                tally: Tally::default(),
+            },
             &|n| locked.contains(&n),
             &mut |line| lines.borrow_mut().push(line.to_string()),
         );
         (rc, lines.into_inner())
+    }
+
+    /// The calls of a tidy over `site`, as the poll that ran it reads them.
+    fn tallied(site: &impl Site) -> (u32, String) {
+        let dir = tehas_core::testdir::TestDir::new("tidy-tally");
+        let file = dir.join("tally");
+        let by = Actor::Operator;
+        let mut tickets = site.tickets(&by, Caller::new("tidy")).unwrap();
+        let mut writes = site.ticket_writes(&by, Caller::new("tidy")).unwrap();
+        tidy(
+            &read(&GOOD).unwrap(),
+            &labels(),
+            false,
+            &mut Asks {
+                tickets: &mut *tickets,
+                writes: &mut *writes,
+                tally: Tally::at(&file).unwrap(),
+            },
+            &|_| false,
+            &mut |_| (),
+        );
+        let (calls, wrote) =
+            tehas_core::poll_cost::read_tally(&std::fs::read_to_string(&file).unwrap());
+        (calls, wrote.to_string())
+    }
+
+    /// The tally holds every call, and as writes the ones the site took.
+    #[test]
+    fn the_tally_holds_the_calls_and_the_writes_the_site_took() {
+        let st = closed(&[(12, &[RUNNING])], &[(13, &[QUESTION])]);
+        assert_eq!(tallied(&st), (5, "3,0,0,0".to_string()));
+        let st =
+            closed(&[], &[(13, &[QUESTION])]).on(Op::Tickets(TicketsOp::Unmark), Fault::Forbidden);
+        assert_eq!(tallied(&st), (3, "0,0,0,0".to_string()));
     }
 
     /// The log of a poll whose rows may come back in any order from the
@@ -1394,8 +1481,11 @@ mod tests {
                 &settings,
                 &labels(),
                 false,
-                &mut *tickets,
-                &mut *writes,
+                &mut Asks {
+                    tickets: &mut *tickets,
+                    writes: &mut *writes,
+                    tally: Tally::default(),
+                },
                 &|_| false,
                 &mut |line| lines.borrow_mut().push(line.to_string()),
             );
