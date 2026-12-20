@@ -1684,7 +1684,9 @@ fn wipe_protocol(file: &dyn Fn(&str) -> PathBuf, issue: u64) -> Vec<String> {
 }
 
 /// The line on `docker rm -f` of the cycle's name: a container that outlived
-/// its cycle, or why it could not be removed. None when there was none.
+/// its cycle, or why it could not be removed. None when there was none: docker
+/// names on its output each container it removed, and may end with 0 for one
+/// that is not there.
 fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Option<String> {
     let out = match out {
         Ok(o) => o,
@@ -1696,9 +1698,11 @@ fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Opti
     };
     let err = String::from_utf8_lossy(&out.stderr);
     if out.status.success() {
-        return Some(format!(
+        return (!out.stdout.trim_ascii().is_empty()).then(|| {
+            format!(
             "tehas work: removed the container {name}, which outlived the cycle that started it"
-        ));
+        )
+        });
     }
     if err.contains("No such container") {
         return None;
@@ -1878,6 +1882,9 @@ pub(crate) mod tests {
             .unwrap()
             .contains("removed the container c"));
         let none = sh("echo 'Error response from daemon: No such container: c' >&2; exit 1");
+        assert_eq!(removed_said("c", &none), None);
+        // Docker 29 ends with 0 for a container that is not there.
+        let none = sh("echo 'Error response from daemon: No such container: c' >&2");
         assert_eq!(removed_said("c", &none), None);
         let refused = removed_said("c", &sh("echo 'daemon not running' >&2; exit 1")).unwrap();
         assert!(
