@@ -110,11 +110,12 @@ In order, stopping at the first step that fails:
    token from the key and checks that the token's permissions have
    `contents`, `issues` and `pull_requests` at `write`. It reads the app's
    slug (`GET /app`) and the ID of its bot, `<slug>[bot]`
-   (`GET /users/<slug>[bot]`). Another repository `instance.env` names
-   (`TEHAS_RELEASE_REPO`) that the app does not reach is named with the install
-   link, and the run goes on. A check that
-   fails stops the run with 1 and nothing written, except the key and the ID
-   `--new-app` wrote. The token is kept in no file.
+   (`GET /users/<slug>[bot]`). Where `instance.env` names a repository the
+   releases come from (`TEHAS_RELEASE_REPO`), the run says that it has to be
+   public and goes on: releases are read without an account, so the app is not
+   installed there. A check that fails stops the run with 1 and nothing
+   written, except the key and the ID `--new-app` wrote. The token is kept in
+   no file.
 2. It writes the instance directory (`~/.config/tehas`, or the one
    `~/.config/tehas/instance-dir` names): `instance.env` with the five required
    settings and `TEHAS_ADAPTER_APP_ID`, and `models.json` with the provider's `api`,
