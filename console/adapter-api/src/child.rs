@@ -3,7 +3,8 @@
 //! runs. It starts `tehas-adapter --child` for one repository, waits for
 //! the one ready line, and hands the caller its peer over the child's
 //! socket: the same program as the service, with another door. Dropping
-//! the [`Child`] ends the child, and its directory goes with it.
+//! the [`Child`] ends the child, which takes its directory away itself;
+//! the caller does so only for a child that did not end well.
 //!
 //! The program goes by the caller's own `libexec`, where the release
 //! stands the program and the component beside each other. The child is
@@ -95,8 +96,9 @@ pub fn socket_folder_for(dir: &Path, project: &RepoName, socket: Socket) -> Opti
 }
 
 /// A child host and the site over it. Dropping it ends the child: the
-/// caller holds the other end of the pipe the child serves until, and
-/// the child's directory is taken away when it is gone.
+/// caller holds the other end of the pipe the child serves until. The
+/// child takes its directory away as it ends, and the caller only does
+/// so in place of a child that was killed or ended without success.
 #[derive(Debug)]
 pub struct Child {
     /// The child process, until it is reaped.
@@ -283,6 +285,35 @@ impl Child {
     pub fn folder(&self) -> &Path {
         &self.folder
     }
+
+    /// End the child: close the pipe it serves until, and kill it where it
+    /// still stands after `within`. A child that ended with success took its
+    /// directory away before it ended, and its name was free from then on:
+    /// what stands there now is another caller's child, and stays. Any other
+    /// end leaves the directory, and its name taken, so it goes here.
+    fn end_within(&mut self, within: Duration) {
+        self.stdin = None;
+        let Some(mut process) = self.process.take() else {
+            return;
+        };
+        let until = Instant::now() + within;
+        let ended_well = loop {
+            match process.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    break false;
+                }
+            }
+        };
+        if !ended_well {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
 }
 
 /// The directory of a ready line: `ready <directory>`, with the word
@@ -310,24 +341,7 @@ impl Drop for Child {
         // Closing the pipe the child serves until ends it, as the design
         // has it: the caller holds the other end, and a caller that dies
         // takes its child with it.
-        self.stdin = None;
-        if let Some(mut process) = self.process.take() {
-            let until = Instant::now() + END;
-            loop {
-                match process.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if Instant::now() < until => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    _ => {
-                        let _ = process.kill();
-                        let _ = process.wait();
-                        break;
-                    }
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
+        self.end_within(END);
     }
 }
 
@@ -569,5 +583,77 @@ mod tests {
             "the silent child outlived the bound"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of a law, with the stub child in it that makes its directory
+    /// under the one fixed name `ta`, which must be free, says ready, and
+    /// then does `rest`.
+    fn stub_of_one_name(rest: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!(
+            "one-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&home).expect("the law's folder");
+        let program = home.join("tehas-adapter");
+        let body = format!(
+            "#!/bin/sh\nd='{}'\nmkdir \"$d\" && mkdir -p \"$d/a/b\" || exit 1\necho \"ready $d\"\n{rest}\n",
+            home.join("ta").display()
+        );
+        std::fs::write(&program, body).expect("the stub");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub runs");
+        (home, program)
+    }
+
+    /// The stub `program`, started for `a/b`.
+    fn started(program: &Path) -> Child {
+        let repo = RepoName::new("a/b").expect("a name");
+        Child::start(program, Socket::Console, &repo, None).expect("the stub says ready")
+    }
+
+    /// Two callers side by side, in the order that lost the second one its
+    /// socket: the first child ends well and takes its directory away, a
+    /// second child makes its own under the free name, and only then does
+    /// the first caller let go. The second child's directory stands, and
+    /// goes with the second child.
+    #[test]
+    fn a_caller_leaves_the_directory_another_child_made_since() {
+        let (home, program) = stub_of_one_name("cat >/dev/null\nrm -rf \"$d\"");
+        let mut first = started(&program);
+        first.stdin = None;
+        let ended = first.process.as_mut().expect("the first child").wait();
+        assert!(ended.expect("it ends").success(), "the first ended well");
+        assert!(!first.dir().exists(), "it took its directory with it");
+        let second = started(&program);
+        assert_eq!(second.dir(), first.dir(), "the second took the free name");
+        drop(first);
+        assert!(
+            second.dir().join(second.folder()).exists(),
+            "the first caller took the second child's directory away"
+        );
+        drop(second);
+        assert!(!home.join("ta").exists(), "the second child left nothing");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A child that had to be killed, and one that ended without success,
+    /// took nothing away: the caller does it for them.
+    #[test]
+    fn the_directory_of_a_child_that_did_not_end_well_goes() {
+        let (home, program) = stub_of_one_name("exec sleep 30");
+        let mut killed = started(&program);
+        assert!(killed.dir().exists(), "the child stands in its directory");
+        killed.end_within(Duration::from_millis(100));
+        assert!(!home.join("ta").exists(), "the killed child's directory");
+        let _ = std::fs::remove_dir_all(&home);
+
+        let (home, program) = stub_of_one_name("cat >/dev/null\nexit 3");
+        let failed = started(&program);
+        assert!(failed.dir().exists(), "the child stands in its directory");
+        drop(failed);
+        assert!(!home.join("ta").exists(), "the failed child's directory");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

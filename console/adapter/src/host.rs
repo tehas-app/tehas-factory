@@ -1855,7 +1855,7 @@ impl wh::Host for Data {
                     Checked::Pass => {}
                     Checked::Cut { body, cut } => {
                         // The cut body is the answer's own bytes with
-                        // the refused closers spliced down to their
+                        // the refused references spliced down to their
                         // coordinates: the line names the count of the
                         // nodes cut and nothing else of the answer.
                         eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));

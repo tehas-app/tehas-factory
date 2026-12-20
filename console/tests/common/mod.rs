@@ -502,6 +502,28 @@ impl World {
         run(c)
     }
 
+    /// The install of this home, and a copy of it as a cycle or a planning
+    /// turn runs from (`kind`), made the way `tehas-cycle` makes it. The
+    /// home keeps the tokens and the copy keeps none.
+    pub fn copied_install(&self, kind: &str, cycle: &Path) -> PathBuf {
+        let libexec = self.home.join("libexec");
+        for d in ["bin", "lib"] {
+            fs::create_dir_all(self.home.join(d)).unwrap();
+            for e in fs::read_dir(root().join(d)).unwrap() {
+                let e = e.unwrap();
+                copy_exe(e.path(), self.home.join(d).join(e.file_name())).unwrap();
+            }
+        }
+        place(&self.console, &libexec.join("console"));
+        place(cycle, &libexec.join("tehas-cycle"));
+        tehas_cycle::pin::make(&self.home, kind, 7, std::process::id()).unwrap()
+    }
+
+    /// `cmd` with no console named, as an installed program is started.
+    pub fn unnamed(&self, cmd: &str) -> Run {
+        self.sh(&format!("unset TEHAS_CONSOLE TEHAS_CONSOLE_CMD; {cmd}"))
+    }
+
     /// A bash snippet in the environment of a run (t_run).
     pub fn sh(&self, snippet: &str) -> Run {
         let mut c = self.command(&self.bash);

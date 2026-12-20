@@ -867,7 +867,7 @@ mod raised {
     macro_rules! console {
         ($w:expr, $words:expr) => {{
             let r = $w.sh(&format!(
-                "TEHAS_REPO=acme/widget '{}' tehas {}",
+                "TEHAS_REPO=acme/widget TEHAS_ADAPTER_APP_ID=1 '{}' tehas {}",
                 $w.console().display(),
                 $words
             ));

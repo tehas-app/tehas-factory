@@ -187,6 +187,11 @@ fn take_within(
         Some(input),
         Duration::from_secs(secs),
     );
+    // What the checker said on its error stream goes to the cycle's log: a
+    // check with no token says so there alone.
+    for line in ran.err.lines().filter(|line| !line.is_empty()) {
+        eprintln!("{}", tehas_core::mask::mask(line));
+    }
     // A call that outlived its bound was stopped by it: the refusal names the
     // repository, the verb and the seconds waited on.
     if ran.status.is_none() {

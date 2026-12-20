@@ -9,7 +9,7 @@
 //! refusing it whole. A person row with vars or keys refuses the method
 //! whole. The leant factory token stands on no request. Each law stands
 //! aside unstaged.
-mod laws {
+pub(super) mod laws {
     use super::super::pinworld_laws::{staged, tree_reach, Script, REPO};
     use super::super::{left_host, limits, mount, now_secs, Data, Held, Runtime, Table};
     use std::collections::BTreeMap;
@@ -27,6 +27,8 @@ mod laws {
     type Out = (Seen, Vec<String>, Option<Arc<Table>>);
     type Law = (&'static str, &'static [A], fn(&Adapter<Data>));
     const PERSON: &str = "law-person-42";
+    /// The wire's shape of every persisted document.
+    pub(in super::super) const DOCUMENT: &str = "POST /graphql";
     const REPO_BODY: &str = r#"{"id":1,"name":"tehas-factory","full_name":"tehas-app/tehas-factory","html_url":"https://github.com/tehas-app/tehas-factory","owner":{"login":"tehas-app","id":2,"type":"Organization"},"default_branch":"main","private":false}"#;
     const ISSUE: &str = r#"{"number":7,"id":107,"node_id":"I_107","title":"t","body":"b","state":"open","html_url":"https://github.com/tehas-app/tehas-factory/issues/7","user":{"login":"tehas-person","id":77,"type":"User"},"labels":[],"assignees":[],"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}"#;
     const ISSUE8: &str = r#"{"number":8,"id":108,"node_id":"I_108","title":"c","body":"b","state":"open","html_url":"https://github.com/tehas-app/tehas-factory/issues/8","user":{"login":"tehas-person","id":77,"type":"User"},"labels":[],"assignees":[],"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}"#;
@@ -76,7 +78,7 @@ mod laws {
     }
     /// One call: the staged component under `reach`, the desk lending both a
     /// person and a factory token; `ask` opens the handle and calls the method.
-    fn run(
+    pub(in super::super) fn run(
         dir: &Path,
         answers: &[A],
         reach: p::Reach,
@@ -645,7 +647,7 @@ mod laws {
         let viewer = r#"{"data":{"viewer":{"id":"MDQ6VXNlcjE=","login":"tehas-factory"}}}"#;
         let out = run(
             &dir,
-            &[("POST /graphql", "200", viewer)],
+            &[(DOCUMENT, "200", viewer)],
             tree_reach(),
             false,
             |a| {

@@ -383,6 +383,21 @@ fn tehas_adapter_check_is_the_same_check_under_its_public_name() {
 }
 
 #[test]
+fn tehas_adapter_check_says_that_two_ids_of_the_app_differ_and_checks_the_new_one() {
+    let w = host("two-ids");
+    for (old, said) in [("5452598", true), ("5452597", false)] {
+        let line = format!("TEHAS_GITHUB_APP_ID={old}");
+        w.instance(&[APP[0], APP[1], &line]);
+        let r = w.tehas("adapter", &["check"]);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        has(&r.out, "app 5452597, installation 174742089");
+        let differ = "TEHAS_GITHUB_APP_ID and TEHAS_ADAPTER_APP_ID are both set and differ: TEHAS_ADAPTER_APP_ID is used";
+        assert_eq!(r.out.contains(differ), said, "{}", r.out);
+        lacks(&r.out, "5452598");
+    }
+}
+
+#[test]
 fn check_of_an_installation_that_is_not_there_is_exit_1_and_says_install() {
     let w = host("absent");
     w.set_env(&["INSTALL_ANSWER={}"]);

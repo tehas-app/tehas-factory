@@ -1830,7 +1830,7 @@ fn export_run(w: &World, name: &str) -> String {
     w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
     let dir = w.t().join("archive");
     let r = w.sh(&format!(
-        "TEHAS_REPO=acme/widget '{}' tehas export --json --after {}-1 '{}'",
+        "TEHAS_REPO=acme/widget TEHAS_ADAPTER_APP_ID=1 '{}' tehas export --json --after {}-1 '{}'",
         w.console().display(),
         HISTORY_END - 61,
         dir.display()

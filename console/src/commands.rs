@@ -514,8 +514,8 @@ pub fn usage(given: &[String]) -> u8 {
 /// `bound`, or the operator's handle where the instance has a site.
 /// `host/env.sh` puts the GitHub App shim first there on every host, so
 /// the handle asks as the factory's App: it fails with no App, and under
-/// `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue
-/// #3653). A person's shell that never sourced it asks with their own gh.
+/// `TEHAS_READ_ONLY=1` it sends nothing and says so
+/// (`tehas_core::read_only`). A person's shell that never sourced it asks with their own gh.
 fn path_tickets(
     repo: &str,
     bound: std::time::Duration,

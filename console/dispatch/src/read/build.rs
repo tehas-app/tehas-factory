@@ -54,8 +54,9 @@ pub struct Sources<'a> {
     /// markers with it, from the program's wiring.
     pub marker_text: crate::apply::MarkerText,
     /// Lines the reads leave for the poll to say once, each once: the code
-    /// host's refusal of the branch's checks (`read::checks::refused`), and
-    /// an ids file that cannot be read, so no answer counts.
+    /// host's refusal of the branch's checks (`read::checks::refused`),
+    /// an ids file that cannot be read, so no answer counts, and a planning
+    /// session's history of marks that failed (`read::own::marks_unread`).
     pub said: Vec<String>,
     /// What the snapshot read that credit takes, judged once the poll has
     /// settled the pins. None until a snapshot is read.
@@ -906,7 +907,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         asking: &asking,
         left: &left,
     };
-    let (known, unread) = known_of(src.tickets.as_deref_mut(), &q, unread, &ends, src.now);
+    let tickets = src.tickets.as_deref_mut();
+    let (known, unread) = known_of(tickets, &q, unread, &ends, src.now, &mut src.said);
     s["known"] = known
         .into_iter()
         .map(|(n, (w, off))| {
@@ -953,13 +955,15 @@ type KnownEntry = (&'static str, Option<String>);
 /// number (`own`), the locks first; the queue's unread tickets and the
 /// failed own reads are unread, each with its line. A session's issue read
 /// open and asking nothing has its history read for when the question mark
-/// came off. The snapshot's `known` and `unread`.
+/// came off; one that fails leaves its line in `said`, not in `unread`, which
+/// would hold the issue back. The snapshot's `known` and `unread`.
 fn known_of(
     mut tickets: Option<&mut (dyn tehas_ports::Tickets + '_)>,
     q: &github::Queue,
     unread: Vec<(u64, String)>,
     e: &Ends,
     now: i64,
+    said: &mut Vec<String>,
 ) -> (BTreeMap<u64, KnownEntry>, BTreeMap<u64, String>) {
     let page: BTreeSet<u64> = q.open.iter().map(|o| o.number).collect();
     let queued: BTreeMap<u64, String> = unread.into_iter().collect();
@@ -997,7 +1001,7 @@ fn known_of(
         if !open || e.asking.contains(&n) || asking.contains(&n) {
             continue;
         }
-        if let Some(at) = super::own::question_off(tickets.as_deref_mut(), n) {
+        if let Some(at) = super::own::question_off(tickets.as_deref_mut(), n, said) {
             known.insert(n, ("open", Some(crate::decide::iso(at.max(0) as u64))));
         }
     }
@@ -1916,7 +1920,9 @@ case "$line" in
     rm -f "$req"
     printf '{"api":1,"ok":true,"verb":"batch","answers":%s}' "$acc" >"$out"
     answer 0 ;;
-  $(sed -n 1p "$here/../store-words")*) printf '%s' '{"api":1,"ok":true,"verb":"plan-show","sessions":[]}' >"$out" ;;
+  # The open planning sessions a case wrote beside the programs, or none.
+  $(sed -n 1p "$here/../store-words")*) if [ -f "$here/../.sessions" ]; then cat "$here/../.sessions" >"$out"
+    else printf '%s' '{"api":1,"ok":true,"verb":"plan-show","sessions":[]}' >"$out"; fi ;;
   cycle-show*) printf '%s' '{"api":1,"ok":true,"verb":"cycle-show","cycles":[]}' >"$out" ;;
   $(sed -n 2p "$here/../store-words")*) printf '%s' '{"api":1,"ok":true,"verb":"history-show","rows":[]}' >"$out" ;;
   $(sed -n 3p "$here/../store-words")*) printf '%s' '{"api":1,"ok":true,"verb":"park-show","parks":[]}' >"$out" ;;
@@ -3797,6 +3803,64 @@ esac"#,
             "{:?}",
             d.actions
         );
+    }
+
+    /// A person took the question mark off #50, whose planning session is
+    /// open. A history of marks that answers ends the session and says
+    /// nothing; one that is cut or fails keeps it, and the poll says so with
+    /// the issue's number, once, and does not hold the issue back as unread.
+    #[test]
+    fn a_session_kept_on_a_failed_history_of_marks_is_said() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{At, Happened, State as Word};
+        let _clock = crate::read::run::no_case_clock();
+        let queue = blocked().ticket(50, |t| {
+            let mark = Mark::State(Word::Question);
+            let at = |s: i64| Some(At::new(1_793_400_000 + s));
+            t.title("issue 50")
+                .event(Happened::Marked(mark.clone()), Some("tehas-bot"), at(0))
+                .event(Happened::Unmarked(mark), Some("alice"), at(60))
+        });
+        let dir = host(&world());
+        fixture(
+            &dir,
+            "sessions",
+            &json!({"api": 1, "ok": true, "verb": "plan-show", "sessions": [
+                {"issue": 50, "running": false, "pending": false}]}),
+        );
+        for (fault, why) in [
+            (None, None),
+            (
+                Some(Fault::Cut),
+                Some("the answer is longer than its bound"),
+            ),
+            (
+                Some(Fault::Unreachable),
+                Some("the site could not be reached"),
+            ),
+        ] {
+            let mut site = Faulty::new(FakeSite::new(&queue));
+            if let Some(f) = fault {
+                site = site.on(Op::Tickets(TicketsOp::History), f);
+            }
+            let mut src = sources_of(&dir, &queue, true, false, Some(&site));
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            let line = why.map(|w| {
+                format!("the history of marks of #50 could not be read, so its planning session stays open: {w}")
+            });
+            assert_eq!(src.said, Vec::from_iter(line));
+            assert_eq!(snap["unread"], json!({}), "nothing is held back");
+            let parsed = Snapshot::parse(&snap);
+            let d = crate::decide(&parsed, &settings(), &credited(&snap.to_string()), false);
+            let closed = d
+                .actions
+                .iter()
+                .any(|a| matches!(a, crate::decide::Action::PlanClose { issue: 50, .. }));
+            assert_eq!(closed, why.is_none(), "{:?} {:?}", d.actions, snap["known"]);
+        }
     }
 
     /// A ticket of the queue the seam cannot give as an issue is named in

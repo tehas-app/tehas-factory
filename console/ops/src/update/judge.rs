@@ -3,7 +3,7 @@
 //! cannot read the store is not switched to, and one that brings it to a newer
 //! schema says first that there is no way back on the same data.
 
-use super::{timed, Host};
+use super::{root, timed, Host};
 use crate::setup::manifest;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
@@ -56,7 +56,14 @@ pub(crate) fn judge(
         ))),
         _ if rc == 78 => Err((
             78,
-            refusal(&said, &db, &copies, target, &|| schema_of(tree)),
+            refusal(
+                &said,
+                &db,
+                &copies,
+                target,
+                &|| schema_of(tree),
+                root::way_back(tree, target),
+            ),
         )),
         _ => Err((1, format!(
             "{said}store: {target} did not say whether it can read this host's store; nothing was switched"
@@ -80,14 +87,15 @@ fn schema_of(tree: &Path) -> Option<i64> {
         .as_i64()
 }
 
-/// The refused way down, with the copy it goes back on; or, for another
-/// refusal, the store's own line.
+/// The refused way down, with the copy it goes back on and root's step of it;
+/// or, for another refusal, the store's own line.
 fn refusal(
     said: &str,
     db: &Path,
     copies: &Path,
     target: &str,
     reads: &dyn Fn() -> Option<i64>,
+    step: Option<String>,
 ) -> String {
     let newer = said.lines().find(|l| l.starts_with("store: future "));
     let Some(schema) = newer.and_then(|l| l.rsplit(' ').next()?.parse::<i64>().ok()) else {
@@ -104,9 +112,10 @@ fn refusal(
     };
     match copy_up_to(copies, reads) {
         Some(copy) => format!(
-            "{no}\nstore: the way back is the copy from before that, {}; what was recorded after it was made is not in it\nstore: to go back, stop the units and put the copy in the place of {}, as \"Backups and restore\" in the manual says, then run tehas update --to {target} before the units start again",
+            "{no}\nstore: the way back is the copy from before that, {}; what was recorded after it was made is not in it\nstore: to go back, stop the units and put the copy in the place of {}, as \"Backups and restore\" in the manual says, then run tehas update --to {target} before the units start again{}",
             copy.display(),
-            db.display()
+            db.display(),
+            step.map(|step| format!("\n{step}")).unwrap_or_default()
         ),
         None => format!(
             "{no}\nstore: {} holds no copy that {target} reads, of schema {reads} or older, so there is no way back to {target} on this host",
@@ -138,28 +147,31 @@ mod tests {
     use std::process::Command;
     use tehas_ports::{fake, Actor, Caller, Site};
 
-    /// The move of the child's host to v2.0.0, ended with its status.
+    /// The move of the child's host to the version named, ended with its status.
     #[test]
     fn the_move_child() {
         let Ok(home) = std::env::var("TEHAS_MOVE_LAW") else {
             return;
         };
-        let home = PathBuf::from(home);
+        let (home, to) = (PathBuf::from(home), std::env::var("TEHAS_MOVE_TO").unwrap());
         let (image, from) = ("tehas/pi-rukas:uid1000".to_string(), String::new());
-        let world = fake::World::new()
-            .release("v2.0.0", &[])
-            .release("v3.0.0", &[]);
+        let world = fake::World::new().release(&to, &[]).release("v3.0.0", &[]);
         let site = |by: &Actor, _: &str, _| {
             fake::FakeSite::new(&world).code_host(by, Caller::new("update"))
         };
         let host = Host { home, image, from };
-        let rc = release::go(&site, &host, Some("v2.0.0"), &mut Plan::default());
+        let rc = release::go(&site, &host, Some(&to), &mut Plan::default());
         std::process::exit(rc.into());
     }
 
-    /// A host on v3.0.0 told to go to v2.0.0, whose store answers the dry run
-    /// with `body`: the status, the whole output, and the version it runs.
+    /// [`moved_to`] v2.0.0.
     fn moved(body: &str) -> (Option<i32>, String, String, Dir) {
+        moved_to("v2.0.0", body)
+    }
+
+    /// A host on v3.0.0 told to go to `to`, whose store answers the dry run
+    /// with `body`: the status, the whole output, and the version it runs.
+    fn moved_to(to: &str, body: &str) -> (Option<i32>, String, String, Dir) {
         let d = dir("judge");
         let home = Home::new(d.0.path());
         d.file(home.state(State::StoreDb), "");
@@ -172,14 +184,14 @@ mod tests {
             );
         }
         std::os::unix::fs::symlink("versions/v3.0.0", d.0.join("current")).unwrap();
-        for tag in ["v2.0.0", "v3.0.0"] {
+        for tag in [to, "v3.0.0"] {
             d.file(format!("versions/{tag}/VERSION"), &format!("{tag}\n"));
         }
         d.file(
-            "versions/v2.0.0/lib/config.sh",
+            format!("versions/{to}/lib/config.sh"),
             "tehas_load() { :; }\ntehas_require_instance_settings() { :; }\n",
         );
-        let store = d.file(Path::new("versions/v2.0.0").join(STORE), "");
+        let store = d.file(Path::new("versions").join(to).join(STORE), "");
         let init = format!(
             "[ \"$*\" != \"{}\" ] || {{ echo '{{\"verb\":\"init\",\"schema\":35}}'; exit 0; }}",
             INIT.join(" ")
@@ -196,7 +208,9 @@ mod tests {
                 "--nocapture",
             ])
             .env("TEHAS_MOVE_LAW", d.0.path())
+            .env("TEHAS_MOVE_TO", to)
             .env("TEHAS_RELEASE_REPO", "")
+            .env("TEHAS_REPO", "acme/widget")
             .stderr(out.try_clone().unwrap())
             .stdout(out)
             .status()
@@ -245,8 +259,37 @@ mod tests {
             ),
             (None, "is named as the way back"),
         ] {
-            let none = refusal("store: future 37", &d.0, &copies, "v2.0.0", &|| reads);
+            let none = refusal("store: future 37", &d.0, &copies, "v2.0.0", &|| reads, None);
             assert!(none.ends_with(word), "{none}");
+        }
+    }
+
+    /// The way back to a 2.1 names root's step after the update; that to any
+    /// other version says nothing of it.
+    #[test]
+    fn the_refused_way_back_to_a_2_1_names_roots_step_after_the_update() {
+        let (status, line) = refused(400);
+        let body = format!("echo '{line}' >&2; exit {status}");
+        for (to, owed) in [("v2.1.3", true), ("v2.0.0", false), ("v2.2.1", false)] {
+            let (rc, said, current, _d) = moved_to(to, &body);
+            assert_eq!((rc, current.as_str()), (Some(78), "v3.0.0"), "{said}");
+            let order = format!("then run tehas update --to {to} before the units start again\n");
+            let (_, after) = said.split_once(&order).expect(&said);
+            assert_eq!(!after.is_empty(), owed, "{said}");
+            if owed {
+                assert!(
+                    after.starts_with("release: v2.1.3 cannot use what"),
+                    "{said}"
+                );
+                assert!(
+                    after.contains("Root's step, once v2.1.3 is installed"),
+                    "{said}"
+                );
+                let user = crate::account::name();
+                assert!(after.contains(&format!(
+                    " /opt/tehas checkout --detach v2.1.3 && sudo /opt/tehas/bootstrap.sh plugins {user} --repo acme/widget\n  then reboot, or run sudo loginctl terminate-user {user} and log in again"
+                )), "{said}");
+            }
         }
     }
 
@@ -259,7 +302,14 @@ mod tests {
             d.file(format!("tehas-{copy}.db"), "");
         }
         for (reads, copy) in [(35, "35-100"), (36, "36-200")] {
-            let said = refusal("store: future 37", &d.0, &d.0, "v2.0.0", &|| Some(reads));
+            let said = refusal(
+                "store: future 37",
+                &d.0,
+                &d.0,
+                "v2.0.0",
+                &|| Some(reads),
+                None,
+            );
             assert!(said.contains(&format!("/tehas-{copy}.db;")), "{said}");
         }
     }

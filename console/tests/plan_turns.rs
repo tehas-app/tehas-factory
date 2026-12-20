@@ -673,6 +673,33 @@ fn a_tick_on_file_as_a_new_issue_files_on_the_host_and_names_the_issue() {
     );
 }
 
+/// A planning turn runs from its own copy of the install: the filing
+/// carries the token the home keeps, and nothing is said of a missing one.
+#[test]
+fn a_filing_from_a_turns_copy_carries_the_token_its_home_keeps() {
+    static CYCLE: Once = Once::new();
+    let p = Plan::new("file-copied");
+    p.shown();
+    p.runner_keeps("{\"turn\":2}");
+    p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
+    let r = p.plan(&p.first_words());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let answer = answer_at(&p, "answer.md", "alice chose: File as a new issue");
+    let copy = p.w.copied_install("plan", &built("tehas-cycle", &CYCLE));
+    let words: Vec<String> = p.later_words(&answer).iter().map(|w| quote(w)).collect();
+    let r = p.w.unnamed(&format!(
+        "{}/bin/tehas plan {}",
+        copy.display(),
+        words.join(" ")
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks("the token", &r.out, "carries no token");
+    let wrote = p.w.site_world().wrote();
+    let opened =
+        |w: &tehas_ports::fake::Wrote| matches!(w.what, tehas_ports::Write::OpenBlueprint(_));
+    assert_eq!(wrote.iter().filter(|w| opened(w)).count(), 1, "{}", r.out);
+}
+
 #[test]
 fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     let p = Plan::new("file-again");

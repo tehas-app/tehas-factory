@@ -381,7 +381,7 @@ fn events_host(name: &str) -> World {
 
 fn allowed(w: &World) -> Run {
     w.sh(&format!(
-        "TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS='alice bob' '{}' label allowed 7 {}",
+        "TEHAS_REPO=acme/widget TEHAS_ADAPTER_APP_ID=1 TEHAS_ALLOWED_LABELERS='alice bob' '{}' label allowed 7 {}",
         w.console().display(),
         label_of("Act::Approve")
     ))

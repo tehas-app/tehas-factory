@@ -24,10 +24,10 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use tehas_core::time;
+use tehas_core::{read_only, time};
 use tehas_ports::{
     Bound, ChangeDigest, ChangeFilter, ChangeNo, ChangeState, ChangeStates, CodeHost, Outcome,
-    Passing, Sent, Unread,
+    Passing, Refusal, Sent, Unread,
 };
 
 const MARKER: &str = "<!-- tehas-preview -->";
@@ -275,6 +275,9 @@ impl Tell<'_> {
         match outcome.as_str() {
             // The record stands while GitHub gives the same time.
             "said" | "none" | "refused" | "gaveup" if was == stamp => return,
+            // Not written by a read-only instance, which says it once. With
+            // the setting off again the notice is written.
+            "held" if was == stamp && read_only::on() => return,
             "failed" if tries >= 3 => {
                 self.record(&key, "gaveup", tries, &was);
                 return;
@@ -377,6 +380,10 @@ impl Tell<'_> {
                 let at = if after.is_empty() { seen } else { after };
                 self.record(&key, "said", 0, &at);
                 self.say("the notice was written");
+            }
+            Err(Outcome::Refused(Refusal::ReadOnly)) => {
+                self.record(&key, "held", 0, &seen);
+                self.say("the notice was not written: this host is read-only");
             }
             Err(fault) => {
                 tries += 1;

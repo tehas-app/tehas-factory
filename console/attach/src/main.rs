@@ -316,19 +316,24 @@ fn operator_site(
             Some(keys) => Some(keys),
             None => {
                 tehas_core::features::direct_allowed(lookup)?;
-                // The desk asks only where it has something kept to ask
-                // about, as the operator's arm does.
-                let program = tehas_core::token_ask::Program::of_this_host(lookup);
-                let kept =
-                    tehas_core::token_ask::kept_folder(&program, tehas_core::token_ask::Row::Host);
-                let inner = kept.is_some_and(|dir| dir.is_dir()).then(|| {
-                    let ask_token = move || {
-                        tehas_core::token_ask::whole_token(
-                            &program,
-                            tehas_core::token_ask::Row::Host,
-                            None,
-                        )
-                    };
+                // The ask goes through the home's own command, which loads
+                // the instance's settings itself: this program's environment
+                // is closed and holds none of them. The desk asks only where
+                // it has something kept to ask about, as the operator's arm
+                // does.
+                use tehas_core::token_ask::{kept_folder, whole_token_ask, Program, Row};
+                let program = Program::Home(home.map(Into::into).unwrap_or_default());
+                let kept = kept_folder(&program, Row::Host, None, lookup);
+                let stands = kept.as_ref().is_some_and(|dir| dir.is_dir());
+                if !stands {
+                    let at = kept.unwrap_or_default();
+                    eprintln!(
+                        "attach: no folder keeps a token at {}, so the checker carries no token",
+                        at.display()
+                    );
+                }
+                let inner = stands.then(|| {
+                    let ask_token = whole_token_ask(program, Row::Host, None, lookup);
                     tehas_adapter_api::holder::lender(
                         Box::new(ask_token),
                         Box::new(|why| eprintln!("attach: {why}, so the checker carries no token")),
@@ -435,8 +440,8 @@ mod tests {
         )
         .expect("the end kept");
         let record = home.join("asked");
-        let bin = home.join("libexec/console");
-        std::fs::create_dir_all(bin.parent().expect("the folder of the console")).expect("made");
+        let bin = home.join("bin/tehasbot");
+        std::fs::create_dir_all(bin.parent().expect("the folder of the command")).expect("made");
         tehas_core::testing::write_exe(
             &bin,
             format!(
@@ -444,9 +449,8 @@ mod tests {
                 record.display()
             ),
         )
-        .expect("the law's console stands");
-        let cmd = bin.to_str().expect("the name is plain text").to_string();
-        let lookup = |name: &str| (name == "TEHAS_CONSOLE_CMD").then(|| cmd.clone());
+        .expect("the law's command stands");
+        let lookup = |_: &str| None;
         let dir = served
             .dir()
             .to_str()
@@ -468,7 +472,7 @@ mod tests {
             .expect("the connect asked the token command of the host");
         assert_eq!(
             asked.trim(),
-            format!("{} tehasbot adapter-token", bin.display()),
+            format!("{} adapter-token", bin.display()),
             "the host's own row, asked once"
         );
         drop(served);

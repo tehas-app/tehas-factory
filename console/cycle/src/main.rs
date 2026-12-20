@@ -589,15 +589,16 @@ fn cycle_lender(
     )
 }
 
-/// The supervisor's token half of the direct arm: the cycle's row asked
-/// of the console of this host, through the one lender of the holder.
+/// The supervisor's token half of the direct arm: the host's own row asked
+/// of the console of this host, through the one lender of the holder, as the
+/// dispatcher asks it. The supervisor labels and comments, which the
+/// cycle's row may not: that row is the container's, asked in work.rs.
 fn cycle_token(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
     let program = tehas_core::token_ask::Program::of_this_host(lookup);
-    let ask = move || {
-        tehas_core::token_ask::whole_token(&program, tehas_core::token_ask::Row::Cycle, None)
-    };
+    let row = tehas_core::token_ask::Row::Host;
+    let ask = tehas_core::token_ask::whole_token_ask(program, row, None, lookup);
     Some(tehas_adapter_api::holder::lender(
         Box::new(ask),
         Box::new(|why| eprintln!("tehas-cycle: {why}, so this call carries no token")),
@@ -1225,21 +1226,21 @@ mod tests {
         )
     }
 
-    /// The direct arm lends the cycle's row of the token command: the
-    /// record of the command shows the ask with the cycle's word, and
-    /// the entry's lender stands beside the token.
+    /// The direct arm lends the host's row of the token command: the
+    /// record of the command shows the bare ask, and the entry's lender
+    /// stands beside the token.
     #[test]
-    fn the_direct_lender_lends_the_cycle_row_of_the_token_command() {
+    fn the_direct_lender_lends_the_hosts_row_of_the_token_command() {
         let dir = tehas_core::testdir::TestDir::new("token-row");
         let record = dir.join("asked");
         let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
-            .token_dir(tehas_core::token_ask::Row::Cycle.kept_dir());
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
         let bin = law_console(&dir, &answer(&record, &kept));
         let keys = super::cycle_lender(&lookup(&[("TEHAS_CONSOLE_CMD", bin.to_str().unwrap())]))
             .expect("the direct path lends the entry's hosts and the token");
         let token = keys
             .lend()
-            .expect("the token had under the cycle row is lent");
+            .expect("the token had under the host's row is lent");
         assert_eq!(
             token.secret.expose(),
             law_token(),
@@ -1249,8 +1250,8 @@ mod tests {
             std::fs::read_to_string(&record)
                 .expect("the command said what it was asked")
                 .trim(),
-            format!("{} tehasbot adapter-token --cycle", bin.display()),
-            "the cycle's row alone"
+            format!("{} tehasbot adapter-token", bin.display()),
+            "the host's row alone"
         );
         assert_eq!(
             keys.scope(),
@@ -1271,7 +1272,7 @@ mod tests {
         let dir = tehas_core::testdir::TestDir::new("token-beside");
         let record = dir.join("asked");
         let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
-            .token_dir(tehas_core::token_ask::Row::Cycle.kept_dir());
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
         let bin = law_console(&dir, &answer(&record, &kept));
         let child = dir.join("libexec/law-child");
         tehas_core::testing::copy_exe(std::env::current_exe().unwrap(), &child).expect("a copy");
@@ -1287,7 +1288,7 @@ mod tests {
         let kept = std::fs::read_to_string(&record).expect("the ask was kept");
         let tok = law_token();
         let cmd = bin.display().to_string();
-        let want = format!("{tok}|{cmd} tehasbot adapter-token --cycle");
+        let want = format!("{tok}|{cmd} tehasbot adapter-token");
         assert_eq!(format!("{}|{}", spoke.trim(), kept.trim()), want, "one ask");
     }
 

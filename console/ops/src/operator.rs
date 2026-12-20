@@ -48,7 +48,10 @@ pub fn operator_site_in(
     match tehas_core::features::adapter_sock_dir(lookup)? {
         // The instance has an adapter host: the caller asks its operator,
         // and no runner of the direct path is made behind this answer.
-        Some(dir) => operator_site(lookup, home, &dir, pin).map(Some),
+        // On a read-only instance its writes are held: every command that
+        // writes opens its handle on this site.
+        Some(dir) => operator_site(lookup, home, &dir, pin)
+            .map(|site| Some(tehas_core::read_only::held_site(lookup, site))),
         // The plugin part never ran for this instance: the caller reads
         // GitHub directly, as the poll's callers do.
         None => Ok(None),
@@ -159,17 +162,27 @@ pub(crate) fn operator_token(
     use tehas_core::token_ask::{Program, Row};
     let program = Program::of_this_host(lookup);
     // The desk asks only where the row's folder stands to keep answers
-    // in: with none the call carries no token, as the connect did before
-    // the arm, and the token command is started for no one.
-    if !tehas_core::token_ask::kept_folder(&program, Row::Host).is_some_and(|dir| dir.is_dir()) {
+    // in: with none the call carries no token, which is said once, and the
+    // token command is started for no one.
+    let kept = tehas_core::token_ask::kept_folder(&program, Row::Host, None, lookup);
+    if !kept.as_ref().is_some_and(|dir| dir.is_dir()) {
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        let at = kept.unwrap_or_default();
+        TOLD.call_once(|| {
+            eprintln!(
+                "tehas: no folder keeps a token at {}, so this call carries no token",
+                at.display()
+            )
+        });
         return None;
     }
     let in_process = program.is_this_process();
+    let child = tehas_core::token_ask::whole_token_ask(program, Row::Host, None, lookup);
     let ask = move || {
         if in_process {
             return crate::github::host_whole_token();
         }
-        tehas_core::token_ask::whole_token(&program, Row::Host, None)
+        child()
     };
     Some(tehas_adapter_api::holder::lender(
         Box::new(ask),

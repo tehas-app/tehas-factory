@@ -3672,6 +3672,8 @@ fn process_gate() -> std::path::PathBuf {
     let gate = tehas_core::token_ask::kept_folder(
         &tehas_core::token_ask::Program::Console(exe),
         tehas_core::token_ask::Row::Host,
+        None,
+        &|_| None,
     )
     .expect("the row's folder of the process");
     std::fs::create_dir_all(&gate).expect("the gate folder stands");

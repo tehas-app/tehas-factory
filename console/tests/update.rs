@@ -1855,7 +1855,8 @@ fn versions_of(h: &Host) -> String {
 
 /// The release tree of `tag` as the tarball carries it: its VERSION, the
 /// settings rules its lib/config.sh runs, and the install.sh that records
-/// its call in the run's records.
+/// its call in the run's records. With `$T/install-refuses` there it says
+/// what that file holds and ends with 1.
 fn release_tree(dir: &Path, tag: &str) {
     fs::create_dir_all(dir.join("lib")).unwrap();
     fs::write(dir.join("VERSION"), format!("{tag}\n")).unwrap();
@@ -1865,7 +1866,8 @@ fn release_tree(dir: &Path, tag: &str) {
     )
     .unwrap();
     let install = format!(
-        "#!/usr/bin/env bash\nprintf \"install %s\\n\" \"{tag} ${{*:-}}\" >>\"$T/calls/install\"\n"
+        "#!/usr/bin/env bash\nprintf \"install %s\\n\" \"{tag} ${{*:-}}\" >>\"$T/calls/install\"\n\
+         [ ! -e \"$T/install-refuses\" ] || {{ cat \"$T/install-refuses\" >&2; exit 1; }}\n"
     );
     write_exe(dir.join("install.sh"), install).unwrap();
 }
@@ -1907,8 +1909,10 @@ fn release_world(old: &str, newest: &str, tarball: &str, bytes: &[u8]) -> tehas_
             tehas_core::time::now(),
         )))
         .release(old, &[])
-        .release(
+        .release_as(
             newest,
+            false,
+            tehas_core::version::prerelease(newest).is_some(),
             &[
                 (tarball, bytes),
                 (&format!("{tarball}.sha256"), sums.as_bytes()),
@@ -2048,6 +2052,228 @@ fn a_file_missing_from_a_public_release_is_not_called_private() {
     stands_on_v2_0_0(&h, &settings);
 }
 
+/// What the site has published in the cases below: v1.0.0 and v1.1.0, each
+/// with notes of its own, under the `newest` one, which alone has files.
+fn three_releases(newest: &str, tarball: &str, bytes: &[u8]) -> tehas_ports::fake::World {
+    release_world("v1.0.0", newest, tarball, bytes)
+        .release("v1.1.0", &[])
+        .release_notes("v1.0.0", "- the first release")
+        .release_notes("v1.1.0", "### Adopter action\nSet TEHAS_EXAMPLE_KNOB.")
+        .release_notes(newest, "- the newest one")
+}
+
+/// A host that runs from its platform checkout at the commit tagged `tag`,
+/// with no current, and now updates from releases.
+fn checkout_at(name: &str, tag: &str) -> Host {
+    let mut h = Host::new(name);
+    h.platform(0, "");
+    git(Some(&h.checkout), &["tag", tag]);
+    h.stub("minisign", "");
+    instance_from_release(&mut h, &[]);
+    h
+}
+
+/// The files of releases the site has handed out.
+fn downloads(site: &Serve) -> u32 {
+    use tehas_ports::fake::{CodeHostOp, Op};
+    site.calls(Op::CodeHost(CodeHostOp::Download))
+}
+
+/// The host still runs from its platform checkout: no current, no version
+/// beside it and the checkout on `head`.
+fn runs_from_its_checkout(h: &Host, head: &str) {
+    assert!(fs::symlink_metadata(h.home.join("current")).is_err());
+    assert!(!h.home.join("versions").exists());
+    assert_eq!(h.state(), head);
+}
+
+#[test]
+fn the_same_version_again_downloads_nothing_and_installs_from_current() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = Host::new("release-again");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, "v1.0.0");
+    h.stub("minisign", "");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    let (tarball, bytes) = pack_release(&h, "v1.2.0", arch);
+    let site = h.serve_site(&three_releases("v1.2.0", &tarball, &bytes));
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(downloads(&site), 3, "{}", r.out);
+    // Only the tree current names can answer the second run.
+    h.clear_calls();
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(downloads(&site), 3, "{}", r.out);
+    has(&r.out, "release: v1.2.0 is the version installed");
+    lacks(&r.out, "\n== v");
+    assert_eq!(h.calls("minisign"), "");
+    assert_eq!(h.calls("install").trim_end(), "install v1.2.0");
+    assert_eq!(current_of(&h), "versions/v1.2.0");
+    assert_eq!(
+        fs::read_to_string(Home::new(&h.home).state(State::ReleaseHistory)).unwrap(),
+        "v1.0.0\nv1.2.0\n"
+    );
+}
+
+#[test]
+fn to_on_a_host_that_updates_from_its_checkout_is_refused() {
+    let mut h = Host::new("to-on-a-checkout");
+    h.platform(1, "");
+    let head = h.state();
+    // Published, so the version named is not what is refused.
+    let site = h.serve_site(&release_world("v1.0.0", "v1.2.0", "t", b"t"));
+    let refused = |h: &Host| {
+        let r = h.update(&["--to", "v1.2.0"]);
+        assert_eq!(r.rc, 64, "{}", r.out);
+        has(&r.out, "--to installs a release, and this host updates from its platform checkout (TEHAS_UPDATE_FROM=git); nothing was changed");
+        assert_eq!(h.state(), head);
+        assert_eq!(h.calls("install"), "");
+        assert_eq!(downloads(&site), 0);
+    };
+    // The host's own layout says it, with no setting.
+    h.instance();
+    refused(&h);
+    // The setting says it, also on a host that has a current.
+    let mut lines = MINIMAL.to_vec();
+    lines.push("TEHAS_UPDATE_FROM=git");
+    h.instance_with(&lines);
+    host_at_release(&h, "v1.0.0");
+    refused(&h);
+    assert_eq!(current_of(&h), "versions/v1.0.0");
+}
+
+#[test]
+fn a_checkout_tagged_v1_0_0_is_shown_only_the_notes_after_its_own_tag() {
+    if release_arch().is_none() {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    }
+    let mut h = checkout_at("checkout-notes", "v1.0.0");
+    let head = h.state();
+    let site = h.serve_site(&three_releases("v1.2.0", "t", b"t"));
+    let r = h.update(&["--check"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(
+        &r.out,
+        "release: installed none, this host ran from its platform checkout at v1.0.0, newest v1.2.0",
+    );
+    lacks(&r.out, "== v1.0.0");
+    lacks(&r.out, "the first release");
+    has(
+        &r.out,
+        "\n== v1.1.0\n  ### Adopter action\n  Set TEHAS_EXAMPLE_KNOB.\n\n== v1.2.0\n  - the newest one\n",
+    );
+    has(&r.out, "release: would switch to v1.2.0");
+    assert_eq!(downloads(&site), 0);
+    runs_from_its_checkout(&h, &head);
+}
+
+#[test]
+fn a_checkout_at_the_newest_tag_is_shown_no_notes_and_still_would_switch() {
+    if release_arch().is_none() {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    }
+    let mut h = checkout_at("checkout-newest", "v1.2.0");
+    let head = h.state();
+    let site = h.serve_site(&three_releases("v1.2.0", "t", b"t"));
+    let r = h.update(&["--check"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(
+        &r.out,
+        "release: installed none, this host ran from its platform checkout at v1.2.0, newest v1.2.0",
+    );
+    lacks(&r.out, "\n== v");
+    has(&r.out, "release: would switch to v1.2.0");
+    assert_eq!(downloads(&site), 0);
+    runs_from_its_checkout(&h, &head);
+}
+
+#[test]
+fn a_checkout_tagged_a_prerelease_newer_than_the_newest_release_moves_to_that_prerelease_not_back()
+{
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = checkout_at("checkout-prerelease", "v1.3.0-beta.1");
+    let (tarball, bytes) = pack_release(&h, "v1.3.0-beta.1", arch);
+    let _site = h.serve_site(&three_releases("v1.3.0-beta.1", &tarball, &bytes));
+    let r = h.update(&["--check"]);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(
+        &r.out,
+        "release: installed none, this host ran from its platform checkout at v1.3.0-beta.1, newest v1.1.0",
+    );
+    has(
+        &r.out,
+        "release: the checkout's v1.3.0-beta.1 is newer than the newest release; it moves to the release of its own tag",
+    );
+    has(&r.out, "release: would switch to v1.3.0-beta.1");
+    lacks(&r.out, "going back");
+    h.clear_calls();
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v1.3.0-beta.1");
+    assert_eq!(h.calls("install").trim_end(), "install v1.3.0-beta.1");
+}
+
+#[test]
+fn a_checkout_tagged_newer_than_any_release_and_not_published_changes_nothing() {
+    if release_arch().is_none() {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    }
+    let mut h = checkout_at("checkout-unpublished", "v1.5.0");
+    let head = h.state();
+    let site = h.serve_site(&three_releases("v1.2.0", "t", b"t"));
+    for args in [&["--check"][..], &[]] {
+        let r = h.update(args);
+        assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
+        has(
+            &r.out,
+            "release: the checkout's v1.5.0 is newer than the newest release v1.2.0 and is not published; tehas update --to names the release to move to; nothing was changed",
+        );
+        lacks(&r.out, "would switch");
+        assert_eq!(downloads(&site), 0);
+        assert_eq!(h.calls("install"), "");
+        runs_from_its_checkout(&h, &head);
+    }
+}
+
+#[test]
+fn an_update_from_a_tagged_checkout_at_the_newest_release_still_downloads_and_switches() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = checkout_at("checkout-switches", "v1.2.0");
+    let head = h.state();
+    let (tarball, bytes) = pack_release(&h, "v1.2.0", arch);
+    let site = h.serve_site(&three_releases("v1.2.0", &tarball, &bytes));
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "this host ran from its platform checkout at v1.2.0, newest v1.2.0",
+    );
+    lacks(&r.out, "\n== v");
+    has(
+        &r.out,
+        "release: current is v1.2.0, was the platform checkout",
+    );
+    assert_eq!(downloads(&site), 3);
+    assert_eq!(current_of(&h), "versions/v1.2.0");
+    // The release's own install.sh ran, and the checkout stays as it was.
+    assert_eq!(h.calls("install").trim_end(), "install v1.2.0");
+    assert_eq!(h.state(), head);
+}
+
 #[test]
 fn the_help_and_the_manual_promise_no_private_release_repository() {
     let docs = root().join("host/docs");
@@ -2103,4 +2329,139 @@ fn a_follow_line_past_the_targets_image_stops_the_update_before_anything_is_fetc
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.2.0");
+}
+
+#[test]
+fn a_checkout_host_whose_first_install_from_a_release_fails_runs_from_its_checkout_again() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = Host::new("first-release-fails");
+    h.platform(0, "");
+    carry_marker(&h);
+    instance_from_release(&mut h, &[]);
+    let (tarball, bytes) = pack_release(&h, "v2.1.0", arch);
+    h.stub("minisign", "");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    let _site = h.serve_site(&release_world("v2.0.0", "v2.1.0", &tarball, &bytes));
+    let refuses = h.join("install-refuses");
+    fs::write(
+        &refuses,
+        "tehas: a poll is running; nothing was installed\n",
+    )
+    .unwrap();
+    let env_file = h.instance_dir().join("instance.env");
+    let history = Home::new(&h.home).state(State::ReleaseHistory);
+    let programs = |h: &Host| ["platform", "bin", "libexec"].map(|d| file_tree(&h.home.join(d)));
+    let (settings, switched) = (fs::read(&env_file).unwrap(), fs::read(&history).ok());
+    let before = programs(&h);
+    let current = h.home.join("current");
+    assert!(fs::symlink_metadata(&current).is_err());
+
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    for words in [
+        "release: installed none, this host ran from its platform checkout, newest v2.1.0",
+        "release: current is v2.1.0, was the platform checkout",
+        "tehas: a poll is running; nothing was installed",
+        "install: install.sh exited 1; no follow-up was run",
+        "release: install.sh did not finish v2.1.0, so current is the platform checkout again",
+    ] {
+        has(&r.out, words);
+    }
+    assert_eq!(h.calls("install"), "install v2.1.0 ");
+    // No link, not even one that names nothing.
+    assert!(fs::symlink_metadata(&current).is_err(), "{}", r.out);
+    assert_eq!(programs(&h), before);
+    assert_eq!(fs::read(&env_file).unwrap(), settings);
+    let switched_after = fs::read(&history).ok();
+    let kept_after = versions_of(&h);
+
+    // The install.sh asked next is the checkout's: by a check that still
+    // looks at releases, and by an update told its source from the home.
+    h.clear_calls();
+    let r = h.update(&["--check"]);
+    has(&r.out, "release: would switch to v2.1.0");
+    assert_eq!(h.calls("install"), "install --check");
+    h.clear_calls();
+    h.instance();
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(h.calls("install"), "install ");
+    assert!(fs::symlink_metadata(&current).is_err(), "{}", r.out);
+
+    // The history names no switch that did not stand, and its tree is gone.
+    assert_eq!(kept_after, "");
+    let text = |b: &Option<Vec<u8>>| b.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+    assert_eq!(text(&switched_after), text(&switched));
+}
+
+/// `text` from the line that names root's step on, or nothing.
+fn roots_step(text: &str) -> Option<&str> {
+    text.find("cannot use what root's step set up")
+        .map(|at| &text[at..])
+}
+
+#[test]
+fn the_way_back_to_a_2_1_ends_with_roots_step_and_no_other_update_says_it() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    for (to, owed) in [("v2.1.3", true), ("v2.0.4", false), ("v2.2.1", false)] {
+        let mut h = Host::new(&format!("way-back-{to}"));
+        h.env("TEHAS_UPDATE_FROM", "release");
+        instance_from_release(&mut h, &[]);
+        host_at_release(&h, "v2.2.0");
+        let (tarball, bytes) = pack_release(&h, to, arch);
+        h.stub("minisign", "");
+        h.stub(SYSTEMCTL_BIN, "");
+        h.stub(DOCKER_BIN, "exit 1");
+        let _site = h.serve_site(&release_world("v2.2.0", to, &tarball, &bytes));
+        // An install.sh that installed nothing owes root nothing.
+        let refuses = h.join("install-refuses");
+        fs::write(
+            &refuses,
+            "tehas: a poll is running; nothing was installed\n",
+        )
+        .unwrap();
+        let r = h.update(&["--to", to]);
+        assert_eq!(r.rc, 1, "{}", r.out);
+        assert_eq!(current_of(&h), "versions/v2.2.0");
+        assert_eq!(roots_step(&r.out), None, "{}", r.out);
+        fs::remove_file(&refuses).unwrap();
+
+        let r = h.update(&["--to", to]);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(current_of(&h), format!("versions/{to}"));
+        let step = roots_step(&r.out);
+        assert_eq!(step.is_some(), owed, "{to}: {}", r.out);
+        if let Some(step) = step {
+            has(
+                step,
+                " /opt/tehas checkout --detach v2.1.3 && sudo /opt/tehas/bootstrap.sh plugins ",
+            );
+            has(
+                step,
+                " --repo acme/widget\n  then reboot, or run sudo loginctl terminate-user ",
+            );
+        }
+    }
+}
+
+#[test]
+fn an_update_says_that_two_ids_of_the_app_differ_and_goes_on() {
+    let mut h = Host::new("two-app-ids");
+    let mut lines = MINIMAL.to_vec();
+    lines.push("TEHAS_GITHUB_APP_ID=2");
+    h.instance_with(&lines);
+    h.platform(0, "");
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "tehas: TEHAS_GITHUB_APP_ID and TEHAS_ADAPTER_APP_ID are both set and differ: TEHAS_ADAPTER_APP_ID is used",
+    );
 }
