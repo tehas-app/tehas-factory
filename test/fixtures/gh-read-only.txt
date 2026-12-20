@@ -155,3 +155,4 @@ unread|api graphql -f operationName=A -f 'query=query A{a(b:"mutation"){id}}'
 said|give such a name as a field
 refused|api graphql -X DELETE -f operationName=A -f 'query=query A{x} mutation B{y}'
 refused|api graphql -X GET -f operationName=B -f 'query=mutation B{y}'
+refused|api graphql -f operationName=A -f 'query=mutation B{y} query A{x}'
