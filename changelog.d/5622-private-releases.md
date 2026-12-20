@@ -13,4 +13,11 @@
   nobody finds nothing, the update says so, names the cures, and changes
   nothing (tehas-app/tehas-factory#5622).
 - This ends the known issue of v2.2.0-beta.1 that tehas 2.2 could not read
-  releases from a private repository (tehas-app/tehas-factory#5622).
+  releases from a private repository. A host on v2.2.0-beta.1 whose release
+  repository is private takes this release by the installer, from the
+  release's files fetched with `gh release download` into a directory:
+  `sudo sh install --from <dir> --version <tag> <user>`, as "The installer"
+  on the page Releases and polyfills says. The update of v2.2.0-beta.1 still reads the
+  releases without an account, so there it still says `there is no public
+  repository <owner/name>`, exits 1 and installs nothing
+  (tehas-app/tehas-factory#5622).
