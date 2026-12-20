@@ -2,23 +2,19 @@
 //! words come from the end on record alone.
 
 use super::Action;
-use crate::snapshot::Ended;
+use crate::snapshot::EndLine;
 use serde_json::json;
 use tehas_core::question::{park_offers, q_render, Kind};
 
 /// The end, in one sentence, and where it was read.
-pub(super) fn said(e: &Ended, host: &str) -> String {
-    let word = |w: &str| if w.is_empty() { "unknown" } else { w }.to_string();
-    let mut how = format!(
-        "status `{}`, last step `{}`",
-        word(&e.status),
-        word(&e.step)
-    );
+pub(super) fn said(e: &EndLine, host: &str) -> String {
+    let step = e.step.as_deref().unwrap_or("unknown");
+    let mut how = format!("status `{}`, last step `{step}`", e.status);
     if let Some(rc) = e.rc {
         how += &format!(", exit {rc}");
     }
-    if !e.cap.is_empty() {
-        how += &format!(", cap `{}`", e.cap);
+    if let Some(cap) = &e.cap {
+        how += &format!(", cap `{cap}`");
     }
     if e.signalled {
         how += ", stopped by a signal";

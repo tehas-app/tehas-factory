@@ -13,6 +13,8 @@
 
 use super::run::Calls;
 use crate::decide::iso;
+use crate::snapshot::EndLine;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use tehas_core::verb::{Plans, Verb};
@@ -563,22 +565,20 @@ pub fn history(calls: &mut Calls, n: u64) -> Value {
     }
 }
 
-/// The newest line of issue `n`'s cycles, when a cycle's report wrote it:
-/// null for none, the failure when the store could not say.
-pub fn last_end(calls: &mut Calls, n: u64) -> Value {
-    match calls.store(&Verb::HistoryCycles {
-        issue: Some(n),
-        how: None,
-    }) {
-        Ok(v) => v
-            .get("rows")
-            .and_then(Value::as_array)
-            .and_then(|a| a.last())
-            .filter(|r| r.get("reported") != Some(&json!(false)))
-            .cloned()
-            .unwrap_or(Value::Null),
-        Err(e) => e,
-    }
+/// The newest line of issue `n`'s cycles, when a cycle's report wrote it.
+/// None for none; Err when the store could not say, or a line does not read.
+pub fn last_end(calls: &mut Calls, n: u64) -> Result<Option<EndLine>, ()> {
+    let said = calls
+        .store(&Verb::HistoryCycles {
+            issue: Some(n),
+            how: None,
+        })
+        .map_err(|_| ())?;
+    let rows = said.get("rows").and_then(Value::as_array).ok_or(())?;
+    rows.last()
+        .filter(|r| r.get("reported") != Some(&json!(false)))
+        .map(|r| EndLine::deserialize(r).map_err(|_| ()))
+        .transpose()
 }
 
 /// The issues with a refresh in their history.

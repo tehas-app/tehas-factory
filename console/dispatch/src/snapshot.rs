@@ -6,6 +6,7 @@ use crate::decide::known::{read_entry as read_known, Known};
 use crate::decide::HOST;
 use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope, Show};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
@@ -24,73 +25,28 @@ pub struct Listed {
     pub state: String,
 }
 
-/// The end of a cycle that left its issue marked as running, from its line of
-/// history, with the park it put on record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ended {
+/// A cycle's line of history, as history-show answers it and the poll keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndLine {
     /// When it ended, in seconds.
     pub at: i64,
-    /// Empty when the line names none, as the step and the cap are.
     pub status: String,
-    pub step: String,
+    pub step: Option<String>,
     pub rc: Option<i64>,
-    pub cap: String,
-    /// A signal stopped it.
+    pub cap: Option<String>,
+    /// A signal stopped it: the line says so only then.
+    #[serde(default)]
     pub signalled: bool,
+}
+
+/// The end of a cycle that left its issue marked as running, with the park it
+/// put on record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub line: EndLine,
     pub park: Option<Park>,
     /// Its image gives a retry the comments.
     pub comments: bool,
-}
-
-/// park-show's `.park`, or the store's failure.
-fn park_of(p: &Value) -> Result<Option<Park>, StoreErr> {
-    match p {
-        p if failed(p) => Err(StoreErr::parse(p)),
-        Value::Object(p) => Ok(Some(Park {
-            body_sha256: p
-                .get("body_sha256")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            reason: match p.get("reason") {
-                None => "null".to_string(),
-                Some(Value::String(r)) => r.clone(),
-                Some(r) => r.to_string(),
-            },
-            fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
-            question: match p.get("question") {
-                Some(Value::Number(x)) => Some(x.to_string()),
-                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                _ => None,
-            },
-            told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
-            raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
-        })),
-        _ => Ok(None),
-    }
-}
-
-/// The end of a cycle as the store holds it, for an issue that still carries
-/// the running mark. Err when the store could not say.
-fn ended_of(v: &Value) -> Result<Option<Ended>, ()> {
-    let end = v.get("end").unwrap_or(&Value::Null);
-    if failed(end) {
-        return Err(());
-    }
-    let Some(at) = end.get("at").and_then(Value::as_i64) else {
-        return Ok(None);
-    };
-    let word = |k: &str| end.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    Ok(Some(Ended {
-        at,
-        status: word("status"),
-        step: word("step"),
-        rc: end.get("rc").and_then(Value::as_i64),
-        cap: word("cap"),
-        signalled: end.get("signalled") == Some(&Value::Bool(true)),
-        park: park_of(v.get("park").unwrap_or(&Value::Null)).map_err(|_| ())?,
-        comments: v.get("comments") == Some(&Value::Bool(true)),
-    }))
 }
 
 /// What a poll reads of one issue when it decides about it.
@@ -1659,6 +1615,30 @@ pub(crate) fn reading(v: &Value) -> Probed {
 }
 
 fn issue(v: &Value) -> Issue {
+    let park_of = |p: &Value| match p {
+        p if failed(p) => Err(StoreErr::parse(p)),
+        Value::Object(p) => Ok(Some(Park {
+            body_sha256: p
+                .get("body_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            reason: match p.get("reason") {
+                None => "null".to_string(),
+                Some(Value::String(r)) => r.clone(),
+                Some(r) => r.to_string(),
+            },
+            fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
+            question: match p.get("question") {
+                Some(Value::Number(x)) => Some(x.to_string()),
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            },
+            told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
+            raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
+        })),
+        _ => Ok(None),
+    };
     // As the edit record reads it, which a test holds this to.
     let raw = |r: &Value| match r.get(RAW_BODY) {
         None | Some(Value::Null) => Raw::Missing,
@@ -1756,7 +1736,19 @@ fn issue(v: &Value) -> Issue {
             })
             .unwrap_or_default(),
         park: v.get("park").map(park_of),
-        ended: v.get("ended").map(ended_of),
+        ended: v.get("ended").map(|e| {
+            let part = |k: &str| e.get(k).unwrap_or(&Value::Null);
+            if failed(e) {
+                return Err(());
+            }
+            let line = Option::<EndLine>::deserialize(part("line")).map_err(|_| ())?;
+            let park = park_of(part("park")).map_err(|_| ())?;
+            Ok(line.map(|line| Ended {
+                line,
+                park,
+                comments: part("comments") == &Value::Bool(true),
+            }))
+        }),
         approval: v.get("approval").map(|a| match a {
             Value::Null => Ok(None),
             a if failed(a) => Err(()),

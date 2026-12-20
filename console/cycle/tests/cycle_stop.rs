@@ -686,9 +686,9 @@ fn untold(w: &mut World, signal: Option<&str>, how: Gone) -> Run {
 }
 
 /// What the store holds of the end: these words of its line of history.
-fn kept(w: &World, keys: &[&str]) -> Value {
+fn kept(w: &World, keys: &[&str]) -> String {
     let h = w.history0();
-    json!(keys.iter().map(|k| &h[*k]).collect::<Vec<_>>())
+    json!(keys.iter().map(|k| &h[*k]).collect::<Vec<_>>()).to_string()
 }
 
 /// The one line that says the issue was not told.
@@ -712,7 +712,7 @@ fn a_cycle_whose_adapter_host_is_down_as_it_ends_is_on_record_with_its_true_end(
     said_untold(&r);
     assert_eq!(
         kept(&w, &["status", "step", "rc", "cap", "parked"]),
-        json!(["failed", "develop", 30, "verify-failed:develop", true])
+        json!(["failed", "develop", 30, "verify-failed:develop", true]).to_string()
     );
     assert_eq!(w.park()["reason"], "verify-failed:develop");
     assert!(ended_at(&w));
@@ -729,7 +729,7 @@ fn a_stopped_cycle_whose_adapter_host_is_down_is_on_record_with_its_true_end() {
     said_untold(&r);
     assert_eq!(
         kept(&w, &["status", "step", "rc", "signalled", "parked"]),
-        json!(["interrupted", "review", 2, true, true])
+        json!(["interrupted", "review", 2, true, true]).to_string()
     );
     assert_eq!(w.park()["reason"], "interrupted");
 }
@@ -746,7 +746,7 @@ fn a_stopped_cycle_whose_handles_are_not_made_in_time_is_on_record_with_its_true
     said_untold(&r);
     assert_eq!(
         kept(&w, &["status", "step", "signalled", "parked"]),
-        json!(["interrupted", "review", true, true])
+        json!(["interrupted", "review", true, true]).to_string()
     );
     assert_eq!(w.park()["reason"], "interrupted");
 }
@@ -758,7 +758,10 @@ fn a_merged_cycle_whose_adapter_host_is_down_is_on_record_as_merged() {
     let r = untold(&mut w, None, Gone::Down);
     assert_eq!(r.rc, 0, "{}", r.out);
     said_untold(&r);
-    assert_eq!(kept(&w, &["status", "rc"]), json!(["merged", 0]));
+    assert_eq!(
+        kept(&w, &["status", "rc"]),
+        json!(["merged", 0]).to_string()
+    );
     let cycle = w.row(&["cycle-show", "7"])["cycle"].clone();
     assert_eq!(cycle["end_reason"], "merged");
 }

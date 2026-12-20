@@ -376,7 +376,7 @@ impl Poll<'_> {
                 ));
                 continue;
             };
-            let said = format!("{} {look}", ended::said(&end, &host));
+            let said = format!("{} {look}", ended::said(&end.line, &host));
             self.act(match &end.park {
                 // Its question stands on the issue and says the end.
                 Some(p) if p.question.is_some() => Action::Label(
@@ -414,7 +414,7 @@ impl Poll<'_> {
             },
             _ => None,
         };
-        Ok(since.is_some_and(|t| t <= end.at).then_some(end))
+        Ok(since.is_some_and(|t| t <= end.line.at).then_some(end))
     }
 
     /// An open issue marked tehas:planning with no session on record: a mark

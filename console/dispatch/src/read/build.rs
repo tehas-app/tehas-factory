@@ -702,11 +702,14 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     store::gather(calls, &mut asked, &per_issue);
 
     for n in ended {
-        entry(&mut issues, n)["ended"] = json!({
-            "end": store::last_end(calls, n),
-            "park": store::park(&asked, n),
-            "comments": host::gives_comments(home, n),
-        });
+        entry(&mut issues, n)["ended"] = match store::last_end(calls, n) {
+            Ok(line) => json!({
+                "line": line,
+                "park": store::park(&asked, n),
+                "comments": host::gives_comments(home, n),
+            }),
+            Err(()) => json!({"failed": true}),
+        };
     }
     for n in &from {
         let (_, current) = store::approval(&asked, *n);
