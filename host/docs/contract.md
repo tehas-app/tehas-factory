@@ -2071,7 +2071,7 @@ The rest is library code that nothing in core calls yet:
 | Kept | Where | For |
 | --- | --- | --- |
 | The store of an item's files and the page writer; its caller hands it a blueprints handle with read scope; the zip by address | `console/items` | the lab plugin |
-| Which open issues carry a mark from an allowed account | `console/core/src/issue_feed.rs` | the lab plugin |
+| Which links of an issue's texts an allowed account wrote | `console/core/src/issue_feed.rs` | the lab plugin |
 | The edge's static serving of an item at `item-<n>.<domain>`, from `~/tehas/items` | `host/edge/router.Caddyfile` | the lab plugin |
 | Fetch, limits, sniff, zip unpack and manifest | `console/attach` | the lab and `given` plugins |
 | The describe prompt and its quoting | `console/describe` | the `given` plugin |
