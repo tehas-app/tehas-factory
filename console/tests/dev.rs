@@ -602,7 +602,6 @@ exit $?"#,
             format!("{pi}/mcp.json:/home/vscode/.pi/agent/mcp.json:ro"),
             format!("{state}/models.json:/home/vscode/.pi/agent/models.json:ro"),
             format!("{pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro"),
-            format!("{}:/run/tehas/github:ro", session.display()),
             format!("{}:/run/tehas/adapter:ro", session.display()),
         ])
     }
@@ -1033,10 +1032,6 @@ fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
     // The session's own kept directory is the mount: the path comes from
     // `Home::token_dir` alone, never a name the law repeats.
     let session = d.w.at().token_dir(TokenDir::Session);
-    assert_eq!(
-        d.exactly(&format!("{}:/run/tehas/github:ro", session.display())),
-        1
-    );
     assert_eq!(
         d.exactly(&format!("{}:/run/tehas/adapter:ro", session.display())),
         1
@@ -2737,7 +2732,7 @@ fn a_callers_token_is_kept_only_while_a_session_of_its_login_runs() {
     assert_eq!(d.containers(), 1);
     assert_eq!(
         d.exactly(&format!(
-            "{}:/run/tehas/github:ro",
+            "{}:/run/tehas/adapter:ro",
             d.handed("alice").display()
         )),
         1
@@ -3087,7 +3082,7 @@ fn a_killed_session_under_another_name_does_not_shadow_the_live_one() {
     assert_eq!(d.containers(), 1);
     assert_eq!(
         d.exactly(&format!(
-            "{}:/run/tehas/github:ro",
+            "{}:/run/tehas/adapter:ro",
             d.handed("alice").display()
         )),
         1
@@ -3146,16 +3141,16 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
             echo $? >\"$T/calls/dev.rc\"; }} \
             </dev/null >\"$T/calls/dev.out\" 2>&1 &\n\
          n=0; while [ $n -lt 7500 ]; do \
-           grep -qs -- '/run/tehas/github' \"$T\"/calls/docker.args.* && \
+           grep -qs -- '/run/tehas/adapter' \"$T\"/calls/docker.args.* && \
              [ \"$(cat \"$T/calls/give.rc\" 2>/dev/null)\" = 0 ] && break; \
            sleep 0.02; n=$((n+1)); \
          done; \
-         grep -qs -- '/run/tehas/github' \"$T\"/calls/docker.args.*",
+         grep -qs -- '/run/tehas/adapter' \"$T\"/calls/docker.args.*",
         cmd.display()
     ));
     assert_eq!(r.rc, 0, "the container never stood: {}", r.out);
     assert_eq!(read(d.t().join("calls/give.rc")).trim(), "0", "first give");
-    let mount = format!("{}:/run/tehas/github:ro", d.handed("alice").display());
+    let mount = format!("{}:/run/tehas/adapter:ro", d.handed("alice").display());
     assert_eq!(d.exactly(&mount), 1, "the one place is the mount source");
     // The container runs and the session of the login holds its lock: the
     // second give comes now, from the caller, and must be kept.
