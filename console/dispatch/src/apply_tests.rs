@@ -3597,7 +3597,7 @@ fn a_sweep_removes_a_link_and_never_what_it_points_at() {
     assert!(keep.join("inside").is_dir());
 }
 
-use super::plan::{no_later_parts, plan_view, q_render};
+use super::plan::{plan_view, q_render};
 use tehas_core::question::{q_clean, ASK_PLAN, ONLY_ALLOWED};
 
 #[test]
@@ -3636,31 +3636,6 @@ fn a_planning_question_is_rendered_as_the_bash_renders_it() {
     assert!(r.contains("Options left out: 2. A reply can name another choice."));
     assert_eq!(tehas_core::question::listed(&r).unwrap().len(), 21);
     assert!(!r.contains("- [ ]"));
-}
-
-#[test]
-fn later_parts_of_none_and_of_something() {
-    assert!(no_later_parts(
-        "## Plan\nx\n## Later parts\nNone.\n## Next\nmore"
-    ));
-    assert!(no_later_parts("**Later parts:** none"));
-    assert!(!no_later_parts("## Later parts\n- the rest"));
-    assert!(!no_later_parts("no section at all"));
-    assert!(no_later_parts("Later parts (if any): None"));
-    for (body, none) in [
-        ("No later parts here.\n## Later parts\n\n- none\n", true),
-        ("## Later parts\nNone.\n## Evidence\nx - a:1\n", true),
-        ("## Spec\nLater parts: none\n", true),
-        ("### Later parts\n1. Next\n## Evidence\n", false),
-        ("## Later Parts\n- Cache it\n", false),
-        ("**Later parts**\n- Cache it\n", false),
-        ("## Later parts:\n- Cache it\n", false),
-        ("### Later parts (not this issue)\n- Cache it\n", false),
-        ("Later parts: cache it\n", false),
-        ("## Deliverables\n1. All of it\n", false),
-    ] {
-        assert_eq!(no_later_parts(body), none, "{body}");
-    }
 }
 
 fn plan_row(t: &World, planning: Value) {
@@ -6114,6 +6089,170 @@ fn a_refine_with_later_parts_is_refined_and_stays_open() {
         "--remove-label tehas:replaced --add-label tehas:refined"
     ));
     assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
+    // The comment on the open original says why in one sentence.
+    assert!(w
+        .iter()
+        .any(|c| noted(c, Some(7)) && c.contains("the plan names later parts")));
+}
+
+/// A plain "File as a new issue" of a plan that has no Later parts section
+/// leaves the original open as before, and its comment now says so and why.
+#[test]
+fn a_filed_plan_that_says_nothing_keeps_the_issue_open_and_says_why() {
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
+    );
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(changed(
+        &w,
+        7,
+        "--remove-label tehas:replaced --add-label tehas:refined"
+    ));
+    assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
+    assert!(w
+        .iter()
+        .any(|c| noted(c, Some(7))
+            && c.contains("This issue stays open, for the plan does not say whether anything is left: close it by hand if nothing is left.")),
+        "{w:?}"
+    );
+}
+
+/// The answer that files and closes: the plan is filed as with the plain
+/// answer, and the original closes the way a None section closes it today,
+/// with the same comment and no sentence about staying open.
+#[test]
+fn a_tick_to_close_files_the_plan_and_closes_the_original() {
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
+    );
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.",
+            "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.starts_with("planning #7 ended: tehas:replaced by")),
+        "{:?}",
+        a.log
+    );
+    let w = t.writes();
+    assert!(w.contains(&sent(&tehas_ports::Write::Close {
+        ticket: key(7),
+        reason: tehas_ports::CloseReason::NotPlanned,
+    })));
+    assert!(edit_of(&w, 9).is_some_and(|(_, b)| b.starts_with("Replaces #7")));
+    let comments: Vec<&String> = w.iter().filter(|c| noted(c, Some(7))).collect();
+    assert!(
+        comments.iter().any(|c| c.contains("Replaced by #9.")),
+        "{comments:?}"
+    );
+    assert!(
+        !comments.iter().any(|c| c.contains("stays open")),
+        "{comments:?}"
+    );
+}
+
+/// The answer never guesses: with the tick to close, a filed plan whose
+/// section still names more work leaves the original open, and says why.
+#[test]
+fn a_tick_to_close_still_leaves_a_plan_that_names_later_parts_open() {
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
+    );
+    reads_issue(&mut t, 9, |i| i.text("## Later parts\n- part two"));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(changed(
+        &w,
+        7,
+        "--remove-label tehas:replaced --add-label tehas:refined"
+    ));
+    assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
+    assert!(w
+        .iter()
+        .any(|c| noted(c, Some(7)) && c.contains("the plan names later parts")));
+}
+
+/// A filing whose answer was lost: the turn's document stands beside the
+/// session with its filed list and its close, so the next poll ends the
+/// session filed once and closed. The close key is not read off an answer
+/// the host no longer holds.
+#[test]
+fn a_lost_filing_answer_is_closed_once_by_the_next_poll() {
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
+    );
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.",
+            "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
+    );
+    // The first poll loses the end of the turn: nothing of the replace
+    // stands, and the turn is not ended on record.
+    t.fail("store", "plan-end");
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(
+        !w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)),
+        "{w:?}"
+    );
+    assert!(Home::new(&t.w.home).plan_file(7, ".rc").exists());
+    // The next poll: the same outcome answers, the plan is filed once, and
+    // the original closes the way a None section closes it.
+    fs::remove_file(t.dir.join("fail-store")).unwrap();
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.starts_with("planning #7 ended: tehas:replaced by")),
+        "{:?}",
+        a.log
+    );
+    let w = t.calls();
+    let closes = w
+        .iter()
+        .filter(|c| {
+            c.contains(&sent(&tehas_ports::Write::Close {
+                ticket: key(7),
+                reason: tehas_ports::CloseReason::NotPlanned,
+            }))
+        })
+        .count();
+    assert_eq!(closes, 1, "{w:?}");
+    let replaces = w.iter().filter(|c| c.contains("Replaces #7")).count();
+    assert_eq!(replaces, 1, "{w:?}");
+    assert!(!Home::new(&t.w.home).plan_file(7, ".rc").exists());
 }
 
 #[test]
