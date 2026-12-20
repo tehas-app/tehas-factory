@@ -2612,7 +2612,8 @@ pub fn credential_words(given: &[String]) -> Result<bool, u8> {
 }
 
 /// Whether git's question is for `origin` and nothing else: https, that
-/// host with its port, and no path. `asked` is what git wrote, one
+/// host with its port, in any case of its letters as a person may have typed
+/// it into a remote, and no path. `asked` is what git wrote, one
 /// key=value line each; a key that is not read here passes in silence. A
 /// second protocol or host with another value, and a line with no equals
 /// sign, hold the answer.
@@ -2634,7 +2635,9 @@ fn asks_for(asked: &str, origin: &str) -> bool {
         }
     }
     match (protocol, host) {
-        (Some("https"), Some(host)) => origin.strip_prefix("https://") == Some(host),
+        (Some("https"), Some(host)) => origin
+            .strip_prefix("https://")
+            .is_some_and(|own| own.eq_ignore_ascii_case(host)),
         _ => false,
     }
 }
@@ -3397,6 +3400,7 @@ mod tests {
         for asked in [
             "protocol=https\nhost=git.example.org:8443\n\n",
             "protocol=https\nhost=git.example.org:8443",
+            "protocol=https\nhost=GIT.example.org:8443\n",
             "capability[]=authtype\nprotocol=https\nhost=git.example.org:8443\npath=\nwwwauth[]=Basic realm=\"x\"\n",
             "host=git.example.org:8443\nprotocol=https\nhost=git.example.org:8443\n",
         ] {
@@ -3414,7 +3418,6 @@ mod tests {
             "protocol=https\nhost=git.example.org\n",
             "protocol=https\nhost=git.example.org:8443.evil.example\n",
             "protocol=https\nhost=x@git.example.org:8443\n",
-            "protocol=https\nhost=GIT.example.org:8443\n",
             "protocol=https\nhost=git.example.org:8443\npath=acme/widget.git\n",
             "protocol=https\nhost=git.example.org:8443\nhost=evil.example\n",
             "protocol=https\nprotocol=http\nhost=git.example.org:8443\n",

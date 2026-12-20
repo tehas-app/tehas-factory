@@ -667,11 +667,11 @@ The causes, per area:
 - **core.** gh's error texts in the fault classifiers' tests
   (`end_fault.rs`, `call.rs`), api.github.com in the egress list,
   `issue_pull.rs`' `headRefName`, most of it in tests, and
-  in `gh-argv` the sandbox's credential helper and the token prefix
+  in `gh-argv` the token prefix
   check. The journal's call of gh went in #3265.
 - **The rest.** analytics' 8 are tehas's own `--json`, most of them in
-  its tests; attach's issue link and issue read; front's tests' `--json`; xtask's release gate run list in `tag.rs`
-  (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
+  its tests; attach's issue link and issue read; front's tests' `--json`;
+  xtask's release gate run list in `tag.rs` (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
   hands the adapter as the operator's runner.
 
 At the rc, the `createdAt` and `updatedAt` that the mcp and front pages
