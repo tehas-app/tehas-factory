@@ -23,7 +23,6 @@ use crate::text::{link_list, plan_sum};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use tehas_core::credit::{Credit, Credited, GrantLabel};
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
@@ -35,13 +34,31 @@ use tehas_core::plan::{
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
 use tehas_core::verb::{Plans, Verb};
 
-/// plan_filed_re: an address of an issue a turn filed.
-fn filed_re() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+\z").unwrap()
-    })
+/// The number of the ticket a whole address names: the item the site read
+/// out of the address, when it is a ticket of a number. What the site's
+/// reading names of no ticket, or of a ticket of no number, is nothing a
+/// plan's end keeps, as an address no shape fitted was before.
+fn ticket_number(item: &tehas_ports::Item) -> Option<u64> {
+    match item {
+        tehas_ports::Item::Ticket(tehas_ports::TicketKey::Number(n)) => Some(n.get()),
+        _ => None,
+    }
 }
+
+/// The polls a planning turn may wait on a reading of the site before its
+/// end takes it: ten. A site that answers nothing of the filed addresses
+/// for that many polls is not coming back this session, and the turn ends
+/// with its files kept rather than waiting for ever.
+const WAIT_POLLS: u64 = 10;
+
+/// The line the bound of that wait puts on the posted question: what the
+/// person reads is that the reading failed, not a silence.
+const UNREAD_LINE: &str = "The addresses of what was filed could not be read.";
+
+/// The document of a turn as the runner's answer left it, kept whole for
+/// the ask to post: named here so the asks of this file say what they
+/// carry.
+type Doc = serde_json::Value;
 
 /// plan_sid_ok: a session id the store keeps.
 fn sid_ok(s: &str) -> bool {
@@ -211,7 +228,69 @@ enum DraftCheck {
     Unknown(String),
 }
 
+/// The words of the ask that travel together through a posted turn: the
+/// poll's count, the comment already posted for the turn, and whether its
+/// posting failed. The ask and the replace read one value, never two.
+struct AskWords {
+    turns: u64,
+    comment: String,
+    failed: bool,
+}
+
 impl Writer {
+    /// The site's reading of a list of whole addresses, in their order:
+    /// one reading of the site for the whole list (the wiring's
+    /// `named_link`), answering `NoItem` for an address it names no item
+    /// and `Unread` for one whose reading may have failed and is not
+    /// judged.
+    fn named(&self, urls: &[String]) -> Vec<crate::apply::LinkRead> {
+        (self.named_link)(urls)
+    }
+
+    /// Whether any reading of the list may have failed: a caller that
+    /// would judge or remove what it filed stops and lets the next ask
+    /// read again.
+    fn any_unread(reads: &[crate::apply::LinkRead]) -> bool {
+        reads
+            .iter()
+            .any(|r| matches!(r, crate::apply::LinkRead::Unread))
+    }
+
+    /// A filed address as the end keeps it and the posted line names it
+    /// when no reading named it: trimmed, its closing slash gone (a
+    /// closing slash is no word of the address), and no line ends or
+    /// nulls, as every string this file lets a person read.
+    fn clean_addr(u: &str) -> String {
+        u.trim()
+            .trim_end_matches('/')
+            .replace(['\r', '\n'], " ")
+            .replace('\0', "")
+    }
+
+    /// The line the bound of the reading wait puts on the posted question,
+    /// naming each address the turn filed, cleaned: the addresses live on
+    /// the record of that end alone, and the question the person reads
+    /// says what it holds.
+    fn unread_line(addrs: &[String]) -> String {
+        let said: Vec<String> = addrs.iter().map(|u| Self::clean_addr(u)).collect();
+        if said.is_empty() {
+            return UNREAD_LINE.to_string();
+        }
+        format!("{UNREAD_LINE} {}", said.join(", "))
+    }
+
+    /// One poll of the wait on a reading of the site, counted as one
+    /// count: the bump answered, with whether the bound of the wait
+    /// stands. None when the count could not be kept: never an end no
+    /// count proved, and never a wait that is not counted either.
+    fn wait_poll(&mut self, n: u64) -> Option<bool> {
+        self.calls
+            .store(&Verb::PlanWait { issue: n })
+            .ok()
+            .and_then(|v| v.pointer("/waits").and_then(Value::as_u64))
+            .map(|waits| waits >= WAIT_POLLS)
+    }
+
     pub(super) fn st(&self, n: u64, end: &str) -> PathBuf {
         Home::new(&self.home).plan_file(n, end)
     }
@@ -557,15 +636,95 @@ impl Writer {
                 };
                 labels.push(label.replace(['\r', '\n'], " ").replace('\0', ""));
             }
-            let urls: Vec<String> = out
+            // Each marker the store keeps: the ticket's own number, as the
+            // site named it from the address, and the whole address the
+            // planner's session gave. The store reads no address back.
+            // One reading of the site for the whole list it filed.
+            let given: Vec<String> = out
                 .get("filed")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|f| {
-                    f.as_str()
-                        .filter(|u| filed_re().is_match(u))
-                        .map(str::to_string)
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            let read = self.named(&given);
+            // An address whose reading may have failed is no no item: the
+            // end waits, and the next poll reads the links again. The
+            // wait has an end: after WAIT_POLLS polls the turn ends with
+            // its files kept, so a site that will not answer holds no
+            // session open for ever.
+            if Self::any_unread(&read) {
+                log.push(format!(
+                    "WARN: the site could not read the addresses the turn of #{n} filed; the next poll tries again"
+                ));
+                // The count could not be kept: the wait stands, never an
+                // end no count proved.
+                let Some(bound) = self.wait_poll(n) else {
+                    return false;
+                };
+                if bound {
+                    log.push(format!(
+                        "planning #{n}: the site read no answer of the filed addresses in {WAIT_POLLS} polls; the turn ends with its files kept"
+                    ));
+                    // The boxes the person was shown stand on the record
+                    // with the end: the tick of a box is read from the
+                    // options on record, and an end that kept none leaves
+                    // the tick with nothing to answer. The filed addresses
+                    // are kept as the session gave them, cleaned and
+                    // without a number: the reading that would name them
+                    // is the one that failed, and the next turn reads the
+                    // list whole from the record, where no reading of a
+                    // later poll is needed to say that this one filed. A
+                    // text that is no address stands no filed entry, and
+                    // the end does not fail for one: the store would
+                    // refuse the whole end, and the turn would stand for
+                    // ever, so the text is left out and named in the log.
+                    let mut filed: Vec<String> = Vec::new();
+                    for u in &given {
+                        let kept = Self::clean_addr(u);
+                        if tehas_ports::WebLink::new(&kept).is_ok() {
+                            filed.push(kept);
+                        } else {
+                            log.push(format!(
+                                "planning #{n}: the turn filed {kept}, which is no address; it stands no filed entry"
+                            ));
+                        }
+                    }
+                    return self
+                        .plan_ended(
+                            n,
+                            &Verb::PlanEnd {
+                                issue: n,
+                                turn: turns.to_string(),
+                                outcome: "finished".into(),
+                                rc: end_rc,
+                                session: Some(session.to_string()),
+                                options: labels,
+                                filed,
+                                out: Some(out_path),
+                            },
+                            log,
+                        )
+                        .is_some();
+                }
+                return false;
+            }
+            let urls: Vec<String> = read
+                .into_iter()
+                .filter_map(|read| {
+                    let named = match read {
+                        crate::apply::LinkRead::Named(named) => named,
+                        _ => return None,
+                    };
+                    // The address is stored as the site named it, whole:
+                    // a closing slash is no word of the address, so the
+                    // name stands on what the row keeps.
+                    Some(format!(
+                        "{}={}",
+                        ticket_number(&named.item)?,
+                        named.link.as_str()
+                    ))
                 })
                 .collect();
             if self
@@ -692,19 +851,33 @@ impl Writer {
             return;
         }
         let at = iso(tehas_core::time::now() as u64);
-        let lines: Vec<String> = out
+        let given: Vec<String> = out
             .get("filed")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|u| filed_re().is_match(u))
-            .filter_map(|u| {
-                let k: u64 = u.rsplit('/').next()?.parse().ok()?;
+            .map(str::to_string)
+            .collect();
+        // One reading of the site for the whole list refining filed. An
+        // unread address names no ticket and gets no line: the caller has
+        // already held the turn for a reading that may have failed.
+        let lines: Vec<String> = self
+            .named(&given)
+            .into_iter()
+            .zip(given)
+            .filter_map(|(read, u)| {
+                let named = match read {
+                    crate::apply::LinkRead::Named(named) => named,
+                    _ => return None,
+                };
+                let k = ticket_number(&named.item)?;
+                // The address whole as the rest of the line keeps it: a
+                // closing slash is no word of the address.
                 Some(format!(
                     r#"{{"at":{},"source":{n},"filed":{k},"url":{}}}"#,
                     json!(at),
-                    json!(u)
+                    json!(u.trim_end_matches('/'))
                 ))
             })
             .collect();
@@ -901,13 +1074,51 @@ impl Writer {
             }
             out = refused_document(&said, out.get("session"));
         }
-        let mut filed: Vec<&str> = out
+        let given: Vec<&str> = out
             .get("filed")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|u| filed_re().is_match(u))
+            .collect();
+        // One reading of the site for the whole list the turn filed. An
+        // address whose reading may have failed is not read: nothing the
+        // turn filed is judged or removed over it, the document stands
+        // untouched, and the next poll reads again. The wait is counted,
+        // as the collect counts its wait, and has the same bound: the
+        // person is left no issue that reads nothing. At the bound the
+        // question goes up with one line saying the reading failed; the
+        // files stay and the labels are passed on as any ask passes them.
+        let ask = AskWords {
+            turns,
+            comment,
+            failed,
+        };
+        let owned: Vec<String> = given.iter().map(|u| u.to_string()).collect();
+        let read = self.named(&owned);
+        if Self::any_unread(&read) {
+            log.push(format!(
+                "WARN: the site could not read the addresses the plan of #{n} filed; the next poll tries again"
+            ));
+            let Some(bound) = self.wait_poll(n) else {
+                return false;
+            };
+            if !bound {
+                return false;
+            }
+            log.push(format!(
+                "planning #{n}: the site read no answer of the filed addresses in {WAIT_POLLS} polls; the question is posted with its files kept"
+            ));
+            return self.plan_ask(n, &out, &Self::unread_line(&owned), &ask, log);
+        }
+        let mut filed: Vec<&str> = given
+            .into_iter()
+            .zip(read)
+            .filter(|(_, read)| {
+                matches!(read, crate::apply::LinkRead::Named(named)
+                    if ticket_number(&named.item).is_some())
+            })
+            .map(|(u, _)| u)
             .collect();
         filed.sort_unstable();
         filed.dedup();
@@ -947,15 +1158,30 @@ impl Writer {
             return self.plan_update(n, title, body, s(&out, "/text"), out.get("start"), log);
         }
         if !what.is_empty() && label == "tehas:refine" {
-            return self.plan_replace(n, &what, &out, log);
+            return self.plan_replace(n, &what, &out, &ask, log);
         }
-        if comment.is_empty() {
-            let line = if what.is_empty() {
-                String::new()
-            } else {
-                format!("Filed in this turn: {what}")
-            };
-            let Some(id) = self.post_question(n, turns, &out, &line, log) else {
+        let line = if what.is_empty() {
+            String::new()
+        } else {
+            format!("Filed in this turn: {what}")
+        };
+        self.plan_ask(n, &out, &line, &ask, log)
+    }
+
+    /// The ask of a posted turn: the turn's question on the issue when
+    /// none stands yet, the labels carried from planning to question, and
+    /// the record kept posted. True when the ask stands; false with the
+    /// reason in the log, for the next poll to try again.
+    fn plan_ask(
+        &mut self,
+        n: u64,
+        out: &Doc,
+        line: &str,
+        ask: &AskWords,
+        log: &mut Vec<String>,
+    ) -> bool {
+        if ask.comment.is_empty() {
+            let Some(id) = self.post_question(n, ask.turns, out, line, log) else {
                 log.push(format!(
                     "WARN: the planning turn of #{n} could not be posted; the next poll tries again"
                 ));
@@ -981,10 +1207,10 @@ impl Writer {
             }
         }
         let mut flags = vec![
-            ("--remove-label", "tehas:planning"),
-            ("--add-label", "tehas:question"),
+            ("--remove-label", crate::read::github::PLANNING),
+            ("--add-label", crate::read::github::QUESTION),
         ];
-        if failed {
+        if ask.failed {
             flags.push(("--add-label", "needs-human-attention"));
         }
         if !self.edit_labels(n, &flags, log) {
@@ -1325,9 +1551,17 @@ impl Writer {
     }
 
     /// plan_replace: a refine that filed replaces its issue. The mark on the
-    /// original is the step a poll that failed halfway does not repeat.
-    fn plan_replace(&mut self, n: u64, what: &str, out: &Value, log: &mut Vec<String>) -> bool {
-        let repo = self.repo.clone();
+    /// original is the step a poll that failed halfway does not repeat. The
+    /// ask words of the turn come from the post that calls this, so the
+    /// bound of a failed re-reading can ask instead of replacing.
+    fn plan_replace(
+        &mut self,
+        n: u64,
+        what: &str,
+        out: &Value,
+        ask: &AskWords,
+        log: &mut Vec<String>,
+    ) -> bool {
         // The marks the issue carries now, read on the tickets port: what
         // stands as the mark of a refine decides the mark of the replace
         // (Decided 130).
@@ -1353,21 +1587,66 @@ impl Writer {
         let (mut later, mut new) = (false, false);
         let mut mine = Vec::new();
         let mut said = Vec::new();
-        let home = format!("https://github.com/{}", repo.to_lowercase());
-        for url in what.split(',').map(str::trim).filter(|u| !u.is_empty()) {
-            let m = url.rsplit('/').next().unwrap_or("").to_string();
-            let prefix = url.rsplit_once("/issues/").map_or(url, |(p, _)| p);
-            if prefix.to_lowercase() != home {
-                said.push(url.to_string());
-                later = true;
-                continue;
+        // Whose filing an address names is answered by the reading of the
+        // address itself, asked below: the reading that names the item a
+        // change of the asking project says ours, and any other name says
+        // a filing elsewhere. The project's own page is asked nothing
+        // here: it added no answer the reading does not give, and its
+        // failure could hold the replace waiting with no end.
+        let urls: Vec<&str> = what
+            .split(',')
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .collect();
+        // One reading of the site for the whole list this turn filed. An
+        // address whose reading may have failed is never judged a filing
+        // elsewhere: the replace waits for the next poll, which reads it
+        // again. The wait is counted as the collect counts its wait, and
+        // has the same bound: at the bound the person is asked instead,
+        // with one line saying the reading failed, and the files stay.
+        let owned: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
+        let read = self.named(&owned);
+        if Self::any_unread(&read) {
+            log.push(format!(
+                "WARN: the site could not read the addresses refining #{n} filed; the next poll replaces it"
+            ));
+            let Some(bound) = self.wait_poll(n) else {
+                return false;
+            };
+            if !bound {
+                return false;
             }
-            mine.push(m.clone());
+            log.push(format!(
+                "planning #{n}: the site read no answer of the filed addresses in {WAIT_POLLS} polls; the question is posted with its files kept"
+            ));
+            return self.plan_ask(n, out, &Self::unread_line(&owned), ask, log);
+        }
+        for (url, read) in urls.into_iter().zip(read) {
+            // The site's reading of the whole address says whose item it
+            // names: a ticket of a number of the asking project is one of
+            // ours, and any other address is a filing elsewhere.
+            let named = match read {
+                crate::apply::LinkRead::Named(named) => named,
+                _ => {
+                    said.push(url.to_string());
+                    later = true;
+                    continue;
+                }
+            };
+            let m = match (named.here, ticket_number(&named.item)) {
+                (true, Some(m)) => m,
+                _ => {
+                    said.push(url.to_string());
+                    later = true;
+                    continue;
+                }
+            };
+            mine.push(m.to_string());
             said.push(format!("#{m}"));
             // The issue read on the tickets port, its text whole. The port
             // answers no text as no body did: an unreadable issue is the
             // same answer either way.
-            let mn: u64 = m.parse().unwrap_or(0);
+            let mn: u64 = m;
             let body = match (super::ticket(mn), self.ports.as_mut()) {
                 (Some(key), Some(h)) => match h.tickets.ticket(&key, whole_read(), None) {
                     Ok(t) => t.text.trim_end_matches('\n').to_string(),

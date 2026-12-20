@@ -329,9 +329,11 @@ pub enum Kind {
     /// As [`Kind::Grow`], and `[static]board.open` loops too: one host
     /// for both.
     GrowBoard,
-    /// The sink kind: `[method]blueprints.fetch` asks the host's `http`
-    /// once, as [`Kind::Ask`] does, and answers the empty outbound for the
-    /// host to send.
+    /// The sink kind: each road that streams a file,
+    /// `[method]blueprints.fetch`, `[method]code-host.download` and
+    /// `[method]code-host.archive`, asks the host's `http` once, as
+    /// [`Kind::Ask`] does, and answers the empty outbound for the host
+    /// to send (tehas-app/tehas-factory#5588).
     Sink,
     /// The freeing kind: the tickets destructor counts each handle it
     /// frees, and `[method]tickets.count` answers that count, one digit.
@@ -1208,10 +1210,19 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
                 continue;
             }
         }
-        if f.name == "[method]blueprints.fetch" && matches!(kind, Kind::Sink) {
+        if matches!(kind, Kind::Sink)
+            && [
+                "[method]blueprints.fetch",
+                "[method]code-host.download",
+                "[method]code-host.archive",
+            ]
+            .contains(&f.name.as_str())
+        {
             // The sink's request: it asks the host's `http` one request of
             // its own, then answers the ok tag and an outbound of empty
-            // strings and lists and no body, zeroed memory.
+            // strings and lists and no body, zeroed memory. The three
+            // roads that stream a file fetch the same shape (tehas-app/
+            // tehas-factory#5588).
             let Some((http_params, anssize)) = &http else {
                 unreachable!("the sink kind asks")
             };
@@ -1508,6 +1519,10 @@ pub struct ShimData {
     pub seen: Arc<Mutex<Vec<Seen>>>,
     /// What the shim named as each entry armed, shared as `armed` is.
     pub named: Arc<Mutex<Vec<Named>>>,
+    /// The mark of the handle each entry entered on, one record per arm
+    /// of an entry, in order (`Given::stranger`, the one place the mark
+    /// reaches the data: tehas-app/tehas-factory#5588).
+    pub marks: Arc<Mutex<Vec<bool>>>,
 }
 
 /// What the shim names as an entry arms: the port method, by its name in
@@ -1528,6 +1543,7 @@ impl ShimData {
             made: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             named: Arc::new(Mutex::new(Vec::new())),
+            marks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -1585,6 +1601,13 @@ impl Given for ShimData {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(Seen::Armed(end));
+    }
+
+    fn stranger(&mut self, bare: bool) {
+        self.marks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(bare);
     }
 
     fn made_request(&self) -> bool {

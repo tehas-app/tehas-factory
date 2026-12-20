@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 36;
+pub const SCHEMA_VERSION: i64 = 37;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -384,6 +384,12 @@ ALTER TABLE approvals ADD COLUMN consumed_through INTEGER;
 /// only way it knew.
 pub const STEP_36: &str = "
 ALTER TABLE poll_cost ADD COLUMN adapter INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The step from 36 to 37: a waiting planning turn keeps the count of the
+/// polls it has waited on a reading of the site, so the wait has an end.
+pub const STEP_37: &str = "
+ALTER TABLE planning ADD COLUMN waits INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
@@ -1542,6 +1548,9 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 35 is one this binary wrote before a poll kept its adapter
     // calls beside its gh ones.
     (36, |c| step(c, 36, STEP_36)),
+    // A store at 36 is one this binary wrote before a waiting turn counted
+    // its polls toward an end.
+    (37, |c| step(c, 37, STEP_37)),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and

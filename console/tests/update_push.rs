@@ -56,7 +56,7 @@ exec '{}' "$@""#,
                 r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >>'{t}/calls/tehasbot'
 case "$*" in
-  'adapter-token --login') echo 'acme-factory[bot]' ;;
+  'adapter-token --check') echo 'app 9, installation 77, acting as acme-factory[bot]' ;;
   'adapter-token --cycle')
     if [ -e '{t}/no-token' ]; then cat '{t}/no-token' >&2; exit 1; fi
     echo ghs_cycle ;;
@@ -122,7 +122,7 @@ fn an_update_proves_the_cycle_token_pushes_then_says_the_drained_factory_is_read
     );
     assert_eq!(
         p.h.calls("tehasbot"),
-        "adapter-token --login\nadapter-token --cycle"
+        "adapter-token --check\nadapter-token --cycle"
     );
     has(
         &p.h.calls(GIT_BIN),

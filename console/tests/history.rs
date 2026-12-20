@@ -2,8 +2,8 @@
 //! the order they were written, after a cursor, for one issue, with the park
 //! fields. Run as a host runs it: bin/tehas, this build's console, the real
 //! store. The host is served: history reaches the ports' fake over the real
-//! sockets and asks it for nothing, and neither gh nor git is called. Moved
-//! from test/history_test.sh.
+//! sockets for the site's pure answers only, writes nothing, and neither gh
+//! nor git is called. Moved from test/history_test.sh.
 
 mod common;
 
@@ -64,13 +64,13 @@ fn cursors(out: &str) -> String {
 
 const MERGED: &str = r#"{"kind":"work","rc":0,"status":"merged"}"#;
 const PLANNED: &str = r#"{"kind":"plan","rc":0,"status":"finished","turn":1}"#;
-const FULL: &str = r#"{"kind":"work","started":1760696400,"rc":10,"status":"handoff","step":"review","cap":"awaiting-human-merge","park_reason":"merge","failure_kind":"review","failure_cause":"findings-open","provider":false,"parked":true,"pr":"https://github.com/acme/widget/pull/9","by":"alice","how":"approved"}"#;
+const FULL: &str = r#"{"kind":"work","started":1760696400,"rc":10,"status":"handoff","step":"review","cap":"awaiting-human-merge","park_reason":"merge","failure_kind":"review","failure_cause":"findings-open","provider":false,"parked":true,"pr":"https://fake.test/acme/widget/c/9","by":"alice","how":"approved"}"#;
 const PARKED: &str = r#"{"kind":"work","rc":10,"status":"failed","step":"develop","cap":"step-failed:develop","park_reason":"","failure_kind":"verify-failed","failure_cause":"exit-1","parked":true}"#;
 
 /// The line of FULL as history prints it.
 fn full_line() -> String {
     format!(
-        r#"{{"cursor":"1760700000-12-1","kind":"work","issue":12,"cycle":"12-1","ended":"{}","started":"{}","status":10,"outcome":"handoff","end":"handoff","progress":{{"step":"review"}},"cap":"awaiting-human-merge","parkReason":"merge","failureKind":"review","failureCause":"findings-open","provider":false,"parked":true,"pr":"https://github.com/acme/widget/pull/9","change":9,"by":"alice","how":"approved"}}"#,
+        r#"{{"cursor":"1760700000-12-1","kind":"work","issue":12,"cycle":"12-1","ended":"{}","started":"{}","status":10,"outcome":"handoff","end":"handoff","progress":{{"step":"review"}},"cap":"awaiting-human-merge","parkReason":"merge","failureKind":"review","failureCause":"findings-open","provider":false,"parked":true,"pr":"https://fake.test/acme/widget/c/9","change":9,"by":"alice","how":"approved"}}"#,
         iso(T0),
         iso(1760696400)
     )
@@ -108,7 +108,7 @@ fn the_object_is_printed_byte_for_byte_keys_in_their_order() {
         7,
         T0 + 300,
         &format!(
-            r#"{{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["https://github.com/acme/widget/issues/41"],"auto":true}}"#
+            r#"{{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["41=https://fake.test/acme/widget/t/41"],"auto":true}}"#
         ),
     );
     let r = run_json(&w, &[]);
@@ -116,7 +116,7 @@ fn the_object_is_printed_byte_for_byte_keys_in_their_order() {
     assert_eq!(
         r.out,
         format!(
-            r#"{{"api":1,"runs":[{},{{"cursor":"1760700300-7-2","kind":"plan","issue":7,"ended":"{}","started":"{}","status":0,"outcome":"finished","turn":1,"by":"alice","label":"{refine}","auto":true,"filed":["https://github.com/acme/widget/issues/41"]}}],"next":"1760700300-7-2"}}"#,
+            r#"{{"api":1,"runs":[{},{{"cursor":"1760700300-7-2","kind":"plan","issue":7,"ended":"{}","started":"{}","status":0,"outcome":"finished","turn":1,"by":"alice","label":"{refine}","auto":true,"filed":["https://fake.test/acme/widget/t/41"]}}],"next":"1760700300-7-2"}}"#,
             full_line(),
             iso(T0 + 300),
             iso(1760700000)
@@ -287,18 +287,18 @@ fn a_refining_turn_names_its_label_and_the_issues_it_filed_as_json_and_as_text()
         7,
         T0 + 300,
         &format!(
-            r#"{{"kind":"plan","rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["https://github.com/acme/widget/issues/41","not an issue"]}}"#
+            r#"{{"kind":"plan","rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["41=https://fake.test/acme/widget/t/41","not an issue"]}}"#
         ),
     );
     let r = run_json(&w, &[]);
     assert_eq!(
         jq(".runs[0] | [.label, .filed]", &r.out),
-        format!(r#"["{refine}",["https://github.com/acme/widget/issues/41"]]"#)
+        format!(r#"["{refine}",["https://fake.test/acme/widget/t/41"]]"#)
     );
     let r = history(&w, &[]);
     has(
         &r.out,
-        "plan  #7  finished  turn 1  refine  filed https://github.com/acme/widget/issues/41",
+        "plan  #7  finished  turn 1  refine  filed https://fake.test/acme/widget/t/41",
     );
     wrote_nothing(&s);
 }
@@ -533,14 +533,14 @@ fn without_json_one_line_each_oldest_first_and_the_plan_s_turn() {
     w.history_end(
         12,
         T0,
-        r#"{"kind":"work","rc":10,"status":"handoff","step":"review","parked":true,"pr":"https://github.com/acme/widget/pull/9"}"#,
+        r#"{"kind":"work","rc":10,"status":"handoff","step":"review","parked":true,"pr":"https://fake.test/acme/widget/c/9"}"#,
     );
     let r = history(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         r.out,
         "1760699940-12-1  plan  #12  finished  turn 1
-1760700000-12-2  work  #12  handoff  rc 10  step review  parked  pr https://github.com/acme/widget/pull/9"
+1760700000-12-2  work  #12  handoff  rc 10  step review  parked  pr https://fake.test/acme/widget/c/9"
     );
     wrote_nothing(&s);
 }
@@ -714,7 +714,7 @@ fn without_a_repository_to_name_its_pull_requests_it_is_exit_78_and_reads_nothin
     w.history_end(
         12,
         T0,
-        r#"{"kind":"work","rc":0,"status":"merged","pr":"https://github.com/acme/widget/pull/9"}"#,
+        r#"{"kind":"work","rc":0,"status":"merged","pr":"https://fake.test/acme/widget/c/9"}"#,
     );
     w.instance(&["TEHAS_ADAPTER_APP_ID=1", "TEHAS_ALLOWED_LABELERS=alice"]);
     w.store_answers(
@@ -782,4 +782,43 @@ fn reading_takes_no_lock_a_running_cycle_holds() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(jq(".runs | length", &r.out), "1");
     wrote_nothing(&s);
+}
+
+#[test]
+fn a_site_that_is_down_ends_the_whole_command_at_zero_with_one_line() {
+    // A down site is no fault of the listing: with a socket folder nobody
+    // serves, the whole command prints the store alone, says its one line,
+    // and ends 0, never 78, as its page promises no network. The case runs
+    // the program with its own environment, so what it asks for stands in
+    // no other test's way.
+    let w = World::new("history-site-down");
+    w.stub(GIT_BIN, "");
+    // The evidence of the installed adapter host: the file every release
+    // install leaves in the home's libexec. The socket folder under it
+    // holds no host, and the command is run once into it.
+    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    // The stub is no longer claimed, as every served case does: with it on,
+    // the callers stay on the gh of their PATH and no site stands at all.
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    let socks = w.home.join("socks");
+    fs::create_dir_all(&socks).unwrap();
+    w.env(
+        tehas_core::features::ADAPTER_SOCK_VAR,
+        socks.to_str().unwrap(),
+    );
+    w.store_answers(
+        "history-show",
+        0,
+        r#"{"api":1,"ok":true,"verb":"history-show","rows":[]}"#,
+        0,
+    );
+    let r = history(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(
+        r.out.lines().any(|l| l.starts_with("tehas history:")
+            && l.contains("cannot be reached")
+            && l.contains("the store alone is printed")),
+        "the down site says its one line: {}",
+        r.out
+    );
 }

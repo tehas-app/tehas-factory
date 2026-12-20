@@ -206,7 +206,10 @@ fn files(manifest: &Value, routes: &Value, ops: &Value, kit: Option<(&str, &str)
     );
     files.insert("dist/wasm/adapter.wasm".to_string(), COMPONENT.to_vec());
     if let Some((dir, body)) = kit {
-        files.insert(format!("kit/{dir}/file.txt"), body.as_bytes().to_vec());
+        files.insert(
+            format!("{}{dir}/file.txt", asset::KIT),
+            body.as_bytes().to_vec(),
+        );
     }
     asset::Asset {
         bytes: Vec::new(),
@@ -216,6 +219,72 @@ fn files(manifest: &Value, routes: &Value, ops: &Value, kit: Option<(&str, &str)
 
 fn derived(a: &asset::Asset) -> derive::Derived {
     derive::entry(a, &pin()).expect("the fixture derives")
+}
+
+/// A program file the kit reader reads: a shebang, then one word. The
+/// kit programs of these laws are forges, as the pack laws name theirs:
+/// the words gh and gh-cli belong to the real package and stand only in
+/// the check that runs over it (tehas-app/tehas-factory#5586).
+const FORGE_PROGRAM: &[u8] = b"#!/bin/sh\necho forge\n";
+
+/// One kit whole, as the plugin's pack lays it: the file the kit reader
+/// reads and its program file, with the two manifest fields that name
+/// them (tehas-app/tehas-factory#5586). The manifest side rides with the
+/// files so no law lets the two sides drift apart: the hash is the kit
+/// file's own bytes, the names its programs and its tools.
+fn kit_parts() -> (Vec<u8>, Vec<u8>, String, Vec<String>) {
+    let file = json!({
+        "kit": 1,
+        "programs": [{
+            "name": "forge", "path": "dist/kit/bin/forge", "sha256": sha(FORGE_PROGRAM)
+        }],
+        "tools": [{
+            "name": "forge-cli",
+            "url": "https://depot.example/forge/2.107.0/forge.tgz",
+            "sha256": sha(b"the depot archive"),
+            "member": "forge_2.107.0_linux_amd64/bin/forge"
+        }],
+        "git_user": "x-access-token",
+        "env_prefixes": ["FORGE_"]
+    });
+    let json_bytes = serde_json::to_vec(&file).unwrap();
+    let file_sha = sha(&json_bytes);
+    let names = vec!["forge".to_string(), "forge-cli".to_string()];
+    (json_bytes, FORGE_PROGRAM.to_vec(), file_sha, names)
+}
+
+/// The manifest text with the kit named: the file's hash and the listed
+/// names, as text so the helper carries no untyped thing in its
+/// signature.
+fn manifest_kit(sha_hex: &str, names: &[String]) -> String {
+    let mut m = manifest(Some(("kit_sha256", json!(sha_hex))));
+    m["adapter"]["kit_names"] = json!(names);
+    m.to_string()
+}
+
+/// The package with a kit the manifest names, both sides from
+/// [`kit_parts`], the kit under the one folder as the pack lays it.
+fn with_kit() -> asset::Asset {
+    let (json_bytes, program, file_sha, names) = kit_parts();
+    kit_of_members(
+        &manifest_kit(&file_sha, &names),
+        vec![
+            ("kit.json".to_string(), json_bytes),
+            ("bin/forge".to_string(), program),
+        ],
+    )
+}
+
+/// The package of the manifest text `m` with these kit members, under
+/// the one kit folder. The text is read here, so no untyped thing
+/// stands in the signature.
+fn kit_of_members(m: &str, members: Vec<(String, Vec<u8>)>) -> asset::Asset {
+    let held: Value = serde_json::from_str(m).unwrap();
+    let mut a = files(&held, &routes(true), &operations(KEEP), None);
+    for (name, bytes) in members {
+        a.files.insert(format!("{}{name}", asset::KIT), bytes);
+    }
+    a
 }
 
 /// A list of one entry, whole: the shape `api/plugins-default` holds.
@@ -704,6 +773,56 @@ fn a_person_row_under_a_factory_method_is_refused() {
     said_idle(&refusals, "/v9/diary");
 }
 
+/// The root's arm answers a deep path by name and asks no credential:
+/// only a read of the factory's own credential may join under one unseen.
+#[test]
+fn a_deep_read_route_fits_the_list_by_the_factory_credential_alone() {
+    let verdict = |cred: &str| {
+        let mut table = routes(true);
+        table["routes"].as_array_mut().unwrap().push(json!({
+            "operation": "Notes", "kind": "rest", "method": "GET",
+            "path": "/v9/yards/{owner}/sheds/{name}/items/notes", "origin": "api",
+            "pools": ["calls"], "credential": cred,
+            "variables": [
+                {"name": "owner", "ty": "login", "source": "instance"},
+                {"name": "name", "ty": "label", "source": "instance"}
+            ]
+        }));
+        // The reader lets no app route stand under a root without a row
+        // of its own, and such a row answers a credential port alone:
+        // both stand for the app case, so the closed list answers it.
+        let row = cred == "app";
+        let word = ["board.note", "credentials.note"][row as usize];
+        table["methods"][word] = json!({"credential": cred, "writes": 0, "operations": ["Notes"]});
+        let m = if row {
+            let mut r = reach();
+            r["exact"].as_array_mut().unwrap().push(json!({
+                "origin": "api", "method": "GET",
+                "path": "/v9/yards/{owner}/sheds/{name}/items/notes",
+                "vars": {
+                    "owner": {"ty": "login", "source": "instance"},
+                    "name": {"ty": "label", "source": "instance"}
+                },
+                "keys": {}, "body": null, "credential": "app",
+                "methods": [word]
+            }));
+            m_with_reach(&manifest(None), r)
+        } else {
+            manifest(None)
+        };
+        let now = derived(&files(&m, &table, &operations(KEEP), None));
+        let base = base_adapter(&routes(false), now.entry.reach.as_ref());
+        diff::table_differences(&base, now.entry.reach.as_ref(), &now)
+            .into_iter()
+            .find(|l| l.what == "route Notes joins the table")
+            .map(|l| l.verdict)
+            .unwrap_or_else(|| panic!("the new deep route is not told"))
+    };
+    assert_eq!(verdict("factory"), "same");
+    assert_eq!(verdict("person"), "wider");
+    assert_eq!(verdict("app"), "wider");
+}
+
 #[test]
 fn a_field_the_tool_does_not_know_is_wider() {
     let d = derived(&fixture());
@@ -849,17 +968,14 @@ fn a_removed_route_is_wider() {
 fn a_changed_kit_is_wider() {
     let d = derived(&fixture());
     assert!(d.entry.kit_sha256.is_none(), "no kit, no field");
-    let with = files(
-        &manifest(None),
-        &routes(true),
-        &operations(KEEP),
-        Some(("solid", "1.8.1")),
-    );
-    let now = derive::entry(&with, &pin()).expect("a kit derives");
-    assert_eq!(
-        now.entry.kit_names.as_deref(),
-        Some(&["solid".to_string()][..])
-    );
+    let (json_bytes, _, file_sha, names) = kit_parts();
+    let now = derive::entry(&with_kit(), &pin()).expect("a kit derives");
+    // The hash is the kit file's own bytes, the word the install, the
+    // pack and the image build hold the folder to: never a listing of
+    // the folder, and the names are the file's programs and tools.
+    assert_eq!(now.entry.kit_sha256.as_deref(), Some(file_sha.as_str()));
+    assert_eq!(now.entry.kit_names.as_deref(), Some(&names[..]));
+    assert_eq!(sha(&json_bytes), file_sha, "the hash names the kit file");
     let lines = diff::entry_differences(&d.entry, &now.entry);
     assert!(
         lines
@@ -870,6 +986,98 @@ fn a_changed_kit_is_wider() {
                 .any(|l| l.what == "entry.kit_names" && l.verdict == "wider"),
         "{lines:?}"
     );
+}
+
+#[test]
+fn a_package_that_names_a_kit_and_carries_none_is_refused() {
+    let (_, _, file_sha, names) = kit_parts();
+    let a = kit_of_members(&manifest_kit(&file_sha, &names), Vec::new());
+    let why = derive::entry(&a, &pin())
+        .err()
+        .expect("the manifest names what the package lacks");
+    assert!(
+        why.iter()
+            .any(|l| l.contains("names a kit the package does not carry")),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn a_package_that_carries_a_kit_the_manifest_does_not_name_is_refused() {
+    let (json_bytes, program, _, _) = kit_parts();
+    let members = vec![
+        ("kit.json".to_string(), json_bytes),
+        ("bin/forge".to_string(), program),
+    ];
+    let a = kit_of_members(&manifest(None).to_string(), members);
+    let why = derive::entry(&a, &pin())
+        .err()
+        .expect("the package carries what the manifest lacks");
+    assert!(
+        why.iter()
+            .any(|l| l.contains("carries a kit the manifest does not name")),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn the_kit_file_holds_the_manifest_to_its_hash_and_its_names() {
+    let (json_bytes, program, file_sha, names) = kit_parts();
+    let members = vec![
+        ("kit.json".to_string(), json_bytes.clone()),
+        ("bin/forge".to_string(), program.clone()),
+    ];
+    // A manifest naming another hash for the kit file is refused.
+    let a = kit_of_members(&manifest_kit(&"0".repeat(64), &names), members.clone());
+    let why = derive::entry(&a, &pin())
+        .err()
+        .expect("the hash is the file's own");
+    assert!(
+        why.iter().any(|l| l.contains("the manifest names")),
+        "{why:?}"
+    );
+    // A manifest dropping one of the names the file lists is refused.
+    let a = kit_of_members(
+        &manifest_kit(&file_sha, &["forge".to_string()]),
+        vec![
+            ("kit.json".to_string(), json_bytes),
+            ("bin/forge".to_string(), program),
+        ],
+    );
+    let why = derive::entry(&a, &pin())
+        .err()
+        .expect("the names are the file's own");
+    assert!(why.iter().any(|l| l.contains("forge-cli")), "{why:?}");
+}
+
+#[test]
+fn a_kit_program_that_is_not_what_the_file_names_is_refused() {
+    let (json_bytes, _, file_sha, names) = kit_parts();
+    let members = vec![
+        ("kit.json".to_string(), json_bytes),
+        (
+            "bin/forge".to_string(),
+            b"#!/bin/sh\necho tampered\n".to_vec(),
+        ),
+    ];
+    let a = kit_of_members(&manifest_kit(&file_sha, &names), members);
+    let why = derive::entry(&a, &pin())
+        .err()
+        .expect("the program is the bytes the kit names");
+    assert!(why.iter().any(|l| l.contains("the file is")), "{why:?}");
+}
+
+#[test]
+fn a_kit_folder_without_its_file_is_refused() {
+    let (_, program, file_sha, names) = kit_parts();
+    let a = kit_of_members(
+        &manifest_kit(&file_sha, &names),
+        vec![("bin/forge".to_string(), program)],
+    );
+    let why = derive::entry(&a, &pin())
+        .err()
+        .expect("a folder is no kit without its file");
+    assert!(why.iter().any(|l| l.contains("no kit file")), "{why:?}");
 }
 
 #[test]

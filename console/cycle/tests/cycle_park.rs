@@ -751,7 +751,7 @@ fn reduced_on_the_pull_request_path(w: &mut World) {
         json!({"reviewHeld": false, "roles": [{"role": "evil\n- [x] Retry from a clean start",
         "dispatches": 1, "turns": 1, "input": 2, "output": 3, "cacheRead": 4}]}),
     );
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
 }
 
 #[test]
@@ -780,7 +780,7 @@ fn a_status_that_only_contains_handoff_does_not_reach_the_pull_request_path() {
         "",
     );
     w.fx("rc", "10\n");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     let said = w.report_said();
     lacks(&said, "State(AwaitingMerge)");
     has(
@@ -796,7 +796,7 @@ fn a_handoff_that_the_runner_did_not_exit_as_one_does_not_reach_the_pull_request
     let w = World::new("park-rc30");
     w.ended("handoff", "commit-pr", "feature/x", "");
     w.fx("rc", "30\n");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     let said = w.report_said();
     lacks(&said, "State(AwaitingMerge)");
     has(&said, "runner exit 30");
@@ -807,7 +807,7 @@ fn a_clarification_handoff_with_a_pull_request_is_waiting_for_a_merge_as_any_han
     let w = World::new("park-rc11");
     w.ended("handoff", "explore", "feature/x", "");
     w.fx("rc", "11\n");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     let said = w.report_said();
     has(&said, "mark State(AwaitingMerge)");
 }
@@ -823,7 +823,7 @@ fn a_string_in_place_of_every_usage_number_is_not_posted_on_either_path() {
     };
     let mut w = World::new("park-sly-all");
     sly(&mut w);
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     let said = w.report_said();
     lacks(&said, "<!--");
     assert_eq!(boxes_in(&said), 0);
@@ -841,7 +841,7 @@ fn a_string_in_place_of_every_usage_number_is_not_posted_on_either_path() {
 fn a_usage_number_that_is_not_a_number_counts_as_nothing_on_the_pull_request_path() {
     let w = World::new("park-sly-pr");
     sly_usage(&w);
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     let said = w.report_said();
     has(&said, "change 9 comment: ");
     lacks(&said, "<!--");

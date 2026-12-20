@@ -465,7 +465,8 @@ static HELD: std::sync::OnceLock<std::sync::Mutex<Vec<tehas_adapter_api::child::
 
 /// The record's real opener: start the adapter's program as the child of
 /// one repository, bound on the console socket, and hand the site over its
-/// socket with the factory's token to lend.
+/// socket with the factory's token to lend, wrapped to name the entry's
+/// hosts (10.3): an entry that carries none is said and hands no lender.
 fn open_child(
     program: &Path,
     repo: &RepoName,
@@ -478,9 +479,12 @@ fn open_child(
         None,
     )
     .map_err(|down| down.why)?;
-    let site = child
-        .site(Ok(None), Some(keys), None)
-        .map_err(|down| down.why)?;
+    let keys = tehas_adapter_api::direct::lender(
+        tehas_core::features::release_entry_hosts(),
+        Some(keys),
+        &|why| eprintln!("tehas: ids record: {why}, so the child dials no host"),
+    );
+    let site = child.site(Ok(None), keys, None).map_err(|down| down.why)?;
     HELD.get_or_init(Default::default)
         .lock()
         .map_err(|_| "the child holds of the run are closed".to_string())?
@@ -1538,8 +1542,8 @@ mod tests {
     }
 
     impl tehas_ports::Reports for Answered {
-        fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-            Vec::new()
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            Ok(Vec::new())
         }
     }
 
@@ -1644,6 +1648,16 @@ mod tests {
                 tehas_ports::Mark::Project(name) => name.as_str().to_string(),
                 _ => String::new(),
             }
+        }
+        /// It holds no names and no pages: the readings answer `Ok`.
+        fn read_names(&self, _: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+            Ok(Vec::new())
+        }
+        fn read_page(
+            &self,
+            _: &tehas_ports::SitePage,
+        ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+            Ok(None)
         }
         fn until(&self, _: tehas_ports::At) -> Arc<dyn Site> {
             Arc::new(ChildOf {

@@ -573,7 +573,7 @@ mod tests {
     }
 
     impl tehas_ports::Reports for NoRaw {
-        fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
             panic!("the approval read reports nothing")
         }
     }

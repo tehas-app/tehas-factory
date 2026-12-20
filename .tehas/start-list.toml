@@ -14,6 +14,7 @@
 "console/attach/src/fetch.rs" = { count = 1, why = "curl fetches an attachment with the factory's token until the program asks the host for it: tehas-app/tehas-factory#5486" }
 "console/attach/src/take.rs" = { count = 2, why = "timeout bounds a download and cp carries its bytes into place" }
 "console/core/src/access.rs" = { count = 1, why = "the console binary is asked who has access" }
+"console/core/src/attach_env.rs" = { count = 1, why = "the closed start of the checker's child: the room's environment is cleared and only the standing names ride the run: tehas-app/tehas-factory#5486" }
 "console/core/src/call.rs" = { count = 5, why = "the run roads themselves, and the kill of a call that ran out of its bound: the roads carry every gh of today until tehas-app/tehas-factory#5246" }
 "console/core/src/depth.rs" = { count = 1, why = "timeout and git read the depth of a checkout" }
 "console/core/src/egress.rs" = { count = 1, why = "timeout bounds the egress probe" }
@@ -29,7 +30,7 @@
 "console/cycle/src/after.rs" = { count = 4, why = "a step's status command runs behind a timeout" }
 "console/cycle/src/conflict.rs" = { count = 1, why = "git reads a conflict, and a waiter stands behind it" }
 "console/cycle/src/finish/cmd.rs" = { count = 2, why = "the finish step's runner for its fetch, rebase and push, and the kill of a faller: the push's token is gh's own to find until the helper of tehas-app/tehas-factory#5203" }
-"console/cycle/src/gives.rs" = { count = 3, why = "a give starts the instance's attach program on the run road with the factory's token, and timeout binds an attach that never answers: they leave when the attach program asks the host, tehas-app/tehas-factory#5486" }
+"console/cycle/src/gives.rs" = { count = 3, why = "a give starts the attach program of the instance, with no token and a closed environment, for it asks the host for the files, and timeout binds an attach that never answers" }
 "console/cycle/src/host.rs" = { count = 1, why = "timeout bounds a host's call" }
 "console/cycle/src/index.rs" = { count = 7, why = "mktemp and git keep a cycle's index" }
 "console/cycle/src/main.rs" = { count = 1, why = "the cycle's entry execs a program of the instance's root" }
@@ -68,7 +69,7 @@
 "console/ops/src/update/run.rs" = { count = 2, why = "the console runs an update's calls, and the finisher closes it" }
 "console/ops/src/update/tree.rs" = { count = 1, why = "git reads and writes the update's tree" }
 "console/plugin/src/gate/catalog.rs" = { count = 1, why = "git reads the gate's catalog" }
-"console/src/attach.rs" = { count = 4, why = "the attach's child program, its docker and timeout roads" }
+"console/src/attach.rs" = { count = 2, why = "the console's docker road and the timeout-bounded saying of the checker: tehas-app/tehas-factory#5486" }
 "console/src/commands.rs" = { count = 1, why = "a command runs its bin" }
 "console/src/dev.rs" = { count = 3, why = "docker stands a dev's sandbox" }
 "console/src/front.rs" = { count = 2, why = "the front execs the program it was given" }

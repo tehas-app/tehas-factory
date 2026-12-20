@@ -392,8 +392,8 @@ fn page<T>(items: Vec<T>, bound: Bound) -> Got<Whole<T>> {
 impl Reports for Host {
     /// The pins reads keep no reports: they ask no account and hold no
     /// health to say.
-    fn take_reports(&mut self) -> Vec<Report> {
-        Vec::new()
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        Ok(Vec::new())
     }
 }
 

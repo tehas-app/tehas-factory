@@ -44,7 +44,7 @@ fn work_state(dir: &Path) {
 }
 
 fn pr9(w: &World) {
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
 }
 
 /// The marks the report took off or put on, in their order.
@@ -132,7 +132,7 @@ fn a_merged_cycle_only_loses_its_running_label() {
     assert_eq!(marks(&said), "unmark State(Running)");
     has(
         &said,
-        "The change was merged: https://github.com/acme/widget/pull/9",
+        "The change was merged: https://fake.test/acme/widget/c/9",
     );
 }
 
@@ -145,7 +145,7 @@ fn a_merged_state_whose_branch_has_only_an_open_pull_request_is_parked_and_the_c
     has(&said, "mark State(NeedsPerson)");
     has(
         &said,
-        "Its branch has an open pull request: https://github.com/acme/widget/pull/9",
+        "Its branch has an open pull request: https://fake.test/acme/widget/c/9",
     );
     lacks(&said, "State(AwaitingMerge)");
 }
@@ -270,7 +270,7 @@ fn an_open_pull_request_beside_a_closed_one_is_the_cycles() {
     has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
     has(
         &said,
-        "Pull request waiting for a human: https://github.com/acme/widget/pull/9",
+        "Pull request waiting for a human: https://fake.test/acme/widget/c/9",
     );
 }
 

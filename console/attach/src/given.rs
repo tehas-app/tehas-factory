@@ -817,7 +817,7 @@ fn not_given(images: &str, files: &str) -> Option<(&'static str, &'static str)> 
 }
 
 /// A link and where it came from.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Linked {
     pub source: String,
     pub link: String,

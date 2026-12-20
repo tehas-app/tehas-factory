@@ -5,6 +5,7 @@ pub mod access;
 pub mod accounts;
 #[cfg(feature = "mask")]
 pub mod approval;
+pub mod attach_env;
 pub mod blockers;
 #[cfg(feature = "mask")]
 pub mod call;

@@ -109,7 +109,7 @@ fn a_merged_pull_request_of_the_bot_on_that_branch_ends_the_cycle_as_merged_not_
     died_pushed(&w, &[]);
     w.merged_pr();
     let said = w.report_said();
-    has(&said, "Tehas cycle ended: its pull request https://github.com/acme/widget/pull/9 was merged while the cycle ran");
+    has(&said, "Tehas cycle ended: its pull request https://fake.test/acme/widget/c/9 was merged while the cycle ran");
     lacks(&said, "review unfinished");
 }
 
@@ -117,7 +117,7 @@ fn a_merged_pull_request_of_the_bot_on_that_branch_ends_the_cycle_as_merged_not_
 fn a_closed_pull_request_of_the_bot_on_that_branch_is_said_as_one_that_was_closed() {
     let w = World::new("crash-closed");
     died_pushed(&w, &[]);
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/347\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/347\n");
     w.fx("pr-state", "CLOSED\n");
     let said = w.report_said();
     has(&said, "was closed without being merged");
@@ -203,7 +203,7 @@ fn a_result_that_was_written_names_the_step_nothing_of_a_log_is_read_for_it() {
         "feature/issue-7-x",
         "review-incomplete",
     );
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     w.work(
         r#"echo "{\"v\":1,\"kind\":\"step-started\",\"event\":{\"step\":\"lied-step\"}}" >"$TEHAS_HOME/logs/work-7-261018-012100.jsonl"; exit 2"#,
     );
@@ -320,7 +320,7 @@ exit 2"#,
     has(&said, "Tehas cycle stopped with pull request #347 open");
     has(
         &said,
-        "Its branch has an open pull request: https://github.com/acme/widget/pull/347",
+        "Its branch has an open pull request: https://fake.test/acme/widget/c/347",
     );
     lacks(&said, "handed off with its pull request open");
     lacks(&said, "its review unfinished");

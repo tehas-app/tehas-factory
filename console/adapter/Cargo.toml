@@ -75,3 +75,7 @@ serde_json = "1"
 # The laws build the URLs a call carries, the same crate the gate reads
 # them through (src/egress/direct.rs).
 url = "2"
+# The attachment program is the caller in front of the pin's download rig:
+# its own net brings a published attachment down over the served sockets
+# (src/host/pinworld_downloads.rs, tehas-app/tehas-factory#5486).
+attach = { path = "../attach" }

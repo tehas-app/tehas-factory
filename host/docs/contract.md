@@ -1948,9 +1948,12 @@ above.
   by its name, with its `ty`. The list is closed, so an intent field it
   does not name is refused, and a method of no writes has no `intent`. A
   table of no `methods` holds as it did. A variable's `ty` is one of `number`,
-  `bigid`, `sha`, `ref`, `tag`, `label`, `login`, `datetime`, `cursor`
-  (1 to 256 of `[A-Za-z0-9+/=_-]`), `text(max)`,
-  `bool`, `id` (an opaque ASCII node id), `word` (the word of a reach: a
+  `bigid`, `sha`, `ref`, `tag`, `filename` (1 to 255 bytes of visible
+  ASCII, no `/`, `?`, `#`, `%` or `\`, never the lone `.` or `..`, so a
+  name the site itself writes percent encoded is refused), `label`,
+  `login`, `datetime`, `cursor` (1 to 256 of `[A-Za-z0-9+/=_-]`),
+  `text(max)`,
+  `bool`, `word` (the word of a reach: a
   letter or underscore, then letters, digits, `_` and `-`, to sixty-four
   of them, the shape the host holds the instance's owner and name to
   when it fills a row of that type), `code` (letters, digits, dash and
@@ -2004,10 +2007,10 @@ above.
   `plugins*` to the gate in every release; with no gate they answer 503.
 - The flags `--app-client-id` and `--app-secret-file` of `tehas setup` belong to the
   feature and are frozen with it in `api/surface-2.1.txt`.
-- `tehasbot adapter-token --access`, the gate's token, belongs to the
+- `tehasbot adapter-token --read`, the gate's reads, belongs to the
   feature and is not contract until a release turns the feature on. It names one
-  repository and only what its caller needs: `TEHAS_REPO` with Metadata read,
-  kept in `state/adapter-access`.
+  repository and only what its caller needs: `TEHAS_REPO` with Contents, Issues
+  and Pull requests read, kept in `state/adapter-read`.
 - No label, no `--json` field of another command, no MCP tool, no file under
   `live/`.
 
@@ -2117,10 +2120,9 @@ and no `building` mark.
   dispatcher, the cycle supervisor, the MCP server and the plugins' gate
   take their ports from the adapter host only where it is installed and
   the host's own units give them its socket directory. The GitHub plugin
-  serves a factory only where an upstream is named: the units give it only
-  where the instance's adapter host unit names one (`bootstrap.sh plugins
-  <user>` writes each caller's drop in then); elsewhere they give none and
-  every other factory reads GitHub directly, as in 2.0. Once given,
+  serves a factory through the adapter host: the units give its callers the
+  socket directory wherever the adapter host's unit stands (`bootstrap.sh
+  plugins <user>` writes each caller's drop in with it). Once given,
   a socket directory that is empty, or an adapter host that cannot be
   reached there, stops them with exit 78 and says why. No command,
   no label, no `--json` field of another command, no MCP tool, no unit.
@@ -2161,13 +2163,23 @@ upstream named, the token of a cycle, a planning turn or a session, the
 token of the host's gh and git through the shim, and the ones `console
 ids record` and the `tehas setup` project pin read with are all minted
 through the upstream. The other asks of `tehasbot adapter-token`,
-`--check`, `--access`, `--release` and `--login`, stop there with 78:
-the App is asked nothing on the upstream path. Where no adapter host
+`--check` and `--read`, stop there with 78:
+the App is asked nothing on the upstream path. The words that go out,
+`--access`, `--release` and `--login`, answer a one-line what-to-use and
+exit 64 on either path. Where no adapter host
 answers at the setup, the setup defers the project pin and the ids
 record to the first `tehas update`: the update records the project pin
 first, asked of GitHub only when none is on record, and the ids record
 after it, both through the mint, and a mint or a pin read it cannot get
-stops the update with 78 on a line of its own, the state unchanged. A
+stops the update with 78 on a line of its own, the state unchanged. The
+deferred setup also leaves a mark of its own, `state/project-pin-owed`;
+the first poll start with an answering host records the id once, before
+its first mint, and takes the mark away. A token the host mints for a project
+other than the id on record is dropped with 78 and the
+project-made-again words; behind a gateway the mint is the gateway's
+and the gateway holds the factory to the gateway's own project, so
+this hold is of the host's own mint; with no record on the pin a mint
+is refused only by the run that records. A
 person's command reaches the mint port through the socket directory
 named in `~/.config/tehas/adapter-sock.env`, the file `bootstrap.sh
 plugins` writes for it. A `TEHAS_ADAPTER_SOCK_DIR` set but empty, or
@@ -2792,7 +2804,7 @@ The update's plugins step asks each signing repository the release names for the
 | Status | When |
 | --- | --- |
 | 0 | The check passed |
-| 1 | No token could be had, it does not reach `TEHAS_REPO`, or the adapter cannot run now; and `tehas github writes` and `tehasbot github-writes`, whose command left with the built in GitHub code: they answer exit 1 with the plain reason that the operator adapter makes the writes |
+| 1 | No token could be had, the app is not installed here on `TEHAS_REPO`, the installation lacks a permission the cycle needs, the store is under the site limit lock, or the adapter cannot run now; and `tehas github writes` and `tehasbot github-writes`, whose command left with the built in GitHub code: they answer exit 1 with the plain reason that the operator adapter makes the writes |
 | 64 | An argument it does not know |
 | 78 | Settings that are missing, malformed or name no app |
 

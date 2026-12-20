@@ -3,8 +3,8 @@
 //! and `--session` mint through the mint port the host serves, the no
 //! flag ask answers with the cycle's mint through the same port and
 //! never more than its table, the App is asked nothing and reads no
-//! key, the asks the App mints alone (--access, --release, --login and
-//! --check) refuse with a named reason, and a refusal keeps the token
+//! key, the asks the App answers alone (--read and --check)
+//! refuse with a named reason, and a refusal keeps the token
 //! of its own path in place, keeps no secret in any line, and is not
 //! asked again inside its minute. Without the setting every ask
 //! answers as it did before the port existed.
@@ -19,10 +19,10 @@
 
 use super::super::{
     clear_law_resolver, env_lookup, give_gh_the_app, give_session_tokens, kept_direct, law_resolve,
-    main, no_route, refused_line, release_token, session_token_env, set_law_resolver, time, token,
-    token_env, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    main, no_route, refused_line, session_token_env, set_law_resolver, time, token, token_env,
+    Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
-use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
+use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
@@ -382,7 +382,7 @@ fn hostile_host(cause: &str) -> SockDir {
 fn the_cycle_token_is_minted_through_the_port_and_the_app_is_asked_nothing() {
     let d = law_dir("cycle-mint");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(main(&words(&["--cycle"])), 0);
         let asked = rig.ask();
@@ -401,7 +401,7 @@ fn the_cycle_token_is_minted_through_the_port_and_the_app_is_asked_nothing() {
             )],
             "the frame resolved the upstream's name"
         );
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App path asked GitHub"
@@ -435,10 +435,21 @@ fn the_session_token_is_minted_through_the_port_too() {
     assert!(!kept_dir(&d, TokenDir::Cycle).join("token").exists());
 }
 
-/// (b) One permissions source: the scope word the frame carries names
-/// the one table `Narrowing::body` builds its mint body from, on the
-/// cycle's tables, and the `read_only` ask alone decides which table it
-/// is.
+/// The permissions table a scope answers with, sorted: the one table
+/// mint bodies build from.
+fn table(scope: tehas_ports::Scope, read_only: bool) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = tehas_adapter_api::stamp::permissions(scope, read_only)
+        .iter()
+        .map(|(name, level)| (name.to_string(), level.to_string()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// (b) One permissions source: the frame carries the cycle's scope word,
+/// and every narrowing the command can still take builds its mint body
+/// from the one table its scope names; the `read_only` ask alone decides
+/// which table that is.
 #[test]
 fn the_frame_scope_names_the_body_table_and_the_read_only_ask_alone_decides_it() {
     for read_only in [false, true] {
@@ -453,26 +464,29 @@ fn the_frame_scope_names_the_body_table_and_the_read_only_ask_alone_decides_it()
             let asked = rig.ask();
             assert_eq!(asked.len(), 1);
             assert_eq!(asked[0].read_only, read_only);
-            let body = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, read_only)
-                .unwrap()
-                .body();
-            let json: Value = serde_json::from_str(&body).unwrap();
-            let mut from_body: Vec<(String, String)> = json["permissions"]
+            let scope = asked[0].scope.expect("a scope word");
+            assert_eq!(scope, tehas_ports::Scope::Cycle, "read_only: {read_only}");
+            // The cycle's own mint is the port's; the narrowing the
+            // session asks builds its body from the one table its scope
+            // names, at the read-only setting too.
+            let json: Value = serde_json::from_str(
+                &Narrowing::of("acme/widget", tehas_ports::Scope::Session, read_only)
+                    .unwrap()
+                    .body(),
+            )
+            .unwrap();
+            let mut body: Vec<(String, String)> = json["permissions"]
                 .as_object()
                 .unwrap()
                 .iter()
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
                 .collect();
-            let scope = asked[0].scope.expect("a scope word");
-            let mut from_frame: Vec<(String, String)> =
-                tehas_adapter_api::stamp::permissions(scope, read_only)
-                    .iter()
-                    .map(|(name, level)| (name.to_string(), level.to_string()))
-                    .collect();
-            from_body.sort();
-            from_frame.sort();
-            assert_eq!(from_frame, from_body, "read_only: {read_only}");
-            assert_eq!(scope, tehas_ports::Scope::Cycle);
+            body.sort();
+            assert_eq!(
+                table(tehas_ports::Scope::Session, read_only),
+                body,
+                "read_only: {read_only}"
+            );
         });
         if read_only {
             assert!(kept_dir(&d, TokenDir::Cycle).join(READ_ONLY_MARK).exists());
@@ -488,18 +502,14 @@ fn the_frame_scope_names_the_body_table_and_the_read_only_ask_alone_decides_it()
 #[test]
 fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [
-        &["--access"][..],
-        &["--release"][..],
-        &["--login"][..],
+        &["--read"][..],
         &["--check"][..],
         &["--cycle", "--check"][..],
         &["--session", "--check"][..],
-        &["--cycle", "--login"][..],
-        &["--session", "--login"][..],
     ] {
         let d = law_dir("no-route");
         let (rig, sock) = rig_with(vec![yes()]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             assert_eq!(main(&words(given)), 78, "{given:?}");
             assert!(rig.ask().is_empty(), "{given:?}: the mint was asked");
@@ -513,7 +523,7 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
             );
         });
     }
-    assert_eq!(no_route("--access"), 78);
+    assert_eq!(no_route("--read"), 78);
 }
 
 /// The no flag ask is answered, not refused, with an upstream named:
@@ -523,14 +533,14 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
 fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
     let d = law_dir("noflag-mint");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(main(&words(&[])), 0, "the no flag ask refused");
         let asked = rig.ask();
         assert_eq!(asked.len(), 1, "one mint frame");
         assert!(!asked[0].read_only);
         assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Cycle));
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App path asked GitHub"
@@ -559,7 +569,7 @@ fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
 fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
     let d = law_dir("setup-kept-app");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         // The App era's keeps: the cycle's token unmarked, the App's own
         // token beside its login and installation. Every one of them
@@ -592,7 +602,7 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
         assert_eq!(main(&words(&[])), 0, "the no flag ask refused");
         assert_eq!(token_env(), Ok(PLANTED.to_string()), "the pin's token");
         assert_eq!(rig.ask().len(), 1, "the upstream mint was not asked once");
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App path asked GitHub"
@@ -614,7 +624,7 @@ fn the_no_flag_ask_never_yields_more_than_the_cycle_scope() {
     for read_only in [false, true] {
         let d = law_dir(&format!("noflag-table-{read_only}"));
         let (rig, sock) = rig_with(vec![yes()]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             if read_only {
                 std::env::set_var("TEHAS_READ_ONLY", "1");
@@ -635,7 +645,7 @@ fn the_no_flag_ask_never_yields_more_than_the_cycle_scope() {
             );
             assert_eq!(token_env(), Ok(PLANTED.to_string()), "token_env");
             assert_eq!(rig.ask().len(), 1, "token_env asked a second mint");
-            assert_eq!(f.count(MINTED.0), 0);
+            assert_eq!(f.count(MINTED_WITH_ID.0), 0);
             assert!(f.hits.lock().unwrap().is_empty());
         });
         let kept = kept_dir(&d, TokenDir::Cycle);
@@ -657,7 +667,7 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
         Sent::No,
         Cause::MintFailed,
     ))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, _out, err) = ask_in_child(&[]);
         assert_eq!(rc, 1);
@@ -683,13 +693,13 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
 fn the_no_route_line_names_the_ask_not_the_command() {
     let d = law_dir("no-route-prefix");
     let (_rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        let (rc, _out, err) = ask_in_child(&["--access"]);
+        let (rc, _out, err) = ask_in_child(&["--read"]);
         assert_eq!(rc, 78);
         let err = String::from_utf8_lossy(&err);
         assert!(
-            err.starts_with("tehas: --access has no route through an upstream"),
+            err.starts_with("tehas: --read has no route through an upstream"),
             "{err}"
         );
         assert!(err.contains("the GitHub App mints it alone"), "{err}");
@@ -714,23 +724,28 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             "--check mints nothing: {err}"
         );
     });
-    let d = law_dir("no-route-login");
+    // The leaving flags answer before the path is read: a one-line
+    // what-to-use and 64, on the upstream path and the direct one alike.
+    let d = law_dir("leaving-login");
     let (_rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, _out, err) = ask_in_child(&["--login"]);
-        assert_eq!(rc, 78);
+        assert_eq!(rc, 64);
         let err = String::from_utf8_lossy(&err);
         assert!(
-            err.contains(
-                "tehas: --login has no route through an upstream: the GitHub App answers it alone"
-            ),
+            err.contains("--login goes out") && err.contains("--check prints the account"),
             "{err}"
         );
-        assert!(
-            !err.contains("mints it alone"),
-            "--login reads the App's login and mints nothing: {err}"
-        );
+    });
+    let d = law_dir("leaving-release");
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--release"]);
+        assert_eq!(rc, 64);
+        let err = String::from_utf8_lossy(&err);
+        assert!(err.contains("nothing replaces it"), "{err}");
     });
 }
 
@@ -741,7 +756,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
 fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
     let d = law_dir("lib-token-env");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(token_env(), Ok(PLANTED.to_string()));
         let asked = rig.ask();
@@ -752,7 +767,7 @@ fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
             Some(tehas_ports::Scope::Full),
             "token_env minted on the host's own scope"
         );
-        assert_eq!(f.count(MINTED.0), 0);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
     });
     let kept = kept_dir(&d, TokenDir::Cycle);
@@ -768,7 +783,7 @@ fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
 fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
     let d = law_dir("lib-give-gh");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(give_gh_the_app(), Ok(()));
         assert_eq!(std::env::var("GH_TOKEN").ok().as_deref(), Some(PLANTED));
@@ -777,7 +792,7 @@ fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
             Some(PLANTED)
         );
         assert_eq!(rig.ask().len(), 1);
-        assert_eq!(f.count(MINTED.0), 0);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
         // A token of the person's own stands untouched: nothing is asked.
         std::env::set_var("GH_TOKEN", "ghs_of_the_person");
@@ -800,13 +815,13 @@ fn session_token_env_mints_through_the_rig_without_the_app_id() {
         "ghs_session_mint".to_string(),
         time::now() + 3600,
     )]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         std::env::remove_var("TEHAS_ADAPTER_APP_ID");
         std::env::remove_var("TEHAS_ADAPTER_APP_KEY");
         assert_eq!(session_token_env(), Ok("ghs_session_mint".to_string()));
         assert_eq!(rig.ask().len(), 1, "the session mint was asked twice");
-        assert_eq!(f.count(MINTED.0), 0);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
     });
     let kept = kept_dir(&d, TokenDir::Session);
@@ -818,47 +833,12 @@ fn session_token_env_mints_through_the_rig_without_the_app_id() {
     // Direct, the same entry mints from the App as before.
     let d = law_dir("lib-session-down");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::direct(&d);
         std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
         assert_eq!(session_token_env(), Ok("ghs_new".to_string()));
-        assert_eq!(f.count(MINTED.0), 1);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1);
     });
-}
-
-/// `release_token` is an App ask: with an upstream named it gives None
-/// and GitHub is asked nothing at all; direct, it mints its own read.
-#[test]
-fn release_token_gives_nothing_and_asks_github_nothing_with_an_upstream() {
-    let d = law_dir("lib-release-up");
-    let (_rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::upstream(&d, &sock_of(&sock));
-        std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
-        assert_eq!(release_token(), None);
-        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
-    });
-    let d = law_dir("lib-release-down");
-    let app = app_of(&d);
-    law(
-        &[
-            SLUG,
-            INSTALLED,
-            MINTED,
-            (
-                "GET /repos/acme/releases/installation",
-                200,
-                r#"{"id":77,"account":{"login":"acme"}}"#,
-            ),
-        ],
-        |f| {
-            let _env = Env::direct(&d);
-            std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
-            std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
-            assert_eq!(release_token(), Some("ghs_new".to_string()));
-            assert_eq!(f.count(MINTED.0), 1);
-        },
-    );
 }
 
 /// A refused mint of the host's own token is the end of the ask: the App
@@ -872,12 +852,12 @@ fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
         Sent::No,
         Cause::MintFailed,
     ))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(token_env().unwrap_err(), 1);
         assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
         assert_eq!(
-            f.count(MINTED.0),
+            f.count(MINTED_WITH_ID.0),
             0,
             "the App minted over a refused upstream ask"
         );
@@ -898,12 +878,12 @@ fn session_token_env_asks_the_app_nothing_when_its_mint_refuses() {
         Sent::No,
         Cause::MintFailed,
     ))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(session_token_env().unwrap_err(), 1);
         assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
         assert_eq!(
-            f.count(MINTED.0),
+            f.count(MINTED_WITH_ID.0),
             0,
             "the App minted over a refused upstream ask"
         );
@@ -924,7 +904,7 @@ fn session_token_env_asks_the_app_nothing_when_its_mint_refuses() {
 fn give_session_tokens_with_an_upstream_named_gives_the_container_its_mint_alone() {
     let d = law_dir("give-upstream");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         std::env::set_var("TEHAS_READ_ONLY", "1");
         std::env::set_var("GH_TOKEN", "ghs_of_the_host");
@@ -949,7 +929,7 @@ fn give_session_tokens_with_an_upstream_named_gives_the_container_its_mint_alone
             Some(tehas_ports::Scope::Cycle),
             "the frame did not carry the cycle's scope word"
         );
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App path asked GitHub"
@@ -973,7 +953,7 @@ fn give_session_tokens_with_an_upstream_named_gives_the_container_its_mint_alone
 fn give_session_tokens_on_a_host_that_keeps_the_adapter_mints_through_the_port() {
     let d = law_dir("give-served");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         // The adapter host stands for this home: the feature names it and
         // its program is in the home's libexec, beside the socket
@@ -1024,7 +1004,7 @@ fn give_session_tokens_with_a_refused_mint_keeps_nothing_and_names_the_cause() {
     ] {
         let d = law_dir("give-refuse");
         let (rig, sock) = rig_with(vec![Reply::No(fault)]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             std::env::set_var("GH_TOKEN", "ghs_stale_app");
             std::env::set_var(tehas_core::sandbox::CYCLE_TOKEN, "ghs_stale_cycle");
@@ -1062,7 +1042,7 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
     let d = law_dir("give-direct");
     let app = app_of(&d);
     let (rig, _sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::direct(&d);
         std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
         std::env::set_var("TEHAS_ADAPTER_RENEW_EVERY", "3600");
@@ -1079,7 +1059,7 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
             Some("ghs_new"),
             "the container's name does not hold the session's mint"
         );
-        let bodies = f.sent(MINTED.0);
+        let bodies = f.sent(MINTED_WITH_ID.0);
         assert_eq!(bodies.len(), 2, "one mint for each token");
         assert_eq!(
             bodies[0], "{}",
@@ -1088,7 +1068,7 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
         );
         assert_eq!(
             bodies[1],
-            Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false)
+            Narrowing::of("acme/widget", tehas_ports::Scope::Session, false)
                 .unwrap()
                 .body(),
             "the container's token was not minted on the cycle's body"
@@ -1116,7 +1096,7 @@ fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
 fn give_session_tokens_asks_nothing_again_inside_the_refusal_minute() {
     let d = law_dir("give-cooldown");
     let (rig, sock) = rig_with(vec![Reply::No(Fault::Unavailable(Sent::No))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(give_session_tokens("tehas dev").unwrap_err(), 1);
         assert_eq!(rig.ask().len(), 1, "the first give did not ask");
@@ -1163,7 +1143,8 @@ fn the_child_gives_the_session_tokens() {
 
 /// Without an upstream every ask answers as it did before the port
 /// existed: the App path mints each token into its own directory, the
-/// no flag ask with the empty body (#5118), and the check still checks.
+/// no flag ask with the empty body (#5118), and the check answers from
+/// the installation alone, minting nothing.
 #[test]
 fn the_direct_path_answers_every_ask_as_it_did() {
     let d = law_dir("direct-asks");
@@ -1171,39 +1152,34 @@ fn the_direct_path_answers_every_ask_as_it_did() {
     law(
         &[
             SLUG,
-            INSTALLED,
-            MINTED,
             (
-                "GET /repos/acme/releases/installation",
+                "GET /repos/acme/widget/installation",
                 200,
-                r#"{"id":77,"account":{"login":"acme"}}"#,
+                r#"{"id":77,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             ),
-            (
-                "GET /installation/repositories?per_page=100&page=1",
-                200,
-                r#"{"repositories":[{"full_name":"acme/widget","id":1}]}"#,
-            ),
+            MINTED_WITH_ID,
         ],
         |f| {
             let _env = Env::direct(&d);
             std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
-            std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
             assert_eq!(main(&words(&[])), 0, "the no flag ask");
             assert_eq!(main(&words(&["--cycle"])), 0, "--cycle");
             assert_eq!(main(&words(&["--session"])), 0, "--session");
-            assert_eq!(main(&words(&["--access"])), 0, "--access");
-            assert_eq!(main(&words(&["--release"])), 0, "--release");
-            assert_eq!(main(&words(&["--login"])), 0, "--login");
+            assert_eq!(main(&words(&["--read"])), 0, "--read");
             assert_eq!(main(&words(&["--cycle", "--check"])), 0, "--check");
             // The no flag ask is the host's own: it asks nothing, and
             // takes what the installation holds (#5118).
             let first = f
-                .sent(MINTED.0)
+                .sent(MINTED_WITH_ID.0)
                 .first()
                 .expect("the first mint body")
                 .clone();
             assert_eq!(first, "{}", "the no flag ask minted with a body: {first}");
-            assert_eq!(f.count(MINTED.0), 5, "one mint per ask that makes one");
+            assert_eq!(
+                f.count(MINTED_WITH_ID.0),
+                4,
+                "one mint per ask that makes one"
+            );
             assert!(f.count("GET /app") >= 1, "the login was never read");
             // Each token stands in its own directory.
             for t in [
@@ -1211,10 +1187,14 @@ fn the_direct_path_answers_every_ask_as_it_did() {
                 TokenDir::Cycle,
                 TokenDir::Session,
                 TokenDir::Access,
-                TokenDir::Release,
             ] {
                 assert!(kept_dir(&d, t).join("token").exists(), "{t:?}");
             }
+            // The check asked the installation and minted nothing.
+            assert!(
+                f.count("GET /repos/acme/widget/installation") >= 1,
+                "the check asked the installation"
+            );
         },
     );
 }
@@ -1300,7 +1280,7 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
     for (fault, cause) in cases {
         let d = law_dir("refusal");
         let (rig, sock) = rig_with(vec![Reply::No(fault)]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             // The cause rides the end in the host's own words.
             let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
@@ -1317,7 +1297,11 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
                 failed.trim().parse::<i64>().is_ok() && !failed.contains("ghs_"),
                 "{cause}: {failed}"
             );
-            assert_eq!(f.count(MINTED.0), 0, "{cause}: the App mint was asked");
+            assert_eq!(
+                f.count(MINTED_WITH_ID.0),
+                0,
+                "{cause}: the App mint was asked"
+            );
             // Inside the minute the next command asks nothing of the host.
             assert_eq!(main(&words(&["--cycle"])), 1, "{cause}");
             assert_eq!(rig.ask().len(), 1, "{cause}: asked again inside the minute");
@@ -1506,7 +1490,7 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
     // Upstream token kept, the instance turns direct: the App mints.
     let d = law_dir("cross-down");
     let (_rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         {
             let _env = Env::upstream(&d, &sock_of(&sock));
             assert_eq!(main(&words(&["--cycle"])), 0);
@@ -1514,12 +1498,13 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
         assert!(kept_dir(&d, TokenDir::Cycle).join(UPSTREAM_MARK).exists());
         let _env = Env::direct(&d);
         let app = app_of(&d);
-        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         let kept = kept_dir(&d, TokenDir::Cycle);
-        let got = token(&app, &kept, &kept, &narrowing).expect("the App mints its own");
+        let got =
+            token(&app, &kept, &kept, &narrowing, None, d.path()).expect("the App mints its own");
         assert_ne!(got, PLANTED, "the upstream token was handed out");
         assert_eq!(got, "ghs_new");
-        assert_eq!(f.count(MINTED.0), 1);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1);
         assert!(
             !kept.join(UPSTREAM_MARK).exists(),
             "the mark stands on a direct token"
@@ -1539,15 +1524,15 @@ fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
     // new token and the upstream reader hands nothing.
     let d = law_dir("direct-mark");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |_f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |_f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&kept).unwrap();
         fs::write(kept.join("token"), "ghs_upstream_cached").unwrap();
         fs::write(kept.join("token.expires"), (time::now() + 3600).to_string()).unwrap();
         fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
-        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
-        let got = token(&app, &kept, &kept, &narrowing).expect("the App mints");
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
+        let got = token(&app, &kept, &kept, &narrowing, None, d.path()).expect("the App mints");
         assert_eq!(got, "ghs_new");
         assert!(
             !kept.join(UPSTREAM_MARK).exists(),
@@ -1568,17 +1553,17 @@ fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
     // is a failure, and no token is handed out beside a foreign mark.
     let d = law_dir("direct-mark-stuck");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |_f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |_f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::DirBuilder::new()
             .recursive(true)
             .create(kept.join(UPSTREAM_MARK))
             .unwrap();
-        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         assert_eq!(
-            token(&app, &kept, &kept, &narrowing),
-            None,
+            token(&app, &kept, &kept, &narrowing, None, d.path()),
+            Err(1),
             "a token was handed out beside a mark that would not go"
         );
         assert!(
@@ -1628,7 +1613,7 @@ fn the_captured_error_and_every_error_text_hold_no_secret() {
     // A good ask: the token on standard output, nothing secret on error.
     let d = law_dir("secret-good");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, out, err) = ask_in_child(&[]);
         assert_eq!(rc, 0);
@@ -1996,7 +1981,7 @@ fn a_cause_outside_the_host_vocabulary_prints_one_fixed_word() {
 fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
     let d = law_dir("direct-keep-fails");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&kept).unwrap();
@@ -2005,10 +1990,10 @@ fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
         // The renewal cannot move its first new file into place: a
         // directory stands at the name it writes.
         fs::create_dir(kept.join("token.new")).unwrap();
-        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         assert_eq!(
-            token(&app, &kept, &kept, &narrowing),
-            None,
+            token(&app, &kept, &kept, &narrowing, None, d.path()),
+            Err(1),
             "a token was handed out beside a failing keep"
         );
         assert!(
@@ -2024,7 +2009,11 @@ fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
             kept.join("token.expires").exists(),
             "the renewal took the expiry away"
         );
-        assert_eq!(f.count(MINTED.0), 1, "the App did not mint the renewal");
+        assert_eq!(
+            f.count(MINTED_WITH_ID.0),
+            1,
+            "the App did not mint the renewal"
+        );
     });
 }
 
@@ -2038,7 +2027,7 @@ fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
 fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
     let d = law_dir("direct-atomic");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |_f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |_f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&kept).unwrap();
@@ -2049,9 +2038,11 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
             .status()
             .unwrap();
         assert!(made.success(), "the pipe could not be made");
-        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         let dir = kept.clone();
-        let renewal = std::thread::spawn(move || token(&app, &dir, &dir, &narrowing));
+        let pin_home = d.path().to_path_buf();
+        let renewal =
+            std::thread::spawn(move || token(&app, &dir, &dir, &narrowing, None, &pin_home));
         // The renewal reaches its first new file only past the point
         // where an old token could have been taken away: what the kept
         // token holds at that instant is what a reader would have seen.
@@ -2076,7 +2067,7 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
             Some("ghs_direct_old"),
             "the kept token was absent at the instant between the two kept files"
         );
-        assert_eq!(got.as_deref(), Some("ghs_new"), "the renewal failed");
+        assert_eq!(got, Ok("ghs_new".to_string()), "the renewal failed");
         assert_eq!(
             fs::read_to_string(kept.join("token")).unwrap().trim(),
             "ghs_new",
@@ -2112,13 +2103,13 @@ impl SetupRun {
     fn new(name: &str) -> SetupRun {
         // The answering host, the socket directory known to the person's
         // commands through the file bootstrap.sh writes for them.
-        SetupRun::built(name, vec![yes()], true, true, MINTED)
+        SetupRun::built(name, vec![yes()], true, true, MINTED_WITH_ID)
     }
 
     /// A run whose instance names no socket directory anywhere, in the
     /// file or in the settings: no adapter host is known to this run.
     fn hostless(name: &str) -> SetupRun {
-        SetupRun::built(name, Vec::new(), false, true, MINTED)
+        SetupRun::built(name, Vec::new(), false, true, MINTED_WITH_ID)
     }
 
     /// The direct path, with the App kept: instance.env holds the four
@@ -2138,7 +2129,7 @@ impl SetupRun {
     /// stands before the first run: the install makes it, as the first
     /// install does.
     fn install_stub(name: &str, replies: Vec<Reply>) -> SetupRun {
-        let run = SetupRun::built(name, replies, true, false, MINTED);
+        let run = SetupRun::built(name, replies, true, false, MINTED_WITH_ID);
         let exe = std::env::current_exe().unwrap().display().to_string();
         tehas_core::testing::write_exe(
             run.d.join("install.sh"),
@@ -2188,6 +2179,11 @@ impl SetupRun {
         if plant_shim {
             tehas_core::testing::write_exe(home.join("shim/gh"), "#!/bin/sh\nexit 0\n").unwrap();
         }
+        // The product checkout is there already, as install.sh leaves it:
+        // the laws drive the pin and the ids, not the clone. The stub git
+        // answers no rev-parse, so the fast forward leaves the checkout
+        // before its fetch would ask the road.
+        fs::create_dir_all(home.join("work/.git")).unwrap();
         // The store of the home, as install.sh leaves it, so the pin's
         // record is the run's own store call.
         fs::create_dir_all(home.join("libexec")).unwrap();
@@ -2531,7 +2527,7 @@ fn the_setup_run_stops_at_78_when_the_socket_directory_is_set_but_empty() {
 const MINTED_WRITE: (&str, u16, &str) = (
     "POST /app/installations/77/access_tokens",
     201,
-    r#"{"token":"ghs_new","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"write","issues":"write","pull_requests":"write"}}"#,
+    r#"{"token":"ghs_new","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"write","issues":"write","pull_requests":"write"},"repositories":[{"id":123456,"full_name":"acme/widget"}]}"#,
 );
 
 /// A setup run with `--upstream direct` takes the kept upstream lines
@@ -2723,7 +2719,7 @@ fn the_update_gate_records_the_deferred_ids_and_pin_through_the_mint() {
         "one mint served the ids and the pin"
     );
     assert_eq!(
-        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED_WITH_ID.0),
         0,
         "the App was entered neither for the mint nor for the pin"
     );
@@ -2929,7 +2925,7 @@ impl IdsRun {
         let fake = fake(&[
             SLUG,
             INSTALLED,
-            MINTED,
+            MINTED_WITH_ID,
             (
                 REPOSITORIES,
                 repositories,
@@ -3163,7 +3159,7 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
         "the record minted once through the port"
     );
     assert_eq!(
-        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED_WITH_ID.0),
         0,
         "the App was entered neither for the mint nor for the record"
     );
@@ -3276,7 +3272,7 @@ fn the_upstream_ids_record_ends_75_when_no_token_can_be_minted() {
         "the file stays as it was"
     );
     assert_eq!(
-        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED_WITH_ID.0),
         0,
         "the App was entered for a refused mint"
     );

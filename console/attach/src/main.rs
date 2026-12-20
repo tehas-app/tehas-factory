@@ -4,9 +4,12 @@
 //! tehas plan, tehas dev and the item store. It reads no setting save
 //! the one every opener reads: the adapter host's rule (the socket
 //! directory of the environment or of the dispatcher's drop in) says who
-//! answers the issue read of `issue`. The caller passes each other as a
-//! flag, the approval word (rule 5) among them. Only `issue` and
-//! `answer` hold GH_TOKEN and reach the network, through curl and gh, and they
+//! answers the issue read of `issue` and the fetches of `issue` and
+//! `answer`. The caller passes each other as a
+//! flag, the approval word (rule 5) among them. No verb holds a token:
+//! `issue` and `answer` bring down only what the site's own attachments
+//! answer lists, through the adapter host's socket as this program's own
+//! caller with read scope alone, and they
 //! read what was fetched through `sniff` and `unpack` run as a child with no
 //! environment (src/take.rs).
 //!
@@ -49,7 +52,9 @@
 //!     it. --approved is
 //!     the word `approved`, or the links of an outsider's issue are left out.
 //!     --attach is this program, run as the child that reads what was fetched.
-//!     GH_TOKEN goes to github.com on curl's standard input. Answers "why":
+//!     What the site's own attachments answer lists is brought down through
+//!     the adapter host's socket; anything else the text links is named left
+//!     out with its place in the text. Answers "why":
 //!     null, or the reason nothing may start.
 //!   attach answer <dir> <reply file> <comment id> --images 0|1 --files 0|1
 //!       --zips 0|1 --attach PATH
@@ -257,7 +262,6 @@ fn issue_verb(args: &[String]) {
     if let Err(e) = std::io::stdin().read_to_end(&mut data) {
         refuse("unreadable", &format!("standard input: {e}"));
     }
-    let token = std::env::var("GH_TOKEN").unwrap_or_default();
     let run = take::IssueRun {
         issue,
         dir,
@@ -267,10 +271,7 @@ fn issue_verb(args: &[String]) {
         wants: take::Wants::of(images, files, zips),
         data: &String::from_utf8_lossy(&data),
     };
-    let net = take::Children {
-        token: &token,
-        program,
-    };
+    let net = take::Children::new(program);
     let home = std::env::var_os("TEHAS_HOME")
         .filter(|h| !h.is_empty())
         .map(std::path::PathBuf::from);
@@ -309,7 +310,14 @@ fn operator_site(
         tehas_adapter_api::sockets::Socket::Console,
         Ok(None),
         home.and_then(|home| tehas_core::accounts::bot(home).1),
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup)
+            .or_else(|| {
+                tehas_adapter_api::direct::lender(
+                    tehas_core::features::release_entry_hosts(),
+                    None,
+                    &|why| eprintln!("attach: {why}, so the checker dials no host"),
+                )
+            }),
     )
     .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
     .map_err(|down| down.why)
@@ -324,18 +332,23 @@ fn answer_verb(args: &[String]) {
     let [dir, text, id] = pos.as_slice() else {
         usage("answer <dir> <reply file> <comment id> and its flags")
     };
-    let token = std::env::var("GH_TOKEN").unwrap_or_default();
     let run = take::AnswerRun {
         dir,
         text,
         id,
         wants: take::Wants::of(images, files, zips),
     };
-    let net = take::Children {
-        token: &token,
-        program,
-    };
-    let v = match take::answer(&run, &net) {
+    let net = take::Children::new(program);
+    let home = std::env::var_os("TEHAS_HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from);
+    let v = match take::answer_entry(
+        &run,
+        &net,
+        &tehas_core::features::env_lookup,
+        home.as_deref(),
+        &operator_site,
+    ) {
         Ok((new, left)) => json!({"why": null, "new": new, "left": left}),
         Err(why) => json!({"why": why, "new": "", "left": ""}),
     };

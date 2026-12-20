@@ -378,7 +378,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     );
     assert_eq!(
         raw(r#"keys_unsorted | join(" ")"#, &r.out),
-        "api tehas commit repo features flags millwright poll store"
+        "api tehas commit repo features flags millwright poll store project"
     );
     let r = api(&w, &[]);
     has(
@@ -637,6 +637,11 @@ fn an_argument_it_does_not_know_is_exit_64() {
 fn schema_every_sample_fits_it_and_it_names_every_field_the_command_prints() {
     let w = host_plain("schema");
     installed(&w, "v0.8.0+cb6912a");
+    // The store answers, with no id on record: the object the schema
+    // names field by field is the one the command prints. Where the
+    // store answers nothing at all the whole project is null, held to
+    // by its own law.
+    fresh_store_home(&w);
     let mut samples: Vec<PathBuf> = fs::read_dir(root().join("api"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -660,7 +665,14 @@ fn schema_every_sample_fits_it_and_it_names_every_field_the_command_prints() {
     let o = &r.out;
     let schema = read(&api_file("api.schema.json"));
     assert_eq!(fits(o), "");
-    assert_eq!(jq(".required", &schema), jq("keys_unsorted", o));
+    // Every key the command prints is named as required, save `project`:
+    // the id record is the one field the contract does not require (#5226).
+    assert_eq!(
+        jq(".required", &schema),
+        jq("[keys_unsorted[] | select(. != \"project\")]", o)
+    );
+    assert_eq!(jq(".required | index(\"project\")", &schema), "null");
+    assert_eq!(jq(".project | keys_unsorted", o), r#"["recorded"]"#);
     // The schema names every flag, and requires only a shipped feature's: a
     // building feature's key is outside the contract and may go.
     assert_eq!(
@@ -681,6 +693,56 @@ fn schema_every_sample_fits_it_and_it_names_every_field_the_command_prints() {
         ),
         jq(".flags | keys_unsorted", o)
     );
+}
+
+/// `project.recorded` is true when the store answers an id (#5226).
+#[test]
+fn project_recorded_is_true_when_the_store_answers_an_id() {
+    let w = host_plain("project-true");
+    installed(&w, "v0.8.0+cb6912a");
+    fresh_store_home(&w);
+    w.store_ok(&["project-pin", "123456789"]);
+    let r = api(&w, &["--json"]);
+    assert_eq!(raw(".project.recorded", &r.out), "true");
+    assert!(
+        !r.out.contains("123456789"),
+        "the id was printed: {}",
+        r.out
+    );
+}
+
+/// `project.recorded` is false when the store answers no id, and null
+/// when the store answers nothing at all.
+#[test]
+fn project_recorded_is_false_without_an_id_and_null_without_an_answer() {
+    let w = host_plain("project-false");
+    installed(&w, "v0.8.0+cb6912a");
+    fresh_store_home(&w);
+    let r = api(&w, &["--json"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(raw(".project.recorded", &r.out), "false");
+    // No store to answer: the whole project is null, not an object
+    // holding a null field.
+    let w = host_plain("project-null");
+    installed(&w, "v0.8.0+cb6912a");
+    let r = api(&w, &["--json"]);
+    assert_eq!(raw(".project", &r.out), "null");
+}
+
+/// The id bytes reach no printed line: neither the json object nor the
+/// person's lines hold them.
+#[test]
+fn the_id_itself_reaches_no_printed_line() {
+    let w = host_plain("project-noid");
+    installed(&w, "v0.8.0+cb6912a");
+    fresh_store_home(&w);
+    let id = "0123456789abcdef0123456789abcdef";
+    w.store_ok(&["project-pin", id]);
+    let r = api(&w, &["--json"]);
+    assert_eq!(raw(".project.recorded", &r.out), "true");
+    assert!(!r.out.contains(id), "the json holds the id: {}", r.out);
+    let r = api(&w, &[]);
+    assert!(!r.out.contains(id), "the lines hold the id: {}", r.out);
 }
 
 #[test]

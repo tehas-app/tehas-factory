@@ -1235,19 +1235,16 @@ mod tests {
     fn a_filed_address_with_a_line_end_in_it_is_not_filed() {
         let k = keep();
         for url in [
-            "https://github.com/acme\nwidget/issues/41",
-            "https://github.com/acme/widget/issues/41\n",
+            "https://fake.test/acme\nwidget/t/41",
+            "https://fake.test/acme/widget/t/41\n",
         ] {
             let ran = json!({"title": "Faster search", "url": url}).to_string();
             let doc = parsed(&outcome(0, "abc-123", &k, &ran, false).unwrap());
             assert!(doc.get("filed").is_none(), "{doc}");
         }
-        let ran = json!({"title": "T", "url": "https://github.com/acme/widget/issues/41"});
+        let ran = json!({"title": "T", "url": "https://fake.test/acme/widget/t/41"});
         let doc = parsed(&outcome(0, "abc-123", &k, &ran.to_string(), false).unwrap());
-        assert_eq!(
-            doc["filed"],
-            json!(["https://github.com/acme/widget/issues/41"])
-        );
+        assert_eq!(doc["filed"], json!(["https://fake.test/acme/widget/t/41"]));
     }
 
     const RUNNER_BLOCK: &str = "```pi-spec v1\n{\n  \"problem\": \"fast\"\n}\n```";

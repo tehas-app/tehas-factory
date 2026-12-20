@@ -1526,7 +1526,7 @@ mod tests {
     }
 
     impl Reports for EditedAfterRead {
-        fn take_reports(&mut self) -> Vec<Report> {
+        fn take_reports(&mut self) -> Got<Vec<Report>> {
             self.inner.take_reports()
         }
     }
@@ -1578,7 +1578,7 @@ mod tests {
         fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
             self.inner.attachments(no)
         }
-        fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+        fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
             self.inner.attachments_in(text)
         }
         fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {

@@ -114,6 +114,11 @@ pub struct Writer {
     /// (T4.7, Decided by the branch owner): the T4.6 pull request that
     /// types decide's actions onto `Mark` removes it.
     pub mark_of: MarkOf,
+    /// What the site's own reading of a list of whole addresses answers
+    /// for each (`Wiring::named_link`), judged as [`read_links`] judges
+    /// it; `Unread` where the reading may have failed, and `NoItem` where
+    /// no site is kept or the reading named no item.
+    pub named_link: NamedLink,
     /// The account a claim assigns: `Wiring::assignee` resolved. None
     /// assigns nobody.
     pub assignee: Option<tehas_ports::AccountId>,
@@ -145,6 +150,10 @@ pub struct Wiring {
     /// A marker as the site writes it, from the program's wiring: the
     /// comment's mapping names its markers with it.
     pub marker_text: MarkerText,
+    /// The site's reading of a list of whole addresses, from the
+    /// program's wiring: the reading's own answer for each address, and
+    /// the plan's end names what its turn filed with it.
+    pub named_link: NamedLink,
     /// `TEHAS_ASSIGNEE`'s account, resolved once by the program's wiring
     /// through the site's identity: None with no such setting, Err with
     /// why when it could not be resolved, and the claim then goes without
@@ -173,6 +182,18 @@ pub type MarkName = fn(&tehas_ports::Mark) -> String;
 /// The wiring's word for a marker as the site writes it. The comment
 /// mapping renders our markers back onto a comment's body with it.
 pub type MarkerText = fn(&tehas_ports::Marker) -> String;
+
+/// The whole-address reading lives in the ports beside the site it asks:
+/// the dispatcher keeps the names, so every caller reads them here as before.
+pub use tehas_ports::{read_links, LinkRead};
+
+/// The wiring's reading of a list of whole addresses: one reading of the
+/// site for the whole list, answering for each address in its place what
+/// one item of it the site names whole. With no site kept nothing is
+/// named, as an address no site names already names nothing. The site is
+/// asked once for a list of links, not once per link, and a reading that
+/// may have failed is asked again, never kept as no item.
+pub type NamedLink = std::sync::Arc<dyn Fn(&[String]) -> Vec<LinkRead> + Send + Sync>;
 
 pub use tehas_core::journal::Handles;
 

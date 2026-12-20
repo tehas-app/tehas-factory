@@ -435,10 +435,29 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
                         })
                 }
             };
+            // A row of a route is a row that could stand for it in a
+            // plan: a route that binds a taken or holder value is never
+            // planned, and is claimed only by a row binding such a value
+            // itself. The standing row of the pair, which binds the
+            // caller's taken login, thus claims the frozen collaborator
+            // read at its place no more than that read claims the
+            // standing row; the frozen read goes on under the root law
+            // as it always did (tehas-app/tehas-factory#5243).
+            let planned = !routes::is_ports_row(r);
             let own: Vec<&tehas_ports::Exact> = reach
                 .exact
                 .iter()
-                .filter(|row| at_place(row) && credential_of(row.credential) == r.credential)
+                .filter(|row| {
+                    at_place(row)
+                        && credential_of(row.credential) == r.credential
+                        && planned
+                            == !row.vars.values().any(|v| {
+                                matches!(
+                                    v.source,
+                                    tehas_ports::Source::Taken | tehas_ports::Source::Holder
+                                )
+                            })
+                })
                 .collect();
             if !own.is_empty() {
                 // The rows of the route are all the rows of its origin,
@@ -448,13 +467,13 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
                 // refused with the reason of the nearest.
                 let held: Vec<&tehas_ports::Exact> = own
                     .iter()
-                    .filter(|row| row_equal(r, row, &segs, &[]).is_none())
+                    .filter(|row| row_equal(r, row, &segs).is_none())
                     .copied()
                     .collect();
                 if held.is_empty() {
                     let why = own
                         .iter()
-                        .find_map(|row| row_equal(r, row, &segs, &[]))
+                        .find_map(|row| row_equal(r, row, &segs))
                         .expect("a row that is not the route says why");
                     return Some(format!("{}: {why}", at(r)));
                 }
@@ -486,11 +505,12 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
                             r.path.as_deref().unwrap_or("")
                         ));
                     }
-                } else if !held
-                    .iter()
-                    .flat_map(|row| row.methods.iter())
-                    .any(|m| m.split('.').next() == Some("credentials"))
-                {
+                } else if !held.iter().any(|row| {
+                    row.methods
+                        .iter()
+                        .any(|m| m.split('.').next() == Some("credentials"))
+                        || stands_under_the_standing_read(row)
+                }) {
                     return Some(format!(
                         "{}: a route that binds a taken or holder value rests on rows naming no credentials method",
                         at(r)
@@ -589,16 +609,41 @@ fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
     None
 }
 
+/// Whether `row` is the standing read's row a taken route may rest on:
+/// of the factory credential, of the standing port method alone, whose
+/// only taken value is the login `account-login`. The host reads such a
+/// row's answer itself, beside the credential rows (DS7 3.4,
+/// tehas-app/tehas-factory#5243), so a route that binds the taken login
+/// may rest on it where any other route would need a credentials method
+/// under it. Every other taken value on every other route rests on a
+/// credentials method as before.
+fn stands_under_the_standing_read(row: &tehas_ports::Exact) -> bool {
+    row.credential == tehas_ports::Class::Factory
+        && row.is_standing()
+        && row
+            .vars
+            .iter()
+            .any(|(name, v)| name == "account-login" && v.source == tehas_ports::Source::Taken)
+        && row
+            .vars
+            .values()
+            .filter(|v| {
+                matches!(
+                    v.source,
+                    tehas_ports::Source::Taken | tehas_ports::Source::Holder
+                )
+            })
+            .count()
+            == 1
+}
+
 /// Why route `r` of an exact row is not that row: path braces that do not
 /// stand at the row's positions with the kind and source the row gives
-/// them, a key the row does not name as it is, another credential, or a
-/// port method that names the route and stands outside the row (H4).
-fn row_equal(
-    r: &routes::Route,
-    row: &tehas_ports::Exact,
-    segs: &[&str],
-    named: &[&str],
-) -> Option<String> {
+/// them, a key the row does not name as it is, another credential, or an
+/// exact write that takes a value from the component (H4, H5). The
+/// naming methods are held by the walk that brings the row here
+/// (tehas-app/tehas-factory#5243).
+fn row_equal(r: &routes::Route, row: &tehas_ports::Exact, segs: &[&str]) -> Option<String> {
     let rs: Vec<&str> = row.path.split('/').skip(1).collect();
     for (x, y) in rs.iter().zip(segs) {
         let (Some(row_var), Some(route_var)) = (bound(x), bound(y)) else {
@@ -644,11 +689,6 @@ fn row_equal(
     {
         return Some("an exact write takes no value from the component".to_string());
     }
-    for m in named {
-        if !row.methods.iter().any(|x| x == m) {
-            return Some(format!("{m}: a port method of the route outside the row"));
-        }
-    }
     None
 }
 
@@ -678,6 +718,20 @@ fn credential_of(c: tehas_ports::Class) -> routes::Credential {
         tehas_ports::Class::None => routes::Credential::None,
         tehas_ports::Class::App => routes::Credential::App,
         tehas_ports::Class::Taken => routes::Credential::Taken,
+    }
+}
+
+/// The reach's class of the table's credential word: [`credential_of`]
+/// read the other way, one definition two callers. The vet tool asks
+/// the reach by the credential of the route it reads, never by the
+/// first row of the place (tehas-app/tehas-plugin-github#296).
+pub fn class_of(c: routes::Credential) -> tehas_ports::Class {
+    match c {
+        routes::Credential::Factory => tehas_ports::Class::Factory,
+        routes::Credential::Person => tehas_ports::Class::Person,
+        routes::Credential::None => tehas_ports::Class::None,
+        routes::Credential::App => tehas_ports::Class::App,
+        routes::Credential::Taken => tehas_ports::Class::Taken,
     }
 }
 

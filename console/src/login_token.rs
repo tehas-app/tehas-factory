@@ -1,0 +1,1264 @@
+//! A session's caller's token (#3426): a person's user token of the App
+//! that expires, which the caller gives on standard input and keeps
+//! fresh. The factory never renews it: the caller writes it again before
+//! it expires. It is kept for its login in the one place, the login's
+//! directory `state/adapter-logins/<login>`: the token, its end
+//! `token.expires` and the name git signs with `user`, each mode 600,
+//! each put in place in its own rename, the end first, so a keep that
+//! cannot write the end changes nothing. In directories only this
+//! account reads. The same directory is the mount source of the
+//! session's container, which reads the files read-only
+//! (console/core/src/sandbox.rs): the record and what the container
+//! reads are the same files, and nothing else holds a copy. The
+//! shapes of the tokens taken are the entry's, from the release's
+//! default entries (`token_shapes`), no constant of this program's, and
+//! only the shapes its entry marks as a person's (`person`) are taken.
+//! Where a line a person reads names the provider it speaks the entry's
+//! label. The token never goes on a command line, in an argument, in an
+//! environment or into a line this program prints.
+//!
+//! The person brings the token; nothing is minted here. Whose it is comes
+//! from one question: `me` of the identity port on a handle opened as the
+//! person, the brought token lent to that call alone and the factory's
+//! own credential never with it (console/adapter-api/src/lend.rs).
+//!
+//! A token is kept only while a session of its login runs: a session
+//! runs while it holds the login's session lock. The session makes the
+//! one place empty under that lock and waits for the first token, and
+//! its end removes it under the lock of the login's writes
+//! (console/ops/src/clean.rs), which every hand takes, so no write puts
+//! a token back after the end. A write asks whether a session runs only
+//! under that lock of the writes, first before it reads the token and
+//! again before it keeps it, so one writer's question is never taken by
+//! another for a session, and a session that ends in between keeps
+//! nothing: with no running session at either ask the token has nowhere
+//! to be kept, nothing is written, and the command ends 3. `tehasbot
+//! clean` and the start of a session remove what a session killed before
+//! its end left in the one place, so a dead session cannot shadow the
+//! next one.
+//!
+//!   console dev token <login> < token    check whose it is, then keep it
+//!
+//! Exit: 0 kept; 1 the provider could not be asked, the lock of the
+//! login's writes could not be taken, or the file could not be written;
+//! 3 no session of the login runs, the token kept for none; 64 not a
+//! login, no token, no token in a shape the entry marks as a person's, a
+//! token the provider does not take as the login's, or a token the
+//! answer says is another's; 78 the settings or the shipped entries.
+
+use std::env;
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tehas_core::accounts;
+use tehas_core::file::{self, Temp};
+use tehas_core::home::{Home, TokenDir};
+use tehas_core::lock::{self, Held, Probe};
+use tehas_core::plugin::vetted::{TokenRest, TokenShape};
+use tehas_core::sandbox::caller_login_ok;
+use tehas_ops::clean;
+use tehas_ports::{Got, Outcome};
+
+/// The most bytes of a token.
+const MAX: usize = 1024;
+
+/// How long a token whose caller named no end stands: a person's token
+/// of the shipped entries lives about eight hours, and the caller writes
+/// it again before it goes.
+const HORIZON: i64 = 8 * 3600;
+
+/// What names the login a token is, with one question to the provider:
+/// the login to ask as, the token lent to the asking, the login the
+/// answer says the token is whose.
+pub type Whose = dyn Fn(&str, &str) -> Got<String>;
+
+/// The provider's own words, read from its entry of the release's
+/// default entries: the label a person reads, and the shapes of the
+/// tokens the entry takes.
+pub struct Kind {
+    pub label: String,
+    pub shapes: Vec<TokenShape>,
+}
+
+/// The github entry's label and token shapes, from the shipped defaults.
+/// None when the entries hold no github entry that speaks both. Only the
+/// shapes the entry marks as a person's kind are taken: the list of
+/// shapes tells tokens apart, it does not say what a person may bring.
+pub fn kind() -> Option<Kind> {
+    crate::wiring::github_words().map(|(label, shapes)| Kind {
+        label,
+        shapes: shapes.into_iter().filter(|s| s.person).collect(),
+    })
+}
+
+/// The login as tehas folds it, when it can name a token directory.
+pub fn login_of(given: &str) -> Option<String> {
+    let folded = accounts::folded(given);
+    caller_login_ok(&folded).then_some(folded)
+}
+
+/// Whether `text` is a token of one of the `shapes` the entry names. The
+/// rest of the line is taken only where the prefix matches: a line
+/// shorter than a prefix is no token, never a panic.
+fn shaped(text: &[u8], shapes: &[TokenShape]) -> bool {
+    shapes.iter().any(|s| {
+        text.strip_prefix(s.prefix.as_bytes()).is_some_and(|rest| {
+            u64::from(s.least) <= text.len() as u64
+                && rest.iter().all(|b| match s.rest {
+                    TokenRest::Alnum => b.is_ascii_alphanumeric(),
+                    TokenRest::Word | TokenRest::Base64Url => {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+                    }
+                })
+        })
+    })
+}
+
+/// The token on `input`: one line of ASCII letters, digits, `_`, `-` and
+/// `.`, its end of line optional, in one of the shapes the entry names;
+/// a second line, when there is one, its end in epoch seconds. Err is
+/// the line for standard error, which never holds the token.
+pub fn read(input: impl Read, kind: &Kind) -> Result<(String, i64), String> {
+    let mut bytes = Vec::new();
+    input
+        .take((MAX + 40) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "could not read the token from standard input".to_string())?;
+    let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let text = text.strip_suffix(b"\r").unwrap_or(text);
+    let lines: Vec<&[u8]> = text.split(|b| *b == b'\n').collect();
+    let token = lines[0];
+    if kind.shapes.is_empty() {
+        return Err(format!(
+            "the {} entry names no such kind: a person brings only a user token of an App that expires",
+            kind.label
+        ));
+    }
+    if token.is_empty() {
+        return Err("no token on standard input".to_string());
+    }
+    let shaped_line = token
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if token.len() > MAX || !shaped_line || lines.len() > 2 {
+        return Err(
+            "not a token on standard input: one line of letters, digits, _, - and .".to_string(),
+        );
+    }
+    let until = match lines.get(1) {
+        None => tehas_core::time::now() + HORIZON,
+        Some(secs)
+            if !secs.is_empty() && secs.len() <= 12 && secs.iter().all(|c| c.is_ascii_digit()) =>
+        {
+            secs.iter()
+                .map(|c| i64::from(c - b'0'))
+                .fold(0, |sum, d| sum * 10 + d)
+        }
+        Some(_) => {
+            return Err(
+                "not a token on standard input: one line of letters, digits, _, - and ."
+                    .to_string(),
+            )
+        }
+    };
+    if until <= tehas_core::time::now() {
+        return Err(not_a_token(&kind.label));
+    }
+    if !shaped(token, &kind.shapes) {
+        return Err(not_a_token(&kind.label));
+    }
+    Ok((String::from_utf8_lossy(token).into_owned(), until))
+}
+
+/// The refusal of a line that is no token of the provider's kinds. It
+/// names the provider and no bytes of what was given.
+fn not_a_token(label: &str) -> String {
+    format!("not a {label} token on standard input: one of the shapes its entry names")
+}
+
+/// Whether `token` is `login`'s (folded), by one question to the
+/// provider. Err is the exit status and the line for standard error.
+pub fn belongs(
+    login: &str,
+    token: &str,
+    whose: &dyn Fn(&str, &str) -> Got<String>,
+    kind: &Kind,
+) -> Result<(), (u8, String)> {
+    match whose(login, token) {
+        Ok(theirs) if accounts::folded(&theirs) == login => Ok(()),
+        Ok(theirs) => Err((64, format!("the token is {theirs}'s, not {login}'s"))),
+        Err(Outcome::SignedOut | Outcome::Forbidden) => Err((
+            64,
+            format!(
+                "{} does not take the token given for {login}; it may have expired",
+                kind.label
+            ),
+        )),
+        Err(_) => Err((
+            1,
+            format!("{} could not be asked whose the token is", kind.label),
+        )),
+    }
+}
+
+/// `dir` as a directory of this account that only it reads: made with mode
+/// 700 when `make`, or narrowed to it. A link or anything else at its name
+/// is refused.
+fn private_dir(dir: &Path, make: bool) -> io::Result<()> {
+    if make {
+        match fs::DirBuilder::new().mode(0o700).create(dir) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
+    let m = fs::symlink_metadata(dir)?;
+    let me = tehas_core::sandbox::user();
+    let me = me.split(':').next().and_then(|u| u.parse().ok());
+    if !m.is_dir() || me != Some(m.uid()) {
+        return Err(io::Error::other(format!(
+            "{} is not a directory of this account",
+            dir.display()
+        )));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// The one place of `login`'s token, made as a directory only this
+/// account reads: the record of its caller's token and the mount source
+/// of its session's container, the same two files for both.
+pub fn open(home: &Home, login: &str) -> io::Result<()> {
+    ensure_logins(home)?;
+    private_dir(&home.login_token_dir(login), true)
+}
+
+/// Keeps `token` as `login`'s in the one place, beside its end and the
+/// name git signs it with (the one word of
+/// [`tehas_ops::github::GIT_ACCESS_TOKEN`], as the App's token carries
+/// beside its own): the end goes first, then the name, and the token
+/// itself last, each put in place in its own rename, so the session and
+/// its container read the old files or the new ones, never half. A keep
+/// that cannot write the end changes nothing, none ever puts a new token
+/// beside the old end, and no session finds a new token whose name is
+/// not there: a token not kept leaves the one before it. The token file.
+pub fn keep(home: &Home, login: &str, token: &str, until: i64) -> io::Result<PathBuf> {
+    ensure_logins(home)?;
+    let dir = home.login_token_dir(login);
+    private_dir(&dir, true)?;
+    file::write_atomic(
+        &dir.join("token.expires"),
+        format!("{until}\n").as_bytes(),
+        0o600,
+        &Temp::Unique,
+    )?;
+    file::write_atomic(
+        &dir.join("user"),
+        format!("{}\n", tehas_ops::github::GIT_ACCESS_TOKEN).as_bytes(),
+        0o600,
+        &Temp::Unique,
+    )?;
+    file::write_atomic(
+        &dir.join("token"),
+        format!("{token}\n").as_bytes(),
+        0o600,
+        &Temp::Unique,
+    )?;
+    Ok(dir.join("token"))
+}
+
+/// The token kept for `login` in the one place, when one is there and is
+/// a token, with its end.
+pub fn kept(home: &Home, login: &str, kind: &Kind) -> Option<(String, i64)> {
+    let dir = home.login_token_dir(login);
+    let whole = fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
+    let text = fs::read(dir.join("token")).ok().filter(|_| whole)?;
+    let (token, _) = read(text.as_slice(), kind).ok()?;
+    let until = fs::read_to_string(dir.join("token.expires")).ok()?;
+    let until = until.trim();
+    if until.is_empty() || until.len() > 12 || !until.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    until.parse::<i64>().ok().map(|u| (token, u))
+}
+
+/// The directory of the logins' locks made, as every taker of one of
+/// them makes it first: `state/adapter-logins`, mode 700.
+fn ensure_logins(home: &Home) -> io::Result<()> {
+    fs::create_dir_all(home.state_dir())?;
+    private_dir(&home.token_dir(TokenDir::Logins), true)
+}
+
+/// The lock of the one session that acts with `login`'s token, taken now
+/// or not at all: `state/adapter-logins/<login>.lock`, never through a
+/// link. None when another holds it. Err is the line for standard error.
+pub fn lock(home: &Home, login: &str) -> Result<Option<Held>, String> {
+    ensure_logins(home).map_err(|e| e.to_string())?;
+    clean::take_login_session_lock(home, login)
+}
+
+/// Whether a session of `login` runs: it holds the login's session lock.
+fn running(home: &Home, login: &str) -> bool {
+    lock::probe(&clean::login_session_lock(home, login)) == Probe::Held
+}
+
+/// A session that acts as a login: its lock held, the one place made
+/// empty and filled with its caller's first token. What stands there goes
+/// when the session ends, or when this drops first.
+#[derive(Debug)]
+pub struct Session {
+    home: Home,
+    login: String,
+    lock: Option<Held>,
+}
+
+impl Session {
+    /// The end: the one place removed under the lock of the login's
+    /// writes, which stays held until the session lock is given back:
+    /// a give waiting on that lock asks under it and finds no session
+    /// running, so nothing comes back after the end. True when nothing
+    /// stays.
+    pub fn end(mut self) -> bool {
+        self.close()
+    }
+
+    /// The end of the one place: the writes' lock taken, the removal
+    /// under it, the session lock given back while the writes' lock is
+    /// still held, and the writes given back last. When the writes'
+    /// lock cannot be taken, the session lock goes first and the
+    /// removal follows: a give that could take the writes' lock asks
+    /// then and finds no session.
+    fn close(&mut self) -> bool {
+        match clean::login_write_lock(&self.home, &self.login) {
+            Ok(writes) => {
+                let gone = clean::remove_login_token_under(&self.home, &self.login, &writes);
+                self.lock = None;
+                drop(writes);
+                gone
+            }
+            Err(_) => {
+                self.lock = None;
+                clean::remove_login_token(&self.home, &self.login)
+            }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.lock.is_some() {
+            let _ = self.close();
+        }
+    }
+}
+
+/// The start of a session that acts as `login`: what sessions killed
+/// before their end left is removed, the login's lock taken, the one
+/// place made empty, and the caller's first token waited for up to
+/// `wait` and checked with the provider; what was found stands in the
+/// one place, which its container mounts. The wait asks `stop` at each
+/// of its turns and ends the session through its one end when stopped.
+/// Err is the exit status, said: 78 another session of the login is
+/// open or a directory cannot be made; 64 no token was given in time,
+/// or the provider does not take it as the login's; 1 the provider
+/// could not be asked; 130 the wait was stopped. What was made goes
+/// with the Err.
+pub fn start(
+    home: &Home,
+    login: &str,
+    wait: Duration,
+    whose: &Whose,
+    kind: &Kind,
+    stop: &dyn Fn() -> bool,
+) -> Result<Session, u8> {
+    // What a session killed before its end left in the one place goes
+    // first: its login's lock stands unheld, as `tehasbot clean` asks.
+    for (shown, gone) in clean::sweep_login_tokens(home, false) {
+        if gone {
+            tehas_core::outln!("tehas dev: removed {shown}, a caller's token no session holds");
+        } else {
+            eprintln!("tehas dev: could not remove {shown}, a caller's token no session holds");
+        }
+    }
+    // Under the lock of the writes, and while no session of the login
+    // can be answered for: the one place is made empty before the
+    // session's lock is taken, so no keep is ever emptied after it.
+    let dir = home.login_token_dir(login);
+    let made_empty = |e: &dyn std::fmt::Display| -> u8 {
+        eprintln!("tehas dev: {} could not be made empty: {e}", dir.display());
+        78
+    };
+    {
+        ensure_logins(home).map_err(|e| made_empty(&e))?;
+        let _writes = clean::login_write_lock(home, login).map_err(|e| made_empty(&e))?;
+        if running(home, login) {
+            eprintln!("tehas dev: a session that acts as {login} is open, not starting another");
+            return Err(78);
+        }
+        if fs::remove_dir_all(&dir).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+            || fs::symlink_metadata(&dir).is_ok()
+        {
+            return Err(made_empty(&"what stands there could not be removed"));
+        }
+    }
+    let held = match lock(home, login) {
+        Ok(Some(held)) => held,
+        Ok(None) => {
+            eprintln!("tehas dev: a session that acts as {login} is open, not starting another");
+            return Err(78);
+        }
+        Err(why) => {
+            eprintln!("tehas dev: {why}");
+            return Err(78);
+        }
+    };
+    let session = Session {
+        home: home.clone(),
+        login: login.to_string(),
+        lock: Some(held),
+    };
+    // The session's lock is held: a keep can now be answered for, and
+    // nothing empties what one stands in.
+    if open(home, login).is_err() {
+        return Err(made_empty(&"the directory could not be made"));
+    }
+    let secs = wait.as_secs();
+    tehas_core::outln!(
+        "tehas dev: waiting up to {secs} seconds for the token of {login}: its caller gives it to console dev token {login}"
+    );
+    let deadline = Instant::now() + wait;
+    let (token, _) = loop {
+        if stop() {
+            // A caught signal during the wait: the session goes through
+            // its one end and the command answers 130.
+            session.end();
+            tehas_core::outln!("tehas dev: stopped while waiting for the token of {login}");
+            return Err(130);
+        }
+        if let Some(found) = kept(home, login, kind) {
+            break found;
+        }
+        if Instant::now() >= deadline {
+            eprintln!(
+                "tehas dev: no token of {login} was given within {secs} seconds, not starting a session"
+            );
+            return Err(64);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    belongs(login, &token, whose, kind).map_err(|(rc, why)| {
+        eprintln!("tehas dev: {why}, not starting a session");
+        rc
+    })?;
+    Ok(session)
+}
+
+/// `console dev token <login>`, the token on standard input.
+pub fn command(given: &str, whose: impl FnOnce(&str) -> Option<Box<Whose>>) -> u8 {
+    let say = |line: &str| eprintln!("console dev token: {line}");
+    let Some(login) = login_of(given) else {
+        // Never the word itself: who mistypes a token into the login's
+        // place must not see it back on the screen.
+        say("not a GitHub login: the word given in its place names none");
+        return 64;
+    };
+    if let Err(rc) = crate::settings::loaded(&["TEHAS_REPO"]) {
+        return rc;
+    }
+    let Some(home) = Home::from_env() else {
+        say("TEHAS_HOME is not set");
+        return 78;
+    };
+    let Some(kind) = kind() else {
+        say("the release's default entries name no provider and no token shapes");
+        return 78;
+    };
+    // Whether a session of the login runs, asked under the lock of the
+    // login's writes, as the write asks again; given back before the
+    // token is read or the provider asked. With none running the token
+    // has nowhere to be kept.
+    match ask_session(&home, &login) {
+        Ok(true) => {}
+        Ok(false) => {
+            say(&no_session(&login));
+            return 3;
+        }
+        Err(e) => {
+            say(&format!(
+                "could not ask whether a session acts as {login}: {e}"
+            ));
+            return 1;
+        }
+    };
+    let (token, until) = match read(io::stdin().lock(), &kind) {
+        Ok(found) => found,
+        Err(why) => {
+            say(&why);
+            return 64;
+        }
+    };
+    let Some(whose) = whose(&env::var("TEHAS_REPO").unwrap_or_default()) else {
+        say("TEHAS_REPO is not owner/name");
+        return 78;
+    };
+    if let Err((rc, why)) = belongs(&login, &token, &*whose, &kind) {
+        say(&why);
+        return rc;
+    }
+    match write_kept(&home, &login, &token, until) {
+        Ok(Some(file)) => {
+            tehas_core::outln!(
+                "console dev token: kept the token of {login} in {}",
+                file.display()
+            );
+            0
+        }
+        Ok(None) => {
+            say(&no_session(&login));
+            3
+        }
+        Err(e) => {
+            say(&format!("could not keep the token of {login}: {e}"));
+            1
+        }
+    }
+}
+
+/// The person's line for a token with nowhere to be kept: it names that
+/// no session of the login runs.
+fn no_session(login: &str) -> String {
+    format!("no session of {login} runs, the token is kept for none")
+}
+
+/// Whether a session of `login` runs: it holds the login's session lock,
+/// asked under the lock of the login's writes, which the session's end
+/// holds while it removes. The answer is given back before the token is
+/// read or the provider asked, so no writer's question is ever taken by
+/// another for a session.
+fn ask_session(home: &Home, login: &str) -> io::Result<bool> {
+    ensure_logins(home)?;
+    match clean::login_write_lock(home, login) {
+        Ok(_writes) => Ok(running(home, login)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`keep`] under the lock of the login's writes, which the session's
+/// end holds while it removes the one place. The session is asked again
+/// under that lock and the keep obeys that second answer. Ok(None): the
+/// second ask found none running, as one that ended while the token was
+/// on its way, and nothing was written.
+fn write_kept(home: &Home, login: &str, token: &str, until: i64) -> io::Result<Option<PathBuf>> {
+    ensure_logins(home)?;
+    let _writes = clean::login_write_lock(home, login)?;
+    if !running(home, login) {
+        return Ok(None);
+    }
+    keep(home, login, token, until).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tehas_core::testdir::TestDir;
+    use tehas_ports::{Passing, Sent};
+
+    fn mode(p: &Path) -> u32 {
+        fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// A kind of the shipped shapes: the entry's words, and one shape of
+    /// letters and digits of at least sixteen, marked as a person's kind.
+    fn kind() -> Kind {
+        Kind {
+            label: "GitHub".to_string(),
+            shapes: vec![TokenShape {
+                prefix: "ghu_".to_string(),
+                rest: TokenRest::Alnum,
+                least: 16,
+                person: true,
+            }],
+        }
+    }
+
+    fn one(text: &[u8]) -> Result<String, String> {
+        read(text, &kind()).map(|(token, _)| token)
+    }
+
+    #[test]
+    fn a_login_is_folded_and_must_name_one_directory() {
+        assert_eq!(login_of("Alice").as_deref(), Some("alice"));
+        assert_eq!(login_of("a-b").as_deref(), Some("a-b"));
+        for bad in ["", "../a", "a/b", "-a", "a.b", "a b"] {
+            assert_eq!(login_of(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_is_one_line_and_the_refusal_never_holds_it() {
+        assert_eq!(
+            one(b"ghu_abc123def456789\n").unwrap(),
+            "ghu_abc123def456789"
+        );
+        assert_eq!(one(b"ghu_abc123def456789").unwrap(), "ghu_abc123def456789");
+        assert_eq!(
+            one(b"ghu_abc123def456789\r\n").unwrap(),
+            "ghu_abc123def456789"
+        );
+        assert_eq!(one(b"").unwrap_err(), "no token on standard input");
+        assert_eq!(one(b"\n").unwrap_err(), "no token on standard input");
+        let long = "a".repeat(MAX + 1);
+        for bad in [
+            "ghu_abc123def456789\nghu_abc123def456789\n",
+            "ghu abc123def456789\n",
+            "ghu_\"x123def456789\n",
+            "ghu_\\x123def456789\n",
+            "ghu_é123def456789\n",
+            long.as_str(),
+        ] {
+            let why = one(bad.as_bytes()).unwrap_err();
+            assert!(why.starts_with("not a token"), "{bad:?}: {why}");
+            assert!(!why.contains("ghu_"), "{why}");
+        }
+        let longest = format!("ghu_{}", "a".repeat(MAX - 4));
+        assert_eq!(one(longest.as_bytes()).unwrap().len(), MAX);
+    }
+
+    #[test]
+    fn a_token_stands_in_the_shape_the_entry_names_and_takes_its_end() {
+        // The second line, when the caller knows it: the token's end.
+        let (token, until) = read(
+            format!("ghu_abc123def456789\n{}\n", tehas_core::time::now() + 60).as_bytes(),
+            &kind(),
+        )
+        .unwrap();
+        assert_eq!(token, "ghu_abc123def456789");
+        assert!(until > tehas_core::time::now());
+        // A token of another shape, too short or of another kind, is
+        // refused; the refusal names the provider and not the bytes.
+        for other in [
+            "ghp_classiclongenough",
+            "ghs_app",
+            "abc1234567890123",
+            "GHU_abc123def456789",
+            "ghu_short",
+        ] {
+            let why = one(format!("{other}\n").as_bytes()).unwrap_err();
+            assert_eq!(
+                why, "not a GitHub token on standard input: one of the shapes its entry names",
+                "{other}"
+            );
+            assert!(!why.contains(other), "{why}");
+        }
+        // An end already gone is no token either.
+        assert!(one(b"ghu_abc123def456789\n1\n").is_err());
+    }
+
+    /// Only the kind a person may bring is taken: the shape its entry
+    /// marks, the user token of the App that expires. Of two shapes the
+    /// entry carries, the read of a brought token takes the marked one
+    /// and refuses the rest in the entry's own words, naming no bytes.
+    #[test]
+    fn only_a_user_token_of_an_app_that_expires_is_taken() {
+        let marked = TokenShape {
+            prefix: "per_".to_string(),
+            rest: TokenRest::Alnum,
+            least: 16,
+            person: true,
+        };
+        let unmarked = TokenShape {
+            prefix: "tok_".to_string(),
+            rest: TokenRest::Alnum,
+            least: 16,
+            person: false,
+        };
+        let kind = Kind {
+            label: "Fixture".to_string(),
+            shapes: vec![marked.clone()],
+        };
+        let long = "a".repeat(16);
+        let token = format!("{}{}", marked.prefix, long);
+        assert_eq!(
+            read(format!("{token}\n").as_bytes(), &kind).unwrap().0,
+            token,
+            "the marked shape, the person's kind, is taken"
+        );
+        for other in [
+            format!("{}{}", unmarked.prefix, long),
+            format!("{}{}", marked.prefix, "a".repeat(8)),
+            format!("{}{}", marked.prefix.to_uppercase(), long),
+            format!("{}{}", unmarked.prefix.to_uppercase(), long),
+        ] {
+            let why = read(format!("{other}\n").as_bytes(), &kind).unwrap_err();
+            assert_eq!(
+                why,
+                format!(
+                    "not a {} token on standard input: one of the shapes its entry names",
+                    kind.label
+                ),
+                "{other}"
+            );
+            assert!(!why.contains(&other), "{why}");
+        }
+    }
+
+    /// A shape the entry carries but does not mark is no kind a person
+    /// may bring: the list of shapes tells tokens apart, the mark says
+    /// what a person may bring. Over the shapes the release ships, every
+    /// token of an unmarked shape is a shaped token of the entry and is
+    /// refused by the read of a brought one, in the entry's own words.
+    /// An entry that marks none refuses every token with the line that
+    /// says it names no such kind.
+    #[test]
+    fn a_shape_without_the_mark_is_refused() {
+        let (label, shapes) = crate::wiring::github_words()
+            .expect("the release ships the github entry and its shapes");
+        assert!(!shapes.is_empty());
+        let marked: Vec<TokenShape> = shapes.iter().filter(|s| s.person).cloned().collect();
+        assert!(
+            !marked.is_empty(),
+            "the shipped entry marks the kind a person may bring"
+        );
+        let kind = Kind {
+            label: label.clone(),
+            shapes: marked,
+        };
+        for s in shapes.iter().filter(|s| !s.person) {
+            let token = format!("{}{}", s.prefix, "a".repeat(usize::from(s.least)));
+            assert!(
+                shaped(token.as_bytes(), &shapes),
+                "{token} is a shape the entry carries"
+            );
+            let why = read(format!("{token}\n").as_bytes(), &kind).unwrap_err();
+            assert_eq!(
+                why,
+                format!("not a {label} token on standard input: one of the shapes its entry names"),
+                "an unmarked shape is refused though the entry names it"
+            );
+            assert!(!why.contains(&token), "{why}");
+        }
+        let none = Kind {
+            label: label.clone(),
+            shapes: Vec::new(),
+        };
+        assert_eq!(
+            read(&b"per_anythinglong0000\n"[..], &none).unwrap_err(),
+            format!(
+                "the {label} entry names no such kind: a person brings only a user token of an App that expires"
+            )
+        );
+    }
+
+    /// A line shorter than a shape's prefix is no token and never a panic,
+    /// across the shapes the release ships: the rest of a line is taken
+    /// only where its prefix matches.
+    #[test]
+    fn a_line_shorter_than_a_shape_is_refused_and_never_panics() {
+        // The shapes of the entry before the mark's filter: this law
+        // speaks of every shape the release ships, marked or not, so it
+        // takes them where they stand, not through the person's kind.
+        let shipped = crate::wiring::github_words()
+            .expect("the release ships the github entry and its shapes")
+            .1;
+        assert!(!shipped.is_empty());
+        assert!(!shaped(b"", &shipped));
+        let shortest = shipped.iter().map(|s| s.prefix.len()).min().unwrap();
+        for len in 1..shortest {
+            assert!(!shaped(&vec![b'g'; len], &shipped), "a line of {len} g's");
+        }
+        for s in &shipped {
+            let short = &s.prefix.as_bytes()[..s.prefix.len() - 1];
+            assert!(!shaped(short, &shipped), "one byte shy of {}", s.prefix);
+        }
+        // The read of such a line is a refusal, not a panic.
+        assert_eq!(
+            one(b"ab").unwrap_err(),
+            "not a GitHub token on standard input: one of the shapes its entry names"
+        );
+    }
+
+    #[test]
+    fn a_token_belongs_when_the_provider_names_its_login_asked_once() {
+        let asked = Cell::new(0);
+        let answer = |a: Got<String>| {
+            let asked = &asked;
+            move |login: &str, token: &str| {
+                assert_eq!((login, token), ("alice", "ghu_t"));
+                asked.set(asked.get() + 1);
+                a.clone()
+            }
+        };
+        assert_eq!(
+            belongs("alice", "ghu_t", &answer(Ok("Alice".into())), &kind()),
+            Ok(())
+        );
+        assert_eq!(asked.get(), 1);
+        assert_eq!(
+            belongs("alice", "ghu_t", &answer(Ok("bob".into())), &kind()),
+            Err((64, "the token is bob's, not alice's".to_string()))
+        );
+        for refused in [Outcome::SignedOut, Outcome::Forbidden] {
+            let (rc, why) = belongs("alice", "ghu_t", &answer(Err(refused)), &kind()).unwrap_err();
+            assert_eq!(rc, 64);
+            assert!(why.contains("does not take"), "{why}");
+        }
+        let gone = Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        };
+        assert_eq!(
+            belongs("alice", "ghu_t", &answer(Err(gone)), &kind())
+                .unwrap_err()
+                .0,
+            1
+        );
+        assert_eq!(asked.get(), 5);
+    }
+
+    #[test]
+    fn a_token_is_kept_in_one_rename_in_directories_only_this_account_reads() {
+        let d = TestDir::new("login-token-keep");
+        let home = Home::new(d.path());
+        let file = keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        assert_eq!(file, home.login_token_dir("alice").join("token"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ghu_abc123def456789\n");
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(
+            fs::read_to_string(home.login_token_dir("alice").join("token.expires")).unwrap(),
+            "4102444800\n"
+        );
+        assert_eq!(mode(&home.login_token_dir("alice")), 0o700);
+        // A rewrite replaces it whole and leaves no file beside it.
+        let before = fs::metadata(&file).unwrap().ino();
+        keep(&home, "alice", "ghu_two000000000000", 4102444800).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ghu_two000000000000\n");
+        assert_ne!(fs::metadata(&file).unwrap().ino(), before);
+        let mut names: Vec<_> = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["token", "token.expires", "user"]);
+        let found = kept(&home, "alice", &kind());
+        assert_eq!(
+            found.map(|(t, _)| t).as_deref(),
+            Some("ghu_two000000000000")
+        );
+        assert_eq!(kept(&home, "bob", &kind()), None);
+    }
+
+    #[test]
+    fn a_wider_directory_is_narrowed_and_a_link_is_refused() {
+        let d = TestDir::new("login-token-dirs");
+        let home = Home::new(d.path());
+        open(&home, "alice").unwrap();
+        let logins = home.token_dir(TokenDir::Logins);
+        fs::set_permissions(&logins, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(
+            home.login_token_dir("alice"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        assert_eq!(mode(&logins), 0o700);
+        assert_eq!(mode(&home.login_token_dir("alice")), 0o700);
+        // A link at a login's name is no directory of this account: it is
+        // refused, and nothing of what it points to is touched.
+        let elsewhere = d.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, logins.join("bob")).unwrap();
+        assert!(open(&home, "bob").is_err());
+        assert!(keep(&home, "bob", "ghu_b0000000000000", 4102444800).is_err());
+        assert!(!elsewhere.join("token").exists());
+        assert_eq!(kept(&home, "bob", &kind()), None);
+    }
+
+    #[test]
+    fn what_is_kept_for_a_login_is_removed_whole_and_its_lock_taken_once() {
+        let d = TestDir::new("login-token-remove");
+        let home = Home::new(d.path());
+        let held = lock(&home, "alice").unwrap();
+        assert!(held.is_some());
+        assert!(running(&home, "alice"));
+        open(&home, "alice").unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        assert!(clean::remove_login_token(&home, "alice"));
+        assert!(!home.login_token_dir("alice").exists());
+        assert!(clean::remove_login_token(&home, "alice"));
+        assert!(home.token_dir(TokenDir::Logins).join("alice.lock").exists());
+        drop(held);
+        assert!(!running(&home, "alice"));
+    }
+
+    #[test]
+    fn a_write_waits_for_the_end_and_puts_nothing_back_into_the_container() {
+        let d = TestDir::new("login-token-end");
+        let home = Home::new(d.path());
+        // A session of the login runs: its lock is held, and its caller's
+        // first token stands in the one place.
+        let session = lock(&home, "alice").unwrap().unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        assert_eq!(
+            kept(&home, "alice", &kind()).map(|(t, _)| t).as_deref(),
+            Some("ghu_abc123def456789")
+        );
+        // The session runs, and its end has begun: it holds the writes'
+        // lock while it removes.
+        let ending = clean::login_write_lock(&home, "alice").unwrap();
+        let writer = std::thread::spawn({
+            let home = home.clone();
+            move || write_kept(&home, "alice", "ghu_two000000000000", 4102444800)
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        drop(session); // the session ends while the write waits for the lock
+        drop(ending);
+        // The keep asks again under the lock of the writes: none runs, so
+        // nothing is kept, and the one place holds only the token it had.
+        assert!(matches!(writer.join().unwrap(), Ok(None)));
+        assert_eq!(
+            kept(&home, "alice", &kind()).map(|(t, _)| t).as_deref(),
+            Some("ghu_abc123def456789")
+        );
+    }
+
+    #[test]
+    fn the_session_lock_is_never_taken_through_a_link() {
+        let d = TestDir::new("login-token-lock-link");
+        let home = Home::new(d.path());
+        let logins = home.token_dir(TokenDir::Logins);
+        fs::create_dir_all(&logins).unwrap();
+        let elsewhere = d.path().join("elsewhere.lock");
+        std::os::unix::fs::symlink(&elsewhere, logins.join("alice.lock")).unwrap();
+        assert!(lock(&home, "alice").is_err());
+        assert!(!elsewhere.exists());
+        // A link to a file that is there: refused the same, the file as it was.
+        fs::write(&elsewhere, "left\n").unwrap();
+        assert!(lock(&home, "alice").is_err());
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "left\n");
+        // A session's start through it is refused, and makes nothing.
+        let never = || false;
+        let start = start(
+            &home,
+            "alice",
+            Duration::ZERO,
+            &whose_is("alice"),
+            &kind(),
+            &never,
+        );
+        assert_eq!(start.unwrap_err(), 78);
+        assert!(!home.login_token_dir("alice").exists());
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "left\n");
+    }
+
+    fn whose_is(login: &'static str) -> impl Fn(&str, &str) -> Got<String> {
+        move |_: &str, _: &str| Ok(login.to_string())
+    }
+
+    #[test]
+    fn a_session_waits_for_its_first_token_and_its_end_removes_it() {
+        let d = TestDir::new("login-token-session");
+        let home = Home::new(d.path());
+        let never = || false;
+        // A session killed before its end left bob's in the one place;
+        // nobody holds his lock.
+        keep(&home, "bob", "ghu_bob0000000000000", 4102444800).unwrap();
+        let writer = {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                for _ in 0..500 {
+                    if running(&home, "alice") {
+                        return write_kept(&home, "alice", "ghu_one0000000000000", 4102444800)
+                            .is_ok_and(|f| f.is_some());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                false
+            })
+        };
+        let s = start(
+            &home,
+            "alice",
+            Duration::from_secs(10),
+            &whose_is("Alice"),
+            &kind(),
+            &|| false,
+        )
+        .unwrap();
+        assert!(writer.join().unwrap());
+        // The killed session's one place went with the start's sweep.
+        assert!(!home.login_token_dir("bob").exists());
+        // The session and its container read the same two files.
+        assert_eq!(
+            kept(&home, "alice", &kind()).map(|(t, _)| t).as_deref(),
+            Some("ghu_one0000000000000")
+        );
+        assert_eq!(
+            fs::read_to_string(home.login_token_dir("alice").join("token")).unwrap(),
+            "ghu_one0000000000000\n"
+        );
+        // A second session of the login is refused, and takes nothing.
+        let again = start(
+            &home,
+            "alice",
+            Duration::ZERO,
+            &whose_is("alice"),
+            &kind(),
+            &never,
+        );
+        assert_eq!(again.unwrap_err(), 78);
+        assert_eq!(
+            kept(&home, "alice", &kind()).map(|(t, _)| t).as_deref(),
+            Some("ghu_one0000000000000")
+        );
+        assert!(s.end());
+        assert!(!home.login_token_dir("alice").exists());
+        assert!(!running(&home, "alice"));
+    }
+
+    #[test]
+    fn a_session_given_no_token_or_another_logins_ends_with_nothing_left() {
+        let d = TestDir::new("login-token-refused");
+        let home = Home::new(d.path());
+        let never = || false;
+        let none = start(
+            &home,
+            "alice",
+            Duration::ZERO,
+            &whose_is("alice"),
+            &kind(),
+            &never,
+        );
+        assert_eq!(none.unwrap_err(), 64);
+        assert!(!home.login_token_dir("alice").exists());
+        assert!(!running(&home, "alice"));
+        // A token planted at its name, as no write of the command could.
+        let planted = std::thread::spawn({
+            let home = home.clone();
+            move || {
+                for _ in 0..500 {
+                    if home.login_token_dir("alice").is_dir() {
+                        return keep(&home, "alice", "ghu_bob0000000000000", 4102444800).is_ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                false
+            }
+        });
+        let bobs = start(
+            &home,
+            "alice",
+            Duration::from_secs(10),
+            &whose_is("bob"),
+            &kind(),
+            &|| false,
+        );
+        assert!(planted.join().unwrap());
+        assert_eq!(bobs.unwrap_err(), 64);
+        assert!(!home.login_token_dir("alice").exists());
+        assert!(!running(&home, "alice"));
+    }
+
+    /// The wait for the first token asks its stop question at each of
+    /// its turns: a start whose stop is asked during the wait ends
+    /// soon, through the session's one end, and answers 130. The one
+    /// place it made is gone and its session lock is given back.
+    #[test]
+    fn a_start_asked_to_stop_during_the_wait_answers_130_with_nothing_left() {
+        let d = TestDir::new("login-token-stop");
+        let home = Home::new(d.path());
+        let asks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&asks);
+        let stopped = move || counted.fetch_add(1, Ordering::SeqCst) >= 3;
+        let began = Instant::now();
+        let rc = start(
+            &home,
+            "alice",
+            Duration::from_secs(30),
+            &whose_is("alice"),
+            &kind(),
+            &stopped,
+        )
+        .unwrap_err();
+        assert_eq!(rc, 130, "a stop asked during the wait answers 130");
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the asked stop ends the wait soon"
+        );
+        assert!(
+            asks.load(Ordering::SeqCst) >= 3,
+            "the wait asked on its turns, not only at the end"
+        );
+        assert!(
+            !home.login_token_dir("alice").exists(),
+            "the one place went with the end"
+        );
+        assert_ne!(
+            lock::probe(&clean::login_session_lock(&home, "alice")),
+            Probe::Held,
+            "the session lock is given back with the end"
+        );
+    }
+
+    /// The real helper of the image answers from the kept directory:
+    /// the name and the token go to git for the one origin of the entry
+    /// and for nothing else (host/sandbox/tehas-git-credential). The
+    /// kept directory is what the session's container mounts, so what
+    /// the keep writes is what git asks the helper about.
+    #[test]
+    fn the_real_helper_answers_from_the_kept_directory_for_its_origin_only() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let d = TestDir::new("login-token-helper");
+        let home = Home::new(d.path());
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        let helper =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../host/sandbox/tehas-git-credential");
+        let ask = |origin: &str, host: &str, dir: &Path| -> (Vec<u8>, i32) {
+            let mut child = Command::new(&helper)
+                .args([origin, "get"])
+                .env("TEHAS_CREDENTIAL_DIR", dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("the shipped helper runs");
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(format!("protocol=https\nhost={host}\n\n").as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            (out.stdout, out.status.code().unwrap())
+        };
+        let dir = home.login_token_dir("alice");
+        // The one origin: the kept name and the kept token, each whole.
+        let (answer, rc) = ask("https://github.com", "github.com", &dir);
+        assert_eq!(rc, 0);
+        assert_eq!(
+            String::from_utf8(answer).unwrap(),
+            format!(
+                "username={}\npassword=ghu_abc123def456789\n",
+                tehas_ops::github::GIT_ACCESS_TOKEN
+            )
+        );
+        // Another host, asked at the same origin: nothing at all, the
+        // kept words never travel beyond the entry's origin.
+        let (answer, rc) = ask("https://github.com", "github.example", &dir);
+        assert_eq!((answer.as_slice(), rc), (&[][..], 0));
+        // Without the name beside it the helper answers nothing, as it
+        // did before the keep wrote one: git stops there, the prompt
+        // closed, and that is why the keep writes the name too.
+        fs::remove_file(dir.join("user")).unwrap();
+        let (answer, rc) = ask("https://github.com", "github.com", &dir);
+        assert_eq!((answer.as_slice(), rc), (&[][..], 0));
+    }
+
+    /// The end holds the lock of the writes until the session lock is
+    /// gone: givers that give without pause while the end runs, as the
+    /// gives of the command's caller do around a real end, put nothing
+    /// back. Many rounds, and each round looks for what stands after
+    /// its end. Over the old order, which removed the one place under a
+    /// writes lock it gave back before the session lock went, a round
+    /// is red: a give that had asked running() while the session still
+    /// stood writes on after the removal, beside a lock already given
+    /// back.
+    #[test]
+    fn nothing_the_caller_gives_returns_after_the_session_end() {
+        let d = TestDir::new("login-token-end-again");
+        let home = Home::new(d.path());
+        for round in 0..200u32 {
+            let held = lock(&home, "alice")
+                .unwrap()
+                .expect("the session lock stands free between rounds");
+            keep(&home, "alice", "ghu_one0000000000000", 4102444800).unwrap();
+            let s = Session {
+                home: home.clone(),
+                login: "alice".to_string(),
+                lock: Some(held),
+            };
+            // Each giver gives without pause while the end runs, as the
+            // gives of the command's caller do around a real end. The
+            // round waits until every giver has had one give answered,
+            // so the end runs while gives are truly on their way: one
+            // holds the lock of the writes, the rest wait behind it.
+            let giving = Arc::new(AtomicBool::new(true));
+            let givers: Vec<_> = (0..3u64)
+                .map(|g| {
+                    let home = home.clone();
+                    let giving = Arc::clone(&giving);
+                    let gave = Arc::new(AtomicBool::new(false));
+                    let seen = Arc::clone(&gave);
+                    let giver = std::thread::spawn(move || {
+                        let mut n = 0u64;
+                        while giving.load(Ordering::SeqCst) {
+                            let token = format!("ghu_{round:03}{g}{n:012}");
+                            if write_kept(&home, "alice", &token, 4102444800)
+                                .is_ok_and(|found| found.is_some())
+                            {
+                                seen.store(true, Ordering::SeqCst);
+                            }
+                            n += 1;
+                        }
+                    });
+                    (giver, gave)
+                })
+                .collect();
+            let began = Instant::now();
+            while givers.iter().any(|(_, gave)| !gave.load(Ordering::SeqCst))
+                && began.elapsed() < Duration::from_secs(10)
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for (i, (_, gave)) in givers.iter().enumerate() {
+                assert!(
+                    gave.load(Ordering::SeqCst),
+                    "round {round}: giver {i} never gave"
+                );
+            }
+            assert!(s.end(), "round {round}: the end left something standing");
+            giving.store(false, Ordering::SeqCst);
+            for (giver, _) in givers.into_iter() {
+                giver.join().unwrap();
+            }
+            assert!(
+                !home.login_token_dir("alice").exists(),
+                "round {round}: a give came back after the end"
+            );
+            assert_eq!(kept(&home, "alice", &kind()), None, "round {round}");
+        }
+    }
+
+    /// The end goes first and the token itself last: a keep that cannot
+    /// write the end or the name touches no token, so a token not kept
+    /// leaves the one before it and none ever stands before its name.
+    #[test]
+    fn a_keep_that_cannot_write_leaves_the_old_files_whole() {
+        let d = TestDir::new("login-token-keep-fail");
+        let home = Home::new(d.path());
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        let dir = home.login_token_dir("alice");
+        // Both names that go before the token: a non-empty directory at
+        // either holds its rename back, the keep answers an error, and
+        // the token stands as it was.
+        for before in ["token.expires", "user"] {
+            fs::remove_file(dir.join(before)).unwrap();
+            fs::create_dir(dir.join(before)).unwrap();
+            fs::write(dir.join(format!("{before}/kept")), "x\n").unwrap();
+            assert!(
+                keep(&home, "alice", "ghu_two000000000000", 4102444801).is_err(),
+                "{before}"
+            );
+            assert_eq!(
+                fs::read_to_string(dir.join("token")).unwrap(),
+                "ghu_abc123def456789\n",
+                "the keep that cannot write {before} touched no token"
+            );
+            assert_eq!(mode(&dir.join("token")), 0o600);
+            fs::remove_dir_all(dir.join(before)).unwrap();
+        }
+    }
+}

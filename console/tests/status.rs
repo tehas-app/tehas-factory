@@ -285,6 +285,30 @@ fn status_writes_the_snapshot_and_the_health_file_without_a_command_on_path() {
     assert_eq!(hr(&w, ".checks.queue.review"), "1");
 }
 
+/// (F-C5b b) A site that is down on its reads never ends the status run:
+/// with the board read unreachable, the run still ends whole, the file is
+/// written, and the five list links, the site's own pure answers, stand
+/// beside the stale parts. Where the site answers no page at all that
+/// link is null in the file, left out of the text line alone, and hides
+/// none of the others, as the schema says: `page_link`'s law.
+#[test]
+fn a_site_down_on_its_reads_never_ends_the_status_run() {
+    let w = World::new("reads-down");
+    let _st = w.serve_with(open_site(), |f| {
+        f.on(Op::Board(BoardOp::OpenWork), Fault::Unreachable)
+            .on(Op::Tickets(TicketsOp::List), Fault::Unreachable)
+    });
+    let r = w.status();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(w.live_file("status.json").exists(), "{}", r.out);
+    for name in ["queued", "awaiting", "stopped", "completed", "all"] {
+        has(
+            &sr(&w, &format!(".links.{name}")),
+            "https://fake.test/acme/widget/",
+        );
+    }
+}
+
 #[test]
 fn status_with_a_setting_not_given_stops_with_78_before_github_and_before_a_write_however_it_is_started(
 ) {
@@ -647,7 +671,7 @@ fn completed_is_the_closed_issues_a_merged_pull_request_closed_newest_first() {
         "{}",
         sr(&w, ".completed[0].url")
     );
-    has(&sr(&w, ".links.completed"), "label%3Atehas%3Ashipped");
+    has(&sr(&w, ".links.completed"), "carrying=state%3Ashipped");
     // The queue's list, the run's one read of the closed issues (the events
     // and the shipped slice from it) and the count of the label are the
     // site's reads, each asked once.

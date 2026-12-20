@@ -424,7 +424,14 @@ pub fn kit_hash() -> Result<String, String> {
     kit_hash_of(crate::plugin::RELEASE_DEFAULTS, crate::plugin::RELEASE_PIN)
 }
 
-fn kit_hash_of(defaults: &str, pin: &str) -> Result<String, String> {
+/// The kit the release's vetted entry names: its hash and its names, nothing
+/// when it names none. Read of these entry bytes and this pin the way the
+/// pack and the install read them: the one adapter entry at the pin's
+/// commit, answered mechanically.
+pub(crate) fn entry_kit(
+    defaults: &str,
+    pin: &str,
+) -> Result<Option<(String, Vec<String>)>, String> {
     let pinned = tehas_core::features::AdapterPin::parse(pin)
         .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
     let read = tehas_core::plugin::vetted::parse_defaults(defaults.as_bytes())
@@ -454,7 +461,15 @@ fn kit_hash_of(defaults: &str, pin: &str) -> Result<String, String> {
     if e.kit_sha256.is_some() != e.kit_names.is_some() {
         return Err("the release's entry names its kit hash and its kit names apart".to_string());
     }
-    Ok(e.kit_sha256.clone().unwrap_or_default())
+    Ok(e.kit_sha256
+        .clone()
+        .map(|hash| (hash, e.kit_names.clone().unwrap_or_default())))
+}
+
+fn kit_hash_of(defaults: &str, pin: &str) -> Result<String, String> {
+    Ok(entry_kit(defaults, pin)?
+        .map(|(hash, _)| hash)
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -913,26 +928,21 @@ mod tests {
     #[test]
     fn the_kit_hash_is_said_from_the_release_entry_and_a_broken_one_refused() {
         let hash = "a".repeat(64);
-        // Both fields are set, not added: the shipped entry may say them,
-        // empty.
-        let mut held: serde_json::Value =
-            serde_json::from_str(crate::plugin::RELEASE_DEFAULTS).unwrap();
-        for e in held["entries"].as_array_mut().unwrap() {
-            if e["entry"]["container_hosts"].is_array() {
-                e["entry"]["kit_sha256"] = serde_json::json!(hash);
-                e["entry"]["kit_names"] = serde_json::json!(["forge"]);
-            }
-        }
-        let named = held.to_string();
+        // The two entry sides of this law state their own ground through
+        // the one helper: the shipped entry names a kit of its own since
+        // the fourteenth plugin alpha, so neither leg reads it for a kit
+        // (tehas-app/tehas-factory#5586).
+        let named = crate::update::testing::kit_told(
+            crate::plugin::RELEASE_DEFAULTS,
+            Some((hash.as_str(), &["forge"])),
+        );
         assert_eq!(
             kit_hash_of(&named, crate::plugin::RELEASE_PIN).unwrap(),
             hash
         );
         // The entry of no kit says nothing: the release stands as it did.
-        assert_eq!(
-            kit_hash_of(crate::plugin::RELEASE_DEFAULTS, crate::plugin::RELEASE_PIN).unwrap(),
-            ""
-        );
+        let none = crate::update::testing::kit_told(crate::plugin::RELEASE_DEFAULTS, None);
+        assert_eq!(kit_hash_of(&none, crate::plugin::RELEASE_PIN).unwrap(), "");
         // A kit hash the entry cannot answer for is refused, not said as empty.
         let broken = named.replace(&hash, &"a".repeat(63));
         assert!(kit_hash_of(&broken, crate::plugin::RELEASE_PIN).is_err());

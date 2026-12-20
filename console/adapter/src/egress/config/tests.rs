@@ -486,7 +486,7 @@ fn year_2200() -> SystemTime {
 }
 
 /// The upstream's name in the laws, as the setting and core both write it.
-const NAME: &str = "upstream.test";
+pub(crate) const NAME: &str = "upstream.test";
 
 /// The answers the laws' upstream gives, by name: a status is never
 /// written as a number in a law.
@@ -497,13 +497,13 @@ const UNCHANGED: u16 = 304;
 const FORM: u16 = 400;
 const DESTINATION: u16 = 403;
 const GATEWAY: u16 = 502;
-const UNSERVED: u16 = 503;
+pub(crate) const UNSERVED: u16 = 503;
 const LATE: u16 = 504;
 const GOING: u16 = 100;
 const SWITCH: u16 = 101;
 
 /// The loopback address the fake upstream listens on.
-const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
+pub(crate) const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 /// A fixture's pin, as the verifier keeps it.
 fn pin(name: &str) -> [u8; 32] {
@@ -511,14 +511,19 @@ fn pin(name: &str) -> [u8; 32] {
 }
 
 /// A clock that reads today.
-fn today() -> SystemTime {
+pub(crate) fn today() -> SystemTime {
     SystemTime::now()
 }
 
 /// The upstream of the laws: `NAME` on `port`, pinning the keys of the
 /// fixtures `pinned`, the factory's client certificate the fixture
 /// `client`, its dates read by `clock`.
-fn upstream_on(port: u16, pinned: &[&str], client: &str, clock: fn() -> SystemTime) -> Upstream {
+pub(crate) fn upstream_on(
+    port: u16,
+    pinned: &[&str],
+    client: &str,
+    clock: fn() -> SystemTime,
+) -> Upstream {
     build(
         NAME.to_string(),
         port,
@@ -579,7 +584,7 @@ impl ClientCertVerifier for ClientPins {
 
 /// How the fake upstream's TLS is set.
 #[derive(Clone, Copy)]
-struct Side {
+pub(crate) struct Side {
     /// The fixture of its certificate and key.
     cert: &'static str,
     /// TLS 1.2 alone, or 1.3 and 1.2.
@@ -594,7 +599,7 @@ struct Side {
 }
 
 /// The upstream on key a, as it is set.
-const A: Side = Side {
+pub(crate) const A: Side = Side {
     cert: "upstream-a",
     tls12_only: false,
     alpn: true,
@@ -662,7 +667,7 @@ fn server_tls(side: Side) -> Arc<ServerConfig> {
 
 /// What the fake upstream does once it has read a request.
 #[derive(Clone)]
-enum Act {
+pub(crate) enum Act {
     /// Answers these bytes and closes.
     Answer(Vec<u8>),
     /// Answers these bytes one at a time, this far apart.
@@ -688,14 +693,14 @@ struct Conn {
 }
 
 /// The fake upstream: a loopback listener, and what it saw.
-struct Fake {
-    port: u16,
+pub(crate) struct Fake {
+    pub(crate) port: u16,
     accepts: Arc<AtomicU32>,
     conns: Arc<Mutex<Vec<Arc<Mutex<Conn>>>>>,
 }
 
 impl Fake {
-    fn accepts(&self) -> u32 {
+    pub(crate) fn accepts(&self) -> u32 {
         self.accepts.load(Ordering::SeqCst)
     }
 
@@ -712,7 +717,7 @@ impl Fake {
     }
 
     /// The application bytes it read, over every connection.
-    fn plain(&self) -> Vec<u8> {
+    pub(crate) fn plain(&self) -> Vec<u8> {
         self.conns().into_iter().flat_map(|c| c.plain).collect()
     }
 }
@@ -758,7 +763,7 @@ fn request_end(bytes: &[u8]) -> Option<usize> {
 
 /// A fake upstream on `HERE` and a port of its own, set as `side`, that
 /// takes one connection per act and answers each by it.
-fn fake(side: Side, acts: Vec<Act>) -> Fake {
+pub(crate) fn fake(side: Side, acts: Vec<Act>) -> Fake {
     let listener = TcpListener::bind((HERE, 0)).expect("a loopback port");
     fake_on(listener, side, acts)
 }
@@ -855,7 +860,7 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
 }
 
 /// An answer of `status` with `headers` and `body`, framed by its length.
-fn answer_bytes(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+pub(crate) fn answer_bytes(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {status} x\r\n").into_bytes();
     for (k, v) in headers {
         out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
@@ -2551,7 +2556,7 @@ fn mint_with(
         repository: Some(REPO),
     };
     let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
-    up.mint(&ask)
+    up.mint(&ask).map(|given| given.token)
 }
 
 /// The mint's failure alone: a token has no equality, by design, so the
@@ -3609,7 +3614,7 @@ fn the_contract_example_answer_is_accepted() {
         repository: Some(REPO),
     };
     let up = upstream_on(f.port, &["upstream-a"], "client-long", before_the_example);
-    let got = up.mint(&ask).expect("the contract's example mints");
+    let got = up.mint(&ask).expect("the contract's example mints").token;
     assert_eq!(got.secret.expose(), "ghs_example");
     assert_eq!(got.until.secs(), 1_796_994_000);
 }
@@ -3631,4 +3636,101 @@ fn an_answer_naming_the_repository_in_another_case_is_accepted() {
     );
     let got = mint_of(&f, &cycle_bound(false)).expect("case is not difference");
     assert_eq!(got.secret.expose(), TOKEN);
+}
+
+// The host's own question of the upstream (tehas-app/tehas-industry
+// #3100): its answer read by the ports' reader of the form.
+
+use super::app::{self, Reply};
+use tehas_ports::APP_ANSWER;
+
+/// The App question of a law, through the laws' upstream on `HERE`,
+/// held to the laws' own repository, capped at `answer` bytes.
+fn ask(f: &Fake, answer: u32) -> Reply {
+    let ask = app::App {
+        request: Some([9; 16]),
+        resolved: &[(NAME.to_string(), vec![IpAddr::V4(HERE)])],
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer,
+        repository: Some(REPO),
+    };
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    up.app(&ask)
+}
+
+fn answer(body: &str) -> Act {
+    Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))
+}
+
+fn refusal(status: u16, word: &str) -> Act {
+    Act::Answer(answer_bytes(status, &[("tehas-upstream-error", word)], b""))
+}
+
+fn facts_of(got: Reply, what: &str) -> tehas_ports::AppFacts {
+    match got {
+        Reply::Facts(facts) => facts,
+        other => panic!("{what}: came {other:?}, not facts"),
+    }
+}
+
+/// The ports' sample answer reads to its fields through the host's own
+/// question, byte for byte, and nothing of it is lost on the way.
+#[test]
+fn the_sample_answer_reads_to_its_fields_through_the_host() {
+    let f = fake(A, vec![answer(APP_ANSWER)]);
+    let facts = facts_of(ask(&f, 1 << 20), "the sample answer");
+    assert_eq!(facts.account.login.as_str(), "tehas-factory[bot]");
+    assert_eq!(facts.account.id.as_ref().map(|i| i.as_str()), Some("9001"));
+    assert_eq!(facts.grants.len(), 4, "all four permissions of the sample");
+    assert!(facts.here);
+}
+
+/// Not installed is the answer of its own word: facts with their here
+/// of none, never a refusal of any kind.
+#[test]
+fn not_installed_answers_not_installed_through_the_host() {
+    let body = APP_ANSWER.replacen(r#""installed""#, r#""not-installed""#, 1);
+    let f = fake(A, vec![answer(&body)]);
+    let facts = facts_of(ask(&f, 1 << 20), "not installed");
+    assert!(!facts.here);
+    assert_eq!(facts.account.login.as_str(), "tehas-factory[bot]");
+}
+
+/// The refusals stand apart, and the not-served word of a gateway of
+/// the release before is its own kind, never a site that is down.
+#[test]
+fn the_refusals_stand_apart() {
+    let older = fake(A, vec![refusal(UNSERVED, "not-served")]);
+    let got = ask(&older, 1 << 20);
+    assert!(
+        matches!(got, Reply::NotYet),
+        "the not-yet word is its own kind, came {got:?}"
+    );
+    assert!(
+        !matches!(got, Reply::Unreachable(..)),
+        "a gateway of the release before is never a site that is down"
+    );
+}
+
+/// An answer that does not read whole is unread, and nothing of its
+/// bytes is kept: a name that came twice is no answer, and neither is
+/// an answer past the cap.
+#[test]
+fn an_answer_that_does_not_read_whole_is_unread() {
+    let twice = APP_ANSWER.replacen(
+        r#"{"repository""#,
+        r#"{"state":"installed","repository""#,
+        1,
+    );
+    let f = fake(A, vec![answer(&twice)]);
+    assert!(
+        matches!(ask(&f, 1 << 20), Reply::Unread),
+        "a name that came twice is no answer"
+    );
+    let f = fake(A, vec![answer(APP_ANSWER)]);
+    assert!(
+        matches!(ask(&f, 16), Reply::Unread),
+        "an answer past the cap is no answer"
+    );
 }

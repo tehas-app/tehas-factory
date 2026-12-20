@@ -398,19 +398,6 @@ fn whole_count(n: u64) -> Option<J> {
     (n < 9_007_199_254_740_992).then(|| J::num(n as f64))
 }
 
-/// `@uri`
-fn uri(text: &str) -> String {
-    let mut out = String::new();
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 /// `{number, title, url, createdAt, updatedAt, closedAt}` of an open
 /// ticket: no close time, which `completed` items alone carry. None for
 /// a ticket no number names.
@@ -435,6 +422,15 @@ fn sorted(mut list: Vec<J>, key: &str) -> Vec<J> {
     list
 }
 
+/// The site's own answer for one list page: its whole link, or null where
+/// no site stands to answer it. A page the site has none of never ends
+/// the run; the reader shows no link for a null.
+fn page_link(pages: Option<&dyn tehas_ports::Site>, filter: Filter) -> J {
+    pages
+        .and_then(|s| s.page(&tehas_ports::SitePage::Tickets(filter)))
+        .map_or(J::Null, |l| J::str(l.as_str()))
+}
+
 /// What the snapshot is made of.
 struct Facts<'a> {
     repo: &'a str,
@@ -442,7 +438,9 @@ struct Facts<'a> {
     issues: &'a [TicketDigest],
     shipped: Vec<J>,
     count: Option<J>,
-    query: String,
+    /// The five links, as the site answered its pages: made by the caller,
+    /// which has the site. A page the site answers None stands as null.
+    links: J,
     flag: J,
     flag_paused: bool,
     no_resources: bool,
@@ -462,13 +460,6 @@ fn snapshot(f: &Facts) -> J {
             .collect()
     };
     let running = Mark::State(State::Running);
-    let list = |query: &str| {
-        J::str(format!(
-            "https://github.com/{}/issues?q={}",
-            f.repo,
-            uri(query)
-        ))
-    };
     let planned = sorted(
         with(&|h| h.contains(&Mark::Act(Act::Plan)) || h.contains(&Mark::State(State::Planning))),
         "number",
@@ -509,25 +500,7 @@ fn snapshot(f: &Facts) -> J {
     if let Some(n) = &f.count {
         fields.push(("completedCount", n.clone()));
     }
-    fields.push((
-        "links",
-        obj(vec![
-            (QUEUED, list("is:issue is:open label:tehas:ready")),
-            (
-                AWAITING,
-                list("is:issue is:open label:tehas:awaiting-merge"),
-            ),
-            (
-                STOPPED,
-                list("is:issue is:open label:needs-human-attention"),
-            ),
-            (COMPLETED, list(&f.query)),
-            (
-                "all",
-                J::str(format!("https://github.com/{}/issues", f.repo)),
-            ),
-        ]),
-    ));
+    fields.push(("links", f.links.clone()));
     obj(fields)
 }
 
@@ -1008,7 +981,6 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
-    let shipped_query = format!("is:issue is:closed label:{}", shipped::SHIPPED);
     let completed = attempt(
         home,
         start,
@@ -1029,6 +1001,51 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
+    // The five links are the site's own answers for its pages, asked as the
+    // same reads were: a page the site has none of stands as null, and the
+    // reader shows no link for it. The filters say the same narrowing as
+    // the four lists beside them.
+    let pages = crate::wiring::operator_site().ok();
+    if pages.is_none() {
+        log("WARN no site stands: the queue's pages stand as null");
+    }
+    let pages = pages.as_deref();
+    let page = |filter: Filter| page_link(pages, filter);
+    let links = obj(vec![
+        (
+            QUEUED,
+            page(Filter {
+                open: Some(true),
+                carrying: vec![Mark::Act(Act::Approve)],
+                ..Default::default()
+            }),
+        ),
+        (
+            AWAITING,
+            page(Filter {
+                open: Some(true),
+                carrying: vec![Mark::State(State::AwaitingMerge)],
+                ..Default::default()
+            }),
+        ),
+        (
+            STOPPED,
+            page(Filter {
+                open: Some(true),
+                carrying: vec![Mark::State(State::NeedsPerson)],
+                ..Default::default()
+            }),
+        ),
+        (
+            COMPLETED,
+            page(Filter {
+                open: Some(false),
+                carrying: vec![shipped::MARK],
+                ..Default::default()
+            }),
+        ),
+        ("all", page(Filter::default())),
+    ]);
     let (flag, flag_paused) = host_pause_flag(&Home::new(home).state(HomeState::Pause));
     let now = time::now();
     let on = env::var("TEHAS_ANALYTICS").as_deref() == Ok("on");
@@ -1044,7 +1061,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         issues: open.as_ref().map(|t| t.items()).unwrap_or_default(),
         shipped: nodes.clone().unwrap_or_default(),
         count: completed,
-        query: shipped_query,
+        links,
         flag,
         flag_paused,
         no_resources: no_resources(&live.join("dispatch.json"), now),
@@ -1450,8 +1467,7 @@ mod tests {
             At::new(NOW - 86_400),
             At::new(NOW - 3_600),
             tehas_ports::Revision::new("r".to_string()),
-            tehas_ports::WebLink::new(format!("https://github.com/acme/widget/issues/{n}"))
-                .unwrap(),
+            tehas_ports::WebLink::new(format!("https://fake.test/acme/widget/t/{n}")).unwrap(),
         );
         d.title = "t".to_string();
         d.marks = marks.to_vec();
@@ -1473,7 +1489,7 @@ mod tests {
             issues,
             shipped,
             count: None,
-            query: "is:issue is:closed label:tehas:shipped".to_string(),
+            links: J::Null,
             flag: J::Null,
             flag_paused: false,
             no_resources: false,
@@ -1563,11 +1579,37 @@ mod tests {
         assert_eq!(whole_count(u64::MAX), None);
     }
 
+    /// The links are the site's page answers, kept whole; a page the site
+    /// answers None stands as null. (The answers of the served site are the
+    /// case of console/tests/status.rs.)
     #[test]
-    fn a_query_goes_in_a_link_as_uri_writes_it() {
+    fn the_links_stand_in_the_object_as_the_pages_answered_them() {
+        let mut f = facts(&[], Vec::new());
+        f.links = obj(vec![
+            ("all", J::str("https://fake.test/acme/widget/t")),
+            ("completed", J::Null),
+        ]);
+        let s = snapshot(&f);
         assert_eq!(
-            uri("is:issue label:tehas:ready"),
-            "is%3Aissue%20label%3Atehas%3Aready"
+            s.at(&["links", "all"]).as_str(),
+            Some("https://fake.test/acme/widget/t")
+        );
+        assert!(s.at(&["links", "completed"]).is_null());
+    }
+
+    /// (F-C5b b) Where no site stands to answer the pages, every link
+    /// stands as null: the answer is the site's, and its absence is no end
+    /// of the run. Where a site stands, its own whole link is kept.
+    #[test]
+    fn a_site_that_answers_no_page_leaves_its_link_null_and_the_run_goes_on() {
+        assert!(page_link(None, Filter::default()).is_null());
+        let world = tehas_ports::fake::World::new().named("acme/widget");
+        let site = tehas_ports::fake::FakeSite::new(&world);
+        let got = page_link(Some(&site), Filter::default());
+        assert!(
+            got.as_str()
+                .is_some_and(|l| l.starts_with("https://fake.test/acme/widget/t")),
+            "{got:?}"
         );
     }
 
@@ -1634,13 +1676,17 @@ mod tests {
         );
         let mut f = facts(&[], Vec::new());
         f.count = Some(J::num(3.0));
+        f.links = obj(vec![(
+            "completed",
+            J::str("https://fake.test/acme/widget/t"),
+        )]);
         let s = snapshot(&f);
         let J::Obj(o) = &s else { panic!() };
         assert_eq!(o[14].0, "completedCount");
         assert_eq!(o[15].0, "links");
         assert_eq!(
             s.at(&["links", "completed"]).as_str().unwrap(),
-            "https://github.com/acme/widget/issues?q=is%3Aissue%20is%3Aclosed%20label%3Atehas%3Ashipped"
+            "https://fake.test/acme/widget/t"
         );
     }
 

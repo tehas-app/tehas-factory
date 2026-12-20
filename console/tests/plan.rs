@@ -5,8 +5,8 @@
 //! answers the runner's document, so no model runs. Where a case reaches no
 //! GitHub, gh is not a stub, so a call to it fails the case; the cases of the
 //! issue's images read the issue and its label events from the ports' fake
-//! over the operator's socket, fetch images through a stub curl, and run the
-//! real attachment checker of console/attach. What the container is given is pinned here as strictly as
+//! over the operator's socket, fetch images over the adapter host's socket,
+//! and run the real attachment checker of console/attach. What the container is given is pinned here as strictly as
 //! the shell pinned it (AGENTS.md rule 4): every mount, every variable and
 //! every option, against the literal of console/cycle/tests/docker_args/.
 //! Moved from test/plan_test.sh, which is gone with this port.
@@ -59,25 +59,6 @@ fn write(p: impl AsRef<Path>, text: &str) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
 }
-
-/// The curl of the image cases: a fetch of an address the case placed in
-/// `$T/fx/net` copies it to the `-o` file and names its type; any other
-/// address ends as curl's 22, for a file that is not there. Each address
-/// asked for is kept in `calls/curl.urls`.
-const CURL_NET: &str = r#"out="" url=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) out=$2; shift ;;
-    -H | --max-filesize | --proto | --proto-redir | --max-redirs | --max-time | -w) shift ;;
-    https://*) url=$1 ;;
-  esac
-  shift
-done
-key=$(printf %s "$url" | tr -c "A-Za-z0-9" _)
-printf "%s\n" "$url" >>"$T/calls/curl.urls"
-[ -f "$T/fx/net/$key" ] || exit 22
-cp "$T/fx/net/$key" "$out"
-printf application/octet-stream"#;
 
 /// What the image says about its own pi-rukas, as host/sandbox/build.sh
 /// writes it: a 40-byte commit and whether it reads images.
@@ -573,23 +554,16 @@ exit $?"#,
         }
     }
 
-    /// The host an issue's images are read on: the ports' fake answers the
-    /// issue and the two judged reads over the operator's socket, the stub
-    /// curl serves `$T/fx/net`, and the real attachment checker stands in the
-    /// home. `issue_is` and `labelled_by` seed the fake.
-    fn attach_on(&self) {
-        self.w.stub("curl", CURL_NET);
+    /// The image at `link`: the site's store is taught to hold it under the
+    /// link for the served fetch that crosses the sockets.
+    fn net(&self, link: &str, bytes: &[u8]) {
+        self.w.site_net(link, bytes);
     }
 
-    /// The image at `link`, as the curl stub will serve it.
-    fn net(&self, link: &str, bytes: &[u8]) {
-        let key: String = link
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let p = self.t().join(format!("fx/net/{key}"));
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, bytes).unwrap();
+    /// The fetch of `link` ends with the host's word: the store cannot
+    /// hand that file out, and the start that asked for it is held.
+    fn net_gone(&self, link: &str) {
+        self.w.site_net_gone(link);
     }
 
     /// Issue 7's text, and who wrote it: as the site holds it, the read the
@@ -635,9 +609,7 @@ exit $?"#,
     /// its own. The judged reads answer empty until `labelled_by` seeds the
     /// site's history of the case.
     fn images_on(&self) {
-        self.attach_on();
         self.plan_reset();
-        let _ = fs::remove_dir_all(self.t().join("fx/net"));
         write(
             self.w.at().state(State::LabelPins),
             &format!(
@@ -1372,7 +1344,13 @@ fn with_images_on_a_first_turn_fetches_them_into_the_session_and_mounts_a_copy()
     p.again();
     let r = p.plan(&p.resume("brief.md", None));
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.w.calls("curl.urls"), "");
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "the kept session asks the store for no image again"
+    );
     assert_eq!(
         p.after("-v")
             .iter()
@@ -1387,12 +1365,16 @@ fn an_image_that_cannot_be_fetched_starts_no_session_and_is_said_on_the_issue() 
     let p = Plan::new("image-gone");
     p.images_on();
     p.issue_is(&format!("Look ![shot]({ASSETS}/9999)"), "OWNER");
+    p.net_gone(&format!("{ASSETS}/9999"));
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(p.containers(), 0);
     has(
         &posted(&p.w),
-        &format!("Tehas started no planning session: {ASSETS}/9999 could not be fetched."),
+        &format!(
+            "Tehas started no planning session: {ASSETS}/9999 could not be fetched: \
+             the site could not be reached."
+        ),
     );
     assert!(!p.t().join("keep/images").exists());
     assert!(!p.t().join("out.json").exists());
@@ -1402,6 +1384,7 @@ fn an_image_that_cannot_be_fetched_starts_no_session_and_is_said_on_the_issue() 
 fn a_turn_that_stops_before_its_workspace_marks_a_home_with_no_work_directory_as_tehass() {
     let p = Plan::new("work-marked");
     p.images_on();
+    p.net_gone(&format!("{ASSETS}/9999"));
     p.issue_is(&format!("Look ![shot]({ASSETS}/9999)"), "OWNER");
     let _ = fs::remove_dir_all(p.w.home.join("work"));
     let keep = format!("{}.keep", p.tree.display());
@@ -1516,12 +1499,18 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown() {
 #[test]
 fn with_images_off_nothing_is_fetched_or_mounted_and_no_line_names_a_missing_directory() {
     let p = Plan::new("images-off");
-    p.attach_on();
     p.plan_reset();
     p.w.minimal(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere"]);
+    p.w.site_beside_gh();
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.w.calls("curl.urls"), "");
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "with images off the site is asked for no file"
+    );
     // No images mount at all. The case's directory is named
     // plan-images-off, so the filter reads the mount's own name: no line
     // holds `.images`, which only an images mount's source carries.
@@ -1541,15 +1530,21 @@ fn with_images_off_nothing_is_fetched_or_mounted_and_no_line_names_a_missing_dir
 #[test]
 fn with_images_off_a_replys_links_are_not_fetched_and_the_turn_is_not_told_the_issue() {
     let p = Plan::new("off-reply");
-    p.attach_on();
     p.plan_reset();
     p.runner_keeps("{\"turn\":1}");
     p.w.minimal(&["PI_ENSEMBLE_PLAN_ISSUE=99"]);
     p.net(&format!("{ASSETS}/2222"), JPG);
     p.reply_is(&format!("Like this ![b]({ASSETS}/2222)"));
+    p.w.site_beside_gh();
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.w.calls("curl.urls"), "");
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "with images off the links of a reply fetch nothing"
+    );
     assert_eq!(p.passed_count("PI_ENSEMBLE_PLAN_ISSUE"), 0);
     assert_eq!(
         p.after("-v")
@@ -1582,9 +1577,16 @@ fn a_reply_with_a_link_adds_its_image_to_the_session_and_the_turn_sees_it() {
             "[[\"image-1.png\",\"{ASSETS}/1111\",\"body\"],[\"image-2.jpg\",\"{ASSETS}/2222\",\"answer:4003\"]]"
         )
     );
-    // The stub appends each address with its newline; the shell reads it
-    // through command substitution, which takes the trailing one off.
-    assert_eq!(p.w.calls("curl.urls").trim_end(), format!("{ASSETS}/2222"));
+    // The reply's one new link came down over the console socket, by the
+    // id the site answered for it: the record of the run's site is the
+    // truth the observation reads now, not a curl that stands no more.
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        1,
+        "the reply's new link was fetched once over the sockets"
+    );
     assert_eq!(
         jq(".images | map(.file)", &read(t.join("calls/manifest.seen"))),
         "[\"image-1.png\",\"image-2.jpg\"]"
@@ -1678,6 +1680,7 @@ fn a_replys_link_that_cannot_be_fetched_runs_no_turn_and_leaves_the_sessions_ima
     p.first_turn();
     let before = p.manifest();
     p.reply_is(&format!("![b]({ASSETS}/9999)"));
+    p.net_gone(&format!("{ASSETS}/9999"));
     let t = p.t();
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 4, "{}", r.out);
@@ -1691,7 +1694,10 @@ fn a_replys_link_that_cannot_be_fetched_runs_no_turn_and_leaves_the_sessions_ima
     );
     has(
         &posted(&p.w),
-        &format!("Tehas ran no planning turn: {ASSETS}/9999 could not be fetched."),
+        &format!(
+            "Tehas ran no planning turn: {ASSETS}/9999 could not be fetched: \
+             the site could not be reached."
+        ),
     );
 }
 
@@ -1703,7 +1709,13 @@ fn without_comment_a_replys_links_are_not_read() {
     p.reply_is(&format!("![b]({ASSETS}/2222)"));
     let r = p.plan(&p.resume("answer.md", None));
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.w.calls("curl.urls"), "");
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "without the comment the links of a reply fetch nothing"
+    );
 }
 
 #[test]

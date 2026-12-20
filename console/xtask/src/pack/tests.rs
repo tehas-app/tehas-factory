@@ -1211,7 +1211,10 @@ fn the_trees_pin_reads() {
 
 #[test]
 fn the_adapter_and_its_component_go_where_the_host_reads_them() {
+    // The law speaks of placement: the entry names no kit here, the kit
+    // has its own laws below.
     let t = Tree::with_component(OF_THE_WORLD);
+    t.entry_without_kit();
     let p = t.pack_adapter(&[]).unwrap();
     let list = t.listing(&p.tarball);
     for want in [
@@ -1483,6 +1486,21 @@ impl Tree {
         t
     }
 
+    /// The release entry made to name no kit, the kit fields taken out
+    /// again: what a plugin release without a kit ships, and the ground
+    /// the laws of placement and of the entry's neutrality stand on.
+    fn entry_without_kit(&self) {
+        let text = fs::read_to_string(self.path("tree/api/plugins-default")).unwrap();
+        let mut held: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for e in held["entries"].as_array_mut().unwrap() {
+            if e["entry"]["routes_sha256"].is_string() {
+                e["entry"]["kit_sha256"] = serde_json::Value::Null;
+                e["entry"]["kit_names"] = serde_json::Value::Null;
+            }
+        }
+        self.file("tree/api/plugins-default", &held.to_string());
+    }
+
     /// A pack with the adapter's parts, the kit folder, and `more`.
     fn pack_kit(&self, more: &[&str]) -> Result<Packed, Fail> {
         let kit = self.path("kit").display().to_string();
@@ -1527,8 +1545,10 @@ fn a_kit_one_byte_off_the_entry_hash_is_refused() {
 #[test]
 fn an_entry_of_no_kit_packs_none_and_a_kit_it_does_not_name_is_refused() {
     // The entry is compiled-neutral: no kit named, none packed; a folder
-    // given anyway is refused.
+    // given anyway is refused. The entry of the release may name a kit
+    // of its own; this law states its ground itself.
     let t = Tree::with_component(OF_THE_WORLD);
+    t.entry_without_kit();
     let p = t.pack_adapter(&[]).unwrap();
     let list = t.listing(&p.tarball);
     assert!(

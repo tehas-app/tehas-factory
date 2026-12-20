@@ -571,14 +571,22 @@ fn adapter_site(
 /// The cycle supervisor's lender (10.4): on the upstream path the
 /// stamping lender, which stamps the Cycle socket's scope word and the
 /// addresses the factory resolved for the upstream's host, and lends no
-/// token; on the direct path it lends nothing: the supervisor cannot
+/// token; on the direct path the entry's lender: the supervisor cannot
 /// reach the app's mint, which is ops'. The law in the tests below
 /// reads the scope this one function gives, so a wrong socket at the
 /// connect site goes red.
 fn cycle_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Cycle, lookup)
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Cycle, lookup).or_else(
+        || {
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                None,
+                &|why| eprintln!("tehas-cycle: {why}, so the supervisor dials no host"),
+            )
+        },
+    )
 }
 
 /// The operator's adapter, asked before the verb's work: the realm question
@@ -1143,6 +1151,18 @@ mod tests {
         );
     }
 
+    /// The direct path's lender is the one of the checked entry (10.3):
+    /// it stands so the host dials by name, and it lends no token and
+    /// stamps no scope, as the supervisor lent nothing and stamped
+    /// nothing before the wrap.
+    #[test]
+    fn the_direct_lender_names_the_entrys_hosts() {
+        let keys =
+            super::cycle_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
+        assert!(keys.lend().is_none(), "the supervisor lends no token");
+        assert_eq!(keys.scope(), None, "and stamps no scope");
+    }
+
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
     /// the environment for a test.
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -1298,6 +1318,15 @@ mod tests {
         }
         fn mark_name(&self, mark: &Mark) -> String {
             self.inner.mark_name(mark)
+        }
+        fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+            self.inner.read_names(text)
+        }
+        fn read_page(
+            &self,
+            page: &tehas_ports::SitePage,
+        ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+            self.inner.read_page(page)
         }
         fn until(&self, until: At) -> Arc<dyn Site> {
             self.inner.until(until)

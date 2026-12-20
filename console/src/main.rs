@@ -176,6 +176,7 @@ mod front;
 mod history;
 mod label;
 mod labels;
+mod login_token;
 mod notice;
 mod now;
 mod order;
@@ -443,6 +444,86 @@ mod wiring {
         tehas_core::forge::GH
     }
 
+    /// The words the github entry of the shipped defaults speaks of
+    /// itself: the label a person reads, and the shapes of the tokens it
+    /// takes. None when the entries hold no github entry that says both.
+    pub(crate) fn github_words() -> Option<(String, Vec<tehas_core::plugin::vetted::TokenShape>)> {
+        let defaults =
+            tehas_core::plugin::vetted::parse_defaults(RELEASE_DEFAULTS.as_bytes()).ok()?;
+        let entry = defaults.entries.iter().find(|d| d.plugin == "github")?;
+        Some((
+            entry.entry.label.clone()?,
+            entry.entry.token_shapes.clone()?,
+        ))
+    }
+
+    /// Whose a person's token is, over the identity port: the brought
+    /// token is lent to one call, `me` of the identity port on a handle
+    /// opened as the person, and the answer says whose it is. The console
+    /// lends no factory token with it, and a call that cannot be made as
+    /// the person is never made as the App. None for a repository that is
+    /// not `owner/name`.
+    pub(crate) fn token_login(repo: &str) -> Option<Box<crate::login_token::Whose>> {
+        let (owner, name) = repo.split_once('/')?;
+        if owner.is_empty() || name.is_empty() {
+            return None;
+        }
+        Some(Box::new(|login: &str, token: &str| {
+            use tehas_adapter_api::site::{AdapterSite, Lender};
+            use tehas_ports as p;
+            use tehas_ports::Site;
+
+            /// The caller's desk of the one question: it lends no factory
+            /// token, and the brought one for this login alone, which is
+            /// what the handle opened as that person asks with.
+            struct Brought {
+                login: String,
+                token: String,
+            }
+
+            impl Lender for Brought {
+                fn lend(&self) -> Option<p::Token> {
+                    None
+                }
+
+                fn person(&self, key: &p::PersonKey) -> Option<p::PersonToken> {
+                    (key.as_str() == self.login).then(|| {
+                        p::PersonToken::new(
+                            p::Token::new(
+                                p::Secret::new(self.token.clone()),
+                                p::At::new(tehas_core::time::now() + 600),
+                            ),
+                            p::AccountId::new(self.login.clone()),
+                        )
+                    })
+                }
+            }
+
+            let gone = || p::Outcome::Unavailable {
+                why: p::Passing::Unreachable,
+                sent: p::Sent::No,
+            };
+            let dir = tehas_adapter_api::operator::sock_dir(&tehas_core::features::env_lookup)
+                .map_err(|_| gone())?;
+            let site = AdapterSite::connect_lending(
+                &dir,
+                tehas_adapter_api::sockets::Socket::Console,
+                Ok(None),
+                std::sync::Arc::new(Brought {
+                    login: login.to_string(),
+                    token: token.to_string(),
+                }),
+            )
+            .map_err(|_| gone())?;
+            let mut identity = site.identity(
+                &p::Actor::Person(p::PersonKey::new(login)),
+                p::Caller::new("dev.token"),
+            )?;
+            let account = identity.me()?;
+            Ok(account.login.as_str().to_string())
+        }))
+    }
+
     /// The three answers of the operator's site kept apart for the console's
     /// reads: where no site stands there is no handle and the answer is the
     /// port's own refusal, a refusal refuses with the site's own reason and
@@ -502,6 +583,48 @@ mod wiring {
             // crate: with no site standing no site serves the port, and
             // GitHub is asked no other way.
             Settled::Direct => Err("no site serves the ticket writes port".to_string()),
+            Settled::Refused(why) => Err(why),
+        }
+    }
+
+    /// The operator's site itself, asked as the other reads are: for the
+    /// pure answers a port handle does not give, the pages among them.
+    /// Where no site stands the answer is the refusal, and GitHub is asked
+    /// no other way.
+    pub(crate) fn operator_site() -> Result<std::boxed::Box<dyn tehas_ports::Site>, String> {
+        let (home, pin) = home_pin();
+        match operator_settle(home.as_deref(), pin) {
+            Settled::Site(site) => Ok(site),
+            Settled::Direct => Err("no site stands to answer the pages".to_string()),
+            Settled::Refused(why) => Err(why),
+        }
+    }
+
+    /// The pair a history listing reads on: the site and the tickets
+    /// handle of its factory actor.
+    type Listing = (
+        std::boxed::Box<dyn tehas_ports::Site>,
+        std::boxed::Box<dyn tehas_ports::Tickets + Send>,
+    );
+
+    /// The readings a history listing owes the site: the site itself, whose
+    /// reading of a whole address names what a plan filed, and the
+    /// factory's read handle of the tickets port on it, whose cites answer
+    /// a change's own address. Where no site stands the answer is `Ok(None)`:
+    /// the listing reads the store alone and prints what is stored, as its
+    /// page promises no network. A standing site that serves no such port,
+    /// and a host that answers nothing, come back as the refusal's line:
+    /// the listing says it once on the error output, prints the store
+    /// alone, and ends 0; GitHub is asked no other way.
+    pub(crate) fn listing_reads() -> Result<Option<Listing>, String> {
+        use tehas_ports::{Actor, Caller, Scope};
+        let (home, pin) = home_pin();
+        match operator_settle(home.as_deref(), pin) {
+            Settled::Site(site) => site
+                .tickets(&Actor::Ours(Scope::Full), Caller::new("history"))
+                .map(|h| Some((site, h)))
+                .map_err(|_| "no site serves the history's readings".to_string()),
+            Settled::Direct => Ok(None),
             Settled::Refused(why) => Err(why),
         }
     }
@@ -681,7 +804,8 @@ mod wiring {
     /// the site — start the program on the named socket for the one
     /// project, as `as_user` when the caller is root, and hand the site
     /// over the child's directory with no pin (the release project is none
-    /// of the instance's records), no lender (the reads go out as nobody)
+    /// of the instance's records), the entry's lender (it names the
+    /// entry's hosts, 10.3, and lends no token: the reads go out as nobody)
     /// and no bot. The child goes to the run's holds before its site
     /// leaves this function, so it stands while the command does. A child
     /// that says nothing, says anything else, or ends before it is ready
@@ -696,7 +820,12 @@ mod wiring {
             .ok_or_else(|| format!("no child socket named {socket}"))?;
         let child = tehas_adapter_api::child::Child::start(program, socket, project, as_user)
             .map_err(|down| down.why)?;
-        let site = child.site(Ok(None), None, None).map_err(|down| down.why)?;
+        let keys = tehas_adapter_api::direct::lender(
+            tehas_core::features::release_entry_hosts(),
+            None,
+            &|why| eprintln!("tehas: {why}, so the release read dials no host"),
+        );
+        let site = child.site(Ok(None), keys, None).map_err(|down| down.why)?;
         CHILD_HOLD
             .get_or_init(Default::default)
             .lock()
@@ -1015,6 +1144,15 @@ mod wiring {
             }
             fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
                 self.inner.mark_name(mark)
+            }
+            fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+                self.inner.read_names(text)
+            }
+            fn read_page(
+                &self,
+                page: &tehas_ports::SitePage,
+            ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+                self.inner.read_page(page)
             }
             fn until(&self, until: tehas_ports::At) -> std::sync::Arc<dyn tehas_ports::Site> {
                 self.inner.until(until)

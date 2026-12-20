@@ -12,7 +12,7 @@
 //! and counts what was asked.
 
 use super::super::{give_session_tokens, time};
-use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
+use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
 use std::fs;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
@@ -30,7 +30,7 @@ const NO_TOKEN: (&str, u16, &str) = (
 const PAST_EXPIRY: (&str, u16, &str) = (
     "POST /app/installations/77/access_tokens",
     201,
-    r#"{"token":"ghs_new","expires_at":"2020-01-01T00:00:00Z"}"#,
+    r#"{"token":"ghs_new","expires_at":"2020-01-01T00:00:00Z","repositories":[{"id":123456,"full_name":"acme/widget"}]}"#,
 );
 
 /// The stale values the laws plant in the environment before the command
@@ -195,7 +195,7 @@ fn no_secret_in(err: &str) {
 fn a_served_development_start_holds_the_session_token_core_minted() {
     let d = TestDir::new("gh-served-give-dev");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::served(&d, &app.key);
         let (rc, out, err) = give_in_child("dev");
         let err = String::from_utf8_lossy(&err).to_string();
@@ -236,7 +236,7 @@ fn a_served_development_start_holds_the_session_token_core_minted() {
 fn a_served_plan_start_holds_the_session_token_core_minted() {
     let d = TestDir::new("gh-served-give-plan");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::served(&d, &app.key);
         let (rc, out, err) = give_in_child("plan");
         let err = String::from_utf8_lossy(&err).to_string();
@@ -335,7 +335,7 @@ fn a_served_mint_whose_answer_is_past_its_expiry_stops_the_start_and_holds_nothi
 fn a_served_start_stops_when_the_directory_cannot_be_kept_and_holds_nothing() {
     let d = TestDir::new("gh-served-keep-fails");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |_f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |_f| {
         let _env = Env::served(&d, &app.key);
         // A plain file stands where the kept pair goes: the directory
         // cannot be made, and no token is kept or handed out.
@@ -377,7 +377,7 @@ fn a_served_start_stops_when_the_directory_cannot_be_kept_and_holds_nothing() {
 fn a_start_with_no_adapter_host_running_asks_the_app_as_before() {
     let d = TestDir::new("gh-served-direct");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::plain(&d, &app.key);
         let (rc, out, err) = give_in_child("dev");
         let err = String::from_utf8_lossy(&err).to_string();

@@ -522,8 +522,12 @@ fn attach(bin: &Path, zip: &Path, folder: &Path, most: i64, files: i64) -> Unpac
         );
         return Unpacked::NoHost;
     }
-    let done = Command::new("timeout")
-        .args(["-k", "2", "60"])
+    // The archive comes from elsewhere, so the unpacker's environment is
+    // the closed list: no name of this process rides it but the ones the
+    // checker and its socket client really read. LC_ALL stands beside them,
+    // as the answer is read as text.
+    let mut cmd = Command::new("timeout");
+    cmd.args(["-k", "2", "60"])
         .arg(bin)
         .arg("unpack")
         .arg(zip)
@@ -532,9 +536,10 @@ fn attach(bin: &Path, zip: &Path, folder: &Path, most: i64, files: i64) -> Unpac
         .arg(most.to_string())
         .arg("--max-files")
         .arg(files.to_string())
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output();
+        .stdin(Stdio::null());
+    tehas_core::attach_env::close(&mut cmd);
+    cmd.env("LC_ALL", "C");
+    let done = cmd.output();
     let (code, out) = match done {
         Ok(done) => {
             let mut out = String::from_utf8_lossy(&done.stdout).into_owned();

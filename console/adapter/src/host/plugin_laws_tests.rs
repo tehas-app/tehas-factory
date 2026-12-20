@@ -74,7 +74,7 @@ use tehas_ports::*;
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store};
 
-use super::{Data, Table};
+use super::{Data, FromEntry, Table};
 use crate::config::Config;
 use crate::peer::Peer;
 
@@ -512,9 +512,11 @@ fn compiled(wasm: &std::ffi::OsStr) -> &'static Compiled {
     })
 }
 
-/// The plugin's route table as it ships, beside the component, with the
-/// harness's own [`METHODS`] map set in it, loaded by the host for the
-/// instance whose repository is `repository`.
+/// The plugin's route table as it ships, beside the component, loaded by
+/// the host for the instance whose repository is `repository`. Where the
+/// shipped table names no methods the harness's own [`METHODS`] map is
+/// set in it; where it names its own, as the newer releases do, those
+/// words stand and the map stays out of their way.
 fn table(dist: &Path, repository: &str) -> Table {
     let read = |name: &str| fs::read(dist.join(name));
     let shipped = read(routes::ROUTES).expect("the plugin's route table reads");
@@ -522,18 +524,17 @@ fn table(dist: &Path, repository: &str) -> Table {
     let mut all: serde_json::Value =
         serde_json::from_slice(&shipped).expect("the plugin's route table is JSON");
     let top = all.as_object_mut().expect("the route table is one object");
-    assert!(
-        !top.contains_key("methods"),
-        "the plugin's table names its own methods: the harness's map would stand over them"
-    );
-    let methods: serde_json::Map<String, serde_json::Value> = METHODS
-        .iter()
-        .map(|(method, ops)| {
-            let read = serde_json::json!({"credential": "none", "writes": 0, "operations": ops});
-            (method.to_string(), read)
-        })
-        .collect();
-    top.insert("methods".to_string(), methods.into());
+    if !top.contains_key("methods") {
+        let methods: serde_json::Map<String, serde_json::Value> = METHODS
+            .iter()
+            .map(|(method, ops)| {
+                let read =
+                    serde_json::json!({"credential": "none", "writes": 0, "operations": ops});
+                (method.to_string(), read)
+            })
+            .collect();
+        top.insert("methods".to_string(), methods.into());
+    }
     // The one edit the plugin's own file still owes the load laws, until
     // the pass that re-files it says so: the component gives the value of
     // a rest route's path, never the port call.
@@ -551,6 +552,57 @@ fn table(dist: &Path, repository: &str) -> Table {
     .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
 }
 
+/// The table of the staged setting: no routes, the origins of the
+/// published table read from the dist beside the component, and the
+/// instance's repository. The reads this setting's law drives are the
+/// site's own exports, which the component answers of its site side
+/// alone; the table's work here is to bind the host to the instance the
+/// component names whole addresses for. The published route table is
+/// what the rig laws hold to the entry, at the pin's commit; the staged
+/// release may ride ahead of the pin, and a law of the component's own
+/// naming stands aside from that hold (tehas-app/tehas-factory#5236).
+fn instance_table(dist: &Path, repository: &str) -> Arc<Table> {
+    use std::collections::BTreeMap;
+    let routes = fs::read(dist.join(routes::ROUTES))
+        .unwrap_or_else(|why| panic!("the staged route table does not read: {why}"));
+    let text = String::from_utf8(routes).expect("the staged route table is text");
+    let all: serde_json::Value =
+        serde_json::from_str(&text).expect("the staged route table is JSON");
+    let mut bare = all;
+    let top = bare.as_object_mut().expect("one object");
+    // The schema asks for routes, so the reads the site answers itself
+    // stand in: none of them goes out, and none binds a taken word.
+    let kept: Vec<serde_json::Value> = top["routes"]
+        .as_array()
+        .expect("the published routes")
+        .iter()
+        .filter(|r| {
+            r["credential"].as_str() == Some("none")
+                && !r["variables"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|x| x["source"].as_str() == Some("taken")))
+        })
+        .take(1)
+        .cloned()
+        .collect();
+    assert!(!kept.is_empty(), "the published table reads no unbound row");
+    top.insert("routes".to_string(), serde_json::Value::Array(kept));
+    top.insert("methods".to_string(), serde_json::json!({}));
+    let origins = super::replay_tests::provider_origins(&text);
+    Table::load(
+        bare.to_string().as_bytes(),
+        None,
+        &FromEntry {
+            documents: &BTreeMap::new(),
+            origins: &origins,
+            reach: &super::pinworld_laws::tree_reach(),
+        },
+        Some(repository),
+    )
+    .unwrap_or_else(|why| panic!("the instance's table does not load for {repository}: {why}"))
+    .into()
+}
+
 /// What every test of a run shares: the component, the plugin's release
 /// it ships in, the recordings, and the log of the test's hosts.
 struct Laws {
@@ -558,6 +610,9 @@ struct Laws {
     dist: PathBuf,
     book: Arc<Book>,
     log: Log,
+    /// Whether the setting stands on the staged release: the host is then
+    /// bound by [`instance_table`], not by the harness's replay table.
+    staged: bool,
 }
 
 /// The adapter host serving the plugin's component for one repository,
@@ -588,6 +643,32 @@ impl Laws {
             dist,
             book: Arc::new(Book::open(tests)),
             log: Log::default(),
+            staged: false,
+        })
+    }
+
+    /// The setting of the laws over the staged release the pin names: the
+    /// component at the staged directory's root, its route table and its
+    /// operations in the dist beside it, as the pin-world rig takes its
+    /// component. With no staged release standing the law says SKIPPED by
+    /// its name on the error stream: a silent skip is a fault.
+    fn pinworld(law: &str) -> Option<Laws> {
+        let Some(dir) = super::pinworld_laws::staged() else {
+            eprintln!("SKIPPED {law}: TEHAS_PINWORLD_DIR names no staged release");
+            return None;
+        };
+        let wasm = dir.join("adapter.wasm");
+        let dist = wasm
+            .ancestors()
+            .find(|d| d.join(routes::ROUTES).is_file())
+            .unwrap_or_else(|| panic!("no {} beside the staged component", routes::ROUTES))
+            .to_path_buf();
+        Some(Laws {
+            wasm: wasm.into_os_string(),
+            dist,
+            book: Arc::new(Book::open(None)),
+            log: Log::default(),
+            staged: true,
         })
     }
 
@@ -595,7 +676,11 @@ impl Laws {
     /// table, one gate per pass sending through the recordings.
     fn serve(&self, repository: &str) -> Served {
         let (engine, component, linker) = compiled(&self.wasm).clone();
-        let table = Arc::new(table(&self.dist, repository));
+        let table = if self.staged {
+            instance_table(&self.dist, repository)
+        } else {
+            Arc::new(table(&self.dist, repository))
+        };
         let dir = temp();
         let cfg = Config {
             id: "plugin".to_string(),
@@ -615,6 +700,7 @@ impl Laws {
             agent: None,
         };
         let (book, log) = (self.book.clone(), self.log.clone());
+        let (naming, repo) = (self.staged, repository.to_string());
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {
             let wire = Recorded {
                 book: book.clone(),
@@ -646,7 +732,27 @@ impl Laws {
                 .map_err(|why| why.to_string())
             });
             match made {
-                Ok(adapter) => Arc::new(adapter) as Arc<dyn Site>,
+                Ok(adapter) => {
+                    // The naming of the instance, as the host's own
+                    // opening speaks it: a copy that carries the naming
+                    // export judges an address `here` only once it has
+                    // heard the repository the setting names.
+                    if naming {
+                        if let Some((owner, name)) = repo
+                            .split_once('/')
+                            .filter(|_| tehas_core::release::repo_ok(&repo))
+                        {
+                            Site::configure_instance(
+                                &adapter,
+                                &InstanceWords {
+                                    owner: owner.to_string(),
+                                    name: name.to_string(),
+                                },
+                            );
+                        }
+                    }
+                    Arc::new(adapter) as Arc<dyn Site>
+                }
                 Err(why) => Arc::new(Unreached {
                     why: format!("the component does not answer: {why}"),
                 }) as Arc<dyn Site>,
@@ -2582,13 +2688,11 @@ fn cites_laws() {
     score.end();
 }
 
-/// Why the named laws of the web words do not run over a socket at this
-/// release: the component's own answers stand refused at their openings,
-/// each under its own reason, and the laws are run on the fake, in the
-/// ports' own tests, until the realm half of the site's words is served.
-const NO_NAMES: &str = "(d) the component names no item by its whole link at this release: its names_in answers none; the law is run there, in the ports' own tests over the fake";
+/// Why the named law of the site's own word does not run over a socket at
+/// this release: the component's own answer stands refused at its opening
+/// under its own reason, and the law is run on the fake, in the ports' own
+/// tests, until the realm half of the site's words is served.
 const NO_CITE: &str = "(d) the component names no item by its own word in a text at this release: its names_in answers none; the law is run there, in the ports' own tests over the fake";
-const NO_PAGE: &str = "(d) the component answers no page of its own at this release: its page answers None; the law is run there, in the ports' own tests over the fake";
 
 #[test]
 fn named_laws() {
@@ -2596,9 +2700,19 @@ fn named_laws() {
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("named", &laws, Some(s));
-    // The whole address and the site's own word name their item only
-    // where the site names anything: its names_in stands refused here.
-    score.not_run("an_items_own_link_names_it", NO_NAMES);
+    // The published component names an item by its whole link and answers
+    // its own pages: these laws run over the socket. The site's own word
+    // in a text stands refused, and that law is run on the fake.
+    score.law("an_items_own_link_names_it", || {
+        let link = WebLink::new("https://github.com/acme/widget/issues/7")
+            .expect("the ticket's own address is a whole link");
+        laws::named::an_items_own_link_names_it(
+            s,
+            &link,
+            &ProjectName::new(PROJECT),
+            &Item::Ticket(TicketKey::Number(NonZeroU64::new(7).expect("7 is no zero"))),
+        )
+    });
     score.not_run("a_cite_names_its_item", NO_CITE);
     score.law("nothing_in_code_is_named", || {
         // The cite acme/widget 7, held in code; the recorded project is
@@ -2609,9 +2723,9 @@ fn named_laws() {
         let mut h = open!("named", s.code_host(&full(), C));
         laws::named::the_remote_of_a_project_names_it(s, h.as_mut(), &ProjectName::new(PROJECT))
     });
-    // The project's page and its tickets' page stand on one host only
-    // where the site answers a page at all: its page stands refused.
-    score.not_run("a_page_is_on_the_sites_host", NO_PAGE);
+    score.law("a_page_is_on_the_sites_host", || {
+        laws::named::a_page_is_on_the_sites_host(s)
+    });
     score.end();
 }
 
@@ -3412,4 +3526,81 @@ fn a_replay_check_is_printed_apart_from_the_score() {
     let line = replay_line("five/list.json");
     assert_eq!(line, "check|replay|five/list.json|pass");
     assert!(!line.starts_with("score|"));
+}
+
+/// The whole-address law (tehas-app/tehas-factory#5236): the three readers
+/// of the line judge an address only by a name that covers it whole, from
+/// its first byte to its last, and the contract words it the same. The
+/// cycle's report asks one change's address and keeps the name only when
+/// it is whole and of this project; the dispatch's filed reading asks a
+/// list of addresses as one text and matches every name by its offset and
+/// its length; the history's listing keeps each stored address under the
+/// whole name the site answers for it. The law runs those three readings
+/// themselves over the component the pin names, on the new readings of
+/// the site port, `read_names` and `read_page`: an answer that failed is
+/// no answer at all, and the law says so. The component of the staged
+/// release answers whole addresses and its own pages; with no staged
+/// release standing the law says SKIPPED by its name, never silently.
+#[test]
+fn the_published_component_names_a_whole_address_where_the_readers_look() {
+    const LAW: &str = "the_published_component_names_a_whole_address_where_the_readers_look";
+    let Some(laws) = Laws::pinworld(LAW) else {
+        return;
+    };
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let change = "https://github.com/acme/widget/pull/21";
+    let ticket = "https://github.com/acme/widget/issues/7";
+    // (a) The cycle report's ask, through the ports' own whole-address
+    // reader: the change's own address names the change, whole and here.
+    let link = WebLink::new(change).expect("the change's own address");
+    let got = tehas_ports::named(s, &link)
+        .unwrap_or_else(|| panic!("no name of the reading covers the whole address"));
+    assert!(
+        got.here && matches!(got.item, Item::Change(_)),
+        "the whole name names the change and is of this project: saw {got:?}"
+    );
+    // (b) The filed reading, the ports' own reader beside the site it asks,
+    // over the list as one text: it judges every address at its own place,
+    // and the law runs that reader, not a copy of its matching.
+    let list = vec![change.to_string(), ticket.to_string()];
+    let read = tehas_ports::read_links(s, &list);
+    let named = |i: usize| match &read[i] {
+        tehas_ports::LinkRead::Named(n) => n.clone(),
+        other => panic!("the filed reading left address {i} as {other:?}"),
+    };
+    assert!(
+        named(0).here && matches!(named(0).item, Item::Change(_)),
+        "the filed reading names the change whole and here"
+    );
+    assert!(
+        matches!(named(1).item, Item::Ticket(_)),
+        "the filed reading names the ticket whole"
+    );
+    // (c) The history's keeper, which now reads stored addresses through
+    // this same reading: the filed row stands under a whole name naming a
+    // ticket, and a word that is no address names nothing.
+    let rows = vec![ticket.to_string(), "not an issue".to_string()];
+    let read = tehas_ports::read_links(s, &rows);
+    assert!(
+        matches!(&read[0], tehas_ports::LinkRead::Named(n)
+            if matches!(n.item, Item::Ticket(_))),
+        "a stored address stands under a whole name naming a ticket: saw {:?}",
+        read[0]
+    );
+    assert!(
+        matches!(&read[1], tehas_ports::LinkRead::NoItem),
+        "a word that is no address names nothing: saw {:?}",
+        read[1]
+    );
+    // (d) The pages: the component's own reading of its project page, on
+    // the new page reading, answers an address of its host.
+    let page = s
+        .read_page(&SitePage::Project)
+        .unwrap_or_else(|why| panic!("the page reading of the project failed: {why:?}"));
+    assert!(
+        page.as_ref()
+            .is_some_and(|l| l.as_str().starts_with("https://github.com/")),
+        "the component answers its project page: saw {page:?}"
+    );
 }

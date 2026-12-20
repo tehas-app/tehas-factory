@@ -27,6 +27,10 @@ Without --json, one line each, oldest first:
   1760700000-12-41  work  #12  handoff  rc 10  step review  parked  repeat 1  pr https://github.com/...
   1760700300-7-42   plan  #7   finished  turn 3
 
+`pr <address>` stands where the site wrote the change's link; where no site
+stands, or the site stopped answering for links, the line says
+`pr <number>`: the change's number alone.
+
 `repeat <n>` names the n parks in a row that stopped exactly as this one did,
 it not counted, and is on the park of a run only: see the manual.
 

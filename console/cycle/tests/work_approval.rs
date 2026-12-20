@@ -77,7 +77,13 @@ fn issue(body: &str, association: &str, title: &str) -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
         .relation("author", relation)
-        .ticket(7, |t| t.title(title).text(body).raw(body).author("author"))
+        .ticket(7, |t| {
+            t.title(title)
+                .text(body)
+                .raw(body)
+                .author("author")
+                .listed_of_text(World::SITE_STORES)
+        })
 }
 
 /// The same, with `tehas:ready` applied by `who` at the id the home

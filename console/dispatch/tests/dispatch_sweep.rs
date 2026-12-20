@@ -1,8 +1,9 @@
 //! The workspaces, transcripts and console file a cycle leaves that are
 //! removed, and cycles that have gone quiet.
 //!
-//! Each issue a case leaves something of is open on GitHub, unless the case
-//! closes it: what a closed issue left goes at once.
+//! Each issue a case leaves something of is open on the site, unless the
+//! case closes it: what a closed issue left goes at once. The issues answer
+//! from the ports' fake, served as the operator's site.
 
 mod common;
 
@@ -34,24 +35,25 @@ fn touch_d(age: &str, paths: &[PathBuf]) {
     assert!(ok.success(), "touch -d {age} {paths:?}");
 }
 
-fn open_issue(w: &World, n: u64) {
-    w.fx(
-        &format!("work-{n}.json"),
-        &format!("{{\"number\":{n},\"state\":\"open\"}}\n"),
-    );
+/// Issue `n`, open on the site: the poll's own read of its number answers
+/// it open, as the list of open issues had it.
+fn open_issue(world: tehas_ports::fake::World, n: u64) -> tehas_ports::fake::World {
+    world.ticket(n, |t| t.title(&format!("Issue {n}")).text("Words."))
 }
 
-fn closed_issue(w: &World, n: u64) {
-    w.fx(
-        &format!("work-{n}.json"),
-        &format!("{{\"number\":{n},\"state\":\"closed\"}}\n"),
-    );
+/// Issue `n`, closed on the site: its own read answers it closed, so what
+/// it left goes at once.
+fn closed_issue(world: tehas_ports::fake::World, n: u64) -> tehas_ports::fake::World {
+    world.ticket(n, |t| {
+        t.title(&format!("Issue {n}"))
+            .text("Words.")
+            .closed(tehas_ports::CloseReason::Done)
+    })
 }
 
 /// Issue `n`'s workspace and those named beside it, in a marked directory of
 /// workspaces, with its lock, all of `age`.
 fn kept(w: &World, n: u64, age: &str, beside: &[&str]) {
-    open_issue(w, n);
     fs::create_dir_all(w.cycles_dir()).unwrap();
     fs::create_dir_all(works(w)).unwrap();
     fs::write(works(w).join(".tehas-workspaces"), "").unwrap();
@@ -109,7 +111,6 @@ fn three(w: &World, n: u64) -> [PathBuf; 3] {
 
 /// Issue `n` left those three, of `age`.
 fn said(w: &World, n: u64, age: &str) {
-    open_issue(w, n);
     let [issue, plan, console] = three(w, n);
     for d in [&issue, &plan] {
         fs::create_dir_all(d).unwrap();
@@ -147,8 +148,10 @@ fn rm_works(w: &World) {
 #[test]
 fn a_workspace_whose_issue_s_lock_is_held_is_kept_however_old_and_so_are_its_transcripts_and_its_console(
 ) {
+    let world = open_issue(default_world(), 5);
     let w = World::new("sweep-held");
     rm_works(&w);
+    let s = w.serve(world);
     old(&w, 5);
     said(&w, 5, "8 days ago");
     w.hold(5);
@@ -164,29 +167,59 @@ fn a_workspace_whose_issue_s_lock_is_held_is_kept_however_old_and_so_are_its_tra
     );
     assert_eq!(left_said(&w, 5), all_said(&w, 5));
     assert_eq!(swept(&r.out), "");
+    // Nothing ran, and the site took no write: the held cycle kept what it
+    // left on the host and the issue on the site stands as it was.
+    no_gh_ran(&w);
+    assert_eq!(
+        s.writes(),
+        [],
+        "the poll wrote to the site: {:?}",
+        s.asked()
+    );
 }
 
 #[test]
 fn a_closed_issue_whose_lock_is_held_keeps_what_it_left() {
+    let world = closed_issue(default_world(), 5);
     let w = World::new("sweep-closed-held");
     rm_works(&w);
+    let s = w.serve(world);
     kept(&w, 5, "1 hour ago", &[]);
-    closed_issue(&w, 5);
     w.hold(5);
     w.poll();
     w.release();
     assert_eq!(left(&w), "widget-5 ");
+    // Nothing ran, and the site took no write: the held lock held the
+    // sweep even over the read that said closed.
+    no_gh_ran(&w);
+    assert_eq!(
+        s.writes(),
+        [],
+        "the poll wrote to the site: {:?}",
+        s.asked()
+    );
 }
 
 #[test]
 fn a_workspace_moved_aside_recently_keeps_the_issue_s_workspaces() {
+    let world = open_issue(default_world(), 5);
     let w = World::new("sweep-moved-aside");
     rm_works(&w);
+    let s = w.serve(world);
     old(&w, 5);
     touch_d("now", &[works(&w).join("widget-5.before-retry")]);
     w.poll();
     assert_eq!(
         left(&w),
         "widget-5 widget-5.before-retry widget-5.images widget-5.state "
+    );
+    // Nothing ran, and the site took no write: the fresh move aside held
+    // the sweep off the issue's workspaces.
+    no_gh_ran(&w);
+    assert_eq!(
+        s.writes(),
+        [],
+        "the poll wrote to the site: {:?}",
+        s.asked()
     );
 }

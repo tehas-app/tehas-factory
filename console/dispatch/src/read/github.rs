@@ -20,6 +20,20 @@ use tehas_core::events::{Events, RAW_BODY};
 /// `console/ops/src/stop.rs` and `console/ops/src/tidy.rs` name it in their commands: a rename has to reach this constant and those sites. The test below ties it to the guard's exemption; the queue's read asks for it through the ports, as `Mark::State(State::Running)`.
 pub const RUNNING: &str = "tehas:running";
 
+/// The marks that ask for a plan, and for a refinement of the plan already
+/// made. `host/labels.tsv` is where they are created and described; the
+/// rules and the laws of the planning take the words from here. A rename
+/// has to reach the table and these two lines.
+pub const PLAN: &str = "tehas:plan";
+pub const REFINE: &str = "tehas:refine";
+
+/// The mark a planning turn carries while it runs, and the mark its posted
+/// question leaves behind. `host/labels.tsv` is where they are created and
+/// described; the rules and the laws of the planning take the words from
+/// here. A rename has to reach the table and these two lines.
+pub const PLANNING: &str = "tehas:planning";
+pub const QUESTION: &str = "tehas:question";
+
 /// The page's field of an issue's label and title events, and the field of
 /// when an issue or an event was made: named once, for the parse here and the
 /// mapping of the board's answer (`read::board`).

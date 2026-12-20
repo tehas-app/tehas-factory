@@ -106,6 +106,15 @@ impl tehas_ports::Site for Numbered {
     fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
         self.inner.mark_name(mark)
     }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.inner.read_page(page)
+    }
     fn until(&self, until: tehas_ports::At) -> std::sync::Arc<dyn tehas_ports::Site> {
         std::sync::Arc::new(Self {
             inner: self.inner.until(until),
@@ -120,7 +129,7 @@ struct NumberedWrites {
 }
 
 impl tehas_ports::Reports for NumberedWrites {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }
@@ -620,7 +629,7 @@ fn b8_the_brief_the_session_and_what_it_filed_survive_a_failed_turn() {
     w.t_plan(
         7,
         json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4001,
-            "filed": ["https://github.com/acme/widget/issues/41"]}),
+            "filed": ["41=https://fake.test/acme/widget/t/41"]}),
     );
     w.fx("plan-fails", "{\"session\":\"abc-123\"}\n");
     let r = w.poll();
@@ -632,12 +641,7 @@ fn b8_the_brief_the_session_and_what_it_filed_survive_a_failed_turn() {
     );
     assert_eq!(
         rec_jq(&w, "[.session, .turns, .failed, .filed]"),
-        json!([
-            "abc-123",
-            2,
-            true,
-            ["https://github.com/acme/widget/issues/41"]
-        ])
+        json!(["abc-123", 2, true, ["https://fake.test/acme/widget/t/41"]])
     );
     assert_eq!(w.rec_brief().lines().next(), Some("# Faster search"));
     assert_eq!(
@@ -1006,7 +1010,7 @@ fn b4_a_new_tehas_plan_replaces_a_session_with_its_answers_what_it_filed_and_its
         7,
         json!({"turns": 2, "options": ["Adopt all"], "comment": 4001,
             "answers": [{"turn": 2, "by": "bob", "millwright": false}],
-            "filed": ["https://github.com/acme/widget/issues/41"], "held": [4001],
+            "filed": ["41=https://fake.test/acme/widget/t/41"], "held": [4001],
             "millwright_refused": [4003]}),
     );
     assert_eq!(
@@ -1059,7 +1063,7 @@ fn b4_a_session_ended_and_then_asked_for_again_starts_with_nothing_of_the_old_on
     w.t_plan(
         7,
         json!({"turns": 1, "options": ["Adopt all"], "comment": 4001,
-            "filed": ["https://github.com/acme/widget/issues/41"]}),
+            "filed": ["41=https://fake.test/acme/widget/t/41"]}),
     );
     w.store_ok(&["plan-end", "7", "--close"]);
     let r = w.poll();

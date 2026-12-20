@@ -13,7 +13,7 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
 use tehas_ports::{Refusal, Site};
 
-const PR9: &str = "https://github.com/acme/widget/pull/9";
+const PR9: &str = "https://fake.test/acme/widget/c/9";
 
 fn handed_off(w: &mut World) {
     w.ended("handoff", "commit-pr", "feature/x", "");

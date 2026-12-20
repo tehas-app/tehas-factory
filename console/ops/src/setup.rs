@@ -44,7 +44,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use tehas_core::sandbox::HELPER_KEY;
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::settings::{
     load::{self, Vars},
@@ -57,6 +56,10 @@ const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"]
 
 /// The host git authenticates to; HELPER_KEY is its helper's config key.
 const GIT_HOST: &str = "github.com";
+
+/// The program the one host function starts; named once so the `git-argv`
+/// count sees one place for its calls (tehas-app/tehas-factory#5560).
+const GIT: &str = "git";
 
 #[derive(Debug)]
 enum Fail {
@@ -1454,7 +1457,16 @@ fn files_in(
         let mut stale: &[&str] = if kept_id == app.id {
             &[]
         } else {
-            &["token", "token.expires", "installation", "login"]
+            // The git keeps name the App and the project their token is
+            // for, so they go with the rest of what another App made
+            // (tehas-app/tehas-factory#5560).
+            &[
+                "token",
+                "token.expires",
+                "installation",
+                "login",
+                "token.app",
+            ]
         };
         if let Way::Given { key, .. } = way {
             if fs::read(&app_key).ok() != fs::read(key).ok() {
@@ -1466,14 +1478,20 @@ fn files_in(
                 })?;
                 say(&format!("the app's key installed at {}", app_key.display()));
                 if stale.is_empty() {
-                    stale = &["token", "token.expires"];
+                    stale = &["token", "token.expires", "token.app"];
                 }
             }
         }
         let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
         // What was kept for another app, or made with the key before this one,
         // in the app's own place and in the places of its narrowed reads.
-        for dir in [TokenDir::App, TokenDir::Access, TokenDir::Release] {
+        for dir in [
+            TokenDir::App,
+            TokenDir::Access,
+            TokenDir::Release,
+            TokenDir::GitRead,
+            TokenDir::GitPush,
+        ] {
             let kept = Home::new(&tehas_home).token_dir(dir);
             for name in stale {
                 let _ = fs::remove_file(kept.join(name));
@@ -1496,6 +1514,8 @@ fn files_in(
             TokenDir::Release,
             TokenDir::Cycle,
             TokenDir::Session,
+            TokenDir::GitRead,
+            TokenDir::GitPush,
         ];
         let where_ = dirs
             .iter()
@@ -1507,7 +1527,7 @@ fn files_in(
         ));
         for dir in dirs {
             let kept = Home::new(&tehas_home).token_dir(dir);
-            for name in ["token", "token.expires", "installation"] {
+            for name in ["token", "token.expires", "installation", "token.app"] {
                 let _ = fs::remove_file(kept.join(name));
             }
         }
@@ -1733,38 +1753,6 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Before the clone and before the identity. git's helper for github.com is
-/// the app's shim, given as environment-level config by act_as_the_app: it
-/// outranks every file, so nothing is written to git's files. What git reads
-/// is still read once, so a file git refuses stops the run here.
-fn give_git_the_helper(upstream: bool, vars: &Vars) -> Result<(), Fail> {
-    // Neither stream is printed: a helper an operator wrote in git's files may
-    // hold a token, and git's words name the file and can quote a value.
-    let read = tool(vars, "git")
-        .args(["config", "--get-all", HELPER_KEY])
-        .stdin(Stdio::inherit())
-        .output();
-    let (rc, words) = match read {
-        Ok(done) => (status_of(Ok(done.status)), done.stderr),
-        Err(_) => (127, b"no git".to_vec()),
-    };
-    if !String::from_utf8_lossy(&words).trim().is_empty() {
-        return Err(Bad(format!(
-            "could not read git's credential helper for {GIT_HOST} (git exit {rc}); fix git's config and run tehas setup again 78"
-        )));
-    }
-    let who = if upstream {
-        "the factory's gh"
-    } else {
-        "the app's gh"
-    };
-    tell(&format!(
-        "git asks {who} for {GIT_HOST} credentials ({})",
-        vars.text("GIT_CONFIG_VALUE_1").trim_start_matches('!')
-    ));
-    Ok(())
-}
-
 fn give_git_an_identity(vars: &Vars, login: &str, id: &str) -> Result<(), Fail> {
     let name = git_global(vars, "user.name");
     let email = git_global(vars, "user.email");
@@ -1862,17 +1850,17 @@ fn unassignable_owner_over(
             "TEHAS_ASSIGNEE cannot be checked: no adapter host stands for this instance; install tehas from a release package, or take TEHAS_ASSIGNEE out until the adapter host stands (see {dir}/instance.env)"
         ));
     }
-    // The token is had on the run's own road: the settings this run loaded
-    // answer it, never the environment, which holds no App name of a setup
-    // run and has had the person's token taken out of it. The mint port of
-    // the adapter host answers on the upstream road; on the direct road a
-    // token the load left stands, the App's made where none was left.
-    let token = match crate::github::token_for_the_child(&look) {
+    // The token is had on the run's own road, through the one host
+    // function: the settings this run loaded answer it, never the
+    // environment, which holds no App name of a setup run and has had the
+    // person's token taken out of it. The mint port of the adapter host
+    // answers on the upstream road; on the direct road a token the load
+    // left stands, the App's made where none was left.
+    let token = match pair_of_the_run(vars) {
         Ok(token) => token,
-        Err(missed) => {
+        Err(why) => {
             return Some(format!(
-                "TEHAS_ASSIGNEE cannot be checked: {} (see {dir}/instance.env)",
-                missed.why()
+                "TEHAS_ASSIGNEE cannot be checked: {why} (see {dir}/instance.env)"
             ));
         }
     };
@@ -1932,7 +1920,8 @@ type ChildIdentity<'a> = dyn Fn(
 /// The setup's real opener for the assignee ask: the adapter's program as
 /// the child of the instance's repository, bound on the console socket,
 /// its identity port asked as the factory's read, the same child the
-/// labels open for their writes.
+/// labels open for their writes. The lender goes to the child wrapped to
+/// name the entry's hosts (10.3).
 fn open_assignee_child(
     adapter: &Path,
     repo: &tehas_ports::RepoName,
@@ -1948,7 +1937,7 @@ fn open_assignee_child(
     .map_err(|down| down.why)?;
     let site: std::sync::Arc<dyn tehas_ports::Site + Send + Sync> = std::sync::Arc::new(
         child
-            .site(Ok(None), Some(keys), None)
+            .site(Ok(None), entry_lender(keys), None)
             .map_err(|down| down.why)?,
     );
     HELD_CHILDREN
@@ -1960,23 +1949,327 @@ fn open_assignee_child(
         .map_err(|outcome| outcome.line().to_string())
 }
 
+/// Seconds for the fast forward's fetch of origin, as `tehas update`
+/// gives its own.
+pub const FETCH_LIMIT: &str = "120";
+
+/// What [`the_factory_git`] is asked to start. Every git call of setup
+/// and init-product that needs a credential comes through it, and so is
+/// had the token pair the run lends its children: the clone and the
+/// fetches ask the read scope, the push asks contents write, and a pair
+/// starts no git.
+pub enum FactoryGit<'a> {
+    /// The clone of the product into a fresh work directory.
+    Clone { repo: &'a str, work: &'a str },
+    /// The fast forward's fetch of origin in the product checkout.
+    Fetch { work: &'a str },
+    /// The push of a branch of a tree to origin.
+    Push { tree: &'a str, branch: &'a str },
+    /// The head lines of a branch on origin, read before a push would
+    /// create one.
+    Peek { tree: &'a str, branch: &'a str },
+    /// The token pair setup lends its child hosts.
+    Pair,
+}
+
+/// What [`the_factory_git`] did: the status of the git call, with the
+/// words it said on standard output where the ask read them, or the pair
+/// had for a child.
+pub enum FactoryRan {
+    Git { rc: u8, out: String },
+    Pair(String),
+}
+
+impl FactoryRan {
+    /// The status of the git call: 1 where the ask was answered with a
+    /// pair, which no git ask is.
+    pub fn rc(&self) -> u8 {
+        match self {
+            FactoryRan::Git { rc, .. } => *rc,
+            FactoryRan::Pair(_) => 1,
+        }
+    }
+
+    /// The words the call said on standard output, trimmed: nothing for
+    /// every ask that read none.
+    pub fn out(&self) -> String {
+        match self {
+            FactoryRan::Git { out, .. } => out.clone(),
+            FactoryRan::Pair(_) => String::new(),
+        }
+    }
+
+    /// The pair had for a child: nothing where the ask started a git
+    /// call.
+    pub fn token(self) -> String {
+        match self {
+            FactoryRan::Pair(token) => token,
+            FactoryRan::Git { .. } => String::new(),
+        }
+    }
+}
+
+/// The one environment of every factory git call, on either road and in
+/// init-product (tehas-app/tehas-factory#5560): no system and no global
+/// config, no netrc (the HOME of the run alone, so the person's home
+/// answers for nothing), no askpass and no prompt, and neither person's
+/// token of the load in the call. The read of the checkout's origin goes
+/// through this same environment, so the url the guard holds is the url
+/// git itself would ride.
+fn neutral_git(vars: &Vars, command: &mut std::process::Command) {
+    // First every GIT_ name the load brought in is taken out of the
+    // call: whatever the person's run carried under that stem, it
+    // answers for nothing of the factory's git, on either road.
+    let carried: Vec<std::ffi::OsString> = command
+        .get_envs()
+        .filter(|(_, value)| value.is_some())
+        .map(|(name, _)| name.to_os_string())
+        .filter(|name| name.as_encoded_bytes().starts_with(b"GIT_"))
+        .collect();
+    for name in carried {
+        command.env_remove(name);
+    }
+    // And the call's own names go in: the ones the road stands on.
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env(
+            "HOME",
+            crate::github::git_home(Path::new(&vars.text("TEHAS_HOME"))),
+        )
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN");
+}
+
+/// The checkout's own origin url, read under [`neutral_git`]: no file of
+/// the person (global config, netrc, askpass) can answer, and no token
+/// of the load rides the read. The read is the one git itself rides,
+/// `git remote get-url --all` (with `--push` where a push is meant), so
+/// the address the guard holds is the address the call would take: a
+/// rewrite of insteadOf, a second url of the same remote or a pushurl
+/// kept apart all answer here, not behind the guard's back. Exactly one
+/// line is the one address; none is no origin, and more than one is no
+/// single address to keep to (tehas-app/tehas-factory#5560).
+fn origin_url(vars: &Vars, tree: &str, push: bool) -> Result<String, String> {
+    let mut command = tool(vars, GIT);
+    neutral_git(vars, &mut command);
+    let mut args: Vec<&str> = vec!["-C", tree, "remote", "get-url", "--all"];
+    if push {
+        args.push("--push");
+    }
+    args.push("origin");
+    let done = command
+        .args(&args)
+        .output()
+        .map_err(|e| format!("git could not read the checkout's origin: {e}"))?;
+    if !done.status.success() {
+        return Err(format!("the checkout at {tree} names no origin to read"));
+    }
+    let read = String::from_utf8_lossy(&done.stdout);
+    let lines: Vec<&str> = read
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    match lines.as_slice() {
+        [one] => Ok((*one).to_string()),
+        [] => Err(format!("the checkout at {tree} names no origin to read")),
+        many => Err(format!(
+            "the checkout at {tree} names {} origins, not one: the factory's git keeps to the one address",
+            many.len()
+        )),
+    }
+}
+
+/// The url as a refusal may print it: whatever rides between the scheme
+/// and the LAST at sign of the whole address is a secret of the hand
+/// that wrote it, so it answers as *** and nothing else of the line
+/// moves. The whole address is searched, not the authority alone: a
+/// password may itself carry a slash, and then the authority of the
+/// first slash would hold no at sign and the address would print whole
+/// (tehas-app/tehas-factory#5560).
+fn shown_url(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let after = &url[scheme_end + 3..];
+    match after.rfind('@') {
+        Some(at) => format!("{}***@{}", &url[..scheme_end + 3], &after[at + 1..]),
+        None => url.to_string(),
+    }
+}
+
+/// Whether `url` is the one https address of `want`: another host,
+/// another project, an ssh address or an address with a login in it all
+/// answer no, and the refusal names the two.
+fn origin_agrees(url: &str, want: &str) -> bool {
+    let url = url.trim();
+    if url.contains('@') {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix(&format!("https://{GIT_HOST}/")) else {
+        return false;
+    };
+    !rest.is_empty()
+        && format!(
+            "https://{GIT_HOST}/{}",
+            rest.strip_suffix(".git").unwrap_or(rest)
+        ) == want
+}
+
+/// The one host function of ops that starts the factory's git: the
+/// clone, the fast forward's fetch, init-product's read of origin and
+/// its push, and the pair the run lends its children. It FIRST asks the
+/// token road for a good token, which keeps and renews its files under
+/// the road's lock, and ONLY THEN starts git, so an expired file is
+/// renewed before git starts and no file the road has not just vouched
+/// for answers. Git goes over https with the helper install.sh carries to
+/// the home's sandbox directory, named by argument with the one origin,
+/// and `TEHAS_CREDENTIAL_DIR` in the call's own environment set to the
+/// very directory the road vouched for; the person's askpass programs and
+/// environment-level git config go before the start, as `tehas update`'s
+/// proof pushes. Where the road gives no token the run refuses with the
+/// road's own line, before anything is made.
+pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, String> {
+    let look = |name: &str| {
+        let v = vars.text(name);
+        if name == tehas_core::features::ADAPTER_SOCK_VAR && vars.is_set(name) {
+            // A socket directory the load set to no text stays visible
+            // as a set setting: the mint road tells a wrong setting from
+            // a missing host, and only the load knows which this one is.
+            return Some(v);
+        }
+        (!v.is_empty()).then_some(v)
+    };
+    let cred_ask = match &ask {
+        FactoryGit::Clone { .. } | FactoryGit::Fetch { .. } | FactoryGit::Peek { .. } => {
+            crate::github::CredAsk::Read
+        }
+        FactoryGit::Push { .. } => crate::github::CredAsk::Push,
+        FactoryGit::Pair => crate::github::CredAsk::Pair,
+    };
+    // The checkout's origin is held to the one project before git starts:
+    // fetch, push and the read of origin go to whatever the checkout
+    // calls origin, so a checkout whose origin names another host,
+    // another project, an ssh address or an address with a login in it
+    // is refused here, with a line naming the two (tehas-app/
+    // tehas-factory#5560). The clone builds its own origin from the
+    // settings and asks nothing of the checkout.
+    if let Some((tree, push)) = match &ask {
+        FactoryGit::Fetch { work } => Some((*work, false)),
+        FactoryGit::Push { tree, .. } => Some((*tree, true)),
+        FactoryGit::Peek { tree, .. } => Some((*tree, false)),
+        _ => None,
+    } {
+        let url = origin_url(vars, tree, push)?;
+        let want = format!("https://{GIT_HOST}/{}", vars.text("TEHAS_REPO"));
+        if !origin_agrees(&url, &want) {
+            return Err(format!(
+                "the origin of the checkout is {}, not {want}: the factory's git keeps to the one project",
+                shown_url(&url)
+            ));
+        }
+    }
+    let cred = crate::github::token_for_the_child(&look, cred_ask)
+        .map_err(|missed| missed.why().to_string())?;
+    let origin = format!("https://{GIT_HOST}");
+    let helper = format!(
+        "credential.helper=!{}/sandbox/tehas-git-credential {origin}",
+        vars.text("TEHAS_HOME")
+    );
+    let clears = ["-c", "credential.helper=", "-c", helper.as_str()];
+    let (mut command, reads) = match ask {
+        FactoryGit::Clone { repo, work } => {
+            if let Some(parent) = Path::new(&work).parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let mut c = tool(vars, GIT);
+            c.args(clears)
+                .args(["clone", "-q", format!("{origin}/{repo}.git").as_str(), work]);
+            (c, false)
+        }
+        FactoryGit::Fetch { work } => {
+            let mut c = tool(vars, "timeout");
+            c.args([FETCH_LIMIT, GIT, "-C", work])
+                .args(clears)
+                .args(["fetch", "--quiet", "--prune", "origin"]);
+            (c, false)
+        }
+        FactoryGit::Push { tree, branch } => {
+            let mut c = tool(vars, GIT);
+            c.args(["-C", tree])
+                .args(clears)
+                .args(["push", "-q", "origin", branch]);
+            (c, false)
+        }
+        FactoryGit::Peek { tree, branch } => {
+            let mut c = tool(vars, GIT);
+            c.args(["-C", tree])
+                .args(clears)
+                .args(["ls-remote", "--heads", "origin", branch]);
+            (c, true)
+        }
+        FactoryGit::Pair => return Ok(FactoryRan::Pair(cred.token)),
+    };
+    command.env("TEHAS_CREDENTIAL_DIR", &cred.dir);
+    neutral_git(vars, &mut command);
+    if reads {
+        let done = command
+            .output()
+            .map_err(|e| format!("git could not start: {e}"))?;
+        let out = String::from_utf8_lossy(&done.stdout)
+            .trim_end_matches('\n')
+            .to_string();
+        Ok(FactoryRan::Git {
+            rc: status_of(Ok(done.status)),
+            out,
+        })
+    } else {
+        Ok(FactoryRan::Git {
+            rc: status_of(command.status()),
+            out: String::new(),
+        })
+    }
+}
+
+/// The token pair the run lends a child host, had through the one host
+/// function so the road's own line is the refusal's line.
+fn pair_of_the_run(vars: &Vars) -> Result<String, String> {
+    let token = the_factory_git(vars, FactoryGit::Pair)?.token();
+    if token.is_empty() {
+        return Err("the token road gave the run no pair to lend".to_string());
+    }
+    Ok(token)
+}
+
 fn clone_the_product(vars: &Vars) -> Result<(), Fail> {
     let (repo, work) = (vars.text("TEHAS_REPO"), vars.text("TEHAS_WORK_REPO"));
     if Path::new(&work).join(".git").is_dir() {
         tell(&product::fast_forward(vars, &work));
         return Ok(());
     }
-    if let Some(parent) = Path::new(&work).parent() {
-        let _ = fs::create_dir_all(parent);
+    let dir = vars.text("TEHAS_INSTANCE_DIR");
+    let dir = if dir.is_empty() { "?" } else { &dir };
+    // The road is asked before anything is made: a clone of a fresh work
+    // directory with no token to ride stops with the road's own line.
+    match the_factory_git(
+        vars,
+        FactoryGit::Clone {
+            repo: &repo,
+            work: &work,
+        },
+    ) {
+        Ok(ran) if ran.rc() == 0 => {
+            tell(&format!("cloned {repo} to {work}"));
+            Ok(())
+        }
+        Ok(_) => Err(Die(format!("could not clone {repo} to {work}"))),
+        Err(why) => Err(Die(format!(
+            "could not clone {repo} to {work}: {why} (see {dir}/instance.env)"
+        ))),
     }
-    let clone = tool(vars, "gh")
-        .args(["repo", "clone", &repo, &work, "--", "-q"])
-        .status();
-    if status_of(clone) != 0 {
-        return Err(Die(format!("could not clone {repo} to {work}")));
-    }
-    tell(&format!("cloned {repo} to {work}"));
-    Ok(())
 }
 
 fn is_sandbox(line: &str) -> bool {
@@ -2106,13 +2399,13 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     Ok(())
 }
 
-/// The gh shim and git's helper for the run, on both paths: the run's
-/// children never carry a credential of the person's. With an upstream
-/// named the factory acts through no App of its own, every credential
-/// source of the person's is dropped before any child runs, and the one
-/// line it says names the shim the run's gh and git ask and the mint
-/// they are owed through the upstream. Split from the steps so the law
-/// drives this same call the run makes.
+/// The gh shim for the run, on both paths: the run's children never
+/// carry a credential of the person's. With an upstream named the
+/// factory acts through no App of its own, every credential source of
+/// the person's is dropped before any child runs, and the one line it
+/// says names the shim the run's gh asks, the helper its git carries, and
+/// the mint they are owed through the upstream. Split from the steps so
+/// the law drives this same call the run makes.
 fn give_the_run_the_app_shim(
     upstream: bool,
     vars: &mut Vars,
@@ -2120,21 +2413,21 @@ fn give_the_run_the_app_shim(
     libexec: &Path,
 ) -> Result<(), Fail> {
     // Both paths give the run the same hygiene: the person's gh token
-    // goes, the factory's shim stands first on PATH, and git's helper
-    // for the host is the factory's, given as environment-level config
-    // that outranks every file. With an upstream named it is also the
-    // fail-closed choice: every credential source of the person's goes
-    // before any child runs, so no gh or git login of theirs reaches a
-    // command of the run, and gh and git act only on the token minted
-    // through the upstream, of which the run says a plain line.
+    // goes, and the factory's shim stands first on PATH. The run's own
+    // git calls pin the factory's credential helper in their own
+    // arguments (the_factory_git), so a helper of the person's answers
+    // nothing for them. With an upstream named it is also the fail-closed
+    // choice: every credential source of the person's goes before any
+    // child runs, so no gh or git login of theirs reaches a command of
+    // the run, and gh and git act only on the token minted through the
+    // upstream, of which the run says a plain line.
     if upstream {
         take_the_person_s_credentials_from_the_run(vars)?;
     }
     act_as_the_app(vars, bash, &libexec.join("../lib/adapter-app.sh"))?;
-    give_git_the_helper(upstream, vars)?;
     if upstream {
         tell(
-            "no App of the factory's: the run drops the person's gh token, and its gh and git ask the factory's shim, on the token minted through the upstream",
+            "no App of the factory's: the run drops the person's gh token, its gh asks the factory's shim and its git the factory's credential helper, on the token minted through the upstream",
         );
     }
     Ok(())
@@ -2202,7 +2495,7 @@ fn make_the_labels_over(
         (!v.is_empty()).then_some(v)
     };
     if labels_ride_the_child(&look, adapter) {
-        return labels_on_child(&look, adapter, open);
+        return labels_on_child(vars, &look, adapter, open);
     }
     step(
         "tehas labels",
@@ -2232,6 +2525,20 @@ type ChildWrites<'a> = dyn Fn(
     ) -> Result<Box<dyn tehas_ports::TicketWrites + Send>, String>
     + 'a;
 
+/// The lender the setup hands its child hosts: the run's lender kept,
+/// wrapped to name the entry's hosts (10.3). An entry that carries none
+/// is said in the setup's own word and hands no lender, so a factory
+/// without an upstream starts no child that dials nameless.
+fn entry_lender(
+    keys: std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::direct::lender(
+        tehas_core::features::release_entry_hosts(),
+        Some(keys),
+        &|why| eprintln!("tehas: setup: {why}, so the child dials no host"),
+    )
+}
+
 /// A child this setup started, with the site it handed over: the pair
 /// the run holds until it ends.
 type HeldChild = (
@@ -2247,7 +2554,8 @@ static HELD_CHILDREN: std::sync::OnceLock<std::sync::Mutex<Vec<HeldChild>>> =
 
 /// The setup's real opener: the adapter's program as the child of the
 /// instance's repository, bound on the console socket, its ticket-writes
-/// asked as the factory with the App's token lent to each call.
+/// asked as the factory with the App's token lent to each call, the
+/// lender wrapped to name the entry's hosts (10.3).
 fn open_labels_child(
     adapter: &Path,
     repo: &tehas_ports::RepoName,
@@ -2263,7 +2571,7 @@ fn open_labels_child(
     .map_err(|down| down.why)?;
     let site: std::sync::Arc<dyn tehas_ports::Site + Send + Sync> = std::sync::Arc::new(
         child
-            .site(Ok(None), Some(keys), None)
+            .site(Ok(None), entry_lender(keys), None)
             .map_err(|down| down.why)?,
     );
     HELD_CHILDREN
@@ -2282,6 +2590,7 @@ fn open_labels_child(
 /// had before the child stands: the child that cannot be had, and the
 /// prepare that fails, each stop the run naming what there was to say.
 fn labels_on_child(
+    vars: &Vars,
     look: &dyn Fn(&str) -> Option<String>,
     adapter: &Path,
     open: &ChildWrites<'_>,
@@ -2299,14 +2608,15 @@ fn labels_on_child(
         }
     };
     // The token is had on the run's own road, the same one the assignee
-    // ask takes: a token the load left in the settings stands, and the
-    // App's mint answers where none was left, its names read from the
-    // load and never from the environment, which a setup run holds none
-    // of them in. It is had before the child stands.
-    let token = match crate::github::token_for_the_child(look) {
+    // ask takes through the one host function: a token the load left in
+    // the settings stands, and the App's mint answers where none was
+    // left, its names read from the load and never from the environment,
+    // which a setup run holds none of them in. It is had before the child
+    // stands.
+    let token = match pair_of_the_run(vars) {
         Ok(token) => token,
-        Err(missed) => {
-            say(&format!("the labels could not be made: {}", missed.why()));
+        Err(why) => {
+            say(&format!("the labels could not be made: {why}"));
             return Err(Stop(exit::SETTINGS));
         }
     };
@@ -2595,6 +2905,9 @@ fn the_upstream_pin(
             tell(
                 "no adapter host answers yet: the project pin and the ids of the accounts are recorded at the first update, once one does",
             );
+            if id_on_record(home).is_none() {
+                leave_the_owed_mark(home)?;
+            }
             return Ok(());
         }
         Err(_) => {
@@ -2628,6 +2941,113 @@ fn the_upstream_pin(
     }
 }
 
+/// The file of the owed project pin, a mark of its own in state: its
+/// presence says an upstream setup could not record the id because no
+/// adapter host answered then. Only [`leave_the_owed_mark`] writes it;
+/// the first start of the poll that finds an answering host takes it
+/// away, once the id is on record.
+fn owed_mark(home: &Path) -> PathBuf {
+    Home::new(home.to_path_buf()).state(tehas_core::home::State::PinOwed)
+}
+
+/// Leaves the mark of the owed pin: written through a temporary name so
+/// a half-written file never reads as the mark. Its refusal stops the
+/// run: without it the owed pin would be no one's business again.
+fn leave_the_owed_mark(home: &Path) -> Result<(), Fail> {
+    let at = owed_mark(home);
+    let dir = at
+        .parent()
+        .ok_or_else(|| Bad("the mark of the owed pin names no directory of state".to_string()))?;
+    fs::create_dir_all(dir).map_err(|why| {
+        Bad(format!(
+            "the mark of the owed project pin could not be written in {}: {why}",
+            at.display()
+        ))
+    })?;
+    let new = at.with_extension("new");
+    fs::write(
+        &new,
+        "the project pin is owed: no adapter host answered when the ids were recorded\n",
+    )
+    .and_then(|()| fs::rename(&new, &at))
+    .map_err(|why| {
+        let _ = fs::remove_file(&new);
+        Bad(format!(
+            "the mark of the owed project pin could not be written in {}: {why}",
+            at.display()
+        ))
+    })
+}
+
+/// What the first start of the poll owes on the upstream road: the mark
+/// setup left says the project id was never recorded because no adapter
+/// host answered then. With the mark standing and a host answering, the
+/// id is asked once, put on record and the mark taken away, before the
+/// poll's first mint. `Ok(true)` is the record made now; `Ok(false)` says
+/// nothing was owed, or the host still does not answer and the mark
+/// stands for the next start; `Err` is the one plain line of a record
+/// that refuses: the id GitHub answers is not the id on record, and the
+/// poll must not start on it. `mint` and `answer` are the upstream's
+/// token and the read of GitHub behind it, given so the rules can hold
+/// each step.
+fn owed_pin_at(
+    home: &Path,
+    repo: &str,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    answer: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<bool, String> {
+    let mark = owed_mark(home);
+    if !mark.exists() {
+        return Ok(false);
+    }
+    let Ok(token) = mint() else {
+        return Ok(false);
+    };
+    let Ok(Some(id)) = answer(&token) else {
+        return Ok(false);
+    };
+    match record_id(home, repo, &id) {
+        Ok(changed) => {
+            tell(&record_words(repo, &id, changed));
+            // Two starts of the poll can race over the mark: the one that
+            // gets here second finds it gone, and not found is done, not
+            // a refusal.
+            if let Err(why) = fs::remove_file(&mark) {
+                if why.kind() != std::io::ErrorKind::NotFound {
+                    return Err(format!(
+                        "the id is on record, but the mark of the owed pin could not be removed from {}: {why}",
+                        mark.display()
+                    ));
+                }
+            }
+            Ok(true)
+        }
+        // The record refuses: a foreign id must not poll.
+        Err(Die(words)) => Err(words),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The owed project pin at the start of a poll, asked the way
+/// `record_the_upstream_pin` asks it and read from the settings this
+/// process loaded. See [`owed_pin_at`] for what each answer means.
+pub fn record_the_owed_pin() -> Result<bool, String> {
+    crate::github::give_the_process_the_adapter_socket();
+    let Some(home) = std::env::var_os("TEHAS_HOME").map(PathBuf::from) else {
+        return Ok(false);
+    };
+    let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
+    if repo.is_empty() {
+        return Ok(false);
+    }
+    owed_pin_at(
+        &home,
+        &repo,
+        &mut || crate::github::token_env(),
+        &mut |token| crate::github::repository_id(token, &repo),
+    )
+}
+
 /// The project pin an upstream setup left to the first update, asked
 /// the way `the_upstream_pin` asks it and read from the settings this
 /// process loaded, only when no pin is on record: a pin on record stands,
@@ -2641,6 +3061,9 @@ pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
         return Err("TEHAS_HOME is not set".to_string());
     };
     if id_on_record(Path::new(&home)).is_some() {
+        // The record answers: a mark the host's silence left behind is
+        // spent, and nothing is asked of GitHub.
+        let _ = fs::remove_file(owed_mark(Path::new(&home)));
         return Ok(());
     }
     let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
@@ -2662,7 +3085,84 @@ pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
         Fail::Usage => "the record of the pin was not asked right".to_string(),
     })?;
     tell(&record_words(&repo, &id, changed));
+    let _ = fs::remove_file(owed_mark(Path::new(&home)));
     Ok(())
+}
+
+/// The project pin an upgrade puts on record before its next token: a
+/// host from 2.1 or an older alpha has none, and from this head every
+/// mint is held to the record, so the first update to this version
+/// records the id before anything of the new version asks for a token.
+/// A record already on store is not asked about again: GitHub is not
+/// asked and a mark an earlier silence left behind is spent. No answer
+/// is not a stop and owes no mark of its own: the run says it in one
+/// line and the host still comes up, a failed run leaves nothing else in
+/// state, and the hold is at the mint, which drops every later token
+/// that is not for the record once one stands. `Err` is the one plain
+/// line of the store refusing the record outright. `mint` is the road's
+/// ask, `answer` the read of GitHub behind that token
+/// (tehas-app/tehas-factory#5226).
+fn pin_at(
+    home: &Path,
+    repo: &str,
+    mint: &mut dyn FnMut() -> Result<String, u8>,
+    answer: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    if id_on_record(home).is_some() {
+        // The record answers: no ask of GitHub, and a mark left behind
+        // by an earlier silence is spent.
+        let _ = fs::remove_file(owed_mark(home));
+        return Ok(());
+    }
+    let owed = |why: &str| -> Result<(), String> {
+        tell(&format!(
+            "no answer for the project id of {repo} yet: {why} nothing is on record, and every mint is held to the record once one stands"
+        ));
+        Ok(())
+    };
+    let Ok(token) = mint() else {
+        return owed("no token answered,");
+    };
+    let id = match answer(&token) {
+        Ok(Some(id)) => id,
+        // No id, or no read: the same debt as no token.
+        _ => return owed("GitHub gave none,"),
+    };
+    let changed = record_id(home, repo, &id).map_err(|fail| match fail {
+        Die(words) | Bad(words) => words,
+        Stop(rc) => format!("the store refused the record of the pin (exit {rc})"),
+        Fail::Usage => "the record of the pin was not asked right".to_string(),
+    })?;
+    tell(&record_words(repo, &id, changed));
+    let _ = fs::remove_file(owed_mark(home));
+    Ok(())
+}
+
+/// The project pin before the follow-ups of an update run their first
+/// step: the gate of the FIRST upgrade ran in the old program, which
+/// knew nothing of the record, so the new one puts the id on record
+/// before anything of it starts a unit that asks for a token
+/// (tehas-app/tehas-factory#5226). The mint follows the settings the
+/// caller carries: with an upstream named the adapter host answers it,
+/// without one the App's own mint. See [`pin_at`] for the answers.
+pub fn record_the_project_pin() -> Result<(), String> {
+    let Ok(home) = std::env::var("TEHAS_HOME") else {
+        return Err("TEHAS_HOME is not set".to_string());
+    };
+    let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
+    if repo.is_empty() {
+        // No project named: no id to record and nothing to owe.
+        return Ok(());
+    }
+    if crate::github::names_upstream() {
+        crate::github::give_the_process_the_adapter_socket();
+    }
+    pin_at(
+        Path::new(&home),
+        &repo,
+        &mut || crate::github::token_env(),
+        &mut |token| crate::github::repository_id(token, &repo),
+    )
 }
 
 /// The dispatch timer's drop-in for TEHAS_POLL_SECS, before systemd reloads.
@@ -2902,7 +3402,7 @@ fn with_provider(mut models: Value, p: &str, url: &str, api_key: &str, model: &s
 mod tests {
     use super::*;
     use tehas_core::home::State;
-    use tehas_core::sandbox::HELPER;
+    use tehas_core::sandbox::{HELPER, HELPER_KEY};
 
     fn scratch(name: &str) -> tehas_core::testdir::TestDir {
         tehas_core::testdir::TestDir::new(&format!("setup-{name}"))
@@ -4447,6 +4947,334 @@ mod tests {
         assert_eq!(shown_id(home.path()), None, "nothing was recorded");
     }
 
+    /// The file of the owed pin in a home: its presence is the mark.
+    fn owed_mark_at(home: &std::path::Path) -> std::path::PathBuf {
+        tehas_core::home::Home::new(home.to_path_buf()).state(State::PinOwed)
+    }
+
+    /// The setup that could not record the project id because no adapter
+    /// host answered leaves a mark of its own in state and records
+    /// nothing; a run whose id already stands on record needs no mark.
+    #[test]
+    fn the_setup_that_cannot_record_leaves_a_mark_of_its_own() {
+        let home = store_home("owed-mark");
+        let mut fvars = Vars::new([]);
+        fvars.set("TEHAS_REPO", "acme/widget");
+        let done = Written {
+            build: false,
+            bot: (String::new(), String::new()),
+            repo_id: String::new(),
+        };
+        the_finish(
+            &fvars,
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Err(crate::github::MINT_NO_HOST),
+            &mut |_| panic!("GitHub is asked with no host"),
+        )
+        .expect("the run goes on for the first update");
+        let mark = owed_mark_at(home.path());
+        assert!(mark.is_file(), "the owed pin left no mark of its own");
+        assert_eq!(shown_id(home.path()), None, "nothing was recorded");
+        // A run whose id stands on record owes nothing: no mark.
+        let home = store_home("owed-mark-held");
+        assert!(matches!(
+            record_id(&home, "acme/widget", "123456"),
+            Ok(true)
+        ));
+        the_finish(
+            &Vars::new([]),
+            &done,
+            home.path().to_str().unwrap(),
+            true,
+            &mut || Err(crate::github::MINT_NO_HOST),
+            &mut |_| panic!("GitHub is asked with no host"),
+        )
+        .expect("the run goes on with the id on record");
+        assert!(
+            !owed_mark_at(home.path()).exists(),
+            "a pin on record was marked owed"
+        );
+    }
+
+    /// The first start of the poll with an answering host records the owed
+    /// id once and takes the mark away; the start after it asks nothing,
+    /// and a host that still does not answer leaves the mark standing.
+    #[test]
+    fn the_first_poll_records_the_owed_id_once_and_takes_the_mark() {
+        let home = store_home("owed-poll");
+        leave_the_owed_mark(&home).unwrap();
+        let mut asks = 0;
+        let got = owed_pin_at(
+            &home,
+            "acme/widget",
+            &mut || {
+                asks += 1;
+                Ok("ghs_minted_upstream".to_string())
+            },
+            &mut |_| Ok(Some("123456".to_string())),
+        )
+        .unwrap();
+        assert!(got, "the owed id did not go on record");
+        assert_eq!(shown_id(home.path()).as_deref(), Some("123456"));
+        let mark = owed_mark_at(home.path());
+        assert!(!mark.exists(), "the mark stands after its record");
+        assert!(
+            said_lines()
+                .iter()
+                .any(|l| l.contains("the id of acme/widget is on record: 123456")),
+            "the record is said"
+        );
+        // The next start owes nothing: no mark, no ask.
+        let got = owed_pin_at(
+            &home,
+            "acme/widget",
+            &mut || panic!("the poll asked GitHub with nothing owed"),
+            &mut |_| panic!("the poll asked GitHub with nothing owed"),
+        )
+        .unwrap();
+        assert!(!got);
+        assert_eq!(asks, 1, "the owed id was asked twice");
+        // A host that still does not answer keeps everything for the next
+        // start: the mark stands and nothing is recorded or refused.
+        let home = store_home("owed-poll-silent");
+        leave_the_owed_mark(&home).unwrap();
+        let got = owed_pin_at(
+            &home,
+            "acme/widget",
+            &mut || Err(crate::github::MINT_NO_HOST),
+            &mut |_| panic!("GitHub is asked with no host"),
+        )
+        .unwrap();
+        assert!(!got, "the silent host was treated as a record");
+        assert!(
+            owed_mark_at(home.path()).exists(),
+            "the mark went before an answer"
+        );
+        assert_eq!(
+            shown_id(home.path()),
+            None,
+            "the silent host recorded something"
+        );
+    }
+
+    /// A second id on the owed road is refused with the project-made-again
+    /// words: the record stands and the poll must not start on the id
+    /// GitHub answers for another project.
+    #[test]
+    fn a_second_id_on_the_owed_road_is_refused_and_the_record_stands() {
+        let home = store_home("owed-second");
+        assert!(matches!(record_id(&home, "acme/widget", "111"), Ok(true)));
+        leave_the_owed_mark(&home).unwrap();
+        let line = owed_pin_at(
+            &home,
+            "acme/widget",
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| Ok(Some("222".to_string())),
+        )
+        .expect_err("the foreign id must be refused");
+        assert!(
+            line.contains("222") && line.contains("111"),
+            "both ids: {line}"
+        );
+        assert!(line.contains("made again"), "the made-again words: {line}");
+        assert!(!line.contains("ghs_"), "no token in the words: {line}");
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("111"),
+            "the record did not stand"
+        );
+        assert!(owed_mark_at(home.path()).exists(), "the refused mark went");
+    }
+
+    /// Nothing but setup makes the mark: the owed ask with no mark and the
+    /// record's own road each leave the state without one.
+    #[test]
+    fn nothing_but_setup_makes_the_mark() {
+        let home = store_home("owed-nomark");
+        let got = owed_pin_at(
+            &home,
+            "acme/widget",
+            &mut || panic!("asked with nothing owed"),
+            &mut |_| panic!("asked with nothing owed"),
+        )
+        .unwrap();
+        assert!(!got);
+        let mark = owed_mark_at(home.path());
+        assert!(!mark.exists(), "the owed ask made a mark of its own");
+        assert!(matches!(record_id(&home, "acme/widget", "111"), Ok(true)));
+        assert!(!mark.exists(), "the record made a mark");
+    }
+
+    /// A host without a record upgrades and its first mint goes: the
+    /// update puts the id GitHub answers on record before anything of the
+    /// new version asks for a token, says the record in one line, and
+    /// leaves no mark.
+    #[test]
+    fn a_host_without_a_record_upgrades_and_its_first_mint_goes() {
+        let home = store_home("pin-upgrade-recorded");
+        pin_at(
+            &home,
+            "acme/widget",
+            &mut || Ok("ghs_minted".to_string()),
+            &mut |token| {
+                assert_eq!(token, "ghs_minted", "the read rides the minted token");
+                Ok(Some("123456".to_string()))
+            },
+        )
+        .expect("the road of the upgrade goes on with the record made");
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("123456"),
+            "the id is on record before the first mint of the new version"
+        );
+        assert!(
+            said_lines()
+                .iter()
+                .any(|l| l.contains("the id of acme/widget is on record: 123456")),
+            "the record is said"
+        );
+        assert!(
+            !owed_mark_at(home.path()).exists(),
+            "a road that got its answer leaves no mark"
+        );
+    }
+
+    /// The record law follows the ruling: a record that stands is not
+    /// asked about again at the upgrade. The update passes, and the hold
+    /// is at the mint: the first mint GitHub answers another project's
+    /// id for is refused, and its line names both ids (#5226).
+    #[test]
+    fn a_host_whose_record_cannot_be_made_stops_the_update_with_one_line() {
+        let home = store_home("pin-upgrade-refused");
+        assert!(matches!(record_id(&home, "acme/widget", "111"), Ok(true)));
+        pin_at(
+            &home,
+            "acme/widget",
+            &mut || panic!("a record that stands asks no mint"),
+            &mut |_| panic!("a record that stands reads no GitHub"),
+        )
+        .expect("the upgrade passes: the record that stands is not asked about again");
+        assert_eq!(
+            shown_id(home.path()).as_deref(),
+            Some("111"),
+            "the record stands against the foreign id"
+        );
+        assert!(
+            !owed_mark_at(home.path()).exists(),
+            "a refusal is not a debt: no mark"
+        );
+        // The hold is at the mint: a token answered for another project
+        // is refused before any keep, and the words name both ids.
+        tehas_core::testing::write_exe(
+            crate::store::program(&home),
+            "#!/bin/sh\ncase \"$*\" in *--show*) printf '{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"111\"}\\n' ;; esac\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::github::holds_the_recorded_project(home.path(), "222"),
+            Err(78),
+            "the first mint of a foreign id is refused"
+        );
+        let line = crate::github::made_again_words("222", "111");
+        assert!(
+            line.contains("222") && line.contains("111"),
+            "both ids: {line}"
+        );
+        assert!(line.contains("made again"), "the made-again words: {line}");
+        assert!(!line.contains("ghs_"), "no token in the words: {line}");
+    }
+
+    /// An upgrade that gets no answer for the id does not stop the host
+    /// from coming back: it says so in one line, records nothing and
+    /// leaves nothing of its own in state. The owed mark is the setup's
+    /// word for a host that is not up yet; the upgrade road owes none,
+    /// because the hold is at the mint (tehas-app/tehas-factory#5226).
+    #[test]
+    fn an_upgrade_with_no_answer_comes_up_and_leaves_nothing_behind() {
+        for name in ["pin-upgrade-no-mint", "pin-upgrade-no-id"] {
+            let home = store_home(name);
+            let got = pin_at(
+                &home,
+                "acme/widget",
+                &mut || {
+                    if name.ends_with("no-mint") {
+                        Err(1)
+                    } else {
+                        Ok("ghs_minted".to_string())
+                    }
+                },
+                &mut |_| {
+                    if name.ends_with("no-mint") {
+                        panic!("GitHub is asked with no token");
+                    }
+                    Ok(None)
+                },
+            );
+            assert!(got.is_ok(), "the host comes back: {got:?}");
+            assert!(
+                !owed_mark_at(home.path()).exists(),
+                "the no-answer left a mark of the owed pin behind"
+            );
+            assert_eq!(
+                shown_id(home.path()),
+                None,
+                "the no-answer recorded something"
+            );
+            assert!(
+                said_lines()
+                    .iter()
+                    .any(|l| l.contains("no answer for the project id of acme/widget yet")),
+                "the no-answer is said in one line"
+            );
+        }
+    }
+
+    /// The owed mark is the poll's debt, taken by the first start with
+    /// an answering host: two starts racing over it find the mark gone
+    /// and end done, not refused (tehas-app/tehas-factory#5226).
+    #[test]
+    fn the_second_start_of_the_owed_road_finds_the_mark_gone_and_is_done() {
+        let home = store_home("owed-race");
+        assert!(matches!(record_id(&home, "acme/widget", "111"), Ok(true)));
+        leave_the_owed_mark(&home).unwrap();
+        let got = owed_pin_at(
+            &home,
+            "acme/widget",
+            &mut || Ok("ghs_minted_upstream".to_string()),
+            &mut |_| {
+                // The other start took the mark while this one was asking.
+                let _ = fs::remove_file(owed_mark_at(home.path()));
+                Ok(Some("111".to_string()))
+            },
+        )
+        .expect("a mark already taken is done, not a refusal");
+        assert!(got, "the second start was not told the debt is paid");
+        assert!(!owed_mark_at(home.path()).exists(), "the mark stands");
+    }
+
+    /// One verb answers whether the id is on record: `store project-pin
+    /// --show`, the same read the person's `store` program answers, and no
+    /// other verb is asked for it.
+    #[test]
+    fn one_verb_answers_whether_the_id_is_on_record() {
+        let home = store_home("owed-verb");
+        let file = home.join("answers");
+        fs::write(
+            &file,
+            "project-pin --show|0|{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"123456\"}\n",
+        )
+        .unwrap();
+        crate::store::testing::plant(&home, &file);
+        assert_eq!(id_on_record(&home).as_deref(), Some("123456"));
+        assert_eq!(
+            crate::store::testing::calls(&home),
+            ["project-pin --show"],
+            "another verb answered whether the id is on record"
+        );
+    }
+
     /// The direct finish keeps its own answer: it records the id the run
     /// answered as the App, and asks neither the upstream mint nor
     /// GitHub behind a minted token.
@@ -5518,11 +6346,12 @@ mod tests {
         );
     }
 
-    /// The direct path keeps both steps: the run acts as the App through
-    /// the shim, git is given the App's helper and says so, and the
-    /// upstream's word of the run is not said there.
+    /// The direct path keeps the shim steps: the run acts as the App
+    /// through the shim, and the upstream's word of the run is not said
+    /// there. The run's own git calls carry the factory's helper in their
+    /// own arguments, so no tell of a helper stands here.
     #[test]
-    fn the_direct_steps_act_as_the_app_and_give_git_the_helper() {
+    fn the_direct_steps_act_as_the_app() {
         let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", "/h");
@@ -5546,12 +6375,517 @@ mod tests {
         );
         let said = said_lines();
         assert!(
-            said.iter().any(|l| l.contains("the app's gh")),
-            "the direct path says git asks the app's gh: {said:?}"
-        );
-        assert!(
             !said.iter().any(|l| l.contains("no App of the factory's")),
             "the direct path does not say the upstream's word of the run: {said:?}"
+        );
+    }
+
+    // ---- The laws of the one host function of the factory's git
+    // (tehas-app/tehas-factory#5560): the road is asked before git
+    // starts, the helper and the vouched directory travel in the call,
+    // and where the road gives no token nothing is made. ----
+
+    /// The stub git and timeout: the git call is recorded with the
+    /// environment names the laws read, and nothing else runs. The
+    /// checkout's origin answers from `TEHAS_GIT_ORIGIN` (no GIT_ name
+    /// survives the neutral call), so a law can plant another host,
+    /// another project, an ssh address or one with a login in it. The
+    /// read of the origin is recorded as a `GETURL` line, so a law can
+    /// see the very form the guard asked with. The home carries the
+    /// helper, as install.sh leaves it: a law of the missing helper
+    /// takes it away first.
+    fn stub_road_git(d: &tehas_core::testdir::TestDir) -> (Vars, PathBuf) {
+        use tehas_core::testing::{write_exe, GIT_BIN};
+        let bin = d.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let record = d.join("git-calls");
+        write_exe(
+            bin.join(GIT_BIN),
+            "#!/bin/sh\ncase \" $* \" in\n  *\" remote get-url \"*) echo \"GETURL $*\" >>\"$TEHAS_GIT_RECORD\"; if [ -n \"${TEHAS_GIT_ORIGINS-}\" ]; then echo \"$TEHAS_GIT_ORIGINS\" | tr ' ' '\\n'; else echo \"${TEHAS_GIT_ORIGIN-https://github.com/${TEHAS_REPO}.git}\"; fi; exit 0;;\nesac\n{\n  echo \"CALL $*\"\n  echo \"TEHAS_CREDENTIAL_DIR=${TEHAS_CREDENTIAL_DIR-<unset>}\"\n  echo \"GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-<unset>}\"\n  echo \"GIT_ASKPASS=${GIT_ASKPASS-<unset>}\"\n  echo \"SSH_ASKPASS=${SSH_ASKPASS-<unset>}\"\n  echo \"GIT_CONFIG_COUNT=${GIT_CONFIG_COUNT-<unset>}\"\n  echo \"GIT_CONFIG_PARAMETERS=${GIT_CONFIG_PARAMETERS-<unset>}\"\n  echo \"GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL-<unset>}\"\n  echo \"GIT_CONFIG_SYSTEM=${GIT_CONFIG_SYSTEM-<unset>}\"\n  echo \"HOME=${HOME-<unset>}\"\n  echo \"GH_TOKEN=${GH_TOKEN-<unset>}\"\n  echo \"GITHUB_TOKEN=${GITHUB_TOKEN-<unset>}\"\n} >>\"$TEHAS_GIT_RECORD\"\nexit 0\n",
+        )
+        .unwrap();
+        write_exe(
+            bin.join("timeout"),
+            "#!/bin/sh\necho \"TIMEOUT $*\" >>\"$TEHAS_GIT_RECORD\"\nshift\nexec \"$@\"\n",
+        )
+        .unwrap();
+        let sandbox = d.join("sandbox");
+        fs::create_dir_all(&sandbox).unwrap();
+        write_exe(
+            sandbox.join("tehas-git-credential"),
+            "#!/bin/sh\necho helper\n",
+        )
+        .unwrap();
+        let mut vars = Vars::new([(
+            b"PATH".to_vec(),
+            format!("{}:/usr/bin:/bin", bin.display()).into_bytes(),
+        )]);
+        vars.set("TEHAS_GIT_RECORD", record.to_str().unwrap());
+        vars.set("TEHAS_HOME", d.path().to_str().unwrap());
+        vars.set("TEHAS_REPO", "acme/widget");
+        vars.set("TEHAS_ADAPTER_APP_ID", "77");
+        (vars, record)
+    }
+
+    /// One ask's kept directory, as the road's keep leaves it: a name, a
+    /// token, an expiry an hour ahead, and the note naming the App and
+    /// the project the token was minted for.
+    fn plant_git_dir(d: &tehas_core::testdir::TestDir, push: bool) -> PathBuf {
+        let dir = Home::new(d.path().to_path_buf()).git_token_dir(push);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "x-access-token\n").unwrap();
+        fs::write(dir.join("token"), "ghs_vouched\n").unwrap();
+        fs::write(
+            dir.join("token.expires"),
+            format!("{}\n", tehas_core::time::now() + 3600),
+        )
+        .unwrap();
+        fs::write(dir.join("token.app"), "77 acme/widget\n").unwrap();
+        dir
+    }
+
+    /// The git calls of the road, the guard's reads of the origin left
+    /// out: where these are empty, no git spoke to anybody.
+    fn git_calls(record: &Path) -> String {
+        fs::read_to_string(record)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.starts_with("GETURL "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The forms the guard asked its origin reads with, one line each.
+    fn url_reads(record: &Path) -> String {
+        fs::read_to_string(record)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("GETURL "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_clone_carries_the_helper_its_origin_and_the_vouched_directory() {
+        let d = scratch("git-clone-args");
+        let (mut vars, record) = stub_road_git(&d);
+        // The person's sources, which the call's own environment loses.
+        vars.set("GIT_ASKPASS", "/person/askpass");
+        vars.set("SSH_ASKPASS", "/person/askpass");
+        vars.set("GIT_CONFIG_COUNT", "2");
+        vars.set("GIT_CONFIG_KEY_0", "credential.helper");
+        vars.set("GIT_CONFIG_VALUE_0", "store");
+        vars.set("GIT_CONFIG_PARAMETERS", "'credential.helper'='store'");
+        vars.set("GH_TOKEN", "ghs_person");
+        vars.set("GITHUB_TOKEN", "ghp_person");
+        plant_git_dir(&d, false);
+        let work = d.join("repos/widget");
+        let ran = the_factory_git(
+            &vars,
+            FactoryGit::Clone {
+                repo: "acme/widget",
+                work: work.to_str().unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(ran.rc(), 0);
+        let said = git_calls(&record);
+        for want in [
+            "-c credential.helper= ",
+            &format!(
+                "credential.helper=!{}/sandbox/tehas-git-credential https://github.com clone -q https://github.com/acme/widget.git {}",
+                d.path().display(),
+                work.display()
+            ),
+            &format!(
+                "TEHAS_CREDENTIAL_DIR={}",
+                Home::new(d.path().to_path_buf())
+                    .git_token_dir(false)
+                    .display()
+            ),
+            "GIT_TERMINAL_PROMPT=0",
+            "GIT_ASKPASS=<unset>",
+            "SSH_ASKPASS=<unset>",
+            "GIT_CONFIG_COUNT=<unset>",
+            "GIT_CONFIG_PARAMETERS=<unset>",
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_CONFIG_SYSTEM=/dev/null",
+            &format!("HOME={}", crate::github::git_home(d.path()).display()),
+            "GH_TOKEN=<unset>",
+            "GITHUB_TOKEN=<unset>",
+        ] {
+            assert!(said.contains(want), "{want} missing from: {said}");
+        }
+        assert!(work.parent().unwrap().is_dir(), "the parent is made");
+    }
+
+    #[test]
+    fn a_fresh_clone_refuses_before_anything_is_made() {
+        let d = scratch("git-clone-noroad");
+        let (vars, record) = stub_road_git(&d);
+        let work = d.join("repos/widget");
+        let why = the_factory_git(
+            &vars,
+            FactoryGit::Clone {
+                repo: "acme/widget",
+                work: work.to_str().unwrap(),
+            },
+        )
+        .err()
+        .expect("no App, no kept file: no token to ride");
+        assert!(
+            why.contains("made no token") || why.contains("no token to lend"),
+            "the road's own line: {why}"
+        );
+        assert!(git_calls(&record).is_empty(), "no git started: {why}");
+        assert!(
+            !d.join("repos").exists(),
+            "the fresh work directory was not made"
+        );
+    }
+
+    fn clone_ask(work: &str) -> FactoryGit<'_> {
+        FactoryGit::Clone {
+            repo: "acme/widget",
+            work,
+        }
+    }
+
+    fn refused_clone(d: &tehas_core::testdir::TestDir, vars: &Vars, wants: &[&str]) {
+        let work = d.join("repos/widget");
+        let why = the_factory_git(vars, clone_ask(work.to_str().unwrap()));
+        let why = why.err().expect("the clone is refused");
+        assert!(wants.iter().all(|w| why.contains(w)), "the refusal: {why}");
+        assert!(git_calls(&d.join("git-calls")).is_empty(), "no git: {why}");
+    }
+
+    // A keep of another App or project is stale: the mint goes out afresh.
+    #[test]
+    fn a_keep_of_another_app_or_another_project_is_refused_and_the_mint_fails() {
+        for other in ["78 acme/widget", "77 other/widget"] {
+            let d = scratch("git-keep-other");
+            let (vars, _) = stub_road_git(&d);
+            let dir = plant_git_dir(&d, false);
+            fs::write(dir.join("token.app"), format!("{other}\n")).unwrap();
+            refused_clone(&d, &vars, &["made no token"]);
+        }
+    }
+
+    #[test]
+    fn an_origin_that_is_not_the_one_https_address_is_refused_naming_both() {
+        for (bad, shown, prints_raw) in [
+            (
+                "git@github.com:acme/widget.git",
+                "git@github.com:acme/widget.git",
+                true,
+            ),
+            (
+                "https://user@github.com/acme/widget.git",
+                "https://***@github.com/acme/widget.git",
+                false,
+            ),
+            (
+                "https://user:hunter2@github.com/acme/widget.git",
+                "https://***@github.com/acme/widget.git",
+                false,
+            ),
+            (
+                // A password that carries a slash: the authority of the
+                // first slash would hold no at sign, so only a search of
+                // the whole address keeps it out of the line.
+                "https://user:pa/ss@github.com/acme/widget.git",
+                "https://***@github.com/acme/widget.git",
+                false,
+            ),
+            (
+                "https://gitlab.com/acme/widget.git",
+                "https://gitlab.com/acme/widget.git",
+                true,
+            ),
+            (
+                "https://github.com/acme/other.git",
+                "https://github.com/acme/other.git",
+                true,
+            ),
+        ] {
+            let d = scratch("git-origin-bad");
+            let (mut vars, record) = stub_road_git(&d);
+            vars.set("TEHAS_GIT_ORIGIN", bad);
+            let work = "/work/widget";
+            let one = "https://github.com/acme/widget";
+            let got = the_factory_git(&vars, FactoryGit::Fetch { work });
+            let why = got.err().expect("the fetch is refused");
+            assert!(
+                why.contains(shown) && why.contains(one),
+                "the refusal: {why}"
+            );
+            assert!(
+                prints_raw || !why.contains(bad),
+                "no secret rides the refusal: {why}"
+            );
+            assert!(!why.contains("hunter2"), "the password stays unprinted");
+            assert!(git_calls(&record).is_empty(), "no git: {why}");
+        }
+    }
+
+    /// The guard reads the address git itself would ride, in the form of
+    /// the ask: `git remote get-url --all origin`, and the push ask adds
+    /// its own `--push`, so a pushurl kept apart from the fetch address
+    /// answers the push and nothing else (tehas-app/tehas-factory#5560).
+    #[test]
+    fn the_guard_reads_the_origin_in_the_form_of_the_ask() {
+        let d = scratch("git-origin-form-fetch");
+        let (vars, record) = stub_road_git(&d);
+        plant_git_dir(&d, false);
+        let work = "/work/widget";
+        the_factory_git(&vars, FactoryGit::Fetch { work }).ok();
+        let reads = url_reads(&record);
+        assert!(
+            reads.contains("-C /work/widget remote get-url --all origin"),
+            "the fetch read: {reads}"
+        );
+        assert!(
+            !reads.contains("--push"),
+            "the fetch reads the full form: {reads}"
+        );
+        let d = scratch("git-origin-form-push");
+        let (vars, record) = stub_road_git(&d);
+        plant_git_dir(&d, true);
+        let tree = "/work/widget";
+        the_factory_git(
+            &vars,
+            FactoryGit::Push {
+                tree,
+                branch: "main",
+            },
+        )
+        .ok();
+        let reads = url_reads(&record);
+        assert!(
+            reads.contains("-C /work/widget remote get-url --all --push origin"),
+            "the push read: {reads}"
+        );
+        assert!(
+            !git_calls(&record).contains("config --get remote.origin.url"),
+            "the raw config answer answers no more: {reads}"
+        );
+    }
+
+    /// A remote of two addresses is no single address to keep to: the
+    /// guard says it is two, with the checkout named, and no git starts
+    /// (tehas-app/tehas-factory#5560).
+    #[test]
+    fn a_remote_of_two_addresses_is_refused_as_two() {
+        let d = scratch("git-origin-two");
+        let (mut vars, record) = stub_road_git(&d);
+        vars.set(
+            "TEHAS_GIT_ORIGINS",
+            "https://github.com/acme/widget.git https://github.com/acme/other.git",
+        );
+        let work = "/work/widget";
+        let why = the_factory_git(&vars, FactoryGit::Fetch { work })
+            .err()
+            .expect("two addresses are no one address");
+        assert!(
+            why.contains("names 2 origins, not one") && why.contains(work),
+            "the refusal names the count and the checkout: {why}"
+        );
+        assert!(git_calls(&record).is_empty(), "no git: {why}");
+    }
+
+    #[test]
+    fn a_home_without_the_helper_refuses_with_the_install_line_and_no_call() {
+        let d = scratch("git-no-helper");
+        let (vars, _) = stub_road_git(&d);
+        fs::remove_file(d.join("sandbox/tehas-git-credential")).unwrap();
+        plant_git_dir(&d, false);
+        refused_clone(&d, &vars, &["run the install of this version"]);
+    }
+
+    #[test]
+    fn the_clone_never_rides_a_push_token_or_a_person_s_token() {
+        let d = scratch("git-clone-push-only");
+        let (vars, _) = stub_road_git(&d);
+        plant_git_dir(&d, true);
+        refused_clone(&d, &vars, &["made no token"]);
+        let d = scratch("git-no-person-token");
+        let (mut vars, _) = stub_road_git(&d);
+        vars.set("GH_TOKEN", "ghs_person");
+        refused_clone(&d, &vars, &["made no token"]);
+    }
+
+    #[test]
+    fn an_expired_file_answers_nothing_and_starts_no_git() {
+        let d = scratch("git-clone-expired");
+        let (vars, record) = stub_road_git(&d);
+        let dir = plant_git_dir(&d, false);
+        fs::write(dir.join("token.expires"), "1\n").unwrap();
+        let why = the_factory_git(
+            &vars,
+            FactoryGit::Clone {
+                repo: "acme/widget",
+                work: d.join("repos/widget").to_str().unwrap(),
+            },
+        )
+        .err()
+        .expect("an expired file does not mint: the road refuses");
+        assert!(git_calls(&record).is_empty(), "no git started: {why}");
+        assert!(
+            !d.join("repos").exists(),
+            "the fresh work directory was not made"
+        );
+    }
+
+    /// The asks keep apart: the clone rides the read directory and the
+    /// push the write one, and neither answers the other.
+    #[test]
+    fn the_push_never_rides_the_clone_s_read_token() {
+        let d = scratch("git-push-read-only");
+        let (vars, record) = stub_road_git(&d);
+        plant_git_dir(&d, false);
+        let why = the_factory_git(
+            &vars,
+            FactoryGit::Push {
+                tree: d.path().to_str().unwrap(),
+                branch: "tehas/init-product",
+            },
+        )
+        .err()
+        .expect("the read token is not the push's to ride");
+        assert!(git_calls(&record).is_empty(), "no git started: {why}");
+        let d = scratch("git-push-own");
+        let (vars, record) = stub_road_git(&d);
+        let dir = plant_git_dir(&d, true);
+        let ran = the_factory_git(
+            &vars,
+            FactoryGit::Push {
+                tree: d.path().to_str().unwrap(),
+                branch: "tehas/init-product",
+            },
+        )
+        .unwrap();
+        assert_eq!(ran.rc(), 0);
+        let said = git_calls(&record);
+        assert!(
+            said.contains(&format!("TEHAS_CREDENTIAL_DIR={}", dir.display())),
+            "the push rides its own directory: {said}"
+        );
+        assert!(said.contains("push -q origin tehas/init-product"), "{said}");
+    }
+
+    #[test]
+    fn the_fetch_carries_the_helper_under_its_time_limit() {
+        let d = scratch("git-fetch-args");
+        let (vars, record) = stub_road_git(&d);
+        plant_git_dir(&d, false);
+        let ran = the_factory_git(
+            &vars,
+            FactoryGit::Fetch {
+                work: "/work/widget",
+            },
+        )
+        .unwrap();
+        assert_eq!(ran.rc(), 0);
+        let said = git_calls(&record);
+        assert!(
+            said.contains(&format!("TIMEOUT {FETCH_LIMIT} git -C /work/widget")),
+            "the fetch runs under the time limit: {said}"
+        );
+        assert!(
+            said.contains(&format!(
+                "CALL -C /work/widget -c credential.helper= -c credential.helper=!{}/sandbox/tehas-git-credential https://github.com fetch --quiet --prune origin",
+                d.path().display()
+            )),
+            "the fetch of origin, with the helper: {said}"
+        );
+    }
+
+    #[test]
+    fn the_pair_starts_no_git_and_the_load_s_token_stands() {
+        let d = scratch("git-pair");
+        let (mut vars, record) = stub_road_git(&d);
+        vars.set("GH_TOKEN", "ghs_load");
+        let ran = the_factory_git(&vars, FactoryGit::Pair).unwrap();
+        assert_eq!(ran.token(), "ghs_load");
+        assert!(git_calls(&record).is_empty(), "a pair starts no git");
+    }
+
+    #[test]
+    fn an_upstream_run_without_a_host_refuses_the_clone_in_its_own_line() {
+        let d = scratch("git-clone-upstream");
+        let (mut vars, record) = stub_road_git(&d);
+        vars.set("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+        let why = the_factory_git(
+            &vars,
+            FactoryGit::Clone {
+                repo: "acme/widget",
+                work: d.join("repos/widget").to_str().unwrap(),
+            },
+        )
+        .err()
+        .expect("no adapter host stands: the clone stops first");
+        assert!(
+            why.contains("no adapter host answers the mint"),
+            "the road's words of the missing host: {why}"
+        );
+        assert!(git_calls(&record).is_empty(), "no git started: {why}");
+        assert!(
+            !d.join("repos").exists(),
+            "the fresh work directory was not made"
+        );
+    }
+
+    // The host's fake: its cycle socket answers every connection with one typed frame.
+    #[test]
+    fn an_upstream_run_clones_with_the_cycle_mint_of_the_host() {
+        use std::io::Read;
+        use std::net::{IpAddr, Ipv4Addr};
+        use std::os::unix::net::UnixListener;
+        use tehas_adapter_api::frame::{encode, Body, Frame, Item, Kind, PROTOCOL_V};
+        let d = scratch("git-clone-up-mint");
+        let (mut vars, record) = stub_road_git(&d);
+        vars.set("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+        vars.set("TEHAS_ADAPTER_SOCK_DIR", d.join("sock").to_str().unwrap());
+        fs::create_dir_all(d.join("sock")).unwrap();
+        let until = tehas_core::time::now() + 3600;
+        let ok = Item::Map(vec![
+            ("token".to_string(), Item::Text("ghs_upstream_mint".into())),
+            ("until".to_string(), Item::Int(until)),
+        ]);
+        let body = Body::map(vec![("ok".to_string(), ok)]);
+        // The mint is the connection's first call: seq and call start at zero.
+        let answer = encode(&Frame {
+            v: PROTOCOL_V,
+            seq: 0,
+            call: 0,
+            kind: Kind::End,
+            body,
+        });
+        let listener = UnixListener::bind(d.join("sock/cycle.sock")).expect("the socket binds");
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut header = [0u8; 4];
+                if stream.read_exact(&mut header).is_ok() {
+                    let _ = stream.write_all(&answer);
+                }
+            }
+        });
+        crate::github::set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        let work = d.join("repos/widget");
+        let ran = the_factory_git(&vars, clone_ask(work.to_str().unwrap()));
+        crate::github::clear_law_resolver();
+        assert_eq!(ran.expect("the host answers the mint").rc(), 0);
+        let kept = Home::new(d.path().to_path_buf()).token_dir(TokenDir::Cycle);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            "ghs_upstream_mint"
+        );
+        let said = git_calls(&record);
+        let clone = "clone -q https://github.com/acme/widget.git";
+        let cred = format!("TEHAS_CREDENTIAL_DIR={}", kept.display());
+        assert!(
+            said.contains(clone) && said.contains(&cred),
+            "the clone ran: {said}"
         );
     }
 
@@ -5705,7 +7039,13 @@ mod tests {
         ] {
             let kept = Home::new(&tehas).token_dir(dir);
             fs::create_dir_all(&kept).unwrap();
-            for name in ["token", "token.expires", "installation", "login"] {
+            for name in [
+                "token",
+                "token.expires",
+                "installation",
+                "token.app",
+                "login",
+            ] {
                 fs::write(kept.join(name), "stale").unwrap();
             }
         }
@@ -5765,7 +7105,7 @@ mod tests {
             TokenDir::Session,
         ] {
             let kept = Home::new(&tehas).token_dir(dir);
-            for name in ["token", "token.expires", "installation"] {
+            for name in ["token", "token.expires", "installation", "token.app"] {
                 assert!(
                     !kept.join(name).exists(),
                     "the stale {name} of the kept App is swept from {}",
@@ -5795,7 +7135,9 @@ mod tests {
                 && l.contains("login")
                 && l.contains("kept")
                 && l.contains(TokenDir::Cycle.relative())
-                && l.contains(TokenDir::Session.relative())),
+                && l.contains(TokenDir::Session.relative())
+                && l.contains(TokenDir::GitRead.relative())
+                && l.contains(TokenDir::GitPush.relative())),
             "the kept App and exactly what is swept are said: {said:?}"
         );
         // A fresh upstream factory keeps an App nowhere: nothing is said
@@ -6189,6 +7531,80 @@ mod tests {
         assert_eq!(
             k["providers"]["main"]["models"].as_array().unwrap().len(),
             1
+        );
+    }
+
+    /// The folder where the optimized release's files stand, named by the
+    /// proof word. A proof that cannot find its folder says so: nothing
+    /// here passes quietly by standing nowhere.
+    fn proof_folder() -> PathBuf {
+        std::env::var("TEHAS_PROOF_DIR")
+            .ok()
+            .filter(|given| Path::new(given).is_dir())
+            .map(PathBuf::from)
+            .expect("the proof stands only with TEHAS_PROOF_DIR naming the folder where the optimized release's files stand")
+    }
+
+    /// The release read reaches its host (10.3): over the optimized
+    /// builds, a child of the setup opens with the entry's lender, the
+    /// read answers through it as nobody, on the addresses the entry
+    /// gave and no other. It reaches the network and starts a real child,
+    /// so it stands ignored: no chain and no forge runs it. A person runs
+    /// it with the word `TEHAS_PROOF_DIR` naming the folder where the
+    /// optimized release's files stand, and its log goes with the report.
+    #[test]
+    #[ignore]
+    fn the_release_read_of_a_setups_child_reaches_its_host() {
+        use tehas_ports::{Actor, Caller, Site};
+        let root = proof_folder();
+        let adapter = root.join("libexec").join("tehas-adapter");
+        let repo = tehas_ports::RepoName::new(tehas_core::release::repo().expect("a project"))
+            .expect("a name");
+        let child = tehas_adapter_api::child::Child::start(
+            &adapter,
+            tehas_adapter_api::sockets::Socket::Console,
+            &repo,
+            None,
+        )
+        .expect("the optimized child stands");
+        let lender = entry_lender(std::sync::Arc::new(crate::ids::ChildToken::new("a-token")))
+            .expect("the entry carries hosts");
+        let hosts = tehas_core::features::release_entry_hosts().expect("the entry carries hosts");
+        let resolved = lender.resolved(Some(std::time::Duration::from_secs(5)));
+        let named: Vec<&str> = resolved.iter().map(|(host, _)| host.as_str()).collect();
+        assert_eq!(named, hosts, "the lender names no other host");
+        let site = child
+            .site(Ok(None), Some(lender), None)
+            .expect("the child hands its site over");
+        let mut host = site
+            .code_host(&Actor::Anonymous, Caller::new("setup proof"))
+            .expect("the read answers as nobody");
+        let list = host
+            .recent_releases(std::num::NonZeroU32::new(10).expect("ten"))
+            .expect("the read answers through the entry's lender");
+        assert!(!list.items.is_empty(), "the child answered no release");
+    }
+
+    /// The component beside the program is the one the release pins: its
+    /// bytes read as the pin names. It reads the proof folder, so it
+    /// stands ignored beside its sibling: a person runs it with the word
+    /// `TEHAS_PROOF_DIR` naming the folder where the optimized release's
+    /// files stand, and its log goes with the report.
+    #[test]
+    #[ignore]
+    fn the_component_beside_the_program_is_the_pinned_one() {
+        let root = proof_folder();
+        let pinned = tehas_core::features::AdapterPin::parse(crate::plugin::RELEASE_PIN)
+            .expect("the head's pin reads");
+        let bytes = fs::read(
+            root.join("libexec")
+                .join(tehas_core::features::ADAPTER_COMPONENT),
+        )
+        .expect("a component stands beside the program");
+        assert_eq!(
+            tehas_core::sum::sha256_hex(&bytes),
+            pinned.component,
+            "the component beside the program is not the pinned one"
         );
     }
 }

@@ -599,7 +599,7 @@
           }
         ]
       },
-      "message": "the route and the row are apart on its kind and source"
+      "message": "a variable's ty is a word of host/docs/contract.md, as api/adapter-routes.schema.json has it"
     },
     {
       "case": "the account of an id by a variable declared a number with a suffix",

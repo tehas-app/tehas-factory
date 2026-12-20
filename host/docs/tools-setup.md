@@ -126,26 +126,29 @@ In order, stopping at the first step that fails:
    factory writes ([GitHub App identity](/adapter-app)).
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
-   unless git already has a name or an email, which it keeps. git's credential
-   helper for `github.com` is the app's `~/tehas/shim/gh` (with an upstream
-   named, the factory's), given as
-   environment-level configuration, which outranks git's files: nothing is
-   written to them. That helper is what lets plain git read a private
-   product's remote: the clone in step 4 and the fetches of
-   [tehas dispatch](/operating), [tehas update](/operating) and
-   [tehas status](/tools-status#tehas-status). A helper in git's files is never
-   printed: it is a command an operator wrote and can hold a token. A git
-   config file git cannot open stops the run with 78 here. With an upstream
-   named the run's git and gh children read no git config file and no netrc
-   of the person's at all (`GIT_CONFIG_GLOBAL=/dev/null`,
-   `GIT_CONFIG_NOSYSTEM=1`, `NETRC=/dev/null`, and their HOME is a directory
-   of the run's own, empty, under the instance's state directory), so that
-   stop is the direct path's: on the upstream path no file of the person's
-   can answer for git or gh.
-4. It clones the product to `~/tehas/repos/<name>` when there is no checkout.
-   A checkout it finds, such as one `tehas state unpack` brought from another
-   host, it fetches from origin and fast-forwards on the branch it is on, with
-   `--no-build` too, so the gates run on origin's code. A checkout with local
+   unless git already has a name or an email, which it keeps. The factory's
+   own git calls (the clone of step 4 and its fast-forward fetch) start from
+   one host function: it asks the token road first and only then starts git,
+   with the helper `~/tehas/sandbox/tehas-git-credential <origin>` on the
+   call's own line and `TEHAS_CREDENTIAL_DIR` naming the token directory the
+   road just vouched for: `state/git-read` for a read and
+   `state/git-push` for a push, the cycle's directory with an upstream
+   named. A call the road cannot answer stops in the road's own line before
+   anything is made, and no token stands on a command line. Nothing is
+   written to git's files. The run's children keep the app's `gh` helper as
+   environment-level configuration from `lib/adapter-app.sh`, which
+   outranks git's files. With an upstream named the run's git and gh
+   children read no git config file and no netrc of the person's at all
+   (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+   `NETRC=/dev/null`, and their HOME is a directory of the run's own, empty,
+   under the instance's state directory), so no file of the person's can
+   answer for git or gh there either.
+4. It clones the product to `~/tehas/repos/<name>` with the factory's own
+   git, on a token the road mints for the clone's read, when there is no
+   checkout. A checkout it finds, such as one `tehas state unpack` brought
+   from another host, it fetches from origin and fast-forwards on the
+   branch it is on, with `--no-build` too, so the gates run on origin's
+   code. A checkout with local
    changes, commits of its own, a detached HEAD, or a fetch that fails or takes
    over 120 seconds is left as it is: the run names the path and the reason in
    a line `no fast-forward of the product checkout <path> (<why>); the checkout
@@ -319,10 +322,14 @@ should check it. With no guess, `.pi/verify-cmd` holds only a comment, and
 `tehas check-product` still fails its gate check.
 
 The work is done in a fresh clone under `~/tehas/tmp`. The files are committed
-to the branch `tehas/init-product`, pushed with gh's credentials, and the bot
-opens the pull request against the default branch. Where the adapter host is
+to the branch `tehas/init-product` and pushed by the factory's own git: the
+push asks the token road first and starts with the helper
+`~/tehas/sandbox/tehas-git-credential` on the line of the call, on the
+contents-write token the road keeps in `~/tehas/state/git-push` (the read
+token of a clone or a peek never rides it). The bot then opens the pull
+request against the default branch. Where the adapter host is
 installed and on, that open goes through the operator's code host port and no
-`gh` runs for it; the push keeps the host's git credential either way. It
+`gh` runs for it. It
 never commits to the default branch. Exit 0 when the pull request is open or
 nothing is missing, 1 when git or gh failed, the open was refused, or
 `tehas/init-product` is already on origin, 64 on a wrong argument, 78 when the

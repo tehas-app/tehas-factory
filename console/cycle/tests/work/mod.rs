@@ -492,6 +492,16 @@ struct Site {
     /// Calls the served site answers with a fault, as the laws of the
     /// served read fault the fake (console/attach, the `Faulty` wrapper).
     faults: RefCell<Vec<(tehas_ports::fake::Op, tehas_ports::fake::Fault)>>,
+    /// What the laws taught to `net` and `net_rc`, in the order they were
+    /// taught: a link with its bytes, or a link whose fetch ends with the
+    /// host's word. The served fetch answers over the sockets now, not the
+    /// curl stub, so the teaching seeds the fake's store as well (see
+    /// `seed_store_files`).
+    net: RefCell<Vec<(String, Option<Vec<u8>>)>>,
+    /// The faulty site of every run this world's served branch stood: the
+    /// socket-observing laws read their cap ladders and asked logs back
+    /// from here.
+    built: RefCell<Vec<Arc<Faulty<FakeSite>>>>,
 }
 
 impl Site {
@@ -501,6 +511,8 @@ impl Site {
             served: RefCell::new(vec![]),
             on: Cell::new(false),
             faults: RefCell::new(vec![]),
+            net: RefCell::new(vec![]),
+            built: RefCell::new(vec![]),
         }
     }
 }
@@ -580,6 +592,16 @@ pub struct World {
 
 #[allow(dead_code)] // each test file uses a part of this module
 impl World {
+    /// The two roads of the site's own file store, as these laws name
+    /// them: a link of one is a file the site holds and lists as its own,
+    /// a link of any other site is not the site's. The fake takes the
+    /// names from the caller, the ports keep no supplier name of their
+    /// own.
+    pub const SITE_STORES: &'static [&'static str] = &[
+        "https://github.com/user-attachments/",
+        "https://user-images.githubusercontent.com/",
+    ];
+
     pub fn new(name: &str) -> World {
         let t = TestDir::new(&format!("work-{name}"));
         let home = t.join("home/tehas");
@@ -831,14 +853,23 @@ impl World {
         self.stub("curl", CURL);
     }
 
-    /// Something GitHub would hand out at `url`.
+    /// Something GitHub would hand out at `url`: the curl stub keeps it for
+    /// the roads that still run curl, and the fake's store holds it under
+    /// the link for the served fetch that crosses the sockets.
     pub fn net(&self, url: &str, bytes: impl AsRef<[u8]>) {
-        self.fx(&format!("net/{}", net_key(url)), bytes);
+        let bytes = bytes.as_ref().to_vec();
+        self.fx(&format!("net/{}", net_key(url)), bytes.clone());
+        self.site
+            .net
+            .borrow_mut()
+            .push((url.to_string(), Some(bytes)));
     }
 
-    /// The fetch of `url` ends with `rc`.
+    /// The fetch of `url` ends with `rc`: the curl stub says the rc, and
+    /// the served fetch of the link ends with the host's word.
     pub fn net_rc(&self, url: &str, rc: i32) {
         self.fx(&format!("net/{}.rc", net_key(url)), format!("{rc}\n"));
+        self.site.net.borrow_mut().push((url.to_string(), None));
     }
 
     /// The stub docker, with `before` ahead of its ordinary body.
@@ -1079,6 +1110,26 @@ impl World {
 
     // --- Runs ----------------------------------------------------------------
 
+    /// Teach the fake's store what the laws taught for the curl stub: the
+    /// bytes a law wrote under a link stand as the file the site's store
+    /// keeps, and a link taught with an rc ends its fetch with the host's
+    /// word. The served fetch crosses the console socket now, so the
+    /// answer it reads must be the answer the law taught; one place here,
+    /// not law by law. Called where a run takes its world: `command` for
+    /// the `issue_is` path and `serve_with` for the stood stands.
+    fn seed_store_files(&self, fake: &FakeWorld) {
+        for (url, bytes) in self.site.net.borrow().iter() {
+            match bytes {
+                Some(bytes) => {
+                    fake.give_store_bytes(url, bytes.clone());
+                }
+                None => {
+                    fake.fail_store_file(url);
+                }
+            }
+        }
+    }
+
     fn command(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
         let path = format!(
@@ -1111,16 +1162,18 @@ impl World {
             // for its images as the tickets port of this fake answers it
             // (the served read of console/attach/src/take.rs).
             let world = self.site.world.clone();
+            self.seed_store_files(&world);
             let faults = self.site.faults.borrow().clone();
-            let site: Arc<dyn tehas_ports::Site> = if faults.is_empty() {
-                Arc::new(FakeSite::new(&world))
-            } else {
-                let mut faulty = tehas_ports::fake::Faulty::new(FakeSite::new(&world));
-                for (op, fault) in faults {
-                    faulty = faulty.on(op, fault);
-                }
-                Arc::new(faulty)
-            };
+            let mut faulty = tehas_ports::fake::Faulty::new(FakeSite::new(&world));
+            for (op, fault) in faults {
+                faulty = faulty.on(op, fault);
+            }
+            // Every run's site stands behind the faulty wrapper: its
+            // record of caps and of asked calls is what the laws that
+            // observe the socket read back.
+            let faulty = Arc::new(faulty);
+            self.site.built.borrow_mut().push(faulty.clone());
+            let site: Arc<dyn tehas_ports::Site> = faulty;
             let served = Served::temp(site).expect("the sockets bind");
             let (name, dir) = served.env();
             let dir = dir.to_path_buf();
@@ -1451,7 +1504,13 @@ impl World {
             .world
             .clone()
             .relation("author", relation)
-            .ticket(7, |t| t.title(title).text(body).raw(body).author("author"));
+            .ticket(7, |t| {
+                t.title(title)
+                    .text(body)
+                    .raw(body)
+                    .author("author")
+                    .listed_of_text(Self::SITE_STORES)
+            });
         // The evidence of the installed adapter host: the program every
         // release install leaves in the home's libexec
         // (tehas_core::features::adapter_installed_in).
@@ -1902,6 +1961,7 @@ impl World {
         fake: FakeWorld,
         faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
     ) -> Stand {
+        self.seed_store_files(&fake);
         let site = Arc::new(faults(Faulty::new(FakeSite::new(&fake))));
         let keep = Arc::new(Keep {
             world: fake,
@@ -1971,6 +2031,52 @@ impl World {
     /// How many times the served site was asked `op`.
     pub fn port_calls(&self, op: PortOp) -> u32 {
         self.serving().site.calls(op)
+    }
+
+    /// How many times any site this world stood was asked `op`: the sites
+    /// of the `issue_is` runs and the stood stand alike. A law that
+    /// observes the served fetch over the sockets reads its asks here.
+    pub fn site_calls(&self, op: PortOp) -> u32 {
+        self.site
+            .built
+            .borrow()
+            .iter()
+            .map(|s| s.calls(op))
+            .sum::<u32>()
+            + self
+                .serving
+                .borrow()
+                .as_ref()
+                .map(|keep| keep.site.calls(op))
+                .unwrap_or(0)
+    }
+
+    /// The `most` each fetch of this world's sites was asked with, oldest
+    /// first: the cap ladder the served fetch crosses the socket with, as
+    /// the faulty wrapper records it.
+    pub fn site_fetch_caps(&self) -> Vec<u64> {
+        let mut caps: Vec<u64> = self
+            .site
+            .built
+            .borrow()
+            .iter()
+            .flat_map(|s| s.fetch_caps())
+            .collect();
+        if let Some(keep) = self.serving.borrow().as_ref() {
+            caps.extend(keep.site.fetch_caps());
+        }
+        caps
+    }
+
+    /// The calls every site this world stood was asked, over the whole
+    /// life of the world: what crossed the sockets, by whom.
+    pub fn site_asked(&self) -> Vec<PortCall> {
+        self.site
+            .built
+            .borrow()
+            .iter()
+            .flat_map(|s| s.asked())
+            .collect()
     }
 
     /// The denied recorder holds no line: no stub stood in for a

@@ -176,14 +176,13 @@ From then on the record counts, not the hash. For each instance it makes:
   so the person's commands find the adapter host's socket without the
   units' environment. Clearing the drop ins removes this file too.
 
-The drop ins and the person's file come with an upstream, and with it
-alone: the GitHub plugin serves a factory only where the instance's
-adapter host unit names an upstream. `--upstream direct`, or a run that
-names none and reads none from the unit, writes no drop in and no socket
-file and takes out the ones an earlier run wrote; such a factory reads
-GitHub directly, as in 2.0. Where `root` has no upstream option and no
-repository to keep, it leaves the adapter host's unit out too and names
-the `plugins` run that adds it.
+The drop ins and the person's file come with the adapter host's unit,
+and there is no other road: every call of a factory goes through the
+adapter host, and its callers reach it through the socket directory. A
+run that leaves the unit out writes no drop in and no socket file and
+takes out the ones an earlier run wrote. Where `root` has no upstream
+option and no repository to keep, it leaves the adapter host's unit out
+too and names the `plugins` run that adds it.
 
 The mode `2750`, owned by `<user>` with group `tehas-op-<id>`, is exactly
 the view root core accepts: core refuses one that is not setgid, that has
@@ -271,7 +270,7 @@ value out of its form, stops the run with no change, and the message
 names the `plugins` run with the instance's upstream settings, which
 names the upstream again and writes the drop in. Where the run proves the
 adapter host up it reads `NoNewPrivs` of the running process too, and
-stops when it is 0. The upstream also settles whether the part hands the adapter host to the factory: only a unit that names one brings the callers' drop ins and the person's socket file (above), and every other factory reads GitHub directly, as in 2.0. Every adapter host unit stops
+stops when it is 0. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
 for good, with no
 restart, on 78 and on 243, systemd's exit when it cannot load a
 credential.

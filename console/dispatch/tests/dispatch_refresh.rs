@@ -2,8 +2,8 @@
 //! it, where the case reads the calls the poll makes or what it records. The
 //! decisions alone are cases of tests/fixtures/refresh.json. The code host
 //! here is the ports' fake served as the operator's site: where a law read
-//! the calls of gh it now reads the outcome, the writes the site took, and
-//! that no gh ran at all.
+//! the calls of the old stub it now reads the outcome, the writes the site
+//! took, the meter of the served stand, and that no pinned tool ran.
 //!
 //! One law of the deleted original stands retired:
 //! `a_draft_pull_request_is_refreshed_and_it_stays_a_draft`. The pull request
@@ -424,6 +424,9 @@ fn an_image_without_continue_pr_holds_a_pr_request_which_is_not_counted() {
     );
     assert_eq!(d["waiting"], 0);
     assert_eq!(requests(&c.w), 1);
+    // The hold speaks before any write: the request waits and the site
+    // took nothing.
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
     no_pinned_tool_ran(&c.w);
 }
 
@@ -461,6 +464,9 @@ fn a_running_refresh_fills_the_lane_a_pr_request_waits() {
     assert_eq!(c.w.started(), "");
     has(&r.out, "wait #7: the refresh lane is full (1 of 1)");
     assert_eq!(requests(&c.w), 1);
+    // The waiting request asks nothing of the site: the full lane kept
+    // the poll from any write.
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
     no_pinned_tool_ran(&c.w);
 }
 
@@ -541,6 +547,9 @@ fn an_image_without_continue_pr_holds_refreshes_said_once_and_in_tehas_status_s_
         "does not take --continue-pr",
     );
     assert_eq!(requests(&c.w), 1);
+    // Poll after poll the hold stands and the site took nothing: the
+    // refresh was never half started.
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
     no_pinned_tool_ran(&c.w);
 }
 
@@ -551,6 +560,9 @@ fn the_flag_alone_is_not_enough_an_answer_without_features_continue_pr_holds_ref
     let r = c.w.poll();
     assert_eq!(c.w.started(), "");
     has(&r.out, "hold refreshes: the pi-rukas in the sandbox image");
+    // The answer of the image says no without a write: the site took
+    // nothing while the hold spoke.
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
     no_pinned_tool_ran(&c.w);
 }
 
@@ -561,6 +573,9 @@ fn an_image_that_cannot_be_asked_holds_refreshes_too() {
     let r = c.w.poll();
     assert_eq!(c.w.started(), "");
     has(&r.out, "hold refreshes");
+    // An image nobody can ask holds too, and holds from the host alone:
+    // the site took nothing.
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
     no_pinned_tool_ran(&c.w);
 }
 

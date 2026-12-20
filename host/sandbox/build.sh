@@ -277,8 +277,10 @@ stamp=$(date -u +%y%m%d-%H%M)
 # hash is read from the release's vetted ENTRY (console sandbox kit-hash),
 # never from the folder the build is about to check: the image is then held to
 # the release, not to itself. An entry naming a kit whose folder holds none,
-# or naming none with a folder standing, is a refusal. A release of no kit
-# gets an empty context and hash.
+# or naming none with a folder standing, is a refusal, save where the home
+# holds no component at all: an image with no component to run asks no kit,
+# the way the update leaves the adapter out (console/ops/src/update/host.rs).
+# A release of no kit gets an empty context and hash.
 kit_dir=${TEHAS_HOME:-$HOME/tehas}/libexec/adapter/kit
 kit_left=""
 if ! kit_hash=$("$console" sandbox kit-hash); then
@@ -291,9 +293,14 @@ if [ -f "$kit_dir/kit.json" ]; then
     exit 1
   fi
 elif [ -n "$kit_hash" ]; then
-  echo "sandbox: the release names a kit and the folder holds none" >&2
-  exit 1
-else
+  if [ -f "${TEHAS_HOME:-$HOME/tehas}/libexec/adapter/adapter.wasm" ]; then
+    echo "sandbox: the release names a kit and the folder holds none" >&2
+    exit 1
+  fi
+  echo "sandbox: no component stands under the home, so the image is built without a kit"
+  kit_hash=
+fi
+if [ -z "$kit_hash" ] && [ ! -f "$kit_dir/kit.json" ]; then
   kit_left=$(mktemp -d)
   kit_dir=$kit_left
 fi

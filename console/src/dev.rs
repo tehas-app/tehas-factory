@@ -8,6 +8,8 @@
 //!                                            the same for another account, as
 //!                                            the tehas user: libexec/dev-login
 //!   console dev table                        its row of the table of runs
+//!   console dev token <login> < token        keep a caller's token for the
+//!                                            login: src/login_token.rs
 //!
 //! Every refusal that needs neither GitHub nor a write comes first. bin/tehas
 //! and libexec/dev-login exec this, so the pid, the terminal and the signal
@@ -19,7 +21,7 @@
 //! clone's lock is held here for the session's life, on a file that closes on
 //! exec, so the docker client does not hold it past this program.
 
-use crate::{account, attach, clean, github, label};
+use crate::{account, attach, clean, github, label, login_token};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -55,6 +57,9 @@ pub struct Words {
     pub pi: Vec<String>,
     /// A fresh clone, removed with the session.
     pub disposable: bool,
+    /// The login, folded, whose token its caller keeps for the session to
+    /// act with in place of the App's; empty for the App's.
+    pub login: String,
 }
 
 fn control(s: &str) -> bool {
@@ -130,6 +135,18 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
                 words.disposable = true;
                 at += 1;
             }
+            "--login" => {
+                let Some(login) = next else {
+                    return Err("--login needs a GitHub login".to_string());
+                };
+                let Some(folded) = login_token::login_of(login) else {
+                    // Never the word itself: a token mistyped into the
+                    // login's place must not come back on the screen.
+                    return Err("not a GitHub login: the word after --login names none".to_string());
+                };
+                words.login = folded;
+                at += 2;
+            }
             "--" => {
                 words.pi = given[at + 1..].to_vec();
                 break;
@@ -137,6 +154,12 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
             "" => return Err(format!("unknown argument: {word}")),
             w if w.starts_with('-') || named => return Err(format!("unknown argument: {w}")),
             w => {
+                // The word token is taken, whatever shape the call puts
+                // it in: a name is never that word, and the two word
+                // form above is the only way through it.
+                if w == "token" {
+                    return Err("the word token asks a login: tehas dev token <login>".to_string());
+                }
                 words.name = w.to_string();
                 named = true;
                 at += 1;
@@ -148,6 +171,12 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
             "not a name for a clone (letters, digits, _ and -): {}",
             words.name
         ));
+    }
+    if !words.login.is_empty() && !words.disposable {
+        return Err(
+            "--login needs --disposable: a caller's token goes only into a disposable session"
+                .to_string(),
+        );
     }
     Ok(Some(words))
 }
@@ -548,6 +577,33 @@ fn images(given: &Words) -> Result<(), u8> {
     Ok(())
 }
 
+// With --login: the session of the login opened, its caller's first token
+// given and checked with the provider, or the exit status. The wait for the
+// token is TEHAS_DEV_TOKEN_WAIT seconds, two minutes when unset.
+fn caller(
+    given: &Words,
+    home: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<login_token::Session>, u8> {
+    if given.login.is_empty() {
+        return Ok(None);
+    }
+    let whose = crate::wiring::token_login(&env::var("TEHAS_REPO").unwrap_or_default());
+    let whose = whose.ok_or_else(|| refuse("tehas dev: TEHAS_REPO is not owner/name".into()))?;
+    let kind = login_token::kind().ok_or_else(|| {
+        refuse(
+            "tehas dev: the release's default entries name no provider and no token shapes".into(),
+        )
+    })?;
+    let wait = env::var("TEHAS_DEV_TOKEN_WAIT")
+        .ok()
+        .and_then(|w| w.parse().ok())
+        .unwrap_or(120);
+    let wait = std::time::Duration::from_secs(wait);
+    let place = Home::of_text(home);
+    login_token::start(&place, &given.login, wait, &*whose, &kind, stopped).map(Some)
+}
+
 // Up to the point the container's words can be made. Err is the exit status.
 fn prepared(given: &Words) -> Result<Taken, u8> {
     crate::settings::loaded(&NEEDS)?;
@@ -564,6 +620,13 @@ fn prepared(given: &Words) -> Result<Taken, u8> {
 
 /// `tehas dev`.
 pub fn start(given: &[String]) -> u8 {
+    // The caller's give, as `tehas dev token <login> < token`: the verb of
+    // src/login_token.rs, which a person reaches through this command too.
+    if let [verb, login] = given {
+        if verb == "token" {
+            return login_token::command(login, crate::wiring::token_login);
+        }
+    }
     let words = match parse(given) {
         Ok(Some(words)) => words,
         Ok(None) => {
@@ -675,6 +738,51 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     {
         return refuse(format!("tehas dev: cannot write {stored}"));
     }
+    // One session acts with a login's token at a time, and its caller gives
+    // the token once it is open: its end, or a refusal before it, removes it.
+    let token = if given.login.is_empty() {
+        Token::App
+    } else {
+        Token::Caller(&given.login)
+    };
+    // Ctrl-C belongs to the session: it must not take the terminal's
+    // reset away. The flags are taken BEFORE the caller's first token
+    // can stand: between that wait and the container lie the clone's
+    // lock, the fetch and the clone, and a signal in that window must
+    // find the flags standing, so the token given then goes back with
+    // its session and nothing starts.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted));
+    // A disposable session is removed when its container ends, also when the
+    // terminal closes or the command is told to stop.
+    if given.disposable {
+        for sig in [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM] {
+            let _ = signal_hook::flag::register(sig, Arc::clone(&interrupted));
+        }
+    }
+    // The question the two waits ask, for the first token and for the
+    // clone's lock, and the answer when one of them is stopped.
+    let stopped = {
+        let standing = Arc::clone(&interrupted);
+        move || standing.load(Ordering::SeqCst)
+    };
+    let stopped_answer = |caller: &mut Option<login_token::Session>| -> u8 {
+        if let Some(session) = caller.take() {
+            session.end();
+        }
+        tehas_core::outln!("tehas dev: stopped before the session started");
+        130
+    };
+    let mut caller = match caller(given, &home, &stopped) {
+        Ok(caller) => caller,
+        Err(rc) => return rc,
+    };
+    // A signal during the wait for the token: what the caller gave goes
+    // back with its session and no container is started.
+    if stopped() {
+        return stopped_answer(&mut caller);
+    }
+
     // The clone's lock, held for the session's life, so no session meets a
     // target half removed.
     let wait = env::var("TEHAS_DEV_LOCK_WAIT")
@@ -684,7 +792,10 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     let target = format!("{state}/target");
     // It makes the build output again under the lock, if the cleaner took it
     // during the wait: docker would make it root's.
-    let Ok(_lock) = clean::open_session(&home, name, wait) else {
+    let Ok(_lock) = clean::open_session(&home, name, wait, &stopped) else {
+        if stopped() {
+            return stopped_answer(&mut caller);
+        }
         return refuse(format!("tehas dev: not starting a session of {name}"));
     };
     // Asked again under the lock: during the wait another session of the name
@@ -769,7 +880,7 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         state: &state,
         runs: &runs,
     };
-    let mounts = sandbox::prepared_mounts_with(Kind::Session, &paths, Token::App).map_err(|why| {
+    let mounts = sandbox::prepared_mounts_with(Kind::Session, &paths, token).map_err(|why| {
         if !why.is_empty() {
             eprintln!("{why}");
         }
@@ -785,22 +896,17 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     };
 
     tehas_core::outln!("tehas dev: {tree}, commits as {}", who.said);
+    if let Token::Caller(login) = token {
+        tehas_core::outln!(
+            "tehas dev: acts on GitHub as {login}, with the token its caller keeps fresh"
+        );
+    }
     let view = fs::read_to_string(Home::of_text(&home).live(Live::Running)).unwrap_or_default();
     if let Some(said) = running_said(&view) {
         tehas_core::outln!("tehas dev: {said}");
     }
     tehas_core::outln!("{}", room_said(&home, &taken.slice, &load));
 
-    // Ctrl-C belongs to the session: it must not take the terminal's reset away.
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted));
-    // A disposable session is removed when its container ends, also when the
-    // terminal closes or the command is told to stop.
-    if given.disposable {
-        for sig in [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM] {
-            let _ = signal_hook::flag::register(sig, Arc::clone(&interrupted));
-        }
-    }
     let images = (!given.issue.is_empty()).then(|| format!("{devs}/{name}.images"));
     let user = sandbox::user();
     let image = var("PI_ENSEMBLE_IMAGE");
@@ -831,6 +937,14 @@ fn session(given: &Words, taken: &Taken) -> u8 {
             tehas_core::sandbox::CREDENTIAL_HELPER
         ));
     }
+    // A signal during the making: nothing starts now, and what the
+    // caller gave goes back with its session.
+    if interrupted.load(Ordering::SeqCst) {
+        if let Some(session) = caller.take() {
+            session.end();
+        }
+        return undone("tehas dev: stopped before the container started".to_string());
+    }
     let mut run = docker();
     let status = run.args(line.words()).env_remove("GH_TOKEN").status();
     let rc = status.map_or(127, |s| {
@@ -850,11 +964,23 @@ fn session(given: &Words, taken: &Taken) -> u8 {
                 .stderr(Stdio::null())
                 .status();
         }
-        let stayed = remove_disposable(&devs, name);
+        let mut stayed = remove_disposable(&devs, name);
+        let token_gone = caller.map(login_token::Session::end);
+        if let (Token::Caller(login), Some(false)) = (token, token_gone) {
+            stayed.push(
+                Home::of_text(&home)
+                    .login_token_dir(login)
+                    .display()
+                    .to_string(),
+            );
+        }
         if said_stayed(name, &stayed) {
             return 74;
         }
         tehas_core::outln!("tehas dev: removed {tree}, its state and its marker");
+        if let Token::Caller(login) = token {
+            tehas_core::outln!("tehas dev: removed the token of {login}");
+        }
     }
     rc as u8
 }
@@ -875,8 +1001,9 @@ pub fn main(given: &[String]) -> u8 {
             tehas_core::outln!("{}", table());
             0
         }
+        [verb, login] if verb == "token" => login_token::command(login, crate::wiring::token_login),
         _ => {
-            eprintln!("console dev: usage: table");
+            eprintln!("console dev: usage: table | token <login> < token");
             64
         }
     }
@@ -915,6 +1042,17 @@ mod tests {
         }
     }
 
+    /// A token mistyped into the login's place must not come back on
+    /// the screen: the line says it is no login, never what it was.
+    #[test]
+    fn the_login_refusal_never_says_the_word_it_was_given() {
+        // The dot is a token character and no login character: exactly
+        // the line a person mistypes into the login's place.
+        let why = parse(&given(&["--disposable", "--login", "ghu_abc.def456789"])).unwrap_err();
+        assert!(why.starts_with("not a GitHub login"), "{why}");
+        assert!(!why.contains("ghu_"), "{why}");
+    }
+
     #[test]
     fn the_words_of_a_session() {
         let w = parse(&given(&[
@@ -932,6 +1070,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((once.name.as_str(), once.disposable), ("p-alice", true));
+        assert_eq!(once.login, "");
+        let caller = parse(&given(&["p-alice", "--disposable", "--login", "Alice"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.login, "alice");
         assert_eq!(parse(&given(&["--help"])).unwrap(), None);
     }
 
@@ -949,9 +1092,34 @@ mod tests {
             vec!["--issue", "x"],
             vec!["--issue", "07"],
             vec!["--issue", ""],
+            vec!["--login"],
+            vec!["--disposable", "--login", "a/b"],
+            vec!["--disposable", "--login", "../x"],
+            vec!["--disposable", "--login", ""],
+            vec!["--login", "alice"],
         ] {
             assert!(parse(&given(&bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// The taken word is refused wherever a name is taken, so no order of
+    /// the flags lets a clone be named token. The two word form above the
+    /// parse still gives a login its token, and a word only like the
+    /// taken one is a name.
+    #[test]
+    fn the_taken_word_never_names_a_clone_and_a_like_word_still_does() {
+        for bad in [
+            vec!["token"],
+            vec!["--disposable", "token"],
+            vec!["token", "--disposable"],
+        ] {
+            assert_eq!(
+                parse(&given(&bad)).err(),
+                Some("the word token asks a login: tehas dev token <login>".to_string()),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(parse(&given(&["tokens"])).unwrap().unwrap().name, "tokens");
     }
 
     #[test]

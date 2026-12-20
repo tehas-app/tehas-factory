@@ -464,6 +464,11 @@ fn writer(
         ports: None,
         // The wiring's, set with the handles: run_poll.
         mark_of: Arc::new(|_| None),
+        named_link: Arc::new(|urls| {
+            urls.iter()
+                .map(|_| crate::apply::LinkRead::NoItem)
+                .collect()
+        }),
         assignee: None,
         credits: None,
         ready_off: Vec::new(),
@@ -744,6 +749,9 @@ pub fn run_poll(
     // inverts the site's `mark-name` over the closed mark list once, and
     // every ask's label word is resolved through it (#3325).
     w.mark_of = (wiring.mark_of)(home, &w.repo, w.bound, w.port_calls.clone());
+    // The site's reading of a whole address, made at the open the poll
+    // keeps: the plan's end names what its turn filed through it.
+    w.named_link = wiring.named_link;
     let mut end = End {
         home,
         dry,
@@ -1951,6 +1959,11 @@ mod tests {
             mark_of: |_, _, _, _| Arc::new(|_| None),
             mark_name: |_| String::new(),
             marker_text: |_| String::new(),
+            named_link: Arc::new(|urls| {
+                urls.iter()
+                    .map(|_| crate::apply::LinkRead::NoItem)
+                    .collect()
+            }),
             assignee: None,
         }
     }

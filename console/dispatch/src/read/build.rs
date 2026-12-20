@@ -1249,11 +1249,8 @@ fn names_from_bodies(
                 continue;
             };
             let what = tehas_ports::Cite::Change(tehas_ports::Ref::Here(no));
-            if let Some(link) = h.link(&what) {
-                cites.insert(
-                    pr.to_string(),
-                    json!({"link": link.as_str(), "cite": h.cite(&what)}),
-                );
+            if let Some((link, cite)) = pull_cite(h, &what) {
+                cites.insert(pr.to_string(), json!({"link": link, "cite": cite}));
             }
         }
     }
@@ -1263,6 +1260,21 @@ fn names_from_bodies(
     if !cites.is_empty() {
         s["pulls_cite"] = Value::Object(cites);
     }
+}
+
+/// The pair a standing handle gives for a named pull request, taken only
+/// where both stand: an empty cite writes nothing, and rule 6 then spells
+/// the address itself. The cite stays plain text, the words a body holds.
+fn pull_cite(
+    h: &(dyn tehas_ports::Cites + '_),
+    what: &tehas_ports::Cite,
+) -> Option<(String, String)> {
+    let link = h.link(what)?;
+    let cite = h.cite(what);
+    if cite.is_empty() {
+        return None;
+    }
+    Some((link.as_str().to_string(), cite))
 }
 
 /// Whether the newest application of a start label the issue carries is no
@@ -1657,10 +1669,10 @@ mod tests {
     }
 
     impl tehas_ports::Reports for Board {
-        fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-            let mut r = self.queue.take_reports();
-            r.extend(self.blockers.take_reports());
-            r
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            let mut r = self.queue.take_reports()?;
+            r.extend(self.blockers.take_reports()?);
+            Ok(r)
         }
     }
 
@@ -3592,6 +3604,26 @@ esac"#,
             "a key of no number cites no pull request: {:?}",
             parsed.pulls_cite
         );
+    }
+
+    /// The pair is taken only where both stand; the cite stays plain text.
+    #[test]
+    fn the_pair_of_a_named_pull_request_is_taken_only_where_both_stand() {
+        use tehas_ports::{ChangeNo, Cite, Cites, Ref, WebLink};
+        struct Citer(&'static str, Option<&'static str>);
+        impl Cites for Citer {
+            fn cite(&self, _: &Cite) -> String {
+                self.0.to_string()
+            }
+            fn link(&self, _: &Cite) -> Option<WebLink> {
+                self.1.map(|u| WebLink::new(u).expect("a url is a link"))
+            }
+        }
+        let what = Cite::Change(Ref::Here(ChangeNo::new(90).expect("a number")));
+        let opened = "https://site.test/acme/widget/pull/90";
+        let said = |cite, link| pull_cite(&Citer(cite, link), &what);
+        assert_eq!(said("", Some(opened)), None, "rule 6 spells the address");
+        assert_eq!(said("#90", None), None, "no link, no pair");
     }
 
     /// The hold reads only the open pull requests the poll could ask of the

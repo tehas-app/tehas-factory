@@ -1279,8 +1279,10 @@ fn titled(said: &mut [(String, J)], q: &J) {
 /// dashboard draws them: the four lists, the links beside them, whether the
 /// last round found no resources, the time the file was written
 /// (`queueTime`), and the starts of a read-only instance. A list is there
-/// when the file names it as an array; the links and the word are left out
-/// when the file gives them incompletely, the time when it does not read as
+/// when the file names it as an array; the links carry the pages the site
+/// answered and leave out the ones it did not, and the object is left out
+/// whole when the file gives it incompletely; the word is left out when the
+/// file gives it incompletely; the time when it does not read as
 /// one (it stands alone when the file gives nothing else), and all of it
 /// when the file is not there, cannot be read, or is not valid JSON, as on
 /// a host that never polled. `read_only` is what the health record says,
@@ -1304,6 +1306,11 @@ fn queue_fields(q: &J, read_only: bool) -> Vec<(String, J)> {
             ));
         }
     }
+    // The links carry the pages the site answered and leave out the ones it
+    // did not, as the schema allows: a null of `page_link` is no answer to
+    // show, but it hides none of the others. The object is left out whole
+    // only when the queue's own file gives it incompletely: not an object,
+    // or a key missing, or a key that is neither a page's link nor null.
     let l = q.get("links");
     let keys = [
         queue_lists::QUEUED,
@@ -1312,13 +1319,22 @@ fn queue_fields(q: &J, read_only: bool) -> Vec<(String, J)> {
         queue_lists::COMPLETED,
         "all",
     ];
-    if keys
+    // A key the file does not give at all is no null of `page_link`: the
+    // object stands incomplete. `J::get` answers null for both, so the
+    // object's own pairs are read for the difference.
+    let complete = matches!(l, J::Obj(o) if keys.iter().all(|k| o
         .iter()
-        .all(|k| l.get(k).as_str().is_some_and(|s| s.starts_with("https://")))
-    {
+        .find(|(key, _)| key == k)
+        .is_some_and(|(_, v)| matches!(v, J::Null)
+            || v.as_str().is_some_and(|s| s.starts_with("https://")))));
+    if complete {
         out.push((
             "links".to_string(),
-            obj(keys.iter().map(|k| (*k, l.get(k).clone())).collect()),
+            obj(keys
+                .iter()
+                .filter(|k| l.get(k).as_str().is_some_and(|s| s.starts_with("https://")))
+                .map(|k| (*k, l.get(k).clone()))
+                .collect()),
         ));
     }
     if matches!(q.get("noResources"), J::Bool(_)) {
@@ -1479,12 +1495,31 @@ mod tests {
             done[0].get(queue_lists::CLOSED_AT).as_str(),
             Some("2026-10-04T00:00:00Z")
         );
-        // Links without one of the five give no links; a word that is no
-        // bool gives no word.
+        // A links object the file gives incompletely (a key of the five is
+        // not there at all) gives no links; a word that is no bool gives no
+        // word.
         let q = h(r#"{"queued":[],"links":{"queued":"https://a"},"noResources":"yes"}"#);
         let f = queue_fields(&q, false);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, [queue_lists::QUEUED]);
+        // A page the site answered with null is left out of the links and
+        // hides none of the others: the object carries the pages answered.
+        let q = h(
+            r#"{"queued":[],"links":{"queued":"https://a","awaiting":null,"stopped":"https://b","completed":null,"all":"https://c"}}"#,
+        );
+        let f = queue_fields(&q, false);
+        let links = f.iter().find(|(k, _)| k == "links").map(|(_, v)| v);
+        assert_eq!(
+            links.map(J::dump).as_deref(),
+            Some(r#"{"queued":"https://a","stopped":"https://b","all":"https://c"}"#)
+        );
+        // A links object complete but answered with nothing at all is there,
+        // carrying nothing.
+        let q = h(
+            r#"{"queued":[],"links":{"queued":null,"awaiting":null,"stopped":null,"completed":null,"all":null}}"#,
+        );
+        let f = queue_fields(&q, false);
+        assert!(f.iter().any(|(k, v)| k == "links" && v.dump() == "{}"));
         // A file that holds only its time gives that time as queueTime and
         // nothing else: no lists, no links, no word (#3897).
         let f = queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#), false);

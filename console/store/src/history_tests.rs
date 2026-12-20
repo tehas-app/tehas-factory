@@ -113,7 +113,7 @@ fn turn(home: &Path, issue: i64, at: i64) {
             "--session",
             "s1",
             "--filed",
-            "https://github.com/o/r/issues/9",
+            "9=https://example.test/o/r/issues/9",
         ],
     );
 }
@@ -165,7 +165,7 @@ fn history_show_lists_every_column_in_the_order_written() {
         p,
         json!({"kind":"plan","id":id,"issue":10,"turn":1,"at":NOW + 20,"outcome":"finished",
                "session":"s1","started_at":NOW + 10,"rc":0,"by":"bob","label":"tehas:refine","seq":2,
-               "filed":["https://github.com/o/r/issues/9"],"auto":false})
+               "filed":["https://example.test/o/r/issues/9"],"auto":false})
     );
 }
 

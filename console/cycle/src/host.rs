@@ -251,6 +251,7 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
     };
     Facts {
         issue,
+        site: crate::facts::ReportSite::default(),
         repo: env("TEHAS_REPO"),
         home: env("HOME"),
         hostname,

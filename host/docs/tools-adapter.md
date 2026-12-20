@@ -78,26 +78,27 @@ and `api/refresh.failed.json` are samples of it. The old name `tehasbot refresh 
 ## tehas adapter check
 
 ```
-tehas adapter check              # when the app's token runs out, and whether it reaches TEHAS_REPO
+tehas adapter check              # the account, the installation, and what it lacks
 ```
 
-Makes one token of the app and prints the app, the installation, the bot's
-login, when the token runs out and whether the installation reaches
-`TEHAS_REPO`, and never the token. It reads the installation's repositories a
-hundred at a time, page after page, until it finds `TEHAS_REPO` or a page is
-not full. It is `tehasbot github-token --check` under its public name; the old form stays through 1.x. Exit 0 the check
-passed; 1 no token could be had, or it does not reach `TEHAS_REPO`; 64 an
-argument it does not know; 78 settings that are missing, malformed or name no
-app.
+Asks GitHub once, with the app's own JWT, whether the app is installed on
+`TEHAS_REPO`, and prints the app, the installation and the account the app
+acts as, then either that it is installed here or the word that says the app
+is not installed there. It prints each permission the cycle needs that the
+installation does not hold, with what the installation holds instead, and
+never a token: it mints none. It is `tehasbot github-token --check` under its
+public name; the old form stays through 1.x. Exit 0 the check passed; 1 no
+answer, an app not installed here, or a permission the cycle needs that the
+installation lacks; 64 an argument it does not know; 78 settings that are
+missing, malformed or name no app.
 
 ## tehasbot adapter-token
 
 ```
 tehasbot adapter-token           # print the app's token
 tehasbot adapter-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
-tehasbot adapter-token --session # the same body, for a planning turn or a manual session
-tehasbot adapter-token --access  # Metadata read on TEHAS_REPO, for the plugin gate
-tehasbot adapter-token --release # Contents read on TEHAS_RELEASE_REPO, for the update
+tehasbot adapter-token --session # the session's body, for a planning turn or a manual session
+tehasbot adapter-token --read    # the reads on TEHAS_REPO, for the plugin gate
 ```
 
 What the gh shim, the poll and the cycles run for a token. A person checks
@@ -131,11 +132,21 @@ to 50 minutes. Removing `~/tehas/state/github/token` and
 `~/tehas/state/adapter-cycle/token` makes the next command make a new one.
 The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
-is [tehas adapter check](#tehas-adapter-check).
+is [tehas adapter check](#tehas-adapter-check); it mints nothing and prints
+the account, whether the app is installed here, and what the installation
+lacks. Each token it mints is held to the project's id: GitHub answers the
+token for one repository id, and a token answered for a project other than the
+id on record in the state store is dropped with exit 78 and the words that the
+project was made again under its name or the name moved. No record on the
+pin stops no mint: a run that records is the one that refuses.
 
-Exit 0 a token or a check that passed; 1 no token could be had, or it does not
-reach `TEHAS_REPO`; 64 an argument it does not know; 78 settings that are
-missing, malformed or name no app.
+Exit 0 a token or a check that passed; 1 no token could be had, the check
+found the app not installed here or named a permission it lacks, or the store
+is under the site limit lock; 64 an argument it does not know, or a flag that
+goes out (`--access` names `--read`, `--release` says nothing replaces it and
+that `tehas update` needs no token to read releases, and `--login` says
+`--check` prints the account); 78 settings that are missing, malformed or name
+no app.
 
 `--cycle` makes the cycle's token instead (#1814): GitHub is asked for a token
 of the same installation for the repository of `TEHAS_REPO` alone, with
@@ -147,13 +158,12 @@ starts and kept in `~/tehas/state/adapter-session` (`--session`). The command
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
 
-`--access` makes a token of Metadata read on `TEHAS_REPO` alone, kept in
-`~/tehas/state/adapter-access`. `--release` makes a token of Contents read on
-the release repository alone (`TEHAS_RELEASE_REPO`, else the one built in), kept in
-`~/tehas/state/adapter-release` with that repository's own installation and
-login; `tehas update` reads a private release repository with it.
+`--read` makes a token of Contents, Issues and Pull requests read on
+`TEHAS_REPO` alone, for the plugin gate's reads, kept in
+`~/tehas/state/adapter-read`. `tehas update` needs no token to read
+releases: the old `--release` ask goes out with no replacement.
 `tehas setup` with another app or key drops the tokens kept in
-`~/tehas/state/github`, `~/tehas/state/adapter-access` and
+`~/tehas/state/github`, `~/tehas/state/adapter-read` and
 `~/tehas/state/adapter-release`.
 
 With an app named, the host acts as the app. `env.sh` puts `~/tehas/shim`

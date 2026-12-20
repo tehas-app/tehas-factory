@@ -117,9 +117,9 @@ fn line_ends_in_what_a_turn_names_are_no_words_of_the_store_s_command_the_bad_ad
         &json!({"session": "abc-123", "text": "Two ways.",
             "question": {"question": "Adopt?",
                 "options": [{"label": "Adopt\nall --filed x"}, {"label": "Change some"}]},
-            "filed": ["https://github.com/acme\nwidget/issues/41",
-                "https://github.com/acme/widget/issues/42\n",
-                "https://github.com/acme/widget/issues/43"]}),
+            "filed": ["https://fake.test/acme\nwidget/t/41",
+                "https://fake.test/acme/widget/t/42\n",
+                "https://fake.test/acme/widget/t/43"]}),
     );
     let r = w.poll();
     drop(served);
@@ -131,7 +131,7 @@ fn line_ends_in_what_a_turn_names_are_no_words_of_the_store_s_command_the_bad_ad
             1,
             false,
             ["Adopt all --filed x", "Change some"],
-            ["https://github.com/acme/widget/issues/43"]
+            ["https://fake.test/acme/widget/t/43"]
         ])
     );
     let mut rc = w.record().into_os_string();

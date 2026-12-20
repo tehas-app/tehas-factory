@@ -41,6 +41,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use super::app::App;
 use super::mint::Mint;
 use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_MAX};
 
@@ -894,6 +895,42 @@ fn mint_head(
         headers.append(HeaderName::from_static(name), v);
     }
     client_tail(headers, true, Some(0), false);
+    Ok(request)
+}
+
+/// The host's own App question and its answer, kept beside
+/// `mint_answer` so its head cannot drift (tehas-app/tehas-industry#3100).
+pub(super) fn app_answer(inner: &Inner, ask: &App<'_>) -> Result<Incoming, Fault> {
+    let request = app_head(inner, ask, (inner.clock)())?;
+    let addresses = resolved_addresses(inner, ask.resolved)?;
+    answered(
+        &Dial::from(inner),
+        request,
+        ask.deadline,
+        ask.answer,
+        addresses,
+    )
+}
+
+/// The App question: the header order of any other request of this
+/// client, no body, no credential, no port method.
+fn app_head(inner: &Inner, ask: &App<'_>, now: SystemTime) -> Result<Request<Full<Bytes>>, Fault> {
+    let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
+    let uri: Uri = "/v2/app".parse().map_err(|_| unformed())?;
+    let id = ask.request.ok_or_else(unformed)?;
+    let secs = deadline_secs(ask.until, now)?;
+    let own = stamped_headers(inner, id, secs)?;
+    let mut request = Request::builder()
+        .method(Method::GET)
+        .uri(uri)
+        .version(Version::HTTP_11)
+        .body(Full::new(Bytes::new()))
+        .map_err(|_| unformed())?;
+    let headers = request.headers_mut();
+    for (name, v) in own {
+        headers.append(HeaderName::from_static(name), v);
+    }
+    client_tail(headers, true, None, false);
     Ok(request)
 }
 

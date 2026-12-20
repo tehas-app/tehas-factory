@@ -483,6 +483,15 @@ mod tests {
                 text
             }
         }
+        fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+            self.inner.read_names(text)
+        }
+        fn read_page(
+            &self,
+            page: &tehas_ports::SitePage,
+        ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+            self.inner.read_page(page)
+        }
         fn until(&self, until: tehas_ports::At) -> Arc<dyn Site> {
             Arc::new(Self {
                 inner: self.inner.until(until),

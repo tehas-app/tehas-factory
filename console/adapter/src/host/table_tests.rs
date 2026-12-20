@@ -494,7 +494,8 @@ fn refused(table: &str, ops: &str) -> String {
     }
 }
 
-/// A wire that is never asked: the laws below begin calls and send none.
+/// A wire that is never asked, nor answered within time: the laws
+/// below begin calls and send none.
 struct Unasked;
 
 impl Wire for Unasked {
@@ -1081,6 +1082,378 @@ fn the_fill_refuses_a_happened_kind_the_words_law_does_not_spell() {
         Some(Var::Arguments(Type::Text(32), vec![s("CLOSED_EVENT")])),
         "a spelled kind of a row still turns as before"
     );
+}
+
+/// The contract lists the kind words of a variable's ty once, in the
+/// sentence that opens "A variable's `ty` is one of"
+/// (host/docs/contract.md). This law takes the words out of that very
+/// sentence, so a word the contract lists must be known by all three
+/// houses or the law is red: the reader of the table, the gate's type of
+/// the word, and the reach's check of the kind. `filename` had reached
+/// the contract, the schemas and the ports while the reader and the gate
+/// had not learned it, and the vet of a plugin rode red on the gap the
+/// law would have caught (tehas-app/tehas-factory#5600). The four words
+/// `word`, `client`, `code` and `link` are the named exceptions of the
+/// gate: the gate reads them from the table and the host fills them,
+/// so no kind check of the gate answers for them.
+#[test]
+fn the_reader_the_gate_and_the_reach_know_every_kind_word_of_the_contract() {
+    // The contract's own list: the backticked plain words of its one
+    // sentence, the shapes among them kept (`text(max)`), the punctuation
+    // and the file names inside its rule leaves dropped.
+    let contract = include_str!("../../../../host/docs/contract.md");
+    let opens = "A variable's `ty` is one of ";
+    let from = contract
+        .find(opens)
+        .expect("the contract names its one list of kind words")
+        + opens.len();
+    let body = &contract[from..];
+    let closed = body
+        .find("and `list(ty)`")
+        .expect("the one sentence closes upon the lists of them");
+    let mut words: Vec<&str> = Vec::new();
+    for word in body[..closed].split('`').skip(1).step_by(2) {
+        let plain = !word.is_empty()
+            && word.bytes().any(|b| b.is_ascii_lowercase())
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'(' || b == b')');
+        if plain && !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    assert!(
+        words.contains(&"filename"),
+        "the contract still lists the filename kind: {words:?}"
+    );
+    // The reader's leg, through the door the host and the vetting tool
+    // share: one table on the laws' operation, the word worn by the
+    // variable the gate reads it from (the instance's variables are of
+    // the instance, the rest of the call).
+    let read = |name: &str, word: &str| {
+        let owner = if name == "owner" { word } else { "text(100)" };
+        let number = if name == "number" { word } else { "number" };
+        let route = persisted(
+            "BoardOnePull",
+            &[
+                ("owner", owner, "instance"),
+                ("name", "text(100)", "instance"),
+                ("number", number, "argument"),
+            ],
+        );
+        let table = table_file(&[route], &[("board.open_change", &["BoardOnePull"])]);
+        let ops = operations_file(&[Op::of("BoardOnePull")]);
+        tehas_core::plugin::dist::read_adapter(table.as_bytes(), Some(ops.as_bytes()), None)
+    };
+    // The words, in the contracts own order, each with one value its
+    // kind takes. A new word the contract lists without a value of its
+    // kind here is red at the panic, not red in the vet.
+    let good = |word: &str| match word {
+        "number" => "7",
+        "bigid" => "42",
+        "sha" => "0123456789abcdef0123456789abcdef01234567",
+        "ref" => "main",
+        "tag" => "v1.0.0",
+        "filename" => "Cargo.lock",
+        "label" => "kind:bug",
+        "login" => "octo-cat",
+        "datetime" => "2026-12-19T08:00:00Z",
+        "bool" => "true",
+        "cursor" => "abc-123",
+        "text(max)" => "abcd",
+        _ => panic!("the law knows no value of the listed kind {word}"),
+    };
+    let named = ["word", "client", "code", "link"];
+    let mut exceptions = Vec::new();
+    for word in &words {
+        if named.contains(word) {
+            exceptions.push(*word);
+            // A credential word stands on the instance, which the gate
+            // reads from the table without a kind check.
+            let on = "owner";
+            assert!(read(on, word).is_ok(), "the reader refuses {word}");
+            assert!(
+                super::typed(word).is_err(),
+                "{word} is the gate's named exception, read from the table"
+            );
+            let holds = match *word {
+                "word" => Some("acme"),
+                "client" => Some("Iv1.abc123"),
+                "code" => Some("abc123"),
+                "link" => Some("https://example.com/a"),
+                _ => None,
+            };
+            if let Some(value) = holds {
+                assert!(
+                    tehas_ports::reach::kind_holds_value(word, value),
+                    "the reach refuses a {word} of {value:?}"
+                );
+            }
+            continue;
+        }
+        // The bounded text is one word of the list and any bound of it
+        // is the same kind; one bound stands for it at the gate.
+        let gate = if word.starts_with("text(") {
+            "text(4)"
+        } else {
+            word
+        };
+        assert!(read("number", gate).is_ok(), "the reader refuses {word}");
+        let (_, null, list) = super::typed(gate)
+            .unwrap_or_else(|why| panic!("the gate has no type of the listed kind {word}: {why}"));
+        assert!(!null && !list, "{word} is the bare word");
+        let value = good(word);
+        assert!(
+            tehas_ports::reach::kind_ok(gate, value),
+            "the reach refuses a {word} of {value:?}"
+        );
+    }
+    // The named exceptions are the four and no other: were the contract
+    // to hand the gate a fifth word this law would carry it among the
+    // typed, and the gates refusal would end the law red.
+    assert_eq!(
+        exceptions.len(),
+        named.len(),
+        "the gate's exceptions: {exceptions:?}"
+    );
+    for word in named {
+        assert!(exceptions.contains(&word), "{word} is not named");
+    }
+}
+
+/// The two manifest pages speak their variable kind in one pattern of
+/// words and one sentence beside it: this walks the page and gathers the
+/// alternation of that pattern and the sentence, the two the law reads.
+fn hunt_kind_page(text: &str, kinds: &mut Vec<String>, sentence: &mut String) {
+    let doc: serde_json::Value = serde_json::from_str(text).expect("a manifest page reads as JSON");
+    let mut todo = vec![&doc];
+    while let Some(value) = todo.pop() {
+        match value {
+            serde_json::Value::Object(map) => todo.extend(map.values()),
+            serde_json::Value::Array(list) => todo.extend(list.iter()),
+            serde_json::Value::String(s) => {
+                if s.starts_with("^(") && s.contains("|number|") && s.contains("|text|") {
+                    let inner = s[2..]
+                        .split(")(")
+                        .next()
+                        .expect("the alternation closes upon its bound");
+                    for w in inner.split('|').filter(|w| !w.is_empty()) {
+                        if !kinds.contains(&w.to_string()) {
+                            kinds.push(w.to_string());
+                        }
+                    }
+                }
+                if s.starts_with("The kind, one of the contract words") {
+                    *sentence = s.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The same kind words of a variable stand in six places: the contract
+/// sentence, the variable type of the adapter routes page, the variable
+/// kind of the two manifest pages, the tables reader and the reach list
+/// of the kinds the host knows. This law reads the five pages at their
+/// own words and asks the two doors, so no word stands in one list alone
+/// (the gap of tehas-app/tehas-factory#5600, the sibling law above). The
+/// scope word is the one the two manifest pages and the reach hold for
+/// the rows of the credential ports, and the law names it, the only word
+/// it names; a word entering or leaving one place alone ends this red.
+#[test]
+fn the_contract_the_three_pages_the_reader_and_the_reach_name_the_same_kind_words() {
+    // The contract own list, as the sibling takes it, the bound of the
+    // text word aside.
+    let contract = include_str!("../../../../host/docs/contract.md");
+    let opens = "A variable's `ty` is one of ";
+    let from = contract
+        .find(opens)
+        .expect("the contract names its one list of kind words")
+        + opens.len();
+    let body = &contract[from..];
+    let closed = body
+        .find("and `list(ty)`")
+        .expect("the one sentence closes upon the lists of them");
+    let mut words: Vec<String> = Vec::new();
+    for word in body[..closed].split('`').skip(1).step_by(2) {
+        let plain = !word.is_empty()
+            && word.bytes().any(|b| b.is_ascii_lowercase())
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'(' || b == b')');
+        if plain {
+            let base = word.split('(').next().unwrap_or(word).to_string();
+            if !words.contains(&base) {
+                words.push(base);
+            }
+        }
+    }
+    // The words the contract itself calls the credential ones, so the
+    // law copies no list of its own.
+    let cred_from = body
+        .find("The four credential words ")
+        .expect("the contract names its credential words")
+        + "The four credential words ".len();
+    let cred_body = &body[cred_from..];
+    let cred_end = cred_body
+        .find(" are filled")
+        .expect("the credential sentence says who fills them");
+    let cred: Vec<String> = cred_body[..cred_end]
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect();
+    let set = |v: &[String]| -> std::collections::BTreeSet<String> { v.iter().cloned().collect() };
+    // The routes page: the words of the variable type sentence, each
+    // parenthetical rule of a shape dropped before the word is read.
+    let page_words = |text: &str| -> Vec<String> {
+        let mut depth = 0usize;
+        let mut plain = String::new();
+        for c in text.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => plain.push(c),
+                _ => {}
+            }
+        }
+        let start = plain
+            .find("number")
+            .expect("the page list opens with the number word");
+        let end = start
+            + plain[start..]
+                .find("list")
+                .expect("the page list closes upon the lists");
+        let mut out: Vec<String> = Vec::new();
+        for token in plain[start..end]
+            .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+        {
+            if !token.is_empty()
+                && token.bytes().any(|b| b.is_ascii_lowercase())
+                && !out.contains(&token.to_string())
+            {
+                out.push(token.to_string());
+            }
+        }
+        out
+    };
+    let routes: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../api/adapter-routes.schema.json"))
+            .expect("the routes page reads as JSON");
+    let routes_text = routes["properties"]["routes"]["items"]["properties"]["variables"]["items"]
+        ["properties"]["ty"]["description"]
+        .as_str()
+        .expect("the routes page names its variable type words")
+        .to_string();
+    assert_eq!(
+        set(&page_words(&routes_text)),
+        set(&words),
+        "the routes page and the contract name different kind words"
+    );
+    // The two manifest pages: the alternation of the variable kind
+    // pattern, and the sentence that says what an exact row may have.
+    let manifest_page = |file: &str| -> (Vec<String>, String) {
+        let mut kinds = Vec::new();
+        let mut sentence = String::new();
+        hunt_kind_page(file, &mut kinds, &mut sentence);
+        (kinds, sentence)
+    };
+    let (manifest, manifest_said) =
+        manifest_page(include_str!("../../../../api/plugin-manifest.schema.json"));
+    let (vetted, vetted_said) =
+        manifest_page(include_str!("../../../../api/vetted-list.schema.json"));
+    assert_eq!(
+        set(&manifest),
+        set(&vetted),
+        "the two manifest pages name different kinds"
+    );
+    let mut hold = set(&words);
+    hold.insert("scope".to_string());
+    assert_eq!(
+        set(&manifest),
+        hold,
+        "the manifest pages name the contract words and the scope alone beside them"
+    );
+    for said in [manifest_said, vetted_said] {
+        assert!(
+            said.contains("scope") && said.contains("credential ports") && said.contains("host"),
+            "a manifest page does not say which kinds an exact row may have: {said}"
+        );
+        for word in &cred {
+            assert!(said.contains(word), "the page sentence leaves out {word}");
+        }
+    }
+    // The readers door, as the sibling fills it.
+    let read = |name: &str, word: &str| {
+        let owner = if name == "owner" { word } else { "text(100)" };
+        let number = if name == "number" { word } else { "number" };
+        let route = persisted(
+            "BoardOnePull",
+            &[
+                ("owner", owner, "instance"),
+                ("name", "text(100)", "instance"),
+                ("number", number, "argument"),
+            ],
+        );
+        let table = table_file(&[route], &[("board.open_change", &["BoardOnePull"])]);
+        let ops = operations_file(&[Op::of("BoardOnePull")]);
+        tehas_core::plugin::dist::read_adapter(table.as_bytes(), Some(ops.as_bytes()), None)
+    };
+    let door = |word: &str| {
+        if word == "text" {
+            "text(4)".to_string()
+        } else {
+            word.to_string()
+        }
+    };
+    for word in &words {
+        let on = if cred.contains(word) {
+            "owner"
+        } else {
+            "number"
+        };
+        let kind = door(word);
+        assert!(
+            read(on, &kind).is_ok(),
+            "the reader refuses the kind {word}"
+        );
+    }
+    for gone in ["id", "scope", "shard"] {
+        assert!(
+            read("number", gone).is_err(),
+            "the reader still names {gone}"
+        );
+    }
+    // The reachs door: a row of the credential ports, one variable, the
+    // kind under test; the load of the entry says what the host knows.
+    let reach_of = |kind: &str| -> Result<(), String> {
+        let doc = format!(
+            r#"{{"roots":[{{"origin":"api","path":"/repos/{{owner}}/{{name}}","barred":[]}}],"exact":[{{"origin":"api","method":"GET","path":"/repos/{{owner}}/{{name}}/collaborators/permission","vars":{{"owner":{{"ty":"login","source":"instance"}},"name":{{"ty":"login","source":"instance"}},"account-login":{{"ty":"{kind}","source":"taken"}},"account-id":{{"ty":"bigid","source":"taken"}}}},"keys":{{}},"body":null,"credential":"taken","methods":["credentials.standing_permission"],"answer":{{"take":{{"account-login":["user","login"],"account-id":["user","id"]}}}}}}]}}"#
+        );
+        let reach: tehas_ports::reach::Reach =
+            serde_json::from_str(&doc).map_err(|why| format!("no reach for {kind}: {why}"))?;
+        reach.check()
+    };
+    for word in words.iter().chain(std::iter::once(&"scope".to_string())) {
+        let kind = door(word);
+        let stood = reach_of(&kind);
+        assert!(
+            stood.is_ok(),
+            "the reach refuses the kind {word}: {:?}",
+            stood.err()
+        );
+    }
+    for gone in ["id", "shard"] {
+        let why = reach_of(gone)
+            .err()
+            .unwrap_or_else(|| panic!("the reach still knows {gone}"));
+        assert!(
+            why.contains("no kind the host knows"),
+            "{gone} fell for another reason: {why}"
+        );
+    }
 }
 
 /// A repository's locator from the port call is the gate's refusal, so a
@@ -3302,6 +3675,60 @@ fn a_strangers_read_of_the_token_row_leaves_the_host_bare() {
     );
 }
 
+/// The standing ask of a stranger's handle plans nothing: the host
+/// begins that call with no route and no credential, so no request of
+/// the pair can ever leave it (tehas-app/tehas-factory#5243).
+#[test]
+fn a_strangers_standing_ask_begins_with_no_plan() {
+    use super::{now_secs, Data};
+    use tehas_adapter_api::blobs::Given;
+    use tehas_adapter_api::http::grant::Credential;
+    let (account, permission) = standing_routes();
+    let table = cred_table(
+        &[account, permission],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_account", "identity.standing_permission"],
+        )],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        STANDING_ACCOUNT_PATH,
+        tehas_ports::Source::Argument,
+    ));
+    reach
+        .exact
+        .push(standing_permission_row(STANDING_PERMISSION_PATH));
+    let table = load(&table, None, &reach, Some(REPO)).expect("the standing pair loads");
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(table)),
+        Box::new(Rode::default()),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    d.stranger(true);
+    let args = given(&[("who", &["7"])]);
+    d.enter(
+        Some((
+            "identity.standing",
+            &args as &dyn Fn(&str) -> Option<Vec<String>>,
+        )),
+        tehas_ports::At::new(now_secs() + 30),
+    );
+    let held = d.last.expect("the call is held");
+    assert!(
+        held.routes.is_empty(),
+        "a stranger's standing ask plans no route: {held:?}"
+    );
+    assert_eq!(held.credential, Credential::None, "and no credential");
+}
+
 /// The reach of the credential laws: the provider's, its search rule
 /// holding a scope of its own. The laws' rows bind the instance's word
 /// `repo`, a word the entry's own rule keeps clear of the rows' words;
@@ -3953,5 +4380,449 @@ fn a_download_row_of_a_missing_word_refuses_the_table() {
             Ok(_) => panic!("the row loaded, though it {why} in nothing"),
             Err(got) => assert!(got.contains(why), "{why}: {got}"),
         }
+    }
+}
+
+/// The places of the standing read's two rows on the laws' own words,
+/// the words the ports' laws use for the same pair. The load opens for
+/// the standing port method and names nothing of its own: no path of a
+/// supplier stands in this file, and the check holds whatever place the
+/// entry gives the pair (tehas-app/tehas-factory#5243).
+const STANDING_ACCOUNT_PATH: &str = "/v9/users/{id}";
+const STANDING_PERMISSION_PATH: &str = "/v9/yards/{owner}/sheds/{name}/permissions/{account-login}";
+
+/// The standing pair of the entry in the plugin's shape, at the laws'
+/// places (tehas-app/tehas-factory#5243): the account route asks by the id the
+/// host fills from the caller's own argument, the permission route binds
+/// the taken login the first read filled, and the load reads the pair
+/// through the rows of the standing port method alone, leaving both
+/// routes out of every plan of the component's call.
+#[test]
+fn the_standing_pair_of_the_entry_reads_with_the_callers_argument() {
+    let (account, permission) = standing_routes();
+    let table = cred_table(
+        &[account, permission],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_account", "identity.standing_permission"],
+        )],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        STANDING_ACCOUNT_PATH,
+        tehas_ports::Source::Argument,
+    ));
+    reach
+        .exact
+        .push(standing_permission_row(STANDING_PERMISSION_PATH));
+    load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("the standing pair of the entry reads: {why}"));
+}
+
+/// The rows of the standing pair grant their origin as the credential
+/// rows do: the host plans and arms that pair itself, so an origin
+/// standing under the pair alone keeps its methods, and the host's own
+/// read meets a granted origin where it calls (tehas-app/tehas-factory#5243).
+#[test]
+fn the_standing_pair_grants_its_origin() {
+    let (account, permission) = standing_routes();
+    let table = cred_table(
+        &[account, permission],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_account", "identity.standing_permission"],
+        )],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        STANDING_ACCOUNT_PATH,
+        tehas_ports::Source::Argument,
+    ));
+    reach
+        .exact
+        .push(standing_permission_row(STANDING_PERMISSION_PATH));
+    let t = load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("the standing pair grants its origin: {why}"));
+    let origin = t
+        .origins
+        .iter()
+        .find(|o| o.id == "api")
+        .expect("the standing pair's origin stands in the grant");
+    assert!(!origin.methods.is_empty(), "{:?}", origin.methods);
+}
+
+/// The opening is for the standing read's one taken value and nothing
+/// else: a row of the standing port method that holds a taken figure
+/// beside the login is no longer the standing read's row, and the route
+/// resting on it meets the old refusal, the one every other taken value
+/// meets under a factory credential (tehas-app/tehas-factory#5243).
+#[test]
+fn a_taken_figure_beside_the_standing_login_refuses_the_read() {
+    let (account, permission) = standing_routes();
+    let table = cred_table(
+        &[account, permission],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_account", "identity.standing_permission"],
+        )],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        STANDING_ACCOUNT_PATH,
+        tehas_ports::Source::Argument,
+    ));
+    let mut row = standing_permission_row(STANDING_PERMISSION_PATH);
+    row.vars.insert(
+        "login".to_string(),
+        tehas_ports::Var {
+            ty: "login".to_string(),
+            source: tehas_ports::Source::Taken,
+            after: None,
+        },
+    );
+    reach.exact.push(row);
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains(
+            "a route that binds a taken or holder value rests on rows naming no credentials method"
+        ),
+        "{why}"
+    );
+}
+
+/// The taken login stands on its row and its route or nowhere: the same
+/// route with the login taken under another name is no standing read,
+/// and the reader refuses its factory credential as it refuses every
+/// other ports' row of that word (tehas-app/tehas-factory#5243).
+#[test]
+fn a_taken_login_under_another_name_refuses_the_read() {
+    let (account, mut permission) = standing_routes();
+    permission = permission.replace("\"name\": \"account-login\"", "\"name\": \"who\"");
+    let table = cred_table(
+        &[account, permission],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_account", "identity.standing_permission"],
+        )],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        STANDING_ACCOUNT_PATH,
+        tehas_ports::Source::Argument,
+    ));
+    let mut row = standing_permission_row(STANDING_PERMISSION_PATH);
+    let login = row
+        .vars
+        .remove("account-login")
+        .expect("the row binds the login");
+    row.vars.insert("who".to_string(), login);
+    let path = row.path.replace("{account-login}", "{who}");
+    row.path = path;
+    reach.exact.push(row);
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains("a ports' row carries the factory's or the person's credential"),
+        "{why}"
+    );
+}
+
+/// The opening is by the standing port method and nothing else: the
+/// other row of the very place, one that answers no standing port
+/// method, keeps its source held to the route's word.
+#[test]
+fn a_standing_rows_neighbour_keeps_its_source_held() {
+    let (route, _) = standing_routes();
+    let route = route.replace("\"source\": \"argument\"", "\"source\": \"adapter\"");
+    let table = cred_table(
+        &[route],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_account"],
+        )],
+    );
+    let mut reach = corpus_reach();
+    let mut row = standing_account_row(STANDING_ACCOUNT_PATH, tehas_ports::Source::Argument);
+    row.methods = vec!["code-host.account_of_id".to_string()];
+    reach.exact.push(row);
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains("id: the route and the row are apart on its kind and source"),
+        "{why}"
+    );
+}
+
+/// And a row of the standing port method at another place may not move
+/// its source either: only the routes that stand on the standing pair
+/// itself read apart from the route's word.
+#[test]
+fn a_standing_row_of_another_place_keeps_its_source_held() {
+    let route = r#"{"operation": "identity.standing_account", "kind": "rest", "method": "GET", "path": "/members-by-id/{id}", "origin": "api", "keys": [], "pools": ["calls"], "credential": "factory", "variables": [{"name": "id", "ty": "bigid", "source": "adapter"}]}"#.to_string();
+    let table = cred_table(
+        &[route],
+        &[(
+            "identity.standing",
+            "factory",
+            0,
+            &["identity.standing_account"],
+        )],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        "/members-by-id/{id}",
+        tehas_ports::Source::Argument,
+    ));
+    let why = refused_at(&table, &reach);
+    assert!(
+        why.contains("id: the route and the row are apart on its kind and source"),
+        "{why}"
+    );
+}
+
+/// The place alone names no standing route: a component route that
+/// shares the standing account's path is planned like any other read,
+/// its first read standing beside the standing pair, whose two routes
+/// alone the name of the standing method keeps out of every plan
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_component_route_sharing_the_standing_place_keeps_its_plan() {
+    let (account, permission) = standing_routes();
+    let shared = format!(
+        r#"{{"operation": "identity.user_by_id", "kind": "rest", "method": "GET", "path": "{}", "origin": "api", "keys": [], "pools": ["calls"], "credential": "factory", "variables": [{{"name": "id", "ty": "bigid", "source": "adapter"}}]}}"#,
+        STANDING_ACCOUNT_PATH
+    );
+    let table = cred_table(
+        &[account, permission, shared],
+        &[
+            (
+                "identity.standing",
+                "factory",
+                0,
+                &["identity.standing_account", "identity.standing_permission"],
+            ),
+            (
+                "code-host.account_of_id",
+                "factory",
+                0,
+                &["identity.user_by_id"],
+            ),
+        ],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        STANDING_ACCOUNT_PATH,
+        tehas_ports::Source::Argument,
+    ));
+    reach
+        .exact
+        .push(standing_permission_row(STANDING_PERMISSION_PATH));
+    let mut shared_row = standing_account_row(STANDING_ACCOUNT_PATH, tehas_ports::Source::Adapter);
+    shared_row.methods = vec!["code-host.account_of_id".to_string()];
+    shared_row.answer = None;
+    reach.exact.push(shared_row);
+    let t = load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("the route of the shared place keeps its plan: {why}"));
+    let m = t
+        .methods
+        .get("code-host.account_of_id")
+        .expect("the component method of the shared place keeps its call");
+    assert!(
+        m.routes
+            .iter()
+            .any(|p| p.route.path == STANDING_ACCOUNT_PATH),
+        "the shared route stands in its method's routes",
+    );
+}
+
+/// The frozen collaborator read of the released table shares its place
+/// with the standing pair: the row of the pair binds the caller's taken
+/// login and is never planned, so it claims that read no more than the
+/// read claims it, and the read goes on under the root law as it always
+/// did (tehas-app/tehas-factory#5243).
+#[test]
+fn a_frozen_read_sharing_the_standing_place_loads_under_the_root() {
+    let (account, _) = standing_routes();
+    let pair_path = "/repos/{owner}/{name}/guardians/{account-login}/reads";
+    let frozen = r#"{"operation": "identity.permission", "kind": "rest", "method": "GET", "path": "/repos/{owner}/{repo}/guardians/{login}/reads", "origin": "api", "keys": [], "pools": ["calls"], "credential": "factory", "variables": [{"name": "owner", "ty": "login", "source": "instance"}, {"name": "repo", "ty": "tag", "source": "instance"}, {"name": "login", "ty": "login", "source": "adapter"}]}"#
+        .to_string();
+    let permission = format!(
+        r#"{{"operation": "identity.standing_permission", "kind": "rest", "method": "GET", "path": "{pair_path}", "origin": "api", "keys": [], "pools": ["calls"], "credential": "factory", "variables": [{{"name": "owner", "ty": "login", "source": "instance"}}, {{"name": "name", "ty": "tag", "source": "instance"}}, {{"name": "account-login", "ty": "login", "source": "taken"}}]}}"#
+    );
+    let table = cred_table(
+        &[account, permission, frozen.clone()],
+        &[
+            (
+                "identity.standing",
+                "factory",
+                0,
+                &["identity.standing_account", "identity.standing_permission"],
+            ),
+            (
+                "code-host.may_write",
+                "factory",
+                0,
+                &["identity.permission"],
+            ),
+        ],
+    );
+    let mut reach = corpus_reach();
+    reach.exact.push(standing_account_row(
+        STANDING_ACCOUNT_PATH,
+        tehas_ports::Source::Argument,
+    ));
+    reach.exact.push(standing_permission_row(pair_path));
+    let t = load(&table, None, &reach, Some(REPO))
+        .unwrap_or_else(|why| panic!("the frozen read keeps its place under the root: {why}"));
+    let m = t
+        .methods
+        .get("code-host.may_write")
+        .expect("the component method of the frozen read keeps its call");
+    assert!(
+        m.routes
+            .iter()
+            .any(|p| p.route.path.contains("/guardians/")),
+        "the frozen read stands in its method's routes",
+    );
+}
+
+/// The two routes of the standing read in the plugin's shape, at the
+/// laws' places (DS7 3.4): the account read asks by the
+/// caller's own argument, the permission read binds the login the host took.
+fn standing_routes() -> (String, String) {
+    let account = format!(
+        r#"{{"operation": "identity.standing_account", "kind": "rest", "method": "GET", "path": "{}", "origin": "api", "keys": [], "pools": ["calls"], "credential": "factory", "variables": [{{"name": "id", "ty": "bigid", "source": "argument"}}]}}"#,
+        STANDING_ACCOUNT_PATH
+    );
+    let permission = format!(
+        r#"{{"operation": "identity.standing_permission", "kind": "rest", "method": "GET", "path": "{}", "origin": "api", "keys": [], "pools": ["calls"], "credential": "factory", "variables": [{{"name": "owner", "ty": "login", "source": "instance"}}, {{"name": "name", "ty": "tag", "source": "instance"}}, {{"name": "account-login", "ty": "login", "source": "taken"}}]}}"#,
+        STANDING_PERMISSION_PATH
+    );
+    (account, permission)
+}
+
+/// The standing read's account row at `path`, its id read from `source`:
+/// the host fills the id from the argument and takes the login and the
+/// id the answer gives, for the permission row and the comparison.
+fn standing_account_row(path: &str, source: tehas_ports::Source) -> tehas_ports::Exact {
+    use tehas_ports::reach::{Answer, Member};
+    let mut vars = BTreeMap::new();
+    vars.insert(
+        "id".to_string(),
+        tehas_ports::Var {
+            ty: "bigid".to_string(),
+            source,
+            after: None,
+        },
+    );
+    tehas_ports::Exact {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: path.to_string(),
+        vars,
+        keys: BTreeMap::new(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: vec!["identity.standing".to_string()],
+        at: None,
+        answer: Some(Answer {
+            take: [
+                (
+                    "account-id".to_string(),
+                    vec![Member::Word("id".to_string())],
+                ),
+                (
+                    "account-login".to_string(),
+                    vec![Member::Word("login".to_string())],
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            equal: BTreeMap::new(),
+            standings: BTreeMap::new(),
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
+    }
+}
+
+/// The standing read's permission row at `path`, under the standing port
+/// method alone: the host's closed table turns the level word it takes.
+fn standing_permission_row(path: &str) -> tehas_ports::Exact {
+    use tehas_ports::reach::{Answer, Member, StandingLevel};
+    let mut vars = BTreeMap::new();
+    for (name, ty, source) in [
+        ("owner", "login", tehas_ports::Source::Instance),
+        ("name", "tag", tehas_ports::Source::Instance),
+        ("account-login", "login", tehas_ports::Source::Taken),
+    ] {
+        vars.insert(
+            name.to_string(),
+            tehas_ports::Var {
+                ty: ty.to_string(),
+                source,
+                after: None,
+            },
+        );
+    }
+    let mut standings = BTreeMap::new();
+    standings.insert("member".to_string(), StandingLevel::Read);
+    standings.insert("admin".to_string(), StandingLevel::Admin);
+    tehas_ports::Exact {
+        origin: "api".to_string(),
+        method: "GET".to_string(),
+        path: path.to_string(),
+        vars,
+        keys: BTreeMap::new(),
+        body: None,
+        credential: tehas_ports::Class::Factory,
+        search: None,
+        methods: vec!["identity.standing".to_string()],
+        at: None,
+        answer: Some(Answer {
+            take: [
+                (
+                    "level".to_string(),
+                    vec![Member::Word("role_name".to_string())],
+                ),
+                (
+                    "account-id".to_string(),
+                    vec![
+                        Member::Word("user".to_string()),
+                        Member::Word("id".to_string()),
+                    ],
+                ),
+                (
+                    "account-login".to_string(),
+                    vec![
+                        Member::Word("user".to_string()),
+                        Member::Word("login".to_string()),
+                    ],
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            equal: BTreeMap::new(),
+            standings,
+            show: None,
+        }),
+        app: None,
+        grants: None,
+        needs: None,
+        pages: None,
+        form: None,
     }
 }

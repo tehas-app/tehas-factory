@@ -554,12 +554,12 @@ fn ty(s: &str) -> bool {
             | "sha"
             | "ref"
             | "tag"
+            | "filename"
             | "label"
             | "login"
             | "datetime"
             | "bool"
             | "cursor"
-            | "id"
     )
 }
 
@@ -920,19 +920,43 @@ pub(crate) fn read(bytes: &[u8]) -> Result<RouteTable, String> {
             .iter()
             .any(|v| matches!(v.source, Source::Taken | Source::Holder))
         {
+            // The standing read's one exception, judged by the method
+            // (DS7 3.4, tehas-app/tehas-factory#5243): the permission
+            // route of the standing pair carries the factory's
+            // credential, is named by the standing port method, and its
+            // only taken value is the login `account-login`, the figure
+            // the account read filled. The host reads that row itself,
+            // beside the credential rows, and the entry's row of the
+            // standing method holds it. Every other taken value on
+            // every other route meets these refusals as now.
+            let standing_read = r.kind == RouteKind::Rest
+                && r.credential == Credential::Factory
+                && !r.variables.iter().any(|v| v.source == Source::Holder)
+                && r.variables
+                    .iter()
+                    .all(|v| v.source != Source::Taken || v.name == "account-login")
+                && r.variables
+                    .iter()
+                    .any(|v| v.source == Source::Taken && v.name == "account-login")
+                && t.methods.iter().flatten().any(|(name, m)| {
+                    name == "identity.standing" && m.operations.contains(&r.operation)
+                });
             if r.kind != RouteKind::Rest {
                 return Err(format!(
                     "{}: a ports' row is of the kind rest alone",
                     super::super::shown(&r.operation, true)
                 ));
             }
-            if matches!(r.credential, Credential::Factory | Credential::Person) {
+            if matches!(r.credential, Credential::Factory | Credential::Person) && !standing_read {
                 return Err(format!(
                     "{}: a ports' row carries the factory's or the person's credential",
                     super::super::shown(&r.operation, true)
                 ));
             }
-            if !r.operation.starts_with("credentials.") && r.credential != Credential::Taken {
+            if !r.operation.starts_with("credentials.")
+                && r.credential != Credential::Taken
+                && !standing_read
+            {
                 return Err(format!(
                     "{}: a ports' row names no credentials operation and carries no taken credential",
                     super::super::shown(&r.operation, true)
@@ -1574,12 +1598,12 @@ mod tests {
             "sha",
             "ref",
             "tag",
+            "filename",
             "label",
             "login",
             "datetime",
             "bool",
             "cursor",
-            "id",
             "text(1)",
             "text(4294967295)",
             "number?",
@@ -1587,7 +1611,6 @@ mod tests {
             "list(cursor)",
             "list(label)",
             "list(label?)",
-            "list(id)?",
             "list(text(255)?)?",
             "word",
             "client",
@@ -1601,6 +1624,8 @@ mod tests {
         for word in [
             "",
             "string",
+            "id",
+            "list(id)?",
             "u64",
             "Number",
             "number??",
@@ -1621,6 +1646,7 @@ mod tests {
             "clients",
             "codes",
             "links",
+            "filenames",
         ] {
             let mut t = sample.clone();
             t["routes"][0]["variables"][0]["ty"] = json!(word);

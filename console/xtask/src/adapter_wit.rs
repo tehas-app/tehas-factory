@@ -25,7 +25,7 @@
 //! - a resource holds its own trait's methods and not a supertrait that
 //!   is another handle (the host pairs a write handle with the read
 //!   handle it opens for the same actor and caller), and `take-reports`
-//!   comes from `Reports` once for every resource;
+//!   comes from `Reports` once for every resource, answering its ok type;
 //! - a method named `open`, the constructor's name, is written
 //!   `open-<item>`, its trait's name less `Writes` (`BlueprintWrites::open`
 //!   is `open-blueprint`);
@@ -709,7 +709,10 @@ impl Writer<'_> {
             ReturnType::Default if sinks => return Err(format!("{name}: a sink answers Did")),
             ReturnType::Default => String::new(),
             ReturnType::Type(_, t) => {
-                let ty = self.ty(t).map_err(|e| format!("{name}: {e}"))?;
+                let ty = match self.bare(name, t) {
+                    Some(ok) => ok,
+                    None => self.ty(t).map_err(|e| format!("{name}: {e}"))?,
+                };
                 if sinks {
                     if ty != "result<_, outcome>" {
                         return Err(format!("{name}: a sink answers Did, not {ty}"));
@@ -726,6 +729,20 @@ impl Writer<'_> {
             kebab(name),
             params.join(", ")
         ))
+    }
+
+    /// The ok type of a `Got` the world holds bare: whether a call gave
+    /// an answer is the world's to carry, not the adapter's to answer.
+    fn bare(&self, name: &str, t: &Type) -> Option<String> {
+        if !matches!(name, "take_reports" | "attachments_in") {
+            return None;
+        }
+        let ty = self.ty(t).ok()?;
+        Some(
+            ty.strip_prefix("result<")?
+                .strip_suffix(", outcome>")?
+                .to_string(),
+        )
     }
 
     fn trait_of(&self, name: &str) -> Result<&syn::ItemTrait, String> {

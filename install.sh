@@ -149,8 +149,9 @@
 # then) or another update is running, 78 the instance settings are invalid,
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
 # provably tehas's, --lab-build was given a release tree or the adapter
-# host's unit and instance.env differ on the upstream (nothing was
-# changed), 69 the pause of the old control issue could not be carried to
+# host's unit and instance.env differ on the upstream, or a release whose
+# kit its vetted entry names is not held to it before the first write
+# (nothing was changed), 69 the pause of the old control issue could not be carried to
 # the host flag: a failed read wrote the host pause flag (fail closed), or
 # the flag or its marker could not be written (nothing was installed, no
 # unit was started, and the next run reads again),
@@ -789,15 +790,41 @@ shopt -u nullglob
 featured=$(export "${!TEHAS_@}"; "$loaded_console" update featured "$root") ||
   { echo "tehas: the console at $loaded_console could not name what the features that are on install; nothing was installed" >&2; exit 1; }
 featured_programs=()
+# The kit folder to sweep, named by the featured report when the vetted entry
+# of the pinned component judges the release's kit (law of the install: the
+# modes of the table below are its own, and no mode is taken from the release).
+kit_sweep=
 while read -r kind name rest; do
   case $kind in
     program) featured_programs+=("$name") ;;
     # A release carries the adapter's component; a checkout builds none.
     file) [ ! -f "$root/$name" ] || files+=("$name|$TEHAS_HOME/$name|644") ;;
     unit) files+=("systemd/$name|$units/$name|644") ;;
-    refused) echo "tehas: $rest" >&2 ;;
+    kitdir) kit_sweep=$name ;;
+    kitfile) files+=("$name|$TEHAS_HOME/$name|644") ;;
+    kitprogram) files+=("$name|$TEHAS_HOME/$name|755") ;;
+    refused)
+      case $name in
+        # A kit the entry refuses stops the whole run before its first write,
+        # as the unreadable sandbox file below does; in a check it is drift.
+        kit)
+          echo "tehas: $rest" >&2
+          if [ "$check" = 1 ]; then
+            exit 1
+          fi
+          echo "tehas: nothing was installed" >&2
+          exit 78
+          ;;
+        *) echo "tehas: $rest" >&2 ;;
+      esac
+      ;;
   esac
 done <<<"$featured"
+# The one carry of the sweep to the two copy_files calls below: the folder
+# goes only with the runs that read the table, never with the program copies,
+# which hold no kit sources and would sweep what the table has just installed.
+kit_args=()
+[ -z "$kit_sweep" ] || kit_args=(--kit "$kit_sweep")
 
 # vipune and oo, when the release carries them ready made (libexec/tools,
 # built once by release.yml): sandbox/build.sh gives them to the base, which
@@ -1063,10 +1090,10 @@ dispatch_release() {
   dispatch_held=0
 }
 if [ "$check" != 1 ]; then
-  # A link or a name of the other kind under docs/ or fun/ stops the syncs
-  # below. It is looked for here, before the programs, so it stops a run that
-  # has installed nothing.
-  copy_files --preflight --sync docs --sync fun </dev/null
+  # A link or a name of the other kind under docs/, fun/ or either side of the
+  # kit folder stops the syncs and the kit sweep below. It is looked for here,
+  # before the programs, so it stops a run that has installed nothing.
+  copy_files --preflight --sync docs --sync fun ${kit_args[@]+"${kit_args[@]}"} </dev/null
   dispatch_hold
   # The one carry of a live pause left on the old control issue: the
   # console of the tree being installed reads it under the dispatcher's
@@ -1170,7 +1197,7 @@ if ! "$loaded_console" update assets "$host" "$stage"; then
   stage=""
   note "note: $loaded_console could not stage the dashboard's pages from $host"
 fi
-copy_files --sync docs --sync fun <<<"$(printf '%s\n' "${files[@]}")"
+copy_files --sync docs --sync fun ${kit_args[@]+"${kit_args[@]}"} <<<"$(printf '%s\n' "${files[@]}")"
 # The ready made tools of an older install go once a release or a checkout
 # that does not carry the full pair is installed (see the files table above),
 # after the copies, so a run that stops earlier leaves them. The pair is one:

@@ -132,7 +132,7 @@ fn runner_exit_137_with_a_state_that_still_says_running_is_killed_too() {
 fn runner_exit_137_with_a_state_that_names_an_end_keeps_that_status_and_is_still_parked() {
     let w = World::new("rec-137end");
     w.ended("handoff", "commit-pr", "feature/x", "");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     w.work("exit 137");
     let said = w.report_said();
     has(&said, "status `handoff`");
@@ -190,9 +190,9 @@ fn a_reason_the_dispatcher_left_for_an_earlier_cycle_is_not_this_cycles() {
 fn a_cycle_that_left_a_pull_request_says_the_count_too() {
     let w = World::new("rec-prcount");
     w.ended("handoff", "commit-pr", "feature/x", "");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
     w.work(r#"echo 2 >"$T_CYCLES/7.oom""#);
     let said = w.report_said();
-    has(&said, "Pull request waiting for a human: https://github.com/acme/widget/pull/9 2 processes were killed for memory in its container.");
+    has(&said, "Pull request waiting for a human: https://fake.test/acme/widget/c/9 2 processes were killed for memory in its container.");
     has(&said, "mark State(AwaitingMerge)");
 }

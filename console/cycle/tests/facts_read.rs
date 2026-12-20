@@ -6,6 +6,8 @@
 //! held and reported, not read as a file that is not there. The facts are those
 //! of the crash case of the same shape.
 
+mod common;
+
 use serde_json::{json, Value};
 use std::fs;
 use tehas_cycle::report::{report, Action, Given, Park};
@@ -41,7 +43,8 @@ fn report_of(log: Value) -> (&'static str, Option<Park>) {
     let mut c = case();
     let github = c["facts"]["github"].clone();
     c["facts"]["run_log"] = log;
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(github));
     let park = r.actions.iter().find_map(|a| match a {
         Action::Park(p) => Some((**p).clone()),
@@ -75,7 +78,7 @@ fn a_run_log_past_the_bound_tehas_reads_is_parked_though_its_branch_has_an_open_
     assert_eq!(arm, "parked");
     let park = park.expect("a log read from its end says no clean handoff, so it is parked");
     // The open pull request is still named, and the retry boxes come with it.
-    assert!(park.text.contains("pull/347"), "{}", park.text);
+    assert!(park.text.contains("widget/c/347"), "{}", park.text);
     let (_, body) = park.question(7, false);
     assert!(body.contains("Retry with the issue text only"), "{body}");
 }
@@ -105,7 +108,8 @@ fn a_result_past_the_bound_of_a_run_log_is_read_and_still_carries_its_handoff() 
         text.len()
     );
     c["facts"]["files"]["result.json"] = json!(text);
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(github));
     // Nothing was left out of the file, so nothing is said of a result that
     // holds nothing, and the step is the result's own.
@@ -147,7 +151,9 @@ fn comments_facts(mode: Option<&str>, how: &str, result: Option<Value>) -> Facts
     if let Some(r) = result {
         c["facts"]["files"]["result.json"] = json!(r.to_string());
     }
-    Facts::from_json(&c["facts"]).unwrap()
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
+    facts
 }
 
 #[test]

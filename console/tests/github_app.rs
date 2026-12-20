@@ -23,7 +23,9 @@ esac"#;
 /// Its config on standard input, where the bearer goes, is kept in
 /// `calls/auth`, apart from the arguments the stub records. The token
 /// exchange answers a token that runs out in an hour, its word counted in
-/// `$T/mints`, unless CURL_FAILS or CURL_ANSWER says otherwise; the
+/// `$T/mints`, unless CURL_FAILS or CURL_ANSWER says otherwise; an answer
+/// to a narrowed ask also names the repository the token was given, as
+/// GitHub's does, and the host's own empty ask is answered with none; the
 /// repository list names acme/widget, or a full page of others first when
 /// REPOS_PAGED; the URL of a later page of it is kept in `calls/pages`.
 /// With APP_HELD naming the permissions one installation holds, a mint
@@ -51,8 +53,12 @@ case "$*" in
   fi
   if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
   n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
-  printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)"; fi ;;
-*/repos/*/installation*) printf "{\"id\":174742089}" ;;
+  # A narrowed answer names the repositories the token was given, as
+  # GitHub's does; the host's own asks nothing and is answered with none.
+  repos=
+  case "$*" in *'"permissions":{'*) repos=',"repositories":[{"id":123456,"full_name":"acme/widget"}]' ;; esac
+  printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"%s}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)" "$repos"; fi ;;
+*/repos/*/installation*) if [ -n "${INSTALL_ANSWER:-}" ]; then printf "%s" "$INSTALL_ANSWER"; else printf '{"id":174742089,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}'; fi ;;
 */app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
 # The log holds each argument from its last space on, a trimmed view the
 # test reads for the page's query alone; this match is what holds the
@@ -227,6 +233,10 @@ fn the_key_is_tehas_github_app_key_from_the_environment_else_the_installed_one()
 #[test]
 fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     let w = host("fresh");
+    // The mint of the host is held to the record too: the store must
+    // answer, and a fresh one answers none, which refuses nothing
+    // (tehas-app/tehas-factory#5226).
+    w.store_home();
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "ghs_fresh");
@@ -267,6 +277,10 @@ fn a_kept_token_with_more_than_10_minutes_left_is_printed_and_nothing_is_asked()
 #[test]
 fn a_kept_token_with_less_than_10_minutes_left_is_made_again() {
     let w = host("again");
+    // The mint of the host is held to the record too: the store must
+    // answer, and a fresh one answers none, which refuses nothing
+    // (tehas-app/tehas-factory#5226).
+    w.store_home();
     keep(&w, 300, "ghs_kept");
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -343,19 +357,19 @@ fn an_instance_with_no_app_is_exit_78_and_asks_nothing() {
 }
 
 #[test]
-fn check_says_the_expiry_and_the_reach_and_never_prints_the_token() {
+fn check_says_the_account_and_the_installation_and_mints_nothing() {
     let w = host("check");
     let r = token(&w, "--check");
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "acting as tehas-app-bot[bot]");
-    has(&r.out, "token good until 20");
-    has(&r.out, "it reaches acme/widget");
-    lacks(&r.out, "ghs_");
     has(
-        &w.calls("auth"),
-        "header = \"Authorization: Bearer ghs_fresh",
+        &r.out,
+        "app 5452597, installation 174742089, acting as tehas-app-bot[bot]",
     );
-    lacks(&w.calls("curl"), "ghs_");
+    has(&r.out, "installed here on acme/widget");
+    lacks(&r.out, "ghs_");
+    lacks(&w.calls("curl"), "access_tokens");
+    // The ask carries the app's own JWT, never a minted token.
+    has(&w.calls("auth"), "header = \"Authorization: Bearer eyJ");
 }
 
 #[test]
@@ -364,33 +378,47 @@ fn tehas_adapter_check_is_the_same_check_under_its_public_name() {
     let r = w.tehas("adapter", &["check"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "acting as tehas-app-bot[bot]");
-    has(&r.out, "it reaches acme/widget");
+    has(&r.out, "installed here on acme/widget");
     lacks(&r.out, "ghs_");
 }
 
 #[test]
-fn check_of_an_installation_that_does_not_reach_the_repository_is_exit_1() {
-    let w = host("other");
-    w.instance(&["TEHAS_REPO=acme/other", "TEHAS_ADAPTER_APP_ID=5452597"]);
+fn check_of_an_installation_that_is_not_there_is_exit_1_and_says_install() {
+    let w = host("absent");
+    w.set_env(&["INSTALL_ANSWER={}"]);
     let r = token(&w, "--check");
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "does not reach acme/other");
+    has(&r.out, "the app is not installed here on acme/widget");
 }
 
 #[test]
-fn check_reads_every_page_of_the_repositories_and_stops_at_one_not_full() {
-    let w = host("pages");
-    w.set_env(&["REPOS_PAGED=1"]);
+fn check_names_every_permission_the_cycle_needs_and_the_installation_lacks() {
+    let w = host("lacking");
+    w.set_env(&[
+        "INSTALL_ANSWER={\"id\":7,\"account\":{\"login\":\"acme\"},\"permissions\":{\"contents\":\"read\"}}",
+    ]);
     let r = token(&w, "--check");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "it reaches acme/widget");
-    // The query alone is counted; the stub's page-2 match over all of
-    // curl's arguments holds the request to GitHub's path.
-    has(&w.calls("pages"), "?per_page=100&page=2");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "lacking contents write: the installation holds read",
+    );
+    has(
+        &r.out,
+        "lacking pull_requests write: the installation holds none",
+    );
+    has(&r.out, "lacking issues read: the installation holds none");
+    has(&r.out, "installed here on acme/widget");
+    lacks(&r.out, "lacking metadata");
+}
 
-    reset(&w);
-    token(&w, "--check");
-    lacks(&w.calls("curl"), "page=2");
+#[test]
+fn check_with_no_key_to_sign_answers_one_and_asks_curl_nothing() {
+    let w = host("nokey");
+    fs::remove_file(key(&w)).unwrap();
+    let r = token(&w, "--check");
+    assert_eq!(r.rc, 1, "{}", r.out);
+    lacks(&w.calls("curl"), "/repos/acme/widget/installation");
 }
 
 #[test]
@@ -403,6 +431,10 @@ fn an_argument_it_does_not_know_is_exit_64() {
 #[test]
 fn two_commands_at_once_make_one_token() {
     let w = host("two");
+    // The mint of the host is held to the record too: the store must
+    // answer, and a fresh one answers none, which refuses nothing
+    // (tehas-app/tehas-factory#5226).
+    w.store_home();
     let cmd = token_cmd("");
     w.sh(&format!("{cmd} >\"$T/a\" & {cmd} >\"$T/b\" & wait"));
     assert_eq!(mints(&w), 1);
@@ -415,6 +447,12 @@ fn two_commands_at_once_make_one_token() {
 #[test]
 fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
     let w = host("ids");
+    // The mint of the host is held to the record too: the store must
+    // answer, and a fresh one answers none, which refuses nothing
+    // (tehas-app/tehas-factory#5226). The record makes the ids itself
+    // from the answering stub, so this home starts from no kept ids.
+    w.store_home();
+    fs::remove_file(w.at().state(State::AccountIds)).unwrap();
     // The record of ids still asks gh for the login ids where no adapter
     // program stands (console/ops/src/ids.rs): this answering stub stands
     // until tehas-app/tehas-factory#5522 moves that record onto the served
@@ -527,6 +565,10 @@ fn mint_bodies(w: &World) -> Vec<String> {
 #[test]
 fn the_hosts_own_token_is_minted_with_an_empty_ask() {
     let w = host("asks-nothing");
+    // The mint of the host is held to the record too: the store must
+    // answer, and a fresh one answers none, which refuses nothing
+    // (tehas-app/tehas-factory#5226).
+    w.store_home();
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(mint_bodies(&w), [""]);
@@ -541,18 +583,23 @@ fn the_hosts_own_token_mints_on_an_app_that_holds_less_than_the_table() {
     // check, which mints the host's own token, must pass on an App made
     // without Actions, Checks and commit statuses.
     let w = host("held");
+    // The mint of the host is held to the record too: the store must
+    // answer, and a fresh one answers none, which refuses nothing
+    // (tehas-app/tehas-factory#5226).
+    w.store_home();
     w.set_env(&["APP_HELD=contents issues pull_requests metadata"]);
-    let r = token(&w, "--check");
+    let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "it reaches acme/widget");
     assert_eq!(mint_bodies(&w), [""]);
 }
 
 #[test]
 fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
     let w = host("each-flag");
-    w.instance(&[APP[0], APP[1], "TEHAS_RELEASE_REPO=tehas-co/releases"]);
-    for words in ["", "--cycle", "--session", "--access", "--release"] {
+    // A narrowed mint is held to the project's id on record: a home with
+    // no record yet holds the token of a narrowed ask.
+    w.store_home();
+    for words in ["", "--cycle", "--session", "--read"] {
         let r = token(&w, words);
         assert_eq!(r.rc, 0, "{words}: {}", r.out);
     }
@@ -562,16 +609,16 @@ fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
             "",
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
-            r#"{"repositories":["widget"],"permissions":{"metadata":"read"}}"#,
-            r#"{"repositories":["releases"],"permissions":{"contents":"read"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#,
         ]
     );
 }
 
 #[test]
 fn the_gates_token_is_kept_apart_from_the_hosts() {
-    let w = host("access");
-    let r = token(&w, "--access");
+    let w = host("read");
+    w.store_home();
+    let r = token(&w, "--read");
     assert_eq!(r.rc, 0, "{}", r.out);
     let kept = w.at().token_dir(TokenDir::Access).join("token");
     assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
@@ -579,37 +626,110 @@ fn the_gates_token_is_kept_apart_from_the_hosts() {
 }
 
 #[test]
-fn the_release_reads_token_looks_up_its_own_owner_and_leaves_the_apps_lookup() {
-    let w = host("release");
-    w.instance(&[APP[0], APP[1], "TEHAS_RELEASE_REPO=tehas-co/releases"]);
-    let r = token(&w, "--release");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.calls("curl"), "/repos/tehas-co/releases/installation");
-    let dir = w.at().token_dir(TokenDir::Release);
-    assert_eq!(
-        fs::read_to_string(dir.join("token")).unwrap().trim_end(),
-        r.out
-    );
-    assert_eq!(
-        fs::read_to_string(dir.join("installation")).unwrap(),
-        "tehas-co 174742089\n"
-    );
-    assert_eq!(
-        fs::read_to_string(app_dir(&w).join("installation")).unwrap(),
-        "acme 174742089\n"
-    );
-    assert!(!kept_file(&w).exists());
-}
-
-#[test]
-fn the_access_and_release_flags_name_one_token_at_a_time() {
+fn the_token_flags_name_one_token_at_a_time() {
     let w = host("two-flags");
-    for words in [
-        "--access --release",
-        "--release --cycle",
-        "--session --access",
-    ] {
+    for words in ["--read --cycle", "--session --read"] {
         assert_eq!(token(&w, words).rc, 64, "{words}");
     }
     assert_eq!(mints(&w), 0);
+}
+
+#[test]
+fn the_leaving_flags_answer_what_to_use_and_exit_64() {
+    let w = host("leaving");
+    for (words, needle) in [
+        ("--access", "--read"),
+        ("--release", "nothing replaces it"),
+        ("--login", "--check prints the account"),
+    ] {
+        let r = token(&w, words);
+        assert_eq!(r.rc, 64, "{words}");
+        has(&r.out, needle);
+    }
+    assert_eq!(mints(&w), 0);
+    assert_eq!(w.calls("curl"), "");
+}
+
+/// The files of the console that may hold the App's mint road at all:
+/// the road itself and its one holder program live in ops/src/github.rs
+/// (scanned away below), the ids record asks through that very road, and
+/// setup is the exception this law names: its old App mint stands until
+/// tehas-app/tehas-factory#5246 puts it in the holder. No other file may
+/// reach the key.
+const KEY_ROAD_KEEPERS: [&str; 2] = ["ops/src/setup.rs", "ops/src/ids.rs"];
+
+/// The words that reach the App's key: the road's mint asks and the App
+/// the caller holds itself.
+const KEY_ROAD_WORDS: [&str; 4] = ["token_env", "App::loaded", "github::App", ".jwt("];
+
+/// The holder's three lending roads: a caller reaching the key through
+/// them reaches it. Only these roads' own callers stand named beside the
+/// keepers: the two session roads of the console and, through the
+/// keepers, setup itself (#5226).
+const KEY_LEND_WORDS: [&str; 3] = [
+    "token_for_the_child(",
+    "give_gh_the_app(",
+    "give_session_tokens(",
+];
+const KEY_LEND_KEEPERS: [&str; 3] = ["src/dev.rs", "src/plan/start.rs", "ops/src/setup.rs"];
+
+fn walk_rs(dir: &std::path::Path, words: &[&str], keepers: &[&str], found: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().unwrap() != "tests" {
+                walk_rs(&path, words, keepers, found);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let text = fs::read_to_string(&path).unwrap();
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let rel = path.strip_prefix(&root).unwrap().display().to_string();
+            if keepers.contains(&rel.as_str()) {
+                continue;
+            }
+            for (n, line) in text.lines().enumerate() {
+                let said = line.trim_start();
+                if said.starts_with("//") {
+                    continue;
+                }
+                if words.iter().any(|w| line.contains(w)) {
+                    found.push(format!("{rel}:{}", n + 1));
+                }
+            }
+        }
+    }
+}
+
+/// The key is opened by the holder alone: after this head no program of
+/// the console reaches the App's mint road but the holder's own road,
+/// the ids record that asks through it, and setup as the exception until
+/// tehas-app/tehas-factory#5246 moves that mint into the holder. A new
+/// caller opening the key fails this law where it stands. The holder's
+/// lending roads are known to it too: the child's token and the two
+/// givings of session tokens reach the key as much as the mint words do,
+/// and only the roads' own callers stand named (#5226).
+#[test]
+fn the_key_is_opened_by_the_holder_alone() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    for dir in ["src", "ops/src"] {
+        walk_rs(
+            &root.join(dir),
+            &KEY_ROAD_WORDS,
+            &KEY_ROAD_KEEPERS,
+            &mut found,
+        );
+        walk_rs(
+            &root.join(dir),
+            &KEY_LEND_WORDS,
+            &KEY_LEND_KEEPERS,
+            &mut found,
+        );
+    }
+    // The holder's own road: that file is the opening, not a caller.
+    found.retain(|place| !place.starts_with("ops/src/github.rs:"));
+    assert!(
+        found.is_empty(),
+        "the key was reached outside the holder: {found:?}"
+    );
 }

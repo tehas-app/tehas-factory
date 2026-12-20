@@ -8,8 +8,7 @@ mod common;
 
 use common::{
     bot_by_login, credited_mark, has, lacks, no_pinned_tool_ran, park_body, patched_of, pin_ready,
-    pins_saved, plan_body, plan_mark, ready_mark, said_of, served_world, World, GIB, PLAN_PIN,
-    READY_PIN,
+    pins_saved, plan_body, plan_mark, ready_mark, said_of, World, GIB, PLAN_PIN, READY_PIN,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -164,8 +163,8 @@ fn parked_world() -> tehas_ports::fake::World {
 
 #[test]
 fn no_room_nothing_starts_no_label_is_edited_the_tick_stays_exit_0_the_dry_run_names_the_room() {
-    let site = parked_world();
-    let (w, served) = served_world(&site, "room", 1);
+    let w = World::new("room");
+    let s = w.serve(parked_world());
     bot_by_login(&w);
     pin_ready(&w);
     w.t_ended(7, "alice", "approved", &["--parked"]);
@@ -177,21 +176,29 @@ fn no_room_nothing_starts_no_label_is_edited_the_tick_stays_exit_0_the_dry_run_n
     assert_eq!(w.started(), "");
     assert_eq!(w.marks(None), 0);
     assert_eq!(w.notes_any(), 0);
-    assert!(patched_of(&site, 7).is_empty(), "the site was edited");
-    assert!(patched_of(&site, 8).is_empty(), "the site was edited");
+    assert!(patched_of(&s.world, 7).is_empty(), "the site was edited");
+    assert!(patched_of(&s.world, 8).is_empty(), "the site was edited");
     assert_eq!(w.park_q(7), "4001");
     has(&r.out, hold);
     let r = w.dispatch(&["--dry-run"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, hold);
+    // Nothing ran, and the held room left nothing on the site: no mark,
+    // note or edit, and the park question still stands on the record.
     no_pinned_tool_ran(&w);
-    drop(served);
+    assert_eq!(
+        s.writes(),
+        [],
+        "the held poll wrote to the site: {:?}",
+        s.asked()
+    );
+    drop(s);
 }
 
 #[test]
 fn an_unreadable_probe_holds_and_names_the_file() {
-    let site = ready_world();
-    let (w, served) = served_world(&site, "room", 1);
+    let w = World::new("room");
+    let s = w.serve(ready_world());
     pin_ready(&w);
     rm_pressure(&w);
     let hold = format!(
@@ -202,7 +209,7 @@ fn an_unreadable_probe_holds_and_names_the_file() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
     assert_eq!(w.marks(None), 0);
-    assert!(patched_of(&site, 7).is_empty(), "the site was edited");
+    assert!(patched_of(&s.world, 7).is_empty(), "the site was edited");
     has(&r.out, &hold);
     assert_eq!(w.dispatch_state()["hold"], json!(hold));
 
@@ -261,7 +268,7 @@ fn an_unreadable_probe_holds_and_names_the_file() {
         "a comment went out"
     );
     no_pinned_tool_ran(&w);
-    drop(served);
+    drop(s);
     drop(served2);
     drop(served3);
 }
@@ -269,7 +276,8 @@ fn an_unreadable_probe_holds_and_names_the_file() {
 #[test]
 fn no_slice_a_waiting_planning_answer_is_left_as_it_is_no_label_is_edited_no_comment() {
     let site = planning_world("2");
-    let (w, served) = served_world(&site, "room", 1);
+    let w = World::new("room");
+    let s = w.serve(site);
     bot_by_login(&w);
     pins_saved(&w, &[("tehas:plan", PLAN_PIN)]);
     plan_record(&w);
@@ -280,9 +288,9 @@ fn no_slice_a_waiting_planning_answer_is_left_as_it_is_no_label_is_edited_no_com
     assert_eq!(w.plan_calls(), "");
     assert_eq!(w.marks(None), 0);
     assert_eq!(w.notes_any(), 0);
-    assert!(patched_of(&site, 7).is_empty(), "the site was edited");
+    assert!(patched_of(&s.world, 7).is_empty(), "the site was edited");
     assert_eq!(
-        said_of(&site, 7),
+        said_of(&s.world, 7),
         Vec::<String>::new(),
         "a comment went out"
     );
@@ -296,36 +304,38 @@ fn no_slice_a_waiting_planning_answer_is_left_as_it_is_no_label_is_edited_no_com
     w.poll();
     has(&w.plan_calls(), "--session abc-123");
     no_pinned_tool_ran(&w);
-    drop(served);
+    drop(s);
 }
 
 #[test]
 fn no_slice_the_way_out_of_a_planning_session_still_ends_it() {
     // The way out is the last box, named by the reply of alice that ends it.
     let site = planning_world("end");
-    let (w, served) = served_world(&site, "room", 1);
+    let w = World::new("room");
+    let s = w.serve(site);
     bot_by_login(&w);
     pins_saved(&w, &[("tehas:plan", PLAN_PIN)]);
     plan_record(&w);
     w.no_slice();
     w.poll();
-    drop(served);
     assert_eq!(w.plan_calls(), "");
     assert!(
-        said_of(&site, 7)
+        said_of(&s.world, 7)
             .iter()
             .any(|b| b.contains("Planning session ended by alice.")),
         "{:?}",
-        said_of(&site, 7)
+        said_of(&s.world, 7)
     );
     assert_eq!(w.rec_open(), "none");
     no_pinned_tool_ran(&w);
+    drop(s);
 }
 
 #[test]
 fn no_slice_a_plan_label_starts_no_session_and_keeps_its_label() {
     let site = plan_world();
-    let (w, served) = served_world(&site, "room", 1);
+    let w = World::new("room");
+    let s = w.serve(site);
     pins_saved(&w, &[("tehas:plan", PLAN_PIN)]);
     w.no_slice();
     let r = w.poll();
@@ -333,12 +343,12 @@ fn no_slice_a_plan_label_starts_no_session_and_keeps_its_label() {
     assert_eq!(w.plan_calls(), "");
     assert_eq!(w.marks(None), 0);
     assert_eq!(w.notes_any(), 0);
-    assert!(patched_of(&site, 7).is_empty(), "the site was edited");
+    assert!(patched_of(&s.world, 7).is_empty(), "the site was edited");
     assert_eq!(w.rec(), Value::Null);
     assert_eq!(found(&w.home.join("tmp"), "plan-7.brief."), 0);
     let r = w.dispatch(&["--dry-run"]);
     has(&r.out, "holding: no slice file on this host");
     lacks(&r.out, "would start a planning session");
     no_pinned_tool_ran(&w);
-    drop(served);
+    drop(s);
 }
