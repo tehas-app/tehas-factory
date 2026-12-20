@@ -280,21 +280,41 @@ fn strip_console_prefix(s: &str) -> &str {
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
-/// One of the entry's shapes or one of the host's own; where more than one
-/// fits, the one that ends last. A token is a token whatever comes before it,
-/// as a URL-encoded one follows a letter or a digit, except a provider key,
-/// whose `sk-` also ends words such as task-.
-fn at(b: &[u8], i: usize, entry: &[TokenShape]) -> Option<(usize, usize)> {
-    entry
-        .iter()
-        .filter_map(|shape| entry_token(b, i, shape))
+/// One of the entry's shapes, as `of_entry` holds them, or one of the host's
+/// own; where more than one fits, the one that ends last. A token is a token
+/// whatever comes before it, as a URL-encoded one follows a letter or a digit,
+/// except a provider key, whose `sk-` also ends words such as task-.
+fn at(b: &[u8], i: usize, of_entry: &[Option<(usize, usize)>]) -> Option<(usize, usize)> {
+    of_entry[i]
+        .into_iter()
         .chain(host_token(b, i))
         .max_by_key(|(_, end)| *end)
 }
 
-/// The token of the entry's `shape` that starts at `i`. The entry's least
-/// length counts the whole token, its prefix too.
-fn entry_token(b: &[u8], i: usize, shape: &TokenShape) -> Option<(usize, usize)> {
+/// The token of the entry's shapes that starts at each place of `b` from
+/// `from`. A token ends past any token that starts inside it, which is always
+/// further on: so they are found from the end of the text back, and each is
+/// read once, also in a chain of prefixes each in the run of the one before.
+fn entry_tokens(b: &[u8], from: usize, entry: &[TokenShape]) -> Vec<Option<(usize, usize)>> {
+    let mut found = vec![None; b.len()];
+    for i in (from..b.len()).rev() {
+        found[i] = entry
+            .iter()
+            .filter_map(|shape| entry_token(b, i, shape, &found))
+            .max_by_key(|(_, end)| *end);
+    }
+    found
+}
+
+/// The token of the entry's `shape` that starts at `i`, where `found` holds
+/// the entry's tokens past `i`. The entry's least length counts the whole
+/// token, its prefix too.
+fn entry_token(
+    b: &[u8],
+    i: usize,
+    shape: &TokenShape,
+    found: &[Option<(usize, usize)>],
+) -> Option<(usize, usize)> {
     let prefix = shape.prefix.as_bytes();
     // Asked at every byte of a log: the first byte alone turns most away.
     if b.get(i) != prefix.first() || !b[i..].starts_with(prefix) {
@@ -302,17 +322,20 @@ fn entry_token(b: &[u8], i: usize, shape: &TokenShape) -> Option<(usize, usize)>
     }
     let keep = i + prefix.len();
     let run = keep + run_of(b, keep, |c| shape.rest.holds(c));
-    let end = entry_token_end(b, keep, run);
+    let end = entry_token_end(b, keep, run, found);
     (end - i >= usize::from(shape.least)).then_some((keep, end))
 }
 
 /// Where the token ends whose rest starts at `from` and whose entry's run
-/// ends at `run`: the furthest of that run and of any host shape that starts
-/// inside it. An installation token may be `ghs_<app id>_<JWT>`, and the
-/// entry's word for the rest describes the older form, letters and digits.
-/// So a JWT in the run, or behind the `_` that ends it, goes whole over its
-/// dots, also one cut off in any of its parts. A full stop behind it stays.
-fn entry_token_end(b: &[u8], from: usize, run: usize) -> usize {
+/// ends at `run`: the furthest of that run and of any token that starts
+/// inside it, of the host's shapes or the entry's. Each start is asked: a
+/// token inside may stop inside a later one, and a short run may take the
+/// prefix of the next. An installation token may be `ghs_<app id>_<JWT>`, and
+/// the entry's word for the rest describes the older form, letters and
+/// digits. So a JWT in the run, or behind the `_` that ends it, goes whole
+/// over its dots, also one cut off in any of its parts. A full stop behind it
+/// stays.
+fn entry_token_end(b: &[u8], from: usize, run: usize, found: &[Option<(usize, usize)>]) -> usize {
     let joined = run + usize::from(b.get(run) == Some(&b'_'));
     if let Some(jwt) = (from..=joined).find(|&j| b[j..].starts_with(b"eyJ")) {
         let dotted = jwt + run_of(b, jwt, |c| base64url(c) || c == b'.');
@@ -322,13 +345,10 @@ fn entry_token_end(b: &[u8], from: usize, run: usize) -> usize {
     let mut end = run;
     let mut j = from;
     while j < end {
-        match host_token(b, j) {
-            Some((_, e)) => {
-                end = end.max(e);
-                j = e.max(j + 1);
-            }
-            None => j += 1,
+        if let Some((_, e)) = at(b, j, found) {
+            end = end.max(e);
         }
+        j += 1;
     }
     end
 }
@@ -412,10 +432,11 @@ fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
 // The tokens of the other shapes in `b` from `from`, which ends where the
 // next key block starts.
 fn shapes(b: &[u8], from: usize, entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
+    let of_entry = entry_tokens(b, from, entry);
     let mut found = Vec::new();
     let mut i = from;
     while i < b.len() {
-        match at(b, i, entry) {
+        match at(b, i, &of_entry) {
             Some((keep, end)) => {
                 found.push((i, keep, end));
                 i = end.max(i + 1);
@@ -433,7 +454,10 @@ pub fn secret(b: &[u8]) -> bool {
 }
 
 fn secret_with(b: &[u8], entry: Option<&[TokenShape]>) -> bool {
-    entry.is_none_or(|entry| (0..b.len()).any(|i| at(b, i, entry).is_some()))
+    entry.is_none_or(|entry| {
+        let of_entry = entry_tokens(b, 0, entry);
+        (0..b.len()).any(|i| at(b, i, &of_entry).is_some())
+    })
 }
 
 /// What [`hide`] answers for a text when the entry cannot be read: the whole
@@ -584,6 +608,32 @@ mod tests {
             hide(&text),
             "github_pat_***-----BEGIN PRIVATE KEY-----*** end"
         );
+    }
+
+    #[test]
+    fn a_token_glued_behind_a_short_one_shows_none_of_its_body() {
+        // The run of the first takes the letters of the second's prefix.
+        let body = "A1b2".repeat(9);
+        let text = format!("log gho_123456789012ghs_{body} end");
+        assert_eq!(hide(&text), "log gho_*** end");
+        let text = format!("log ghp_{}ghp_{body} end", "A".repeat(9));
+        assert_eq!(hide(&text), "log ghp_*** end");
+    }
+
+    #[test]
+    fn a_host_shape_inside_an_entrys_run_does_not_cut_a_later_token() {
+        // The Slack token stops at the JWT's first dot, inside the JWT.
+        let text = format!("log ghp_{}xoxb-{JWT} end", "A".repeat(16));
+        assert_eq!(hide(&text), "log ghp_*** end");
+        let text = format!("log ghp_{}xoxb-{JWT}. end", "A".repeat(16));
+        assert_eq!(hide(&text), "log ghp_***. end");
+    }
+
+    #[test]
+    fn a_chain_of_prefixes_is_read_in_time() {
+        // Each prefix of the chain stands in the run of the one before it.
+        let text = format!("log {} end", "github_pat_".repeat(64));
+        assert_eq!(hide(&text), "log github_pat_*** end");
     }
 
     #[test]
