@@ -51,10 +51,9 @@ const DOCKER: &str = r#"case "$1 $2" in
   "rm -f") mkdir -p "$T/gone"; : >"$T/gone/$3"; printf "%s\n" "$3" ;;
 esac"#;
 
-/// A host as the shell's reset() leaves it, with gh unstubbed.
+/// A host as the shell's reset() leaves it.
 fn host(name: &str) -> World {
     let w = World::new(&format!("stop-{name}"));
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_IDLE);
     w.stub("docker", DOCKER);
     w

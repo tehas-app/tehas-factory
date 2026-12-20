@@ -98,7 +98,6 @@ const BUG: &str = "bug";
 /// no gh stands on the host at all.
 fn host(name: &str) -> World {
     let w = World::new(&format!("tidy-{name}"));
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w
 }
 

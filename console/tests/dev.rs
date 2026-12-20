@@ -331,9 +331,6 @@ impl Dev {
         let w = World::new(&format!("dev-{name}"));
         // The denied recorder of the PATH stands for gh: it records a run of
         // the command and fails it, so a case that reaches it fails by name.
-        // The stub of gh goes first while the harness installs one; when the
-        // harness installs none, this removes nothing and the recorder stays.
-        let _ = fs::remove_file(w.t().join("bin/gh"));
         tehas_core::testing::install_gh_shim(&w.home).unwrap();
         w.stub("nproc", "echo 16");
         let t = w.t().to_path_buf();
