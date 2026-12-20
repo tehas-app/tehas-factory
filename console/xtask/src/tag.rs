@@ -1,6 +1,6 @@
 //! tag-release: tag the head of the remote's default branch as the next
-//! release, or with `--branch` an alpha or a beta on the head of the one
-//! prerelease branch the release workflow takes (`PRERELEASE_BRANCH`). scripts/tag-release.sh execs it; its header is the usage, the
+//! release, or with `--branch` an alpha or a beta on the head of the branch
+//! its minor is made on (`prerelease_branch`). scripts/tag-release.sh execs it; its header is the usage, the
 //! order of the steps and the exit statuses, and `--help` prints it.
 //!
 //! The steps run in the order the script has always run them, with the same
@@ -380,9 +380,16 @@ pub enum Parsed {
     Run(Args),
 }
 
-/// The one branch besides the default the release workflow takes a
-/// prerelease from (.github/workflows/release.yml, its first step).
-pub const PRERELEASE_BRANCH: &str = "v22_riphub";
+/// The one branch besides the default the release workflow takes an alpha or
+/// a beta of `release` (vX.Y.Z) from (.github/workflows/release.yml, its
+/// first step): the branch where that minor is made, named vX.Y after it.
+/// 2.2 alone is made on a branch of another name.
+pub fn prerelease_branch(release: &str) -> &str {
+    match release.rsplit_once('.').map_or(release, |(line, _)| line) {
+        "v2.2" => "v22_riphub",
+        line => line,
+    }
+}
 
 /// The release workflow hands a release's notes to jq as one argument, which
 /// Linux refuses above 131071 bytes, and GitHub takes at most 125000
@@ -444,11 +451,6 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
                         .ok_or("--branch needs a branch name")?
                         .clone(),
                 );
-                // The release workflow takes a prerelease from this branch
-                // alone: a tag on any other would be pushed and then refused.
-                if a.branch.as_deref() != Some(PRERELEASE_BRANCH) {
-                    return Err(format!("--branch takes {PRERELEASE_BRANCH} alone, the branch the release workflow takes an alpha or a beta from"));
-                }
             }
             "--rukas-caps" => match it.next() {
                 Some(v) if pwd.join(v).is_file() => a.rukas_caps = Some(caps_path(pwd, v)),
@@ -999,6 +1001,15 @@ pub fn run(
             return 1;
         }
     };
+    // A tag on any other branch would be pushed and then refused by the
+    // release workflow.
+    if let Some(named) = &a.branch {
+        let line = prerelease_branch(&next);
+        if named != line {
+            say!("tag-release: an alpha or a beta of {next} is tagged on {line}, the branch the release workflow takes it from, not on {named}; nothing was tagged");
+            return 1;
+        }
+    }
     if let Some(stage) = a.pre {
         let (pre, same) = match next_prerelease(&tags, &next, stage) {
             Ok(found) => found,

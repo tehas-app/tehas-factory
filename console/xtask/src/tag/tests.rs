@@ -129,10 +129,6 @@ fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
         parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
         refused
     );
-    assert_eq!(
-        parse(&s(&["--pre", "alpha", "--branch", "feature"]), Path::new("/")),
-        Err("--branch takes v22_riphub alone, the branch the release workflow takes an alpha or a beta from".into())
-    );
     for bad in [
         &["--branch"][..],
         &["--pre", "alpha", "--branch", "--dry-run"][..],
@@ -141,6 +137,51 @@ fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
             parse(&s(bad), Path::new("/")),
             Err("--branch needs a branch name".into())
         );
+    }
+}
+
+#[test]
+fn a_prerelease_is_taken_from_the_branch_named_for_its_minor() {
+    assert_eq!(prerelease_branch("v2.2.0"), "v22_riphub");
+    assert_eq!(prerelease_branch("v2.3.0"), "v2.3");
+    assert_eq!(prerelease_branch("v2.20.0"), "v2.20");
+    assert_eq!(prerelease_branch("v10.0.3"), "v10.0");
+}
+
+/// Whether a tag pattern of the release workflow takes `tag`: the only
+/// special part the patterns use is `[0-9]+`, one digit or more.
+fn pattern_takes(pattern: &str, tag: &str) -> bool {
+    let mut rest = tag;
+    let mut parts = pattern.split("[0-9]+").peekable();
+    while let Some(text) = parts.next() {
+        let Some(after) = rest.strip_prefix(text) else {
+            return false;
+        };
+        rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        if parts.peek().is_some() && rest.len() == after.len() {
+            return false;
+        }
+        if parts.peek().is_none() {
+            rest = after;
+        }
+    }
+    rest.is_empty()
+}
+
+#[test]
+fn a_pre_alpha_starts_no_release() {
+    let workflow = include_str!("../../../../.github/workflows/release.yml");
+    let patterns: Vec<&str> = workflow
+        .lines()
+        .filter_map(|l| l.strip_prefix("      - 'v")?.strip_suffix('\''))
+        .collect();
+    assert_eq!(patterns.len(), 4);
+    let starts = |tag: &str| patterns.iter().any(|p| pattern_takes(p, &tag[1..]));
+    for tag in ["v2.3.0", "v2.3.0-alpha.1", "v2.3.0-beta.12", "v2.3.0-rc.1"] {
+        assert!(starts(tag), "{tag}");
+    }
+    for tag in ["v2.3.0-alpha.0.1", "v2.3.0-alpha.0.12", "v2.3.0-alpha."] {
+        assert!(!starts(tag), "{tag}");
     }
 }
 
@@ -792,6 +833,21 @@ fn a_prerelease_is_tagged_on_the_next_version_and_counted_on() {
         r.tags(),
         "v0.1.0 v1.0.0 v1.0.0-alpha.1 v1.0.0-alpha.2 v1.0.0-beta.1"
     );
+}
+
+#[test]
+fn a_prerelease_on_a_branch_is_tagged_on_its_own_minors_alone() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    for to in ["main:refs/heads/v0.2", "main:refs/heads/feature"] {
+        r.git(&["-C", "up", "push", "--quiet", "origin", to]);
+    }
+    let alpha = |v: &[&str]| r.run(&[&["--pre", "alpha"], v].concat());
+    assert_eq!(alpha(&["--minor", "--branch", "feature"]), 1);
+    assert_eq!(alpha(&["--major", "--branch", "v0.2"]), 1);
+    assert_eq!(r.tags(), "v0.1.0");
+    assert_eq!(alpha(&["--minor", "--branch", "v0.2"]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.2.0-alpha.1");
 }
 
 #[test]
