@@ -148,3 +148,27 @@ fn an_end_the_store_cannot_say_waits_for_the_next_poll() {
     has(&r.out, "skip #8: how its cycle ended could not be read");
     assert_eq!(s.writes_on(8), [], "{}", r.out);
 }
+
+/// Open records that could not be read may hide the end: the issue waits,
+/// and the next poll asks the question on record.
+#[test]
+fn an_end_behind_records_that_could_not_be_read_is_told_by_the_next_poll() {
+    let w = World::new("ended-records");
+    parked_end(&w);
+    let s = w.serve(site(600));
+    w.store_answers(
+        "cycle-show --running",
+        1,
+        "busy cycle-show: database is locked",
+        1,
+    );
+    let r = w.poll();
+    has(&r.out, "skip #8: how its cycle ended could not be read");
+    assert_eq!(s.writes_on(8), [], "{}", r.out);
+    let r = w.poll();
+    assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
+    let notes = s.notes_on(8);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    lacks(&notes[0], UNKNOWN);
+    assert_ne!(w.park_q(8), "none");
+}
