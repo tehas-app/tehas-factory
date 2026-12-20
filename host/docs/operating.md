@@ -1700,7 +1700,9 @@ exits 78.
   held: nothing of it is started, stopped, removed, finished or written to,
   the log says `skip #N: it could not be read this poll (...)` once, and the
   poll decides the rest. So a cycle is never given up on a guess and holds its
-  slot until a later poll can read its issue. When the decision itself ends in
+  slot until a later poll can read its issue. An issue it cannot read counts
+  toward `TEHAS_MAX_AWAITING` only when this host knows a cycle or a pull
+  request of it. When the decision itself ends in
   an error, the poll applies only what ends work for a reason it read that
   poll: the stops, the removals of what a cycle left, the closes of planning
   sessions and the removals of containers no cycle holds. Nothing starts, no

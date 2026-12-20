@@ -388,10 +388,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // every open pull request of `own_pull` that names it with a closing
     // keyword, by number, whatever base it targets. GitHub's own links are
     // kept to the same pull requests.
-    if let Some(pulls) = &q.open_pulls {
-        let host = src.code_host.as_deref();
-        names_from_bodies(&mut s, pulls, &q.open, c, host);
-    }
+    names_from_bodies(&mut s, &q, c, src.code_host.as_deref());
     let mut issues = Map::new();
     for o in &q.open {
         let mut i = github::issue(o);
@@ -920,6 +917,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         })
         .collect::<Map<String, Value>>()
         .into();
+    let numbers: Vec<u64> = unread.keys().copied().collect();
+    s["unread_ours"] = json!(ours(calls, &numbers, &locks, &q, c));
     s["unread"] = json!(unread);
     let wanted = edit_wanted(&s, &q, &candidates);
     edit_histories(src.blueprints.as_deref_mut(), &mut issues, &wanted);
@@ -1012,6 +1011,32 @@ fn known_of(
         }
     }
     (known, lines)
+}
+
+/// The unread issues this host knows a cycle or a pull request of: one whose
+/// cycle holds its lock, one the store has a start of, or one an open pull
+/// request that may hold an issue (`own_pull`) names. Each may await its
+/// merge. A store that does not answer leaves every one of them the host's.
+/// With none unread the store is not asked.
+fn ours(
+    calls: &mut Calls,
+    unread: &[u64],
+    locks: &[u64],
+    q: &github::Queue,
+    c: &Settings,
+) -> Vec<u64> {
+    if unread.is_empty() {
+        return Vec::new();
+    }
+    let Some(used) = store::approval_used(calls) else {
+        return unread.to_vec();
+    };
+    let named: BTreeSet<u64> = mentions(q, c).into_values().flatten().collect();
+    unread
+        .iter()
+        .copied()
+        .filter(|n| locks.contains(n) || used.starts.contains_key(n) || named.contains(n))
+        .collect()
 }
 
 /// The open issues a rule may start or finish on an approval, and so whose
@@ -1219,6 +1244,25 @@ fn own_pull(p: &Value, c: &Settings) -> bool {
     tehas_core::accounts::own_pull(p, &c.repo, &c.bot_login, |a| c.allowed(a))
 }
 
+/// The numbers each open pull request that may hold an issue (`own_pull`)
+/// names with a closing keyword in its description, by pull request.
+fn mentions(q: &github::Queue, c: &Settings) -> BTreeMap<u64, Vec<u64>> {
+    q.open_pulls
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| own_pull(p, c))
+        .filter_map(|p| {
+            let pr = p.get("number").and_then(Value::as_u64)?;
+            // A body of no shape a rule reads, none or absent, is a description
+            // that closes nothing.
+            let body = p.get("body").and_then(Value::as_str).unwrap_or("");
+            Some((pr, closing_numbers(body)))
+        })
+        .collect()
+}
+
 /// Which open pull requests name an open issue with a closing keyword in their
 /// own description, written to `pulls_name` of the snapshot by issue number,
 /// and what the code host's handle says of each named pull request, written
@@ -1231,28 +1275,14 @@ fn own_pull(p: &Value, c: &Settings) -> bool {
 /// shape a rule reads holds nothing, and no issue is held on a body no poll read.
 fn names_from_bodies(
     s: &mut Value,
-    pulls: &Value,
-    open: &[github::Open],
+    q: &github::Queue,
     c: &Settings,
     host: Option<&(dyn tehas_ports::CodeHost + '_)>,
 ) {
-    let Some(nodes) = pulls.as_array() else {
-        return;
-    };
-    let mentions: BTreeMap<u64, Vec<u64>> = nodes
-        .iter()
-        .filter(|p| own_pull(p, c))
-        .filter_map(|p| {
-            let pr = p.get("number").and_then(Value::as_u64)?;
-            // A body of no shape a rule reads, none or absent, is a description
-            // that closes nothing.
-            let body = p.get("body").and_then(Value::as_str).unwrap_or("");
-            Some((pr, closing_numbers(body)))
-        })
-        .collect();
+    let mentions = mentions(q, c);
     let mut names: Map<String, Value> = Map::new();
     let mut named: BTreeSet<u64> = BTreeSet::new();
-    for o in open {
+    for o in &q.open {
         let hits: Vec<u64> = mentions
             .iter()
             .filter(|(pr, hits)| **pr != o.number && hits.contains(&o.number))
@@ -1930,6 +1960,9 @@ case "$line" in
   # The approvals of `tehas start` a case wrote beside the programs, or none.
   approval-hosts*) if [ -f "$here/../.approval-hosts" ]; then cat "$here/../.approval-hosts" >"$out"
     else printf '%s' '{"api":1,"ok":true,"verb":"approval-hosts","waiting":[]}' >"$out"; fi ;;
+  # The newest start of each issue a case wrote beside the programs, or none.
+  approval-used*) if [ -f "$here/../.approval-used" ]; then cat "$here/../.approval-used" >"$out"
+    else printf '%s' '{"api":1,"ok":true,"verb":"approval-used","used":[],"starts":[]}' >"$out"; fi ;;
   # The answer of any other verb is the one line of its own: a store of this
   # host has nothing to say. The leading dot is spelled out so that the body
   # file `tehas_core::testing` leaves beside the program cannot answer for a
@@ -3580,12 +3613,18 @@ esac"#,
         let pulls = json!([{"number": 90, "body": "Closes #21",
             "author": {"login": "alice"}, "isCrossRepository": false,
             "headRepository": {"nameWithOwner": "acme/widget"}}]);
-        let open = [github::Open {
-            number: 21,
-            labels: Vec::new(),
-            node: json!({}),
-        }];
-        names_from_bodies(&mut s, &pulls, &open, &settings(), None);
+        let q = github::Queue {
+            open: vec![github::Open {
+                number: 21,
+                labels: Vec::new(),
+                node: json!({}),
+            }],
+            closed_running: Vec::new(),
+            open_pulls: Some(pulls),
+            issue_types: None,
+            labels: None,
+        };
+        names_from_bodies(&mut s, &q, &settings(), None);
         assert_eq!(
             s["pulls_name"],
             json!({"21": [90]}),
@@ -3877,5 +3916,53 @@ esac"#,
         };
         assert!(snap["unread"]["22"].is_string(), "{}", snap["unread"]);
         assert_eq!(snap["known"].get("22"), None);
+    }
+
+    /// Of the unread issues #21 to #24, the store has a start of #22 and an
+    /// open pull request of the factory's names #23: those two are the
+    /// host's. A store that does not answer leaves all four its own, and a
+    /// poll that read every issue does not ask.
+    #[test]
+    fn an_unread_issue_is_the_hosts_by_a_cycle_or_a_pull_request() {
+        let _clock = crate::read::run::no_case_clock();
+        let asks = |dir: &Path| {
+            calls_of(dir, "store")
+                .iter()
+                .filter(|c| c.contains("approval-used"))
+                .count()
+        };
+        let queue = [21, 22, 23, 24]
+            .iter()
+            .fold(World::new().named("acme/widget"), |w, n| {
+                w.ticket(*n, |t| t.mark(tehas_ports::Mark::Unknown))
+            })
+            .change(90, "feature/other-90", |c| {
+                c.body("Closes #23").author("app/tehas-bot")
+            });
+        let started = json!({"api": 1, "ok": true, "verb": "approval-used", "used": [],
+            "starts": [{"issue": 22, "at": 1_793_400_000}, {"issue": 60, "at": 1_793_400_000}]});
+        for (answer, ours) in [
+            (started, json!([22, 23])),
+            (json!({"api": 1, "ok": true}), json!([21, 22, 23, 24])),
+        ] {
+            let dir = host(&world());
+            fixture(&dir, "approval-used", &answer);
+            let mut src = sources_of(&dir, &queue, true, false, None);
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            assert_eq!(snap["unread"].as_object().unwrap().len(), 4);
+            assert_eq!(snap["unread_ours"], ours, "{answer}");
+            assert_eq!(asks(&dir), 1);
+        }
+        let dir = host(&world());
+        let mut src = sources(&dir);
+        let snap = match snapshot(&mut src, &settings()) {
+            Ok(s) => s,
+            Err(f) => panic!("the stubs answer: {}", f.line),
+        };
+        assert_eq!(snap["unread"], json!({}));
+        assert_eq!(asks(&dir), 0);
     }
 }

@@ -1496,6 +1496,8 @@ pub struct Snapshot {
     /// number: open or closed, or unread with the line of why. A number
     /// not here is missing.
     pub(crate) known: BTreeMap<u64, Known>,
+    /// The unread issues this host knows a cycle or a pull request of.
+    pub unread_ours: Vec<u64>,
 }
 
 fn failed(v: &Value) -> bool {
@@ -2277,6 +2279,11 @@ impl Snapshot {
                         .filter_map(|(k, i)| Some((k.parse().ok()?, issue(i))))
                         .collect()
                 })
+                .unwrap_or_default(),
+            unread_ours: v
+                .get("unread_ours")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(number).collect())
                 .unwrap_or_default(),
             known: {
                 let mut known: BTreeMap<u64, Known> = BTreeMap::new();
