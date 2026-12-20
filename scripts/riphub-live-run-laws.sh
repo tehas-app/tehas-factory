@@ -5,7 +5,10 @@
 # no row, a root with instance/ runs, the unit word missing stops the
 # run with the printed commands and nothing run, and the word there lets
 # both records date their methods. The first step walks under the host
-# user's start; a missing named record ends the run.
+# user's start; a missing named record ends the run. A step that serves
+# dates no row under its own name: a served step's refused method and a
+# method with no line of its own keep their empty days, and only the
+# method with an ok line takes its day.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 fail=0
@@ -53,14 +56,39 @@ fi
 AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh "${args[@]}" >/dev/null 2>&1
 law "$(printf 'board.law_host\t2025-12-22')" 'the unit record missed its day'
 mkdir -p "$tmp/seed/tehas-rel/libexec/adapter" && touch "$tmp/root/instance/seed"
+cat >"$tmp/seed/tehas-rel/tehas-stub" <<'TEHAS'
+#!/usr/bin/env bash
+case ${1-} in
+  update) printf '1766548800\tcode-host\treleases\tupdate\trefused\t0\n1766548800\tcode-host\tdownload\tupdate\tok\t1\n' >>"${TEHAS_LIVE_CALLS:-/dev/null}" ;;
+esac
+exit 0
+TEHAS
 cat >"$tmp/seed/tehas-rel/install.sh" <<'INSTALL'
 umask 077; printf '1766462400\ttickets\tlaw_step1\tdispatch\tok\t1\n' >"$TEHAS_LIVE_CALLS"
+mkdir -p "$TEHAS_HOME/bin"
+cp "$(dirname "$0")/tehas-stub" "$TEHAS_HOME/bin/tehas"
+chmod +x "$TEHAS_HOME/bin/tehas"
 INSTALL
 chmod +x "$tmp/seed/tehas-rel/install.sh" && : >"$tmp/seed/tehas-rel/libexec/adapter/adapter.wasm"
 tar -czf "$tmp/real.tgz" -C "$tmp/seed" tehas-rel && rm -f "$record" "$record.1"
 out=$(AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh --ledger "$ledger" --record "$record" --record "$ad_record" "$tmp/real.tgz" "$(id -un)" "$tmp/root" 2>&1)
 if ! grep -q 'step 1 clean_install status=served' <<<"$out" || grep -q 'the run refuses: the named record' <<<"$out" || [ "$(stat -c %a "$record" 2>/dev/null)" != 600 ]; then echo 'LAW FAIL: the first step did not walk with a child record of its own at 0600' >&2; fail=1; fi
 law "$(printf 'tickets.law_step1\t2025-12-23')" 'the step-one line missed its day'
+
+# Only the record dates a row, never the step's own name: the stub tehas
+# lets step 6 serve while code-host.releases stands in the record as
+# refused, code-host.latest-release has no line at all, and
+# code-host.download answers ok. The ok line's day is 1766548800.
+ledger2=$tmp/ledger2.tsv
+printf 'method\tfirst_served_day\ncode-host.releases\t\ncode-host.latest-release\t\ncode-host.download\t\n' >"$ledger2"
+rm -f "$record" "$record.1"
+out=$(AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh --ledger "$ledger2" --record "$record" --record "$ad_record" "$tmp/real.tgz" "$(id -un)" "$tmp/root" 2>&1)
+if ! grep -q 'step 6 update status=served' <<<"$out"; then echo 'LAW FAIL: step 6 did not serve while its methods answered their own way' >&2; fail=1; fi
+law2() { grep -qxF -- "$1" "$ledger2" || { echo "LAW FAIL: $2" >&2; fail=1; }; }
+law2 "$(printf 'code-host.download\t2025-12-24')" 'the method with an ok line missed its own day'
+law2 "$(printf 'code-host.releases\t')" 'a refused method took a day because its step served'
+law2 "$(printf 'code-host.latest-release\t')" 'a method with no line of its own took a day because its step served'
+
 rm -f "$ad_record"
 out=$(AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh "${args[@]}" 2>&1); rc=$?
 if [ "$rc" != 1 ] || ! grep -q 'the run refuses: the named record' <<<"$out" || ! grep -qF -- "$ad_record" <<<"$out"; then

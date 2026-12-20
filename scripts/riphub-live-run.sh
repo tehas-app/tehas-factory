@@ -40,9 +40,10 @@
 #
 # The ledger (.tehas/riphub-live-ledger.tsv) is one row per port method a core calls, the
 # methods of the site interface as the adapter host (api/adapter/adapter.wit) stands on this
-# branch: a method name and the day it was first served live, empty until it has been. A step
-# that served marks the day on its methods; a method the ledger does not hold is left out,
-# never appended: the rows are the gate's own, not the run's. The rows of the calls that only
+# branch: a method name and the day it was first served live, empty until it has been. Only
+# a good line of a run's record marks the day on its method's row; a step that served marks
+# nothing under its own name. A method the record names that the ledger does not hold is
+# left out, never appended: the rows are the gate's own, not the run's. The rows of the calls that only
 # the industry makes live in .tehas/riphub-live-ledger-industry.tsv, dated by the industry's
 # own proof run, never by this script.
 #
@@ -159,12 +160,12 @@ mkdir -p "$work" || exit 64
 day_now() { date -u +%F; }
 
 overall=0
-# report <n> <name> <served|refused> <reason> [methods...]
+# report <n> <name> <served|refused> <reason>
 # Prints the step's status line and appends it to the run's record. A
-# served step marks the day on the methods it named, when a ledger is set.
+# served step prints its own day on the line and marks nothing else: only
+# read_record dates a ledger row, from the method's own good line.
 report() {
-  local n=$1 name=$2 status=$3 reason=$4 marker=0 line m day=
-  shift 4
+  local n=$1 name=$2 status=$3 reason=$4 marker=0 line day=
   read_record
   [ "$status" = refused ] && marker=1
   line="live-run: step $n $name status=$status marker=$marker"
@@ -179,13 +180,7 @@ report() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$(day_now)" "$n" "$name" "$status" "$reason" >>"$work/status.tsv"
   if [ "$marker" = 1 ]; then
     overall=1
-    return 0
   fi
-  # The methods this step served, if any were passed. One day, stamped
-  # once per step: every method this step served shares its first day.
-  for m in "$@"; do
-    mark_ledger "$m" "$day"
-  done
 }
 
 # mark_ledger <method> <day>: fill the day on the method's row. A method
@@ -316,7 +311,7 @@ step2_setup_wizard() {
   # The wizard reads its prompts from the operator's tty; the proof seat
   # sits at it while this runs.
   if run_as "$home" "$tehas_home/bin/tehas" setup; then
-    report 2 setup-wizard served "" site.configure-instance
+    report 2 setup-wizard served ""
   else
     report 2 setup-wizard refused "tehas setup did not finish"
   fi
@@ -333,7 +328,7 @@ step3_sign_in() {
   # The installed program's own signed-in read of the product: this is the
   # script's only way to the code host, and it goes through the console.
   if run_as "$home" "$tehas_home/bin/tehas" check-product; then
-    report 3 sign-in served "" identity.me identity.account-by-login identity.standing
+    report 3 sign-in served ""
   else
     report 3 sign-in refused "the installed program could not read the product signed in (the credential port is not in yet at the alpha stage)"
   fi
@@ -350,19 +345,15 @@ step4_full_chain() {
   # The label and the merge belong to the proof seat's hands and to the
   # person who reviews the pull request. The step proves the chain's
   # reads serve through the plugin: the queue, the board and the change
-  # the cycle opens, all through the installed programs. Only reads are
-  # stamped: the command this step runs writes nothing, so the write
-  # methods keep their empty day here. They earn it in a later phase,
-  # the day a step genuinely runs the installed programs' own write
-  # commands for the chain.
+  # the cycle opens, all through the installed programs. A method earns
+  # its day from its own ok line in the run's record, so the write
+  # methods keep their empty day until the day one of their calls
+  # answers ok.
   if ! run_as "$home" "$tehas_home/bin/tehas" status --json >"$work/status.json"; then
     report 4 full-chain refused "the console reported no queue through the plugin"
     return
   fi
-  report 4 full-chain served "" \
-    tickets.list tickets.ticket tickets.notes tickets.history tickets.delta \
-    board.open-work board.open-changes board.work-item \
-    code-host.facts code-host.changes code-host.change code-host.branch-checks code-host.remote
+  report 4 full-chain served ""
 }
 
 step4_full_chain
@@ -382,9 +373,9 @@ step6_update() {
     return
   fi
   if run_as "$home" "$tehas_home/bin/tehas" update; then
-    # What an update reads of its own accord: the newest releases and
-    # their files, the public reads of the code host the plugin answers.
-    report 6 update served "" code-host.releases code-host.latest-release code-host.download
+    # What an update reads of its own accord dates its own rows from
+    # the record: the newest releases, their files, the public reads.
+    report 6 update served ""
   else
     report 6 update refused "tehas update failed as $host_user"
   fi
@@ -403,8 +394,9 @@ step7_upgrade_21() {
     return
   }
   if run_as "$home" "$upgrade_dir/bin/tehas" update; then
-    # The same public reads bring a 2.1 host up to the release under test.
-    report 7 upgrade-from-2.1 served "" code-host.download
+    # The same public reads bring a 2.1 host up to the release under
+    # test, and date their rows from their own lines.
+    report 7 upgrade-from-2.1 served ""
   else
     report 7 upgrade-from-2.1 refused "the 2.1 install could not update to the release under test"
   fi
