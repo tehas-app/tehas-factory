@@ -594,10 +594,10 @@ fn the_work_a_stopped_cycle_left_is_pushed_and_opened_as_a_draft() {
         "the reason is the asker's: {body}"
     );
     assert!(
-        body.contains("stopped before its end, so nothing here was checked by it"),
+        body.contains("gate did not pass, so nothing here is vouched for by it"),
         "{body}"
     );
-    assert!(!body.contains("did not pass"), "{body}");
+    assert!(!body.contains("checked by"), "{body}");
     assert!(!got.url.is_empty());
     assert!(!h.calls.iter().any(|(p, _)| p == "gh"), "{:?}", h.calls);
 }
@@ -1523,10 +1523,10 @@ fn the_draft_s_words_name_the_issue_the_stopped_cycle_and_the_gate() {
     assert!(b.starts_with("Fixes #7."), "{b}");
     assert!(b.contains("a flaky test"), "{b}");
     assert!(
-        b.contains("stopped before its end, so nothing here was checked by it"),
+        b.contains("gate did not pass, so nothing here is vouched for by it"),
         "{b}"
     );
-    assert!(!b.contains("did not pass"), "{b}");
+    assert!(!b.contains("checked by"), "{b}");
     assert!(b.contains("cycle that stopped"), "{b}");
     assert!(b.contains("`main`"), "it names what it rebased onto: {b}");
     assert!(b.contains("cap"), "{b}");
