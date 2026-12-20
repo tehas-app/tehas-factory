@@ -25,6 +25,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::sockets::Socket;
 use tehas_core::features;
 use tehas_core::home::{Home, State, TokenDir};
+use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, link_exe, write_exe};
 use tehas_core::time::now;
 
@@ -410,8 +411,7 @@ fn the_update_from_2_1_behind_an_upstream_asks_the_old_host_for_no_token() {
         ],
     );
     fs::write(old_cycle(&h).join("token.upstream"), "1\n").unwrap();
-    let sock = h.join("sock");
-    fs::create_dir_all(&sock).unwrap();
+    let sock = TestDir::short();
     let old = UnixListener::bind(sock.join(Socket::Cycle.name())).unwrap();
     let met = Arc::new(AtomicU32::new(0));
     let meets = met.clone();

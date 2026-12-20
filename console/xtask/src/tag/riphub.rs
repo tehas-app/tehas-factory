@@ -134,7 +134,7 @@ fn industry_gap(file: Option<String>, whole: bool) -> Option<String> {
 /// reports the measure unmet; its content is not invented here. A malformed
 /// proof is refused with its reason: a line that is not key=value, an
 /// unknown key, a key on two lines, an empty value, a digest that is not 64
-/// lowercase hex characters, or a day that is not a UTC day in the past.
+/// lowercase hex characters, or a day that is no UTC day up to today.
 /// `today` is the UTC day, YYYY-MM-DD.
 pub fn proof_fault(proof: Option<String>, today: &str) -> Option<String> {
     let Some(text) = proof else {
@@ -178,9 +178,9 @@ pub fn proof_fault(proof: Option<String>, today: &str) -> Option<String> {
                 "the digest in the fixture proof at the head is not 64 lowercase hex characters: {value}"
             ));
         }
-        if key == "day" && !is_past_day(value, today) {
+        if key == "day" && !is_day_up_to(value, today) {
             return Some(format!(
-                "the day in the fixture proof at the head is not a UTC day in the past: {value}"
+                "the day in the fixture proof at the head is not a UTC day up to today: {value}"
             ));
         }
     }
@@ -195,8 +195,8 @@ fn is_digest(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// A UTC day of its shape that came before `today`.
-fn is_past_day(day: &str, today: &str) -> bool {
+/// A UTC day of its shape that is `today` or came before it.
+fn is_day_up_to(day: &str, today: &str) -> bool {
     let b = day.as_bytes();
     b.len() == 10
         && b[..4].iter().all(u8::is_ascii_digit)
@@ -204,7 +204,7 @@ fn is_past_day(day: &str, today: &str) -> bool {
         && b[5..7].iter().all(u8::is_ascii_digit)
         && b[7] == b'-'
         && b[8..].iter().all(u8::is_ascii_digit)
-        && day < today
+        && day <= today
 }
 
 /// Why the built-in code host crate still stands in the console workspace,

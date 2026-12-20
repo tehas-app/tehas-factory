@@ -753,6 +753,8 @@ mod tests {
     /// end, and the final wait must not wait on it forever. The call then
     /// answers a failed read in its own time; the holder, outside the group,
     /// is ended by the only hand left, the test's, by pid.
+    /// The runner ends once the holder has written its pid, so the signals
+    /// never find it still in the group.
     #[test]
     fn a_pipe_holder_that_left_the_group_is_answered_as_a_failed_read() {
         let d = crate::testdir::TestDir::new("forge-run-escaped-holder");
@@ -760,7 +762,7 @@ mod tests {
         crate::testing::write_exe(
             &program,
             format!(
-                "#!/bin/sh\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' &\nexit 0\n",
+                "#!/bin/sh\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' &\nuntil [ -s {0} ]; do sleep 0.05; done\nexit 0\n",
                 d.join("hold.pid").display()
             ),
         )
@@ -806,6 +808,7 @@ mod tests {
     /// the wait before the signals would wait on it forever. The call then
     /// answers a failed read in its own time; the holder, outside the group,
     /// is ended by the only hand left, the test's, by pid.
+    /// The runner waits for the holder's pid here too.
     #[test]
     fn a_stdin_holder_that_left_the_group_is_answered_as_a_failed_read() {
         let d = crate::testdir::TestDir::new("forge-run-escaped-stdin-holder");
@@ -815,7 +818,7 @@ mod tests {
         crate::testing::write_exe(
             &program,
             format!(
-                "#!/bin/sh\nexec 3<&0\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' <&3 &\nexit 0\n",
+                "#!/bin/sh\nexec 3<&0\nsetsid sh -c 'trap \"\" TERM INT; echo $$ > {}; exec sleep 60' <&3 &\nuntil [ -s {0} ]; do sleep 0.05; done\nexit 0\n",
                 d.join("hold.pid").display()
             ),
         )

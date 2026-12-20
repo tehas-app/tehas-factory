@@ -191,7 +191,7 @@ if [ -z "\$sock" ] || [ -z "\$owner" ] || [ -z "\$name" ] || [ "\$owner" = "\$fo
   echo "plant: --child asks no socket or --for names no owner/name (\$forw)" >&2
   exit 64
 fi
-d=\$(mktemp -d "$T/child-XXXXXX")
+d=\$(mktemp -d "$T_SOCK/child-XXXXXX")
 s="\$d/\$owner/\$name"  # the caller reads the child's sockets under the project's two steps
 mkdir -p "\$s"
 chmod 700 "\$d/\$owner" "\$s"
