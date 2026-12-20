@@ -1953,8 +1953,75 @@ fn level_rank(level: &str) -> u8 {
 /// the app is installed here, and which permissions of the mint row the
 /// installation lacks. The read of GitHub goes out under the App's own
 /// credential, never under a minted token; a mint would answer the
-/// check's question with a secret the check has no need of.
+/// check's question with a secret the check has no need of. Beside these
+/// answers the check says the adapter host's unit of the instance when it
+/// is missing, and a check that passed then ends 78: the step of root is
+/// owed, as it is for `tehas setup` (#5605).
 fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
+    let status = installation_check(app, lookup, repo);
+    match owed_adapter_unit() {
+        Some(lines) => {
+            for line in lines {
+                say(&line);
+            }
+            if status == 0 {
+                78
+            } else {
+                status
+            }
+        }
+        None => status,
+    }
+}
+
+/// The lines the check says beside its answers when the instance owes the
+/// adapter host's unit, in the words every later line of this kind has
+/// (install.sh's `plugin_units`, the update's own later line): None when
+/// nothing is owed. Where no program of the adapter host stands in the
+/// home's libexec no host of the adapter belongs to the instance (a
+/// checkout without the program, a lab build, `TEHAS_ADAPTER` as its
+/// rules have it) and nothing new is said, as install.sh decides by the
+/// same program. The command of root's step is the one
+/// src/update/root.rs words for every line of this kind.
+fn owed_adapter_unit() -> Option<Vec<String>> {
+    use tehas_core::plugin::unit;
+    let home = env::var_os("TEHAS_HOME")?;
+    let instance = env::var_os("TEHAS_INSTANCE_DIR")?;
+    if home.is_empty() || instance.is_empty() {
+        return None;
+    }
+    let home = Path::new(&home);
+    let program = home.join("libexec/tehas-adapter");
+    let etc = unit::bootstrap_etc();
+    let owed = unit::adapter_unit_owed(
+        &unit::Bootstrap {
+            program: &program,
+            etc: &etc,
+        },
+        Path::new(&instance),
+    )?;
+    let missing = match &owed {
+        unit::AdapterOwed::Unit(path) => {
+            format!("the adapter host's unit {} is missing", path.display())
+        }
+        unit::AdapterOwed::NoRecord(records) => format!(
+            "no record under {} names this instance: the id of its adapter host's unit comes from there",
+            records.display()
+        ),
+    };
+    let step = crate::update::root::plugins(home, &crate::account::name(), &|name| {
+        env::var(name).unwrap_or_default()
+    });
+    Some(vec![
+        format!(
+            "{missing}: the unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; until that run goes, no call of the factory reaches GitHub and the factory starts nothing"
+        ),
+        format!("Root's step:\n{step}"),
+    ])
+}
+
+/// The answers of GitHub to `--check`, beside the unit line of `check`.
+fn installation_check(app: &App, lookup: &Path, repo: &str) -> u8 {
     let login = app.login(lookup).unwrap_or_default();
     let installation = text(&lookup.join("installation"))
         .and_then(|t| t.split_once(' ').map(|(_, id)| id.to_string()))
@@ -5074,6 +5141,10 @@ mod tests {
         };
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
         env::set_var(tehas_core::read_only::NAME, "1");
+        // No adapter host belongs to this law's home, so the unit line of
+        // the check is said nowhere: the law sees only the App's answer.
+        env::set_var("TEHAS_HOME", d.path());
+        env::remove_var("TEHAS_INSTANCE_DIR");
         let got = check(&app, d.path(), "acme/widget");
         env::remove_var(tehas_core::read_only::NAME);
         assert_eq!(got, 0, "a host with reads alone passes the check");
@@ -5096,8 +5167,12 @@ mod tests {
                 r#"{"id":5,"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#,
             ),
         ]);
+        // No adapter host belongs to this law's home: the check answers
+        // only what GitHub says.
         let got = against(&f, || {
             env::set_var(tehas_core::read_only::NAME, "1");
+            env::set_var("TEHAS_HOME", d.path());
+            env::remove_var("TEHAS_INSTANCE_DIR");
             let got = check(&app, d.path(), "acme/widget");
             env::remove_var(tehas_core::read_only::NAME);
             got
@@ -5126,6 +5201,8 @@ mod tests {
         let f = fake(&[]);
         let got = against(&f, || {
             env::set_var(tehas_core::read_only::NAME, "1");
+            env::set_var("TEHAS_HOME", d.path());
+            env::remove_var("TEHAS_INSTANCE_DIR");
             let got = check(&app, d.path(), "acme/widget");
             env::remove_var(tehas_core::read_only::NAME);
             got
@@ -5134,6 +5211,88 @@ mod tests {
             got, 1,
             "the read-only mint needs the key too: a lost one fails the check"
         );
+    }
+
+    /// The check of an instance whose adapter host's unit is missing
+    /// names the unit and prints the command of root's step beside its
+    /// answers, and a check that passed ends 78 while the step is owed:
+    /// the same owed the setup says last, said here where a person
+    /// looks (#5605). Where no program of the adapter host stands in the
+    /// home's libexec, no host of the adapter belongs to the instance
+    /// and nothing new is said, as install.sh decides by the same
+    /// program.
+    #[test]
+    fn the_check_names_the_missing_unit_of_the_adapter_host() {
+        let d = dir("check-missing-unit");
+        let app = app_of(&d);
+        let f = fake(&[
+            SLUG,
+            (
+                "GET /repos/acme/widget/installation",
+                200,
+                r#"{"id":5,"permissions":{"contents":"write","issues":"write","pull_requests":"write"}}"#,
+            ),
+        ]);
+        let instance = d.join("inst");
+        fs::create_dir_all(&instance).unwrap();
+        let program = d.join("libexec/tehas-adapter");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let etc = d.join("etc");
+        let records = tehas_core::plugin::unit::records_dir(&etc);
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join("0a1b2c3d"),
+            format!("{}\n", instance.display()),
+        )
+        .unwrap();
+        let unit = tehas_core::plugin::unit::unit_file(&etc, "tehas-ad-0a1b2c3d.service");
+        let (got, lines) = against(&f, || {
+            env::set_var("TEHAS_HOME", d.path());
+            env::set_var("TEHAS_INSTANCE_DIR", &instance);
+            env::set_var("BOOTSTRAP_ETC", &etc);
+            let got = check(&app, d.path(), "acme/widget");
+            (got, owed_adapter_unit())
+        });
+        assert_eq!(
+            got, 78,
+            "the answers are all in order, but the unit is missing: something is owed"
+        );
+        let lines = lines.expect("the check says the missing unit beside its answers");
+        assert!(
+            lines[0].contains(&unit.display().to_string()),
+            "the line names the unit itself: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("bootstrap.sh plugins"),
+            "the words are the command of root's step: {}",
+            lines[1]
+        );
+        // With the unit standing the check passes again: what is said is
+        // the missing unit, nothing else.
+        fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        fs::write(&unit, "[Unit]\n").unwrap();
+        let got = against(&f, || {
+            env::set_var("TEHAS_HOME", d.path());
+            env::set_var("TEHAS_INSTANCE_DIR", &instance);
+            env::set_var("BOOTSTRAP_ETC", &etc);
+            check(&app, d.path(), "acme/widget")
+        });
+        assert_eq!(got, 0, "with the unit standing the check passes");
+        // Where no program of the adapter host stands, no host of the
+        // adapter belongs to the instance: nothing new is said, even
+        // with the unit gone again.
+        fs::remove_file(&program).unwrap();
+        fs::remove_file(&unit).unwrap();
+        let got = against(&f, || {
+            env::set_var("TEHAS_HOME", d.path());
+            env::set_var("TEHAS_INSTANCE_DIR", &instance);
+            env::set_var("BOOTSTRAP_ETC", &etc);
+            check(&app, d.path(), "acme/widget")
+        });
+        assert_eq!(got, 0, "a checkout without the program says nothing new");
     }
 
     // The MCP server mints nothing until #3325: no token command, no
