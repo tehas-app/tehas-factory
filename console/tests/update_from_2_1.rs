@@ -104,11 +104,20 @@ fn release(h: &Host, child: &str) -> PathBuf {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "of the release\n").unwrap();
     }
-    let pin = features::ADAPTER_PIN_FILE;
-    fs::copy(r.join(pin), tree.join(pin)).unwrap();
-    let entries = fs::read(r.join(features::PLUGINS_DEFAULT)).unwrap();
-    let mut entries: serde_json::Value = serde_json::from_slice(&entries).unwrap();
+    // The pin and the entry name the files above.
+    let pin = fs::read_to_string(r.join(features::ADAPTER_PIN_FILE)).unwrap();
+    let pinned = features::AdapterPin::parse(&pin).unwrap().component;
+    let sum = tehas_core::sum::sha256_hex(b"of the release\n");
+    fs::write(
+        tree.join(features::ADAPTER_PIN_FILE),
+        pin.replace(&pinned, &sum),
+    )
+    .unwrap();
+    let entries = fs::read_to_string(r.join(features::PLUGINS_DEFAULT)).unwrap();
+    let mut entries: serde_json::Value =
+        serde_json::from_str(&entries.replace(&pinned, &sum)).unwrap();
     for plugin in entries["entries"].as_array_mut().unwrap() {
+        plugin["entry"]["routes_sha256"] = sum.as_str().into();
         plugin["entry"]["kit_sha256"] = serde_json::Value::Null;
         plugin["entry"]["kit_names"] = serde_json::Value::Null;
     }
@@ -434,30 +443,18 @@ fn the_update_from_2_1_behind_an_upstream_asks_the_old_host_for_no_token() {
 }
 
 #[test]
-fn a_release_whose_adapter_lacks_its_component_asks_the_one_of_the_home() {
+fn a_release_whose_adapter_lacks_its_component_installs_nothing_and_asks_nobody() {
     let (h, _site) = from_2_1("from-2-1-no-component", &[]);
     let tree = h.home.join("versions").join(NEW);
     fs::remove_file(tree.join("libexec").join(features::ADAPTER_COMPONENT)).unwrap();
     let r = install(&h);
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "no child host answers for acme/widget");
+    has(
+        &r.out,
+        "this release carries no adapter component, libexec/adapter/adapter.wasm; remove this unpacked tree (the running programs are copies and go on), then unpack the release anew from its tarball or let tehas update --to its version download it again",
+    );
     has(&r.out, "nothing was installed");
-    assert_eq!(
-        asked(&h),
-        "old --child --socket console.sock --for acme/widget"
-    );
+    assert_eq!(asked(&h), "");
     assert_eq!(ids(&h), None);
-    // The same home with an adapter that knows the words is asked and answers.
-    fs::rename(
-        tree.join("libexec/tehas-adapter"),
-        h.home.join("libexec/tehas-adapter"),
-    )
-    .unwrap();
-    let r = install(&h);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        asked(&h).lines().last().map(|l| &l[..11]),
-        Some("new --child")
-    );
-    assert!(ids(&h).is_some());
+    assert!(h.home.join("shim/gh").exists(), "the home of 2.1 stands");
 }
