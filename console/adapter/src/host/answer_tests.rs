@@ -1104,16 +1104,18 @@ fn a_foreign_closer_under_closers_is_cut_and_our_own_stays_whole() {
 }
 
 /// A node that claims two owners holds the whole answer at every
-/// reference position, with content and without: two identities in
-/// either order, a number or a name given twice, and our name under
-/// another number.
+/// reference position, with content and without: our identity beside
+/// another in either order, two other repositories, a number or a name
+/// given twice, and our name under another number.
 #[test]
 fn a_node_that_claims_two_owners_is_held_at_every_position() {
     let own = r#"{"databaseId":7001,"nameWithOwner":"acme/widgets"}"#;
+    const THIRD: &str = r#"{"databaseId":998,"nameWithOwner":"else/where"}"#;
     for claim in [
         format!(r#"{FOREIGN_ID},"baseRepository":{own}"#),
         format!(r#""baseRepository":{own},{FOREIGN_ID}"#),
         format!(r#"{FOREIGN_ID},"repository":{own}"#),
+        format!(r#"{FOREIGN_ID},"baseRepository":{THIRD}"#),
         format!(r#""baseRepository":null,"repository":{own}"#),
         r#""repository":{"databaseId":999,"databaseId":7001,"nameWithOwner":"other/things"}"#
             .to_string(),

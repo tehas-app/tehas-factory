@@ -243,16 +243,21 @@ pub(super) fn every_foreign_node_is_cut_to_its_stub(operations: &str) {
                     "{what}: the stub alone is left of the foreign node"
                 );
             }
-            // Two owners: our repository beside the other.
+            // Two owners: our repository beside the other, or a third.
+            let mut third = our_id.clone();
+            third[&a.identity.number] = json!(998);
+            third[&a.identity.name] = json!("else/where");
             for k in a
                 .identity
                 .at
                 .iter()
                 .filter(|k| p.identities != [k.as_str()])
             {
-                let mut two = node.clone();
-                two.insert(k.clone(), our_id.clone());
-                assert_eq!(handed(&with(&p.at, two)), None, "{what}: {k} ours");
+                for (whose, id) in [("ours", our_id), ("a third", &third)] {
+                    let mut two = node.clone();
+                    two.insert(k.clone(), id.clone());
+                    assert_eq!(handed(&with(&p.at, two)), None, "{what}: {k} {whose}");
+                }
             }
             // And our name under the other's number, where the answer
             // carries our own number to tell it by: a search does not.
