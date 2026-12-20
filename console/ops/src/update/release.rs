@@ -414,8 +414,9 @@ const READS: Actor = Actor::Ours(Scope::Read);
 /// it. A refused or expired token (`SignedOut`, `Forbidden`) ends the read
 /// instead: a second try as nobody would hide its cause (#5622). Never a
 /// failure of the site's or one that may have been sent: those fail the
-/// update as they are (the merge train, 2026-11-25).
-fn anonymous_instead(o: &Outcome) -> bool {
+/// update as they are (the merge train, 2026-11-25). The status platform
+/// read holds the same rule.
+pub fn anonymous_instead(o: &Outcome) -> bool {
     matches!(
         o,
         Outcome::Unavailable {

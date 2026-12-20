@@ -192,7 +192,8 @@ again as nobody and hide the reason (tehas-app/tehas-factory#5622). The
 token command says when the app is not installed on the repository, and
 only then is the read asked as nobody. A token that cannot be had for any
 other cause, such as GitHub not reached or a key that cannot be read, ends
-the read too, and the update says the command's own line.
+the read too, and the update says the command's own line. `tehas status`
+reads the newest release the same way.
 Behind an industry the gateway mints a token for its own repository alone,
 so behind one the release repository has to be public.
 
