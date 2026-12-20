@@ -263,6 +263,15 @@ instance's `TEHAS_REPO` filled in. A renamed repository means running
 `plugins` again with the new name; the unit is written again and restarted
 if it runs.
 
+`TEHAS_ADAPTER_AGENT_UID` in the adapter host's unit names the uid of an
+agent that gets a socket of its own. No run of `bootstrap.sh` writes that
+line, and without it there is no such socket. Two things hold where somebody
+adds it. The adapter host does not know `TEHAS_READ_ONLY`, so an agent that
+writes its own frames to the socket can write to GitHub from a read-only
+instance. And the uid may be that of `<user>` only where `/etc/group` does not
+list `<user>` in the group `tehas-<id>`. This command does list it, so on an
+instance it made the agent needs a uid of its own.
+
 The path through an adapter upstream is still being built, does no work in
 this release, and a factory that has to work names no upstream.
 

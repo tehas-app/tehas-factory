@@ -39,7 +39,7 @@ use crate::caller::{Connection, Down, End, StreamBound, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
 use crate::lend::{handle_item, links_item, person_item, Book};
 use crate::names::{For, Names, Resolved};
-use crate::sockets::{self, Port, Socket};
+use crate::sockets::{Port, Serve};
 use crate::typed::{decode, encode};
 
 /// What `Tickets::new_ticket_link` answers where the adapter's call traps
@@ -53,7 +53,7 @@ pub const NO_LINK: &str = "https://adapter.invalid/";
 /// its own: what crossed is the host's word alone, and `meter` asks it
 /// (10.5, the pin laws read it over the socket).
 struct Inner {
-    socket: Socket,
+    socket: Serve,
     sock_dir: PathBuf,
     link: Mutex<Link>,
     realms: Vec<p::Realm>,
@@ -333,9 +333,11 @@ impl SiteView {
         // socket's scope too (10.4).
         args.extend(stamp_args(resolved));
         let keys = self.inner.keys.as_ref();
-        // A scope of no word says nothing: it is not sent.
+        // A scope of no word says nothing: it is not sent. The agent's
+        // socket answers no call without its word, so there the site's
+        // own questions carry it too.
         let scope = keys
-            .filter(|_| port != Port::Site)
+            .filter(|_| port != Port::Site || self.inner.socket == Serve::Agent)
             .and_then(|k| k.scope())
             .and_then(crate::words::scope_word);
         if let Some(word) = scope {
@@ -676,7 +678,7 @@ impl AdapterSite {
     /// from it too.
     pub fn connect_lending(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Arc<dyn Lender>,
     ) -> Result<AdapterSite, Down> {
@@ -696,7 +698,7 @@ impl AdapterSite {
     /// refuses them all before anything is sent.
     pub fn connect(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
     ) -> Result<AdapterSite, Down> {
         AdapterSite::connect_with(sock_dir, socket, pin, None)
@@ -708,7 +710,7 @@ impl AdapterSite {
     /// names no bot id, so nothing it reads is the factory's own.
     pub fn connect_linked(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
         book: Arc<dyn LinkBook>,
@@ -723,7 +725,7 @@ impl AdapterSite {
     /// it (`state/account-ids`); None, or 0, names none.
     pub fn connect_as(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         bot: Option<u64>,
         keys: Option<Arc<dyn Lender>>,
@@ -734,7 +736,7 @@ impl AdapterSite {
 
     fn connect_with(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
     ) -> Result<AdapterSite, Down> {
@@ -743,7 +745,7 @@ impl AdapterSite {
 
     fn connect_all(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
         book: Option<Arc<dyn LinkBook>>,
@@ -754,6 +756,7 @@ impl AdapterSite {
         // writes: a host that is down, silent or unreadable stops the
         // command (hard rule 2), and never leaves a half-built site over a
         // broken socket.
+        let socket = socket.into();
         let mut conn = Connection::connect(sock_dir, socket)?;
         let mut refused = |_id: u64| None;
         let realms = match conn.call(Port::Site, "realms", Vec::new(), None, None, &mut refused) {
@@ -821,7 +824,7 @@ impl AdapterSite {
     /// handle's calls are metered by the host alone, under this caller's
     /// name as the open carries it.
     fn open(&self, port: Port, by: &p::Actor, caller: p::Caller) -> p::Got<Box<Remote>> {
-        if !sockets::serves(self.view.inner.socket, port) {
+        if !self.view.inner.socket.serves(port) {
             // The port exists and this socket does not serve it: the
             // honest word, with no request (10.5).
             return Err(p::Outcome::Forbidden);
@@ -869,7 +872,7 @@ impl AdapterSite {
     /// with no upstream answers the port with the refusal its wire gives
     /// with none.
     pub fn mint_cycle(&self, read_only: bool) -> p::Got<p::Token> {
-        if !sockets::serves(self.view.inner.socket, Port::Mint) {
+        if !self.view.inner.socket.serves(Port::Mint) {
             // The port exists and this socket does not serve it: the
             // honest word, with no request (10.5).
             return Err(p::Outcome::Forbidden);
@@ -1911,13 +1914,14 @@ impl p::Board for Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sockets::Socket;
 
     /// A view with no connection: enough for a drop, which sends nothing
     /// where there is no connection.
     fn bare_view() -> SiteView {
         SiteView {
             inner: Arc::new(Inner {
-                socket: Socket::Dispatch,
+                socket: Socket::Dispatch.into(),
                 sock_dir: PathBuf::from("."),
                 link: Mutex::new(Link {
                     conn: None,

@@ -1799,10 +1799,10 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
             ])),
         ),
         (
-            "the writer's list under a reading level".into(),
+            "the agent's list with a level lowered".into(),
             adapter(Some(vec![
                 ("contents", "read"),
-                ("issues", "write"),
+                ("issues", "read"),
                 ("pull_requests", "write"),
                 ("metadata", "read"),
                 ("actions", "read"),
@@ -3951,10 +3951,28 @@ fn the_scope_words_are_the_mints_own_permissions() {
     assert_eq!(word(Scope::Session), Some("session"));
     assert_eq!(word(Scope::Read), Some("read"));
     assert_eq!(word(Scope::Files), Some("files"));
-    for none in [Scope::Agent, Scope::CycleMerge, Scope::Unknown] {
+    assert_eq!(word(Scope::Agent), Some("agent"));
+    for none in [Scope::CycleMerge, Scope::Unknown] {
         assert_eq!(word(none), None, "{none:?} has no word of the gateway's");
     }
     let contents = |level: &str| vec![("contents".to_string(), level.to_string())];
     assert_eq!(send::scope_of(Some(&contents("read"))), Some("files"));
     assert_eq!(send::scope_of(Some(&contents("write"))), None);
+}
+
+/// The agent's permissions are the writer's, pair for pair and in order,
+/// but for the contents, which it reads alone.
+#[test]
+fn the_agents_permissions_are_the_writers_with_contents_read_alone() {
+    use tehas_adapter_api::stamp::permissions;
+    let want: Vec<(&str, &str)> = permissions(Scope::Full, false)
+        .iter()
+        .map(|&(name, level)| match name {
+            "contents" => (name, "read"),
+            _ => (name, level),
+        })
+        .collect();
+    for read_only in [false, true] {
+        assert_eq!(permissions(Scope::Agent, read_only), want);
+    }
 }

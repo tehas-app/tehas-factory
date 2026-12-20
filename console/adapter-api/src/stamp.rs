@@ -67,6 +67,17 @@ const ADAPTER_READ: &[(&str, &str)] = &[
     ("issues", "read"),
     ("pull_requests", "read"),
 ];
+/// The agent's scope, the writer's with contents read alone: its work on
+/// issues and on the talk of pull requests, and no code.
+const AGENT: &[(&str, &str)] = &[
+    ("contents", "read"),
+    ("issues", "write"),
+    ("pull_requests", "write"),
+    ("metadata", "read"),
+    ("actions", "read"),
+    ("checks", "read"),
+    ("statuses", "read"),
+];
 /// The files scope: contents read alone, and nothing written.
 const FILE_READS: &[(&str, &str)] = &[("contents", "read")];
 
@@ -89,6 +100,7 @@ pub fn permissions(scope: p::Scope, read_only: bool) -> &'static [(&'static str,
         p::Scope::Session => CYCLE,
         p::Scope::Read => ADAPTER_READ,
         p::Scope::Files => FILE_READS,
+        p::Scope::Agent => AGENT,
         _ => &[],
     }
 }

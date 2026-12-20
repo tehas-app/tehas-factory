@@ -21,7 +21,9 @@
 # laws of host::person_laws run beside them, each asked by name in the
 # filters and checked by name in the log. A law absent by name is named on
 # the error stream and falls the step (tehas-app/tehas-factory#5533,
-# tehas-app/tehas-factory#5243, tehas-app/tehas-industry#3100).
+# tehas-app/tehas-factory#5243, tehas-app/tehas-industry#3100). The law of the
+# agent's write is an ignored one, so that no run without the staged release
+# calls it green; it is asked for here by name.
 set -u
 stage=${1:?usage: scripts/pinworld-laws.sh <staged release dir>}
 # The script stands among the tools of the head and names its own root,
@@ -31,6 +33,7 @@ laws=$(mktemp)
 trap 'rm -f "$laws"' EXIT
 # The laws of the person rule run beside the rig laws, each by name.
 person=host::person_laws::laws
+agent=host::agent_road_laws::an_agents_write_leaves_the_pinned_component_under_its_own_word
 # The laws of the readers stand on the staged component alone, so they run
 # alone: no other law's fall may cancel them before they speak.
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
@@ -56,7 +59,7 @@ for law in \
 done
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
   --manifest-path console/Cargo.toml -p tehas-adapter --no-tests fail \
-  host::pinworld_laws the_published \
+  --run-ignored all "$agent" host::pinworld_laws the_published \
   the_direct_path_still_answers_the_app_from_the_component \
   the_typed_client_walks_the_upstream_row_end_to_end \
   "$person::the_added_part_goes_whole_under_the_person" \
@@ -86,7 +89,7 @@ if [ "$rc" != 0 ]; then
   exit "$rc"
 fi
 missing=0
-for law in \
+for law in "$agent" \
   host::pinworld_laws::the_mint_ends_whole_on_the_answer_as_github_gives_it \
   host::pinworld_laws::the_app_ends_on_the_component_s_facts_and_the_host_s_account \
   host::pinworld_laws::the_group_answer_is_the_component_s \
@@ -123,4 +126,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the three laws of the readers, the eight laws of the rig and the twenty laws of the person rule ran green on the staged release"
+echo "the three laws of the readers, the eight laws of the rig, the twenty laws of the person rule and the law of the agent's write ran green on the staged release"

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use crate::sockets::{Port, Socket};
+use crate::sockets::{Port, Serve};
 
 /// The seconds a caller waits for what the host answers by itself, with
 /// nobody asked: the questions of the site, the realms among them, the
@@ -263,18 +263,19 @@ impl Connection {
     /// carries a write timeout so a host that stops reading does not leave a
     /// frame waiting for ever. How long an answer is waited for is each
     /// call's own (`wait_of`). A host that takes no more connections is down
-    /// after the quiet limit, and a stop ends the wait at once.
-    pub fn connect(sock_dir: &Path, socket: Socket) -> Result<Connection, Down> {
+    /// after the quiet limit, and a stop ends the wait at once. The agent's
+    /// socket is dialed as [`Serve::Agent`], in the folder of the agent's own.
+    pub fn connect(sock_dir: &Path, socket: impl Into<Serve>) -> Result<Connection, Down> {
         Connection::connect_at(sock_dir, socket, wall)
     }
 
     /// The connect with the clock injected, so the laws drive time.
     pub fn connect_at(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         now: fn() -> i64,
     ) -> Result<Connection, Down> {
-        let path = sock_dir.join(socket.name());
+        let path = sock_dir.join(socket.into().name());
         let stream = dial(&path, Instant::now() + QUIET).map_err(|why| Down {
             why: format!("the adapter host does not answer {}: {why}", path.display()),
         })?;

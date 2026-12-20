@@ -19,6 +19,10 @@
 //! socket's permission bound and the addresses core resolved. One that
 //! does not read refuses the call, and a write level on a socket that
 //! serves no writes is `Forbidden`, before anything runs.
+//!
+//! The actor decides what a handle does, on every socket alike
+//! (`scopes`): a port, a write or a push remote that its scope does not
+//! allow is `Forbidden` here, whatever the site behind would answer.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, ErrorKind, Read};
@@ -38,6 +42,7 @@ use crate::frame::{self, Body, Frame, Item, Kind};
 use crate::lend::{handle_of, links_of, person_of, serves_person, Desk, RENEW};
 use crate::operator;
 use crate::record;
+use crate::scopes;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
@@ -199,6 +204,82 @@ impl Open {
             Open::Board(_) => Port::Board,
         }
     }
+}
+
+/// A handle and the actor it was opened as: each call on it is held to
+/// that actor.
+struct Opened {
+    by: p::Actor,
+    on: Open,
+}
+
+/// `Forbidden` where the arguments of this call ask more than `by` may:
+/// a remote to push to, more than text on a cycle's ticket or blueprint,
+/// or a merge of another's change under the merge grant. The arguments are
+/// read as the method reads them, and refused alike where they do not.
+fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p::Outcome> {
+    let port = on.port();
+    let allowed = match (port, method) {
+        (Port::CodeHost | Port::CodeHostWrites, "remote") => {
+            let (access,): (p::Access,) = arg(a)?;
+            access != p::Access::Push || scopes::pushes(by)
+        }
+        (Port::CodeHostWrites, "merge") if scopes::merges_its_own_alone(by) => its_own(on, a)?,
+        _ if !scopes::text_alone(by) => true,
+        (Port::TicketWrites, "file") => {
+            let (new,): (p::NewTicket,) = arg(a)?;
+            scopes::bare_ticket(&new)
+        }
+        (Port::TicketWrites, "note") => {
+            let (_, _, markers): (p::TicketKey, String, Vec<p::Marker>) = arg(a)?;
+            markers.is_empty()
+        }
+        (Port::TicketWrites, "edit") => {
+            let (_, _, _, markers, _): (
+                p::TicketKey,
+                Option<String>,
+                Option<String>,
+                p::MarkerEdit,
+                p::Revision,
+            ) = arg(a)?;
+            scopes::bare_edit(&markers)
+        }
+        (Port::BlueprintWrites, "open-blueprint") => {
+            let (new,): (p::NewBlueprint,) = arg(a)?;
+            new.markers.is_empty()
+        }
+        (Port::BlueprintWrites, "comment") => {
+            let (_, _, markers): (p::BlueprintNo, String, Vec<p::Marker>) = arg(a)?;
+            markers.is_empty()
+        }
+        (Port::BlueprintWrites, "edit") => {
+            let (_, _, _, markers, _): (
+                p::BlueprintNo,
+                Option<String>,
+                Option<String>,
+                p::MarkerEdit,
+                p::Revision,
+            ) = arg(a)?;
+            scopes::bare_edit(&markers)
+        }
+        _ => true,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(p::Outcome::Forbidden)
+    }
+}
+
+/// Whether a merge is of a change the factory's own account opened: the
+/// change is read first, and one whose reading fails is not merged.
+fn its_own(on: &mut Open, a: &Item) -> Result<bool, p::Outcome> {
+    let Open::CodeHostWrites(h) = on else {
+        return Ok(false);
+    };
+    let (no, _, _): (p::ChangeNo, p::CommitId, p::MergeHow) = arg(a)?;
+    let author = h.change(no, p::ALL_MAX)?.digest.author;
+    Ok(author.is_some_and(|who| who.kind == p::AccountKind::Ours))
 }
 
 /// A call's answer: the end's item, and the bytes of a stream sent before
@@ -927,7 +1008,7 @@ struct Peer<'a> {
     /// branch can name the request and the resolved addresses on the
     /// call's upstream request.
     stamp: Option<Stamp>,
-    open: HashMap<u64, Open>,
+    open: HashMap<u64, Opened>,
     /// The handles this connection opened as a person: a frame may carry
     /// a person's credential on one of these alone, so the socket can
     /// refuse a borrowed credential before anything runs.
@@ -1137,7 +1218,7 @@ impl Peer<'_> {
         let in_call = self
             .in_call
             .is_some_and(|(number, on)| number == handle && on == port);
-        (in_call || self.open.get(&handle).is_some_and(|o| o.port() == port)).then_some(handle)
+        (in_call || self.open.get(&handle).is_some_and(|o| o.on.port() == port)).then_some(handle)
     }
 
     /// A drop (#4447): the handle it names, if held, is removed, which
@@ -1224,7 +1305,7 @@ impl Peer<'_> {
         let Some(mut open) = self.open.remove(&handle) else {
             return Err(p::Outcome::Refused(p::Refusal::Invalid));
         };
-        if open.port() != port {
+        if open.on.port() != port {
             // A handle answers on its own port alone.
             self.open.insert(handle, open);
             return Err(p::Outcome::Forbidden);
@@ -1246,14 +1327,33 @@ impl Peer<'_> {
                 buf: Vec::new(),
                 unacked: 0,
             };
-            match &mut open {
+            let Opened { by, on } = &mut open;
+            held_to(by, on, &method, &args)?;
+            // A word that is no write of the actor's is asked of the
+            // port's reads alone, and one that is no read is refused.
+            let read = match scopes::writes(by, port) {
+                scopes::Writes::All => false,
+                scopes::Writes::Only(writes) => !writes.contains(&method.as_str()),
+            };
+            let no_write = |answer: Answer| match answer {
+                Err(p::Outcome::Refused(p::Refusal::Unsupported)) => Err(p::Outcome::Forbidden),
+                read => read,
+            };
+            match on {
                 Open::Tickets(h) => tickets(h.as_mut(), &method, &args),
+                Open::TicketWrites(h) if read => no_write(tickets(h.as_mut(), &method, &args)),
                 Open::TicketWrites(h) => ticket_writes(h.as_mut(), &method, &args),
                 Open::Blueprints(h) => blueprints(h.as_mut(), &method, &args, Some(&mut out)),
+                Open::BlueprintWrites(h) if read => {
+                    no_write(blueprints(h.as_mut(), &method, &args, Some(&mut out)))
+                }
                 Open::BlueprintWrites(h) => {
                     blueprint_writes(h.as_mut(), &method, &args, Some(&mut out))
                 }
                 Open::CodeHost(h) => code_host(h.as_mut(), &method, &args, Some(&mut out)),
+                Open::CodeHostWrites(h) if read => {
+                    no_write(code_host(h.as_mut(), &method, &args, Some(&mut out)))
+                }
                 Open::CodeHostWrites(h) => {
                     code_host_writes(h.as_mut(), &method, &args, blobs.as_ref(), Some(&mut out))
                 }
@@ -1413,7 +1513,7 @@ impl Peer<'_> {
             .ok_or(p::Outcome::Refused(p::Refusal::Invalid))?;
         if self.socket == sockets::Serve::Agent {
             // The host holds the actor of its own socket, word and
-            // actor agreed, no writes for the read actor, before the site.
+            // actor agreed, before the site.
             let ours = match by {
                 p::Actor::Ours(scope @ (p::Scope::Agent | p::Scope::Read)) => scope,
                 _ => return Err(p::Outcome::Forbidden),
@@ -1422,10 +1522,9 @@ impl Peer<'_> {
             if word.is_some_and(|w| w != ours) {
                 return Err(p::Outcome::Forbidden);
             }
-            if ours == p::Scope::Read && matches!(port, Port::TicketWrites | Port::BlueprintWrites)
-            {
-                return Err(p::Outcome::Forbidden);
-            }
+        }
+        if !scopes::opens(&by, port) {
+            return Err(p::Outcome::Forbidden);
         }
         let caller = crate::typed::caller(body.text("caller").unwrap_or_default());
         let view;
@@ -1454,7 +1553,7 @@ impl Peer<'_> {
         if matches!(by, p::Actor::Person(_)) {
             self.persons.insert(handle);
         }
-        self.open.insert(handle, open);
+        self.open.insert(handle, Opened { by, on: open });
         Ok((Item::Int(handle as i64), Vec::new()))
     }
 }
@@ -2016,6 +2115,11 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Credentials as _, Site as _};
 
+    /// A handle as `open` keeps it, for a law that makes its peer itself.
+    fn opened(by: &p::Actor, on: Open) -> Opened {
+        Opened { by: by.clone(), on }
+    }
+
     /// The caller's end of a pair, writing frames by hand.
     struct Caller {
         stream: UnixStream,
@@ -2109,7 +2213,7 @@ mod tests {
         let handle = site
             .code_host(&by, p::Caller::new("test.serve"))
             .expect("a handle");
-        peer.open.insert(0, Open::CodeHost(handle));
+        peer.open.insert(0, opened(&by, Open::CodeHost(handle)));
         let mut caller = Caller {
             stream: theirs,
             out: Direction::new(),
@@ -2205,7 +2309,7 @@ mod tests {
         let handle = site
             .code_host(&by, p::Caller::new("test.serve"))
             .expect("a handle");
-        peer.open.insert(0, Open::CodeHost(handle));
+        peer.open.insert(0, opened(&by, Open::CodeHost(handle)));
         let mut caller = Caller {
             stream: theirs,
             out: Direction::new(),
@@ -2277,8 +2381,9 @@ mod tests {
             close_after: false,
         };
         let actor = p::Actor::Ours(p::Scope::Full);
-        let opened = site.identity(&actor, p::Caller::new("serve"));
-        peer.open.insert(0, Open::Identity(opened.expect("open")));
+        let handle = site.identity(&actor, p::Caller::new("serve"));
+        peer.open
+            .insert(0, opened(&actor, Open::Identity(handle.expect("open"))));
         let body = Body::map(vec![
             ("port".to_string(), Item::Text("identity".to_string())),
             ("method".to_string(), Item::Text("me".to_string())),
@@ -3053,7 +3158,7 @@ mod tests {
     }
 
     /// The socket decides the port set, never the frame: the agent's
-    /// socket serves the settled eight and no other port, and a call of
+    /// socket serves the settled nine and no other port, and a call of
     /// an unserved one ends Forbidden before the site sees aught. What
     /// it serves it answers whole: an open of a tickets handle comes
     /// back as a handle.
@@ -3068,6 +3173,7 @@ mod tests {
             "blueprints",
             "blueprint-writes",
             "code-host",
+            "code-host-writes",
             "identity",
             "board",
         ];
@@ -3250,18 +3356,26 @@ mod tests {
         );
     }
     fn agent_open_forbidden(word: Option<&str>, by: &p::Actor, port: &str) {
-        let site = FakeSite::new(&World::same_item());
-        let desk = Desk::new(RENEW);
-        let mut peer = agent_peer(&site, &desk);
-        let before = site.meter().len();
         let by_item = crate::typed::encode(by).expect("the actor crosses");
         let mut members = vec![("by".to_string(), by_item)];
         if let Some(w) = word {
             members.push(("scope".to_string(), Item::Text(w.to_string())));
         }
-        let (answer, _) = peer.lent(1, &agent_body(port, "open", members));
+        let desk = Desk::new(RENEW);
+        let site = FakeSite::new(&World::same_item());
+        let before = site.meter().len();
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body(port, "open", members.clone()));
         assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
         assert_eq!(site.meter().len(), before, "the refused open ran nothing");
+        // A site that answers every open in another way shows that the
+        // refusal is the host's own and no word of the site.
+        let site = operator::Unreached {
+            why: "the site is asked".to_string(),
+        };
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body(port, "open", members));
+        assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
     }
 
     fn ours(scope: p::Scope) -> p::Actor {
@@ -3318,6 +3432,11 @@ mod tests {
         agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "blueprint-writes");
     }
 
+    #[test]
+    fn the_read_actor_opens_no_code_host_writes() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "code-host-writes");
+    }
+
     /// A frame of no scope word is refused outside the realms preflight.
     #[test]
     fn the_agents_socket_admits_no_word_but_the_realms_preflight() {
@@ -3367,7 +3486,7 @@ mod tests {
         let handle = site
             .identity(&by, p::Caller::new("test.serve"))
             .expect("a handle");
-        peer.open.insert(0, Open::Identity(handle));
+        peer.open.insert(0, opened(&by, Open::Identity(handle)));
         let mut caller = Caller {
             stream: theirs,
             out: Direction::new(),
@@ -3430,7 +3549,7 @@ mod tests {
         let c = p::Caller::new("test.serve");
         let desk = Desk::new(RENEW);
         desk.attach(host);
-        let open = HashMap::from([
+        let handles = [
             (0, Open::Tickets(site.tickets(&by, c).expect("a handle"))),
             (1, Open::CodeHost(site.code_host(&by, c).expect("a handle"))),
             (
@@ -3445,7 +3564,8 @@ mod tests {
                 4,
                 Open::CodeHostWrites(site.code_host_writes(&by, c).expect("a handle")),
             ),
-        ]);
+        ];
+        let open = HashMap::from(handles.map(|(n, on)| (n, opened(&by, on))));
         let mut peer = Peer {
             desk: &desk,
             socket: sockets::Serve::Caller(Socket::Dispatch),
