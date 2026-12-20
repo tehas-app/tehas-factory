@@ -2694,7 +2694,8 @@ impl ReleaseLender {
     /// command (#5622): the lender where it gave a token; None where it
     /// said the App is not installed on the repository, and the read goes
     /// out as nobody; Err with the command's own line for any other
-    /// failure, which ends the read with its cause and no try as nobody.
+    /// failure, kept for [`release_token_failure`]: the read then goes
+    /// out as nobody once, and the cause is said beside it.
     pub fn first(
         &self,
     ) -> Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String> {
@@ -2709,10 +2710,33 @@ impl ReleaseLender {
             .take();
         match refused {
             Some(tehas_core::token_ask::Refused::NotInstalled(_)) => Ok(None),
-            Some(tehas_core::token_ask::Refused::Failed(why)) => Err(why),
-            None => Err("the token command gave no token".to_string()),
+            Some(tehas_core::token_ask::Refused::Failed(why)) => Err(failed(why)),
+            None => Err(failed("the token command gave no token".to_string())),
         }
     }
+}
+
+/// The cause the release token of this run could not be had for, once a
+/// lender's first ask failed for another cause than the App's absence.
+static RELEASE_TOKEN_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// `why`, kept as the run's release token failure.
+fn failed(why: String) -> String {
+    *RELEASE_TOKEN_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
+    why
+}
+
+/// Why the release token of this run could not be had, where a lender's
+/// first ask failed for another cause than the App's absence (#5622): the
+/// release read then went out as nobody, and a refusal of that read names
+/// this cause, not an App that is not installed.
+pub fn release_token_failure() -> Option<String> {
+    RELEASE_TOKEN_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 // The settle lives in the neutral module `crate::operator`. The

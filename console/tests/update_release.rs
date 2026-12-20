@@ -23,13 +23,17 @@ fn kept_release(h: &Host) -> (PathBuf, PathBuf) {
     (dir.join("token"), dir.join("token.expires"))
 }
 
+/// The release repository the instance names: another than its product,
+/// TEHAS_REPO (acme/widget), as a private release repository is (#5622).
+const RELEASES: &str = "acme/releases";
+
 /// MINIMAL, the release line, the release repository read, and `extra`:
 /// the instance of a host that updates from releases (as update.rs holds
 /// it; the laws here stand beside that file's).
 fn instance_from_release(h: &mut Host, extra: &[&str]) {
     let mut lines = MINIMAL.to_vec();
     lines.push("TEHAS_UPDATE_FROM=release");
-    lines.push("TEHAS_RELEASE_REPO=acme/widget");
+    lines.push("TEHAS_RELEASE_REPO=acme/releases");
     lines.extend(extra);
     h.instance_with(&lines);
 }
@@ -114,6 +118,13 @@ fn pack_release(h: &Host, tag: &str, arch: &str) -> (String, Vec<u8>) {
         String::from_utf8_lossy(&out.stderr)
     );
     (tarball, fs::read(&file).unwrap())
+}
+
+/// The child serves `world` for the release repository the instance names.
+fn serve_releases(h: &mut Host, world: &World) -> Serve {
+    let site = h.serve_site(world);
+    site.answer_for(RELEASES);
+    site
 }
 
 /// The world of the instance's own named repository.
@@ -226,7 +237,7 @@ fn a_private_release_repository_with_the_app_on_it_updates_on_the_apps_token() {
     h.stand_token_command(ReleaseToken::Sentinel);
     let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes).private();
-    let site = h.serve_site(&world);
+    let site = serve_releases(&mut h, &world);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.2.1");
@@ -273,7 +284,7 @@ fn a_private_release_repository_rolls_back_on_the_apps_token() {
         &b1,
     )
     .private();
-    let site = h.serve_site(&world);
+    let site = serve_releases(&mut h, &world);
     let r = h.update(&["--to", "v2.2.0"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.2.0");
@@ -292,13 +303,13 @@ fn a_private_release_repository_the_app_is_not_on_names_the_cures_and_changes_no
     h.stand_token_command(ReleaseToken::NotInstalled);
     let settings = fs::read(h.instance_dir().join("instance.env")).unwrap();
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", "t", b"t").private();
-    let site = h.serve_site(&world);
+    let site = serve_releases(&mut h, &world);
     for args in [&[][..], &["--to", "v2.2.1"], &["--check"]] {
         let r = h.update(args);
         assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
-        has(&r.out, "there is no release to read from acme/widget");
-        has(&r.out, "install the app on acme/widget");
-        has(&r.out, "make acme/widget public");
+        has(&r.out, "there is no release to read from acme/releases");
+        has(&r.out, "install the app on acme/releases");
+        has(&r.out, "make acme/releases public");
         has(&r.out, "take TEHAS_RELEASE_REPO out of instance.env");
         has(&r.out, "nothing was changed");
         assert!(token_asked(&h), "{args:?}: the road did not ask");
@@ -329,7 +340,7 @@ fn a_public_release_repository_without_the_app_goes_out_as_nobody() {
     h.stand_token_command(ReleaseToken::NotInstalled);
     let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
-    let site = h.serve_site(&world);
+    let site = serve_releases(&mut h, &world);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.2.1");
@@ -370,60 +381,120 @@ fn the_built_in_release_repository_gets_no_token() {
 }
 
 /// A token command that fails for another cause than the App's absence
-/// ends the read with that cause: the read is not asked as nobody, and
-/// the words of an App that is not installed, or of a repository to make
-/// public, are not said, for they are not known to be true (#5622).
+/// sends the read out as nobody once, with a warning that names the cause.
+/// A private repository refuses that read: the update ends, says the
+/// cause again, names the cures that are true, and does not say the App
+/// is not installed, for that is not known (#5622).
 #[test]
-fn a_mint_that_fails_for_another_cause_ends_the_read_with_it() {
+fn a_mint_that_fails_for_another_cause_reads_as_nobody_once_and_names_it() {
     let mut h = host_at("mint-fails", "v2.2.0");
     h.stand_token_command(ReleaseToken::Fails(
         "tehas: GitHub could not be reached: MINT-CAUSE",
     ));
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", "t", b"t").private();
-    let site = h.serve_site(&world);
+    let site = serve_releases(&mut h, &world);
     for args in [&[][..], &["--to", "v2.2.1"], &["--check"]] {
         let r = h.update(args);
         assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
-        has(&r.out, "GitHub could not be reached: MINT-CAUSE");
+        has(
+            &r.out,
+            "tehas: warning: the app's token for the releases of acme/releases could not be had, so they are read as nobody: tehas: GitHub could not be reached: MINT-CAUSE",
+        );
+        has(&r.out, "there is no release to read from acme/releases");
+        has(&r.out, "the app's token for it could not be had (tehas: GitHub could not be reached: MINT-CAUSE)");
+        has(&r.out, "make acme/releases public");
+        has(&r.out, "take TEHAS_RELEASE_REPO out of instance.env");
         lacks(&r.out, "is not installed");
         lacks(&r.out, "install the app on");
-        lacks(&r.out, "make acme/widget public");
         assert!(token_asked(&h), "{args:?}: the road did not ask");
         assert_eq!(current_of(&h), "versions/v2.2.0", "{args:?}");
         assert_eq!(h.calls("install"), "");
     }
     assert!(
-        site.carried().is_empty(),
-        "a read went out: {:?}",
-        site.carried()
+        !site.carried().is_empty(),
+        "the read never went out as nobody"
     );
+    no_token_rode(&site);
 }
 
-/// A token the site refuses ends the read: the update says its cause and
-/// does not ask the list again as nobody to hide it. The words of the
-/// not-public refusal belong to a read that asked as nobody, and this one
-/// never got that far.
+/// A failed mint does not stop a public release repository: the read goes
+/// out as nobody with the warning, and the update goes through, as it did
+/// before the App's token rode the read. A token command that cannot be
+/// run at all is such a failure (#5622).
+#[test]
+fn a_mint_that_fails_leaves_a_public_release_repository_to_update_as_nobody() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    for (name, fails) in [("mint-down", true), ("no-command", false)] {
+        let mut h = host_at(&format!("public-{name}"), "v2.2.0");
+        if fails {
+            h.stand_token_command(ReleaseToken::Fails(
+                "tehas: GitHub could not be reached: MINT-CAUSE",
+            ));
+        }
+        let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+        let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
+        let site = serve_releases(&mut h, &world);
+        let r = h.update(&[]);
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        has(
+            &r.out,
+            "tehas: warning: the app's token for the releases of acme/releases could not be had, so they are read as nobody: ",
+        );
+        if fails {
+            has(&r.out, "MINT-CAUSE");
+            assert!(token_asked(&h), "{name}: the road did not ask");
+        } else {
+            has(&r.out, "bin/tehasbot");
+        }
+        assert_eq!(current_of(&h), "versions/v2.2.1", "{name}");
+        has(&h.calls("install"), "install v2.2.1");
+        assert!(site.carried().len() >= 4, "{name}: {:?}", site.carried());
+        no_token_rode(&site);
+    }
+}
+
+/// A minted token GitHub refuses (401 or 403 on the release read) ends the
+/// update: it says its cause and does not ask the list again as nobody to
+/// hide it, though the repository is public and nobody would read it. The
+/// words of the not-public refusal belong to a read that asked as nobody,
+/// and this one never got that far (#5622).
 #[test]
 fn a_refused_token_ends_the_read_without_a_try_as_nobody() {
     let Some(arch) = release_arch() else {
         eprintln!("SKIP: this machine has no tehas release to download");
         return;
     };
-    let mut h = host_at("refused-token", "v2.2.0");
-    h.stand_token_command(ReleaseToken::Sentinel);
-    let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
-    let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
-    let _site = h.serve_site_faulted(&world, |f| {
-        f.on(Op::CodeHost(CodeHostOp::Releases), Fault::SignedOut)
-            .by(tehas_ports::Actor::Ours(tehas_ports::Scope::Read))
-    });
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "could not list the releases of acme/widget");
-    // No anonymous second try: not the refusal of a read that went out as
-    // nobody, and nothing was installed.
-    lacks(&r.out, "install the app on");
-    assert_eq!(h.calls("install"), "");
-    assert_eq!(current_of(&h), "versions/v2.2.0");
-    assert!(token_asked(&h), "the road did not stand");
+    for (name, fault) in [("signed-out", Fault::SignedOut), ("forbidden", Fault::Forbidden)] {
+        let mut h = host_at(&format!("refused-token-{name}"), "v2.2.0");
+        h.stand_token_command(ReleaseToken::Sentinel);
+        let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+        let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
+        let site = h.serve_site_faulted(&world, |f| {
+            f.on(Op::CodeHost(CodeHostOp::Releases), fault)
+                .by(tehas_ports::Actor::Ours(tehas_ports::Scope::Read))
+        });
+        site.answer_for(RELEASES);
+        let r = h.update(&[]);
+        assert_eq!(r.rc, 1, "{name}: {}", r.out);
+        has(&r.out, "could not list the releases of acme/releases");
+        // No anonymous second try: not the refusal of a read that went out
+        // as nobody, and nothing was installed.
+        lacks(&r.out, "install the app on");
+        lacks(&r.out, "read as nobody");
+        assert_eq!(h.calls("install"), "", "{name}");
+        assert_eq!(current_of(&h), "versions/v2.2.0", "{name}");
+        assert!(token_asked(&h), "{name}: the road did not stand");
+        let carried = site.carried();
+        assert!(!carried.is_empty(), "{name}: no read went out");
+        for (op, token) in &carried {
+            assert_eq!(
+                token.as_deref(),
+                Some(SENTINEL),
+                "{name}: {op:?} went out as nobody"
+            );
+        }
+    }
 }

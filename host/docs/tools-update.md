@@ -187,13 +187,16 @@ the reads go out as nobody, so a repository the app is not installed on has
 to be public. The token goes to GitHub's API host alone: a redirect to the
 store of the file does not carry it, it stands in no program argument, no
 log line and no file but the kept release token of mode 600, and a refused
-or expired token ends the read with its cause: the update does not try
-again as nobody and hide the reason (tehas-app/tehas-factory#5622). The
-token command says when the app is not installed on the repository, and
-only then is the read asked as nobody. A token that cannot be had for any
-other cause, such as GitHub not reached or a key that cannot be read, ends
-the read too, and the update says the command's own line. `tehas status`
-reads the newest release the same way.
+or expired token ends the read with its cause: when GitHub refuses the
+token the update does not try again as nobody and hide the reason
+(tehas-app/tehas-factory#5622). The token command says when the app is not
+installed on the repository, and then the read goes out as nobody. A token
+that cannot be had for any other cause, such as GitHub not reached, a key
+that cannot be read, another command holding the token's lock, or a token
+command that cannot be run, is said on a `tehas: warning:` line with the
+command's own words, and the read goes out as nobody once: a public
+repository still updates. `tehas status` reads the newest release the same
+way.
 Behind an industry the gateway mints a token for its own repository alone,
 so behind one the release repository has to be public.
 
@@ -201,7 +204,9 @@ Where even the read as nobody finds nothing, the name is wrong or the
 repository is private, and GitHub answers the same for both; `tehas update`
 then exits 1 and names the cures: install the app on the repository, make
 it public, or take the line out of `instance.env` and update from tehas's
-own releases. Nothing is changed: the version installed and the settings
+own releases. Where the token could not be had for another cause, it names
+that cause again in place of the app's absence: put that right, make the
+repository public, or take the line out. Nothing is changed: the version installed and the settings
 stand as they were. The sha256 and the signature are checked the same on
 every road.
 

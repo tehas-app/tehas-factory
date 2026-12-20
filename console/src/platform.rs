@@ -100,9 +100,10 @@ fn newest_read(site: Releases<'_>) -> Option<String> {
     };
     match ask(Actor::Ours(Scope::Read)) {
         Ok(list) => newest_of(&list),
-        // The rule of `tehas update`'s release reads: a refused or
-        // expired token, or a token that could not be had, ends the read
-        // and is not asked again as nobody (#5622).
+        // The rule of `tehas update`'s release reads: no token to lend,
+        // or one that could not be had, reads as nobody once; a token
+        // GitHub refuses ends the read and is not asked again as nobody
+        // (#5622).
         Err(o) if anonymous_instead(&o) => {
             ask(Actor::Anonymous).ok().and_then(|list| newest_of(&list))
         }
@@ -474,6 +475,29 @@ mod tests {
             };
             assert_eq!(newest_read(&site), None, "{refused:?}");
         }
+    }
+
+    /// A release token that could not be had for another cause than the
+    /// App's absence reads the newest as nobody, once: the factory's try
+    /// answers as the run's wiring answers it on that road (#5622).
+    #[test]
+    fn a_token_that_could_not_be_had_reads_the_newest_as_nobody_once() {
+        use tehas_ports::Site;
+        let world = tehas_ports::fake::World::new().release("v0.10.0", &[]);
+        let anonymous = std::cell::Cell::new(0);
+        let failed: crate::wiring::Road = Err("GitHub could not be reached".to_string());
+        let site = |by: &Actor, _: &str, _: Duration| {
+            if *by != Actor::Anonymous {
+                crate::wiring::factory_road(&failed)?;
+                panic!("the factory's read stood with no token");
+            }
+            anonymous.set(anonymous.get() + 1);
+            tehas_ports::fake::FakeSite::new(&world)
+                .code_host(by, tehas_ports::Caller::new("platform"))
+                .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
+        };
+        assert_eq!(newest_read(&site).as_deref(), Some("v0.10.0"));
+        assert_eq!(anonymous.get(), 1);
     }
 
     /// A child that answers nothing keeps the cached newest: the file

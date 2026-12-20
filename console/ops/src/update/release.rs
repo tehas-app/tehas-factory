@@ -410,8 +410,9 @@ const READS: Actor = Actor::Ours(Scope::Read);
 /// Whether the factory's answer, to the handle's making or to its first
 /// call, sends the update to the anonymous handle: no child host to reach,
 /// nothing sent (`Unavailable { Unreachable, No }`) — the road where the
-/// instance names no release repository of its own, or the App is not on
-/// it. A refused or expired token (`SignedOut`, `Forbidden`) ends the read
+/// instance names no release repository of its own, the App is not on it,
+/// or its token could not be had (the cause said beside it). A token that
+/// was had and that GitHub refuses (`SignedOut`, `Forbidden`) ends the read
 /// instead: a second try as nobody would hide its cause (#5622). Never a
 /// failure of the site's or one that may have been sent: those fail the
 /// update as they are (the merge train, 2026-11-25). The status platform
@@ -443,25 +444,36 @@ impl Stopped {
 
 /// What is said when even the anonymous read finds no repository to read:
 /// the name is wrong, or the repository is private, and GitHub answers the
-/// same for both. The words name the cures. Behind an industry the gateway
-/// mints a token for its own repository alone, so there the only road is a
-/// public release repository (#5622).
+/// same for both. The words name the cures that are true. Behind an
+/// industry the gateway mints a token for its own repository alone, so
+/// there the only road is a public release repository; where the App's
+/// token could not be had for another cause than its absence, that cause
+/// is named and the App is not said to be missing (#5622).
 fn not_public_words(repo: &str) -> String {
-    not_public_words_for(repo, crate::github::names_upstream())
+    not_public_words_for(
+        repo,
+        crate::github::names_upstream(),
+        crate::github::release_token_failure().as_deref(),
+    )
 }
 
-/// The same with the question of the industry answered by `upstream`, so
-/// the words are testable without the settings.
-fn not_public_words_for(repo: &str, upstream: bool) -> String {
+/// The same with the question of the industry answered by `upstream`, and
+/// the failure of the App's token by `failed`, so the words are testable
+/// without the settings.
+fn not_public_words_for(repo: &str, upstream: bool, failed: Option<&str>) -> String {
     let common = "the version installed and the settings stand as they were; nothing was changed";
-    if upstream {
-        format!(
-            "release: there is no release to read from {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both; behind an industry the gateway mints a token for its own repository alone, so behind one the release repository has to be public, or TEHAS_RELEASE_REPO has to be taken out of instance.env and the update taken from tehas's own releases; {common}"
-        )
-    } else {
-        format!(
-            "release: there is no release to read from {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both, and the app is not installed on it, so tehas read as nobody; the cures are: install the app on {repo}, or make {repo} public, or take TEHAS_RELEASE_REPO out of instance.env and update from tehas's own releases; {common}"
-        )
+    let found = format!("release: there is no release to read from {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both");
+    let away = "take TEHAS_RELEASE_REPO out of instance.env and update from tehas's own releases";
+    match (upstream, failed) {
+        (true, _) => format!(
+            "{found}; behind an industry the gateway mints a token for its own repository alone, so behind one the release repository has to be public, or TEHAS_RELEASE_REPO has to be taken out of instance.env and the update taken from tehas's own releases; {common}"
+        ),
+        (false, Some(why)) => format!(
+            "{found}; the app's token for it could not be had ({why}), so tehas read as nobody; the cures are: put right what kept the token back and update again, or make {repo} public, or {away}; {common}"
+        ),
+        (false, None) => format!(
+            "{found}, and the app is not installed on it, so tehas read as nobody; the cures are: install the app on {repo}, or make {repo} public, or {away}; {common}"
+        ),
     }
 }
 
@@ -2433,7 +2445,7 @@ mod tests {
             // Without an industry: the app on it, its being made public, or
             // taking the setting out (#5622). Behind one: only the public
             // road, because the gateway mints its own repository alone.
-            let plain = not_public_words_for("acme/widget", false);
+            let plain = not_public_words_for("acme/widget", false, None);
             for words in [
                 "install the app on acme/widget",
                 "make acme/widget public",
@@ -2443,7 +2455,7 @@ mod tests {
                 assert!(plain.contains(words), "{words} missing from: {plain}");
             }
             assert!(!plain.contains("industry"));
-            let industry = not_public_words_for("acme/widget", true);
+            let industry = not_public_words_for("acme/widget", true, None);
             for words in [
                 "behind an industry the gateway mints a token for its own repository alone",
                 "the release repository has to be public",
@@ -2451,6 +2463,20 @@ mod tests {
                 "nothing was changed",
             ] {
                 assert!(industry.contains(words), "{words} missing from: {industry}");
+            }
+            // The App's token could not be had for another cause: that
+            // cause is named, and the App is not said to be missing.
+            let failed = not_public_words_for("acme/widget", false, Some("MINT-CAUSE"));
+            for words in [
+                "the app's token for it could not be had (MINT-CAUSE)",
+                "make acme/widget public",
+                "take TEHAS_RELEASE_REPO out of instance.env",
+                "nothing was changed",
+            ] {
+                assert!(failed.contains(words), "{words} missing from: {failed}");
+            }
+            for words in ["is not installed", "install the app on"] {
+                assert!(!failed.contains(words), "{words} in: {failed}");
             }
         }
 

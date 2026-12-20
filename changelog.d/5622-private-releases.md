@@ -7,6 +7,10 @@
   the file store does not carry it, and a refused or expired token ends the
   read with its cause instead of asking again as nobody. A repository the
   app is not on is still read as nobody, so it has to be public; behind an
-  industry the release repository has to be public. Where even the read as
+  industry the release repository has to be public. A token that cannot be
+  had for another cause is named on a warning line and the read goes out as
+  nobody once, so a public repository still updates. Where even the read as
   nobody finds nothing, the update says so, names the cures, and changes
   nothing (tehas-app/tehas-factory#5622).
+- This ends the known issue of v2.2.0-beta.1 that tehas 2.2 could not read
+  releases from a private repository (tehas-app/tehas-factory#5622).

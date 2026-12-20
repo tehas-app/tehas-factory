@@ -894,7 +894,8 @@ mod wiring {
     /// The road of one release project: the App's lender, none where the
     /// read goes out as nobody, or the cause a failed ask of the token
     /// ended the read with (tehas-app/tehas-factory#5622).
-    type Road = Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String>;
+    pub(crate) type Road =
+        Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String>;
     static RELEASE_ROADS: std::sync::OnceLock<ReleaseRoads> = std::sync::OnceLock::new();
 
     fn release_roads() -> &'static ReleaseRoads {
@@ -951,7 +952,7 @@ mod wiring {
 
     /// The road of `repo` for this run: asked once, kept, and read by the
     /// starter and every open alike under the same `road_key`.
-    /// A failed ask says its cause once, when it is had.
+    /// A failed ask says its cause once, as a warning, when it is had.
     fn release_road_of(repo: &str) -> Road {
         let mut roads = release_roads()
             .lock()
@@ -971,11 +972,27 @@ mod wiring {
         );
         if let Err(why) = &road {
             eprintln!(
-                "tehas: the app's token for the releases of {repo} could not be had, so the read ends: {why}"
+                "tehas: warning: the app's token for the releases of {repo} could not be had, so they are read as nobody: {why}"
             );
         }
         roads.insert(key, road.clone());
         road
+    }
+
+    /// Whether the factory's release read stands on `road`: only where the
+    /// App's lender has a token. With no road the release project is none
+    /// of the instance's projects with an App on it, or an industry is
+    /// named, whose gateway mints its own repository alone; with a failed
+    /// one the token could not be had for another cause than the App's
+    /// absence, said as a warning when it was had. Either way the child has
+    /// no token to lend, and "no token to lend, nothing sent" sends the
+    /// caller to its one try as nobody. A token that was had and that
+    /// GitHub refuses answers on the read itself, and ends it (#5622).
+    pub(crate) fn factory_road(road: &Road) -> Result<(), tehas_ports::Outcome> {
+        match road {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) | Err(_) => Err(child_down()),
+        }
     }
 
     /// The starter of the run: the two calls the child host gives beside
@@ -1078,22 +1095,7 @@ mod wiring {
         // child it stands carries the App's lender when the road holds.
         let road = release_road_of(repo);
         if *by != Actor::Anonymous {
-            match road {
-                Ok(Some(_)) => {}
-                // No road: the release project is none of the instance's
-                // projects with an App on it, so the child has no
-                // narrowed token to lend. "No token to lend, nothing
-                // sent" is the outcome the road gave when it had no gh
-                // to run, and the caller's second try of `first` follows
-                // on it. Behind an industry the gateway mints its own
-                // repository alone, so no token for another stands here
-                // either.
-                Ok(None) => return Err(child_down()),
-                // The token could not be had for another cause than the
-                // App's absence, said when it was had: the read ends, as
-                // with a refused token, and is not asked again as nobody.
-                Err(_) => return Err(Outcome::SignedOut),
-            }
+            factory_road(&road)?;
         }
         // Where the road holds, the read goes out as the factory's
         // account and the child lends the App's token for `repo` alone.
@@ -1550,6 +1552,32 @@ mod wiring {
                     .unwrap_err(),
                 "GitHub could not be reached"
             );
+        }
+
+        /// The factory's release read on each road (#5622): it stands only
+        /// where the lender has a token. With no road, and with a token
+        /// that could not be had for another cause than the App's absence,
+        /// it answers "nothing sent", which sends the update's read and
+        /// the status platform read to their one try as nobody.
+        #[test]
+        fn a_token_that_could_not_be_had_sends_the_read_to_nobody_once() {
+            use tehas_adapter_api::site::Lender;
+            use tehas_ops::update::release::anonymous_instead;
+            struct Lends;
+            impl Lender for Lends {
+                fn lend(&self) -> Option<tehas_ports::Token> {
+                    None
+                }
+            }
+            let lent: super::Road = Ok(Some(std::sync::Arc::new(Lends)));
+            assert_eq!(super::factory_road(&lent), Ok(()));
+            for road in [Ok(None), Err("GitHub could not be reached".to_string())] {
+                let Err(o) = super::factory_road(&road) else {
+                    panic!("the factory's read stood with no token to lend");
+                };
+                assert_eq!(o, super::child_down());
+                assert!(anonymous_instead(&o), "{o:?} ends the read");
+            }
         }
 
         /// One child per repository the command asks, not one per read
