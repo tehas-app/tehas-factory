@@ -214,6 +214,9 @@ pub struct Connection {
     /// answers none of them, an older one answers each as unknown, and
     /// that `end` is read past, never as a later call's own (#4447).
     dropped: BTreeSet<u64>,
+    /// Whether the last end read carried [`TAKEN`]: a host that serves
+    /// the credential port took that call.
+    taken: bool,
 }
 
 /// The wall clock, seconds since the epoch.
@@ -262,7 +265,14 @@ impl Connection {
             waits: Waits::default(),
             broken: false,
             dropped: BTreeSet::new(),
+            taken: false,
         }
+    }
+
+    /// Whether the last call's end said a host that serves the credential
+    /// port took the call (tehas-app/tehas-factory#5226).
+    pub(crate) fn taken(&self) -> bool {
+        self.taken
     }
 
     /// The same connection with other waits, so the laws need no half
@@ -521,7 +531,10 @@ impl Connection {
                 return Err(broken("a frame names a call this end did not open"));
             }
             match frame.kind {
-                Kind::End => return Ok((read_end(&frame.body), bytes)),
+                Kind::End => {
+                    self.taken = frame.body.get(TAKEN) == Some(Item::Bool(true));
+                    return Ok((read_end(&frame.body), bytes));
+                }
                 Kind::Callback => {
                     // The host's questions: a token renewal (10.2), and,
                     // inside a credential call alone, the App's assertion
@@ -795,6 +808,24 @@ pub fn read_end(body: &Body) -> End {
         _ => unread(),
     };
     End::Outcome(outcome, body.text("cause").map(str::to_string))
+}
+
+/// The word a host that serves the credential port adds to its refused
+/// end of a credential call: it took the call. A host that knows no
+/// credential port refuses the port with no such word, so a caller tells
+/// the two apart by the host's own answer (tehas-app/tehas-factory#5226).
+pub const TAKEN: &str = "taken";
+
+/// The refused end of a credential call the host took: [`end_of`] with
+/// [`TAKEN`] beside it.
+pub fn taken_end_of(outcome: &Outcome, cause: Option<&str>) -> Body {
+    match end_of(outcome, cause).item_of() {
+        Item::Map(mut entries) => {
+            entries.push((TAKEN.to_string(), Item::Bool(true)));
+            Body::map(entries)
+        }
+        other => Body::item(other),
+    }
 }
 
 /// One of the ports' outcomes as the `end` frame's body: the words

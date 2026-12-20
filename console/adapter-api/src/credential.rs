@@ -614,6 +614,19 @@ pub trait CredentialHost: Send + Sync {
     ) -> Result<Item, Outcome>;
 }
 
+/// Why no host took a credential call, as the caller itself saw it: the
+/// two ends after which the caller may do the work in its own process
+/// (tehas-app/tehas-factory#5226). Every other end is a host's that took
+/// the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untaken {
+    /// This end could not connect to the host's socket: nothing was sent.
+    NoConnection,
+    /// The host refused the call as unsupported without saying it took
+    /// it: a host that does not serve the credential port.
+    NoPort,
+}
+
 /// The caller's side of the credential port: every call is one
 /// connection to the host's socket and one instance of the port, with
 /// nothing kept between two (tehas-app/tehas-factory#5179). The holder
@@ -628,6 +641,7 @@ pub struct AdapterCredentials {
     project: Option<String>,
     until: Option<At>,
     seen: Vec<Outcome>,
+    untaken: Option<Untaken>,
 }
 
 impl AdapterCredentials {
@@ -648,6 +662,7 @@ impl AdapterCredentials {
             project: None,
             until: None,
             seen: Vec::new(),
+            untaken: None,
         }
     }
 
@@ -675,6 +690,7 @@ impl AdapterCredentials {
             project: self.project.clone(),
             until: self.until,
             seen: Vec::new(),
+            untaken: None,
         }
     }
 
@@ -683,9 +699,11 @@ impl AdapterCredentials {
     /// end read back. A connection that ends out of step is dropped,
     /// as every other caller's is: this port makes one per call.
     fn call(&mut self, method: Method, args: &Args) -> Got<Item> {
+        self.untaken = None;
         let mut conn = match Connection::connect(&self.dir, self.socket) {
             Ok(c) => c,
             Err(_) => {
+                self.untaken = Some(Untaken::NoConnection);
                 return Err(self.kept(Outcome::Unavailable {
                     why: p::Passing::Unreachable,
                     sent: p::Sent::No,
@@ -727,8 +745,19 @@ impl AdapterCredentials {
         };
         match end {
             End::Answer(item) => Ok(item),
-            End::Outcome(why, _) => Err(self.kept(why)),
+            End::Outcome(why, _) => {
+                if why == Outcome::Refused(p::Refusal::Unsupported) && !conn.taken() {
+                    self.untaken = Some(Untaken::NoPort);
+                }
+                Err(self.kept(why))
+            }
         }
+    }
+
+    /// Why no host took the last call, or None where a host took it or
+    /// no call was made.
+    pub fn untaken(&self) -> Option<Untaken> {
+        self.untaken
     }
 
     /// The outcome the port reports: kept for `take_reports` once.
