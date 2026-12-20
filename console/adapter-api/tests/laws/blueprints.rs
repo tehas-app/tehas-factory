@@ -1377,7 +1377,9 @@ pub(crate) fn soon() -> At {
             .unwrap()
     };
     let late = now().subsec_nanos();
-    std::thread::sleep(std::time::Duration::from_nanos(u64::from(1_000_000_000 - late)));
+    std::thread::sleep(std::time::Duration::from_nanos(u64::from(
+        1_000_000_000 - late,
+    )));
     At::new(i64::try_from(now().as_secs()).unwrap() + 1)
 }
 
