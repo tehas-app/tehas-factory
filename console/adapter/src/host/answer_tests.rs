@@ -20,7 +20,8 @@
 //! and a name, or a null, and no byte of its content; the rest of the
 //! answer is the bytes the origin answered. Anything the cut cannot
 //! prove, at the closer or anywhere else, still refuses the whole
-//! answer. A foreign node at another reference position, an issue's part
+//! answer. The same holds under `closers`, the second name of that
+//! position. A foreign node at another reference position, an issue's part
 //! for one, is cut the same way where it is a reference and no more.
 //! A rest answer is no persisted read: it passes unwalked, as
 //! it did before the check existed.
@@ -496,7 +497,7 @@ fn a_foreign_stub_passes_at_every_reference_position() {
 /// A foreign node with content is refused by the check at every
 /// content position: a node of another repository that arrives with
 /// content counts as unproven wherever the request reaches it. At the
-/// closers position the host then cuts what it can, which the laws
+/// closing positions the host then cuts what it can, which the laws
 /// below pin; a foreign node that carries objects or lists of its own at
 /// another position still holds the whole answer.
 #[test]
@@ -507,13 +508,13 @@ fn a_foreign_node_at_a_content_position_is_refused() {
             .unwrap_or_else(|| panic!("{key}: the foreign content passed"));
         assert!(why.contains("1 node"), "{why}");
     }
-    let body = anchored("closers", &reference_value(&foreign_content(), true));
+    let body = anchored("blockedBy", &reference_value(&foreign_content(), true));
     assert!(
         matches!(
             checked_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
             Checked::Refused { .. }
         ),
-        "content under a position the host does not cut was passed"
+        "content under a plain reference was passed"
     );
 }
 
@@ -999,26 +1000,86 @@ fn a_closer_with_two_identities_is_refused_whole() {
     );
 }
 
-/// The board's pull closers case stays held: an own pull request's
-/// `closers` that lists another repository's issue carrying
-/// `closedByPullRequestsReferences` is refused whole. Only the closer
-/// nodes of the closers position are cut, and an issue of another
-/// repository is none of them.
+/// An own pull request's `closers` may list another repository's issue
+/// with the pull requests that close it: the issue is cut to its
+/// coordinates, and what it listed goes with it.
 #[test]
-fn an_issue_of_another_repository_under_closers_still_holds_the_page() {
+fn an_issue_of_another_repository_under_closers_is_cut_to_its_coordinates() {
     let issue = r#"{"number":3,"repository":{"databaseId":999,"nameWithOwner":"other/things"},"closedByPullRequestsReferences":{"totalCount":1,"nodes":[{"number":9,"title":"a foreign title","baseRepository":{"databaseId":999,"nameWithOwner":"other/things"}}]}}"#;
     let body = anchored("closers", &reference_value(issue, true)).into_bytes();
-    assert!(
-        refused_persisted_answer(&body, Some(REPO), Some(&answers())).is_some(),
-        "the foreign issue under closers no longer refuses the check"
+    let stub = format!(r#"{{"number":3,{FOREIGN_ID}}}"#);
+    assert_eq!(
+        cut_once(&body),
+        anchored("closers", &reference_value(&stub, true))
     );
-    assert!(
-        matches!(
-            checked_persisted_answer(&body, Some(REPO), Some(&answers())),
-            Checked::Refused { .. }
-        ),
-        "the cut widened to an issue of another repository under closers"
-    );
+}
+
+/// The body the host hands on where it cuts one node of `body`.
+fn cut_once(body: &[u8]) -> String {
+    match checked_persisted_answer(body, Some(REPO), Some(&answers())) {
+        Checked::Cut { body, cut: 1 } => String::from_utf8(body).expect("the cut body is text"),
+        other => panic!("not one cut: {}", checked_kind(&other)),
+    }
+}
+
+/// A pull request of another repository that closed an issue of ours is
+/// cut under `closers` as it is at the closing position, also where its
+/// repository is null: every byte but its content stays, our own closer
+/// beside it whole.
+#[test]
+fn a_foreign_closer_under_closers_is_cut_and_our_own_stays_whole() {
+    let ours = r#"{"number":6,"title":"ours","author":{"login":"someone"},"baseRepository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
+    let content = r#","title":"a foreign title","author":{"login":"mallory"},"labels":{"nodes":[{"name":"secret-label"}]}"#;
+    for id in [
+        "null",
+        r#"{"databaseId":999,"nameWithOwner":"other/things"}"#,
+    ] {
+        let under = |content: &str| {
+            let theirs = format!(r#"{{"baseRepository":{id},"number":5{content}}}"#);
+            anchored(
+                "closers",
+                &format!(r#"{{"totalCount":2,"nodes":[{theirs},{ours}]}}"#),
+            )
+        };
+        let original = under(content).into_bytes();
+        assert_eq!(cut_once(&original), under(""), "{id}");
+        let (_seen, mut d) = answered(&original);
+        enter(&mut d);
+        match wh::Host::request(&mut d, ask_graphql()) {
+            Ok(a) => assert_eq!(String::from_utf8_lossy(&a.body), under(""), "{id}"),
+            Err(why) => panic!("{id}: the answer was held: {why:?}"),
+        }
+    }
+}
+
+/// A node that claims two owners holds the whole answer at every
+/// reference position, with content and without: two identities in
+/// either order, a number or a name given twice, and our name under
+/// another number.
+#[test]
+fn a_node_that_claims_two_owners_is_held_at_every_position() {
+    let own = r#"{"databaseId":7001,"nameWithOwner":"acme/widgets"}"#;
+    for claim in [
+        format!(r#"{FOREIGN_ID},"baseRepository":{own}"#),
+        format!(r#""baseRepository":{own},{FOREIGN_ID}"#),
+        format!(r#"{FOREIGN_ID},"repository":{own}"#),
+        format!(r#""baseRepository":null,"repository":{own}"#),
+        r#""repository":{"databaseId":999,"databaseId":7001,"nameWithOwner":"other/things"}"#
+            .to_string(),
+        r#""repository":{"databaseId":7001,"databaseId":999,"nameWithOwner":"acme/widgets"}"#
+            .to_string(),
+        r#""repository":{"databaseId":999,"nameWithOwner":"other/things","nameWithOwner":"acme/widgets"}"#
+            .to_string(),
+        r#""repository":{"databaseId":999,"nameWithOwner":"Acme/Widgets"}"#.to_string(),
+    ] {
+        for (key, connection) in REFERENCE_POSITIONS {
+            for content in ["", r#","title":"a title""#] {
+                let node = format!(r#"{{"number":5,{claim}{content}}}"#);
+                let body = anchored(key, &reference_value(&node, connection));
+                assert!(held_whole(body.as_bytes()), "{key}: {node}");
+            }
+        }
+    }
 }
 
 /// The self check: where the cut leaves a node the check cannot prove,

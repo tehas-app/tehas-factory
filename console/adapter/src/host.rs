@@ -1726,6 +1726,10 @@ fn left_host(decision: &Decision) -> bool {
     }
 }
 
+/// The second name documents give the closing position, the one the
+/// reach names as its cut.
+const CLOSERS: &str = "closers";
+
 /// The answer-check words the host hands the walk of a persisted answer,
 /// the interim set of this line: the entry's reach carries the words of
 /// a provider, and this set stands where the answers pass left it until
@@ -1733,6 +1737,9 @@ fn left_host(decision: &Decision) -> bool {
 /// reads are held here and nowhere else, so the walk itself names none.
 /// A persisted answer the host cannot give words for is held whole: the
 /// walk reads no word the host does not hand it.
+///
+/// [`CLOSERS`] stands beside it: the reach names one closing position, and
+/// documents ask for that position under a second name too.
 fn shipped_answers() -> tehas_ports::Answers {
     use std::collections::BTreeMap;
     use tehas_ports::{AnswerIdentity, AnswerRoot};
@@ -3008,6 +3015,9 @@ mod route_words_laws;
 
 #[cfg(test)]
 mod answer_tests;
+
+#[cfg(test)]
+mod answer_laws;
 
 #[cfg(test)]
 mod plugin_laws_tests;
