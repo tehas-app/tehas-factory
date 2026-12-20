@@ -701,6 +701,7 @@ fn a_first_start_refused_before_it_begins_uses_up_itself_and_no_more() {
 const READY: &str = "tehas:ready";
 const NHA: &str = "needs-human-attention";
 const REPLACED: &str = "tehas:replaced";
+const REFINED: &str = "tehas:refined";
 const RUNNING: &str = crate::read::github::RUNNING;
 const PLAN: &str = crate::read::github::PLAN;
 const REFINE: &str = crate::read::github::REFINE;
@@ -4452,10 +4453,7 @@ fn a_session_pi_lost_is_ended_and_said_once() {
 #[test]
 fn a_refine_that_filed_replaces_its_issue() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
     turn_ended(
         &t,
@@ -4526,7 +4524,7 @@ fn a_refine_that_filed_a_closing_slashed_address_stands_it_without_one() {
     assert!(
         a.log
             .iter()
-            .any(|l| l.starts_with("planning #7 ended: tehas:replaced by")),
+            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
         "{:?}",
         a.log
     );
@@ -6070,10 +6068,7 @@ fn a_new_session_spends_the_record_of_the_old() {
 #[test]
 fn a_refine_with_later_parts_is_refined_and_stays_open() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("## Later parts\n- part two"));
     turn_ended(
         &t,
@@ -6086,7 +6081,7 @@ fn a_refine_with_later_parts_is_refined_and_stays_open() {
     assert!(changed(
         &w,
         7,
-        "--remove-label tehas:replaced --add-label tehas:refined"
+        &format!("--remove-label {REPLACED} --add-label {REFINED}")
     ));
     assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
     // The comment on the open original says why in one sentence.
@@ -6100,10 +6095,7 @@ fn a_refine_with_later_parts_is_refined_and_stays_open() {
 #[test]
 fn a_filed_plan_that_says_nothing_keeps_the_issue_open_and_says_why() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("The plan."));
     turn_ended(
         &t,
@@ -6116,7 +6108,7 @@ fn a_filed_plan_that_says_nothing_keeps_the_issue_open_and_says_why() {
     assert!(changed(
         &w,
         7,
-        "--remove-label tehas:replaced --add-label tehas:refined"
+        &format!("--remove-label {REPLACED} --add-label {REFINED}")
     ));
     assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
     assert!(w
@@ -6133,10 +6125,7 @@ fn a_filed_plan_that_says_nothing_keeps_the_issue_open_and_says_why() {
 #[test]
 fn a_tick_to_close_files_the_plan_and_closes_the_original() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("The plan."));
     turn_ended(
         &t,
@@ -6149,7 +6138,7 @@ fn a_tick_to_close_files_the_plan_and_closes_the_original() {
     assert!(
         a.log
             .iter()
-            .any(|l| l.starts_with("planning #7 ended: tehas:replaced by")),
+            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
         "{:?}",
         a.log
     );
@@ -6175,10 +6164,7 @@ fn a_tick_to_close_files_the_plan_and_closes_the_original() {
 #[test]
 fn a_tick_to_close_still_leaves_a_plan_that_names_later_parts_open() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("## Later parts\n- part two"));
     turn_ended(
         &t,
@@ -6191,7 +6177,7 @@ fn a_tick_to_close_still_leaves_a_plan_that_names_later_parts_open() {
     assert!(changed(
         &w,
         7,
-        "--remove-label tehas:replaced --add-label tehas:refined"
+        &format!("--remove-label {REPLACED} --add-label {REFINED}")
     ));
     assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
     assert!(w
@@ -6206,10 +6192,7 @@ fn a_tick_to_close_still_leaves_a_plan_that_names_later_parts_open() {
 #[test]
 fn a_lost_filing_answer_is_closed_once_by_the_next_poll() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("The plan."));
     turn_ended(
         &t,
@@ -6235,7 +6218,7 @@ fn a_lost_filing_answer_is_closed_once_by_the_next_poll() {
     assert!(
         a.log
             .iter()
-            .any(|l| l.starts_with("planning #7 ended: tehas:replaced by")),
+            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
         "{:?}",
         a.log
     );
@@ -6556,10 +6539,7 @@ fn a_plan_not_said_stops_its_boxes_too() {
 fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
     // An issue of another repository is said, never edited: the original stays.
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     turn_ended(
         &t,
         7,
@@ -6576,10 +6556,7 @@ fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
     // A second poll after a body that says Replaces already, and the mark on:
     // nothing is edited or said again.
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_from(
         &mut t,
         &open_issues()
@@ -6633,10 +6610,7 @@ fn the_refined_ledger_keeps_its_last_500_lines() {
             .collect::<String>(),
     )
     .unwrap();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     turn_ended(
         &t,
         7,
@@ -6982,10 +6956,7 @@ fn a_next_turn_is_given_the_answer_on_record_with_what_was_filed() {
 #[test]
 fn a_next_turn_of_a_refine_session_says_so() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     fs::write(
         t.dir.join("answered"),
         json!({"api": 1, "verb": "plan-answer", "ok": true, "planning": {"answer": "Do A.\n"}})
