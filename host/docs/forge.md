@@ -28,8 +28,9 @@ through a port, and the adapter host answers them. Where the adapter has no
 answer for a method yet, the host refuses the call, and the command does not
 ask GitHub another way. Some calls are no questions of a port and still go to
 GitHub themselves: the App's token and the lookups of its installation where
-no upstream is named, git's fetch and push, and the download of a release by
-the installer. What each question rides on is in
+no upstream is named, git's fetch and push, the download of a release by the
+installer, and the `gh` of a cycle's container: what the agent reads with it,
+and the pull request the agent opens, with the token of the cycle. What each question rides on is in
 [Outside the port today](#outside-the-port-today).
 
 ## The tickets port today
@@ -165,8 +166,9 @@ These questions once stood outside the port. Each is asked through it now:
 - the issue's text, its comments and the edits made to them, which the
   approval of a changed text and the question flow read, on the tickets
   port;
-- the pull requests of a cycle: opening, reading and refreshing them, on
-  the code host ports;
+- the pull requests of a cycle: reading and refreshing them, and opening the
+  one that the finish opens, on the code host ports. The one the agent opens
+  in its container does not ride on a port;
 - the dispatcher's poll, which reads the queue and the open or closed state
   of each issue a hold's blockers names through the board, tickets and
   code host ports (see [Operating](/operating));
