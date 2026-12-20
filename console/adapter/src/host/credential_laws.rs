@@ -83,7 +83,7 @@ fn held_desk() -> CredentialDesk {
 /// the adapter host answers its own callers, through the one public
 /// answer (tehas-app/tehas-industry#3100). The folder's guard is the
 /// caller's.
-fn serve_credentials(dir: &Path, d: &Arc<CredentialDesk>) {
+pub(super) fn serve_credentials(dir: &Path, d: &Arc<CredentialDesk>) {
     for (socket, listener) in sockets::bind(dir).expect("the sockets bind").into_bound() {
         let d = d.clone();
         std::thread::spawn(move || {
@@ -1026,6 +1026,82 @@ fn the_not_served_cause_rides_the_refused_end() {
     match end {
         End::Outcome(Outcome::Refused(Refusal::Unsupported), None) => {}
         other => panic!("a wrong `for` ends bare, came {other:?}"),
+    }
+}
+
+/// The words a gateway may name an error by, the end each leaves and the
+/// cause beside it. The App not installed and the App not allowed are
+/// forbidden; every other word may pass, so it stays unavailable, and a
+/// word nobody knows is never repeated.
+pub(super) fn gateway_words() -> [(&'static str, Outcome, &'static str); 7] {
+    let denied = "the app is installed and may not do this";
+    [
+        (
+            "absent",
+            Outcome::Forbidden,
+            "the app is not installed on this project",
+        ),
+        ("scope", Outcome::Forbidden, denied),
+        ("permissions", Outcome::Forbidden, denied),
+        ("busy", lost(Sent::Maybe), "upstream busy"),
+        (
+            "connect",
+            lost(Sent::Maybe),
+            "upstream could not reach the supplier",
+        ),
+        (
+            "destination",
+            lost(Sent::Maybe),
+            "upstream refused the destination",
+        ),
+        ("planted words", lost(Sent::Maybe), "upstream error"),
+    ]
+}
+
+/// One credential call over the sockets of `socks`, as its caller makes
+/// it, and the whole end with its cause.
+pub(super) fn raw_end(socks: &Path, socket: Socket, method: Method, args: &Args) -> End {
+    let mut entries = app_frame();
+    entries[0].1 = args.item();
+    entries.push(("scope".to_string(), Item::Text("files".to_string())));
+    let mut conn = Connection::connect(socks, socket).expect("the host answers");
+    conn.call_credential(method.word(), entries, None, &mut |_| None, &mut |_| None)
+        .expect("the end comes")
+}
+
+/// The App, the mint and the sign-in of an upstream row end forbidden
+/// where the gateway says the App is not installed or may not do this,
+/// and the cause that tells the two apart rides the end. No other word
+/// ends so: it may pass, and a caller that read it as a refusal would
+/// stop for good.
+#[test]
+fn the_two_refusals_of_the_app_end_forbidden_and_no_other_word_does() {
+    let asks = [
+        (Method::App, Socket::Cycle, "app"),
+        (Method::Mint, Socket::Cycle, "mint"),
+        (Method::SignedIn, Socket::PluginGate, "sign-in"),
+    ];
+    for (method, socket, said) in asks {
+        let args = Args {
+            scope: matches!(method, Method::Mint).then_some(Scope::Read),
+            name: None,
+            code: Some(Secret::new(CODE)),
+            back: Some(BACK.to_string()),
+        };
+        for (word, outcome, cause) in gateway_words() {
+            let headers = [("tehas-upstream-error", word)];
+            let refused = Act::Answer(answer_bytes(UNSERVED, &headers, b"planted"));
+            let up = upstream_rig(vec![refused], RIG_REPO, false);
+            let socks = temp();
+            serve_credentials(&socks, &up.d);
+            assert_eq!(
+                raw_end(&socks, socket, method, &args),
+                End::Outcome(outcome, Some(cause.to_string())),
+                "{said}: {word}"
+            );
+            assert_eq!(told(&up), [format!("{said}: {cause}")], "{word}");
+            assert_eq!(up.fake.accepts(), 1, "{said}: {word}: asked once");
+        }
     }
 }
 

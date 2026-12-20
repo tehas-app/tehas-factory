@@ -542,10 +542,7 @@ fn app_end(reply: AppReply) -> Result<Item, p::Outcome> {
             until,
         },
         AppReply::NotYet => p::Outcome::Refused(p::Refusal::Unsupported),
-        AppReply::Unreachable(sent, _) => p::Outcome::Unavailable {
-            why: p::Passing::Unreachable,
-            sent,
-        },
+        AppReply::Unreachable(sent, cause) => cred::outcome(Fault::Upstream(sent, cause)),
         AppReply::Unread => p::Outcome::Unread(p::Unread::Inconsistent),
     };
     Err(end)
@@ -4296,6 +4293,13 @@ mod tests {
             sent: Sent::No,
         });
         assert_eq!(app_end(AppReply::Unreachable(Sent::No, Cause::Down)), down);
+        for cause in [Cause::NotInstalled, Cause::NotAllowed] {
+            assert_eq!(
+                app_end(AppReply::Unreachable(Sent::Maybe, cause)),
+                Err(p::Outcome::Forbidden),
+                "{cause}"
+            );
+        }
         assert_eq!(
             app_end(AppReply::Unread),
             Err(p::Outcome::Unread(p::Unread::Inconsistent))

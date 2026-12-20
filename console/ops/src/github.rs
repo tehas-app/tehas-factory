@@ -1405,9 +1405,17 @@ pub(crate) fn forget_the_mint_refusal(home: &Path) {
 }
 
 /// The line of a mint the upstream refused: the thing asked, the path
-/// and the cause the host gave. Never the token.
+/// and the cause the host gave, with what to do for the two causes a
+/// person mends on the App itself. Never the token.
 fn refused_line(what: &str, why: &str) -> String {
-    format!("tehas: the {what} was not minted through the upstream: {why}")
+    let mend = if why == Cause::NotInstalled.to_string() {
+        "; install the upstream's app on the repository"
+    } else if why == Cause::NotAllowed.to_string() {
+        "; accept the permissions the upstream's app asks for on the repository"
+    } else {
+        ""
+    };
+    format!("tehas: the {what} was not minted through the upstream: {why}{mend}")
 }
 
 /// The settings as the mint reads them: the one upstream reader stays

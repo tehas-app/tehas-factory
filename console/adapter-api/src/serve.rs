@@ -1327,7 +1327,7 @@ impl Peer<'_> {
             Ok(token) => Ok((crate::credential::item(&token), Vec::new())),
             Err(fault) => {
                 if let Fault::Upstream(_, cause) = &fault {
-                    // The named cause rides the unavailable end, as it
+                    // The named cause rides the failed end, as it
                     // does for any request of the call that failed on
                     // the upstream path (10.7).
                     let mut keys = self.desk.clone();
@@ -1595,10 +1595,13 @@ impl Peer<'_> {
                     // that refusal's word says an answer is not to be
                     // had yet, and the cause names the industry beside
                     // the host as the thing to upgrade. A reader that
-                    // does not know the cause passes over it.
+                    // does not know the cause passes over it. A
+                    // forbidden end carries the two causes that refuse
+                    // the ask, which say what a person has to change.
                     let cause = cause
                         .filter(|c| match &outcome {
                             p::Outcome::Unavailable { .. } => true,
+                            p::Outcome::Forbidden => c.refuses(),
                             p::Outcome::Refused(p::Refusal::Unsupported) => *c == Cause::NotServed,
                             _ => false,
                         })

@@ -719,6 +719,56 @@ fn a_refusal_comes_back_as_the_upstream_named_it() {
     assert_eq!(f.accepts(), 1, "one crossing, refused");
 }
 
+/// The gateway's words for an App that is not installed and for one that
+/// may not do this end the cycle's mint forbidden, with the cause that
+/// tells the two apart. Every other word may pass, so it ends
+/// unavailable: forbidden is said of nothing that mends itself.
+#[test]
+fn the_two_refusals_of_the_app_end_the_mint_forbidden_and_no_other_does() {
+    let absent = "the app is not installed on this project";
+    let denied = "the app is installed and may not do this";
+    let down = p::Outcome::Unavailable {
+        why: p::Passing::Unreachable,
+        sent: p::Sent::Maybe,
+    };
+    for (word, outcome, cause) in [
+        ("absent", p::Outcome::Forbidden, absent),
+        ("scope", p::Outcome::Forbidden, denied),
+        ("permissions", p::Outcome::Forbidden, denied),
+        ("code", p::Outcome::Forbidden, denied),
+        ("busy", down.clone(), "upstream busy"),
+        (
+            "destination",
+            down.clone(),
+            "upstream refused the destination",
+        ),
+        (
+            "connect",
+            down.clone(),
+            "upstream could not reach the supplier",
+        ),
+        ("mint", down.clone(), "mint failed"),
+        ("planted words", down.clone(), "upstream error"),
+    ] {
+        let answer = answer_bytes(
+            503,
+            &[("tehas-upstream-error", word)],
+            &mint_body(TOKEN, FUTURE, false),
+        );
+        let (up, f) = Loopback::start(vec![answer]);
+        let rig = Rig::start(Some(up), Some(REPO));
+        let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(UNTIL))
+            .expect("the frame is answered");
+        assert_eq!(
+            end,
+            End::Outcome(outcome, Some(cause.to_string())),
+            "{word}"
+        );
+        assert_eq!(rig.lines(), [format!("mint: {cause}")], "{word}");
+        assert_eq!(f.accepts(), 1, "{word}: asked once");
+    }
+}
+
 /// An answer of the wrong shape mints nothing even at 200: no token for
 /// core, the cause's words alone for the log, and the answer's bytes
 /// held by neither.
