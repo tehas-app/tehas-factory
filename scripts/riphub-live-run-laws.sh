@@ -30,6 +30,8 @@ STUB
 chmod +x "$tmp/bin/systemctl"
 run() { AD_RECORD=$ad_record UNIT_ENV=on PATH="$tmp/bin:$PATH" scripts/riphub-live-run.sh --ledger "$ledger" --record "$record" --record "$ad_record" "$tmp/tarball.tgz" "$(id -un)" "$tmp/root" 2>&1; }
 law() { grep -qxF -- "$1" "$ledger" || { echo "LAW FAIL: $2" >&2; fail=1; }; }
+# One place dates a row, the reader of the record: no step may call the marker by itself.
+if [ "$(grep -cE '^[^#]*mark_ledger "' scripts/riphub-live-run.sh)" != 1 ]; then echo 'LAW FAIL: a second place dates ledger rows' >&2; fail=1; fi
 out=$(run)
 if grep -q 'is not empty' <<<"$out"; then echo 'LAW FAIL: the steps own trees were refused' >&2; fail=1; fi
 law "$(printf 'code-host.law_failed\t')" 'a failed-only method lost its empty day'
