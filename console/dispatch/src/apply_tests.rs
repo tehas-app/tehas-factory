@@ -6175,10 +6175,24 @@ fn a_session_ended_by_a_person_is_closed_and_said() {
 #[test]
 fn a_session_the_poll_finds_over_is_closed_and_asks_for_the_next_poll() {
     let mut t = world();
-    t.apply(json!([{"plan_close": 7, "reason": {"kind": "question-off", "issue": 7}}]));
+    let a = t.apply(json!([{"plan_close": 7, "reason": {"kind": "question-off", "issue": 7}}]));
+    assert_eq!(
+        a.log,
+        vec!["planning #7 ended: its question label was taken off by hand"]
+    );
     assert!(t.writes().contains(&"store plan-end 7 --close".to_string()));
     assert!(Home::new(&t.w.home).state(State::DispatchAgain).exists());
     assert_eq!(t.w.plans_ended, vec![7]);
+}
+
+#[test]
+fn a_session_the_store_would_not_end_is_not_said_to_have_ended() {
+    let mut t = world();
+    t.fail("store", "plan-end 7 --close");
+    let a = t.apply(json!([{"plan_close": 7, "reason": {"kind": "question-off", "issue": 7}}]));
+    assert_eq!(a.log.len(), 1, "{:?}", a.log);
+    assert!(a.log[0].contains("could not be ended on the state store"));
+    assert!(t.w.plans_ended.is_empty());
 }
 
 #[test]

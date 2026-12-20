@@ -1065,8 +1065,8 @@ workspace, with no ask:
   the one before, 3 tries at most, all within an hour of the failure.
 - A try that opens the draft removes the record and comments
   `<!-- tehas:finish issue=<n> result=opened by=poll -->` with its URL. The
-  issue keeps `needs-human-attention`, as after an ask: the draft's gate did
-  not pass.
+  issue keeps `needs-human-attention`, as after an ask: the finish rebased the
+  draft's branch onto the default branch and ran no gate after that.
 - A try that does not end within 600 seconds is counted. A refusal, whatever
   its words, the third try failed, or the hour over, stops the tries. The
   issue is told once, with
@@ -1272,7 +1272,8 @@ run, or when the issue is closed or loses `tehas:question`. The first two
 remove the factory's labels from the issue, `needs-human-attention` included,
 and say so in one comment. To plan again, apply `tehas:plan` again. A session
 ends on a lost label only when the issue's own history says `tehas:question`
-came off. A session whose issue never carried `tehas:question` is not ended by
+came off, and the poll's log says so:
+`planning #N ended: its question label was taken off by hand`. A session whose issue never carried `tehas:question` is not ended by
 tehas: a person ends it by closing the issue. One whose issue the poll could
 not read stays open until a later poll reads it.
 
@@ -1708,7 +1709,9 @@ exits 78.
   held: nothing of it is started, stopped, removed, finished or written to,
   the log says `skip #N: it could not be read this poll (...)` once, and the
   poll decides the rest. So a cycle is never given up on a guess and holds its
-  slot until a later poll can read its issue. When the decision itself ends in
+  slot until a later poll can read its issue. An issue it cannot read counts
+  toward `TEHAS_MAX_AWAITING` only when this host knows a cycle or a pull
+  request of it. When the decision itself ends in
   an error, the poll applies only what ends work for a reason it read that
   poll: the stops, the removals of what a cycle left, the closes of planning
   sessions and the removals of containers no cycle holds. Nothing starts, no
