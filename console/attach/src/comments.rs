@@ -147,7 +147,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str, link: Option<&WebLink>) -> 
         }
         // GitHub keeps a pull request's conversation comment as an issue
         // comment, and the old record names no pull request.
-        let url = tehas_core::forge::issue_comment_url(repo, id);
+        let url = issue_comment_url(repo, id);
         if !URL.is_match(&url) {
             return None;
         }
@@ -279,6 +279,12 @@ pub fn blob(record: &Value, issue: u64, repo: &str, link: Option<&WebLink>) -> O
         items.remove(0);
         dropped += 1;
     }
+}
+
+/// The API's address of an issue comment of `repo` (`owner/name`). A pull
+/// request's conversation comment is an issue comment too.
+fn issue_comment_url(repo: &str, id: u64) -> String {
+    format!("https://api.github.com/repos/{repo}/issues/comments/{id}")
 }
 
 #[cfg(test)]
@@ -681,6 +687,14 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_comment_url_is_the_api_one() {
+        assert_eq!(
+            issue_comment_url("acme/widget", 7),
+            "https://api.github.com/repos/acme/widget/issues/comments/7"
+        );
+    }
+
+    #[test]
     fn a_record_of_before_gives_its_pull_request_comments_as_issue_comments() {
         let old = [bare("pr-comment:7", "alice", "x")];
         let b = of("reply", &old).unwrap();
@@ -691,11 +705,11 @@ mod tests {
                 7,
                 "alice",
                 "2026-11-03T09:00:00Z",
-                &tehas_core::forge::issue_comment_url("acme/widget", 7),
+                &issue_comment_url("acme/widget", 7),
                 "x"
             )
         );
-        let url = tehas_core::forge::issue_comment_url("acme/widget", 7);
+        let url = issue_comment_url("acme/widget", 7);
         assert_eq!(
             b.text,
             format!(

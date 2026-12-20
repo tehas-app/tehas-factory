@@ -5,9 +5,8 @@
 
 The constructions that can start a process are few by name, and a new one
 is a decision, not a detail: `Command::new` (the core's own road, and the
-kill of a bounded call), `Child::start` (the adapter's child host), the
-run roads `call::run...` and the bounded runner `Bounded` (every gh of
-today rides one of these). The check reads the Rust files of the shipped
+kill of a bounded call), `Child::start` (the adapter's child host) and the
+run roads `call::run...`. The check reads the Rust files of the shipped
 programs, counts the construction lines each file holds outside its tests,
 and names the files against the pinned table `.tehas/start-list.toml`,
 which holds the count and one line of why for each:
@@ -27,10 +26,8 @@ a file stays out when its name carries `tests` as a path part or ends
 executables) or `_tests.rs`, or it stands under `xtask/`; when its module
 declaration in another file carries the `#[cfg(test)]` gate, it is a test
 whole; and within a read file, its `#[cfg(test)]` regions are skipped
-whole. A `Body::Bounded` of the http wire is a size and not core's bounded
-runner, and a `Bounded(` of an enum is a variant. The shell of the release
-is not a Rust road; its gh words stay under the ratchet rows of the
-architecture test.
+whole. The shell of the release is not a Rust road; its gh words stay
+under the ratchet rows of the architecture test.
 
 Exit: 0 when the files and counts the check measures are the files and
 counts of the table, 1 otherwise. With --list the found files print with
@@ -43,15 +40,12 @@ import tomllib
 from pathlib import Path
 
 # The constructions, each with the name the check says for it. A line
-# comment is stripped before the match, so a doc naming Bounded does not
+# comment is stripped before the match, so a doc naming one does not
 # pin a file; a trailing comment can, and its file answers with its why.
 CONSTRUCTIONS = [
     re.compile(r"\bCommand::new\b"),
     re.compile(r"\bChild::start\b"),
     re.compile(r"\bcall::run\b|\bcall::run_"),
-    # Core's bounded runner only: a `Body::Bounded` of the http wire is
-    # a size, and a `Bounded(` of an enum is a variant, not the runner.
-    re.compile(r"(?<!Body::)\bBounded\b(?!\s*\()"),
 ]
 
 TABLE = ".tehas/start-list.toml"

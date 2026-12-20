@@ -1766,20 +1766,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The host the finish built without the tool refuses a call that names
-    /// it, in the words the host has always used for a tool that is not
-    /// there. The test names the tool by the word core owns.
-    #[test]
-    fn a_served_host_built_without_the_tool_refuses_a_call_that_names_it() {
-        let dir = temp("served-no-tool-call");
-        let mut host = super::finish::Live::on_path(&toolless_path(&dir))
-            .expect("the tool's absence is no refusal");
-        let d = super::finish::Host::run(&mut host, tehas_core::forge::GH, &[], &dir);
-        assert!(!d.ok(), "{d:?}");
-        assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// The verb's exit of a refused remote is the configuration error;
     /// every other why ends on the plain 1 it has always had.
     #[test]

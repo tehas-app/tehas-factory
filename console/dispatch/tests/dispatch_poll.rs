@@ -173,8 +173,7 @@ fn a_poll_takes_the_ask_for_it_and_a_dry_run_leaves_it() {
     drop(s);
 }
 
-// A poll's runner keeps only a status and the words of its list from what
-// gh printed (`why` of `core/src/forge.rs`), so the named 403 and the ones
-// carrying limit headers can only be armed on the adapter's scripted
-// answers: the cases are pinned there, beside `outcome_queue_read` in
-// `github/src/tickets.rs` and on `list` in `github/tests/ticket.rs`.
+// The named 403 and the ones carrying limit headers can only be armed on the
+// adapter's scripted answers: the cases are pinned there, beside
+// `outcome_queue_read` in `github/src/tickets.rs` and on `list` in
+// `github/tests/ticket.rs`.
