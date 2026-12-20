@@ -86,7 +86,11 @@ fn upstream_off_at(
     get: &dyn Fn(&str) -> String,
 ) -> String {
     let part = plugins_part(account(user), get, " --upstream direct");
-    worded(stands, address, now, &part, Some(part_at(to, &part)))
+    // One line: where the part of the version that runs is refused or fails,
+    // the part of `to` is not reached, and the drop in keeps nothing stale
+    // behind a unit that looks done.
+    let both = format!("{part} && {}", part_at(to, &part));
+    worded(stands, address, now, &both, None)
 }
 
 /// Root's step on the way back to a 2.1: what the plugins part of this version
@@ -359,33 +363,74 @@ mod tests {
         // the plugins part of the version gone back to, with the upstream off.
         // The part of the version that runs comes first, so that its drop in
         // loses the upstream's credentials, then the part of the version gone
-        // back to.
+        // back to, on the same line.
         let part = "plugins boss --repo acme/widget --upstream direct";
         let now = || Some("v2.2.0".to_string());
+        let address = || Some("https://git.example/acme/tehas".to_string());
         for stands in [Stands::Nothing, Stands::Copy] {
-            let address = Some("https://git.example/acme/tehas".to_string());
+            let said = upstream_off_at(&stands, address(), now(), "v2.1.4", "boss", &get);
+            let both = format!("{part} && {}", part_at("v2.1.4", part));
             assert_eq!(
-                upstream_off_at(&stands, address.clone(), now(), "v2.1.4", "boss", &get),
-                worded(&stands, address, now(), part, Some(part_at("v2.1.4", part))),
+                said,
+                worded(&stands, address(), now(), &both, None),
                 "{stands:?}"
             );
+            assert_eq!(said.lines().count(), 2, "{said}");
         }
         let said = upstream_off_at(&Stands::Nothing, None, now(), "v2.1.4", "Not A Name", &get);
-        let lines: Vec<&str> = said.lines().collect();
-        assert_eq!(lines.len(), 3, "{said}");
-        let direct =
-            "/opt/tehas/bootstrap.sh plugins ACCOUNT_NAME --repo acme/widget --upstream direct";
-        assert!(
-            lines[1].ends_with(&format!(" checkout --detach v2.2.0 && sudo {direct}")),
+        let named = "plugins ACCOUNT_NAME --repo acme/widget --upstream direct";
+        let both = format!("{named} && {}", part_at("v2.1.4", named));
+        assert_eq!(
+            said.lines().nth(1),
+            Some(format!("  {}", part_at("v2.2.0", &both)).as_str()),
             "{said}"
         );
-        assert!(
-            lines[2].ends_with(&format!(" checkout --detach v2.1.4 && sudo {direct}")),
-            "{said}"
-        );
-        // A version that cannot be named is left for the person to fill in.
-        let said = upstream_off_at(&Stands::Copy, None, None, "v2.1.4", "boss", &get);
-        assert!(said.contains(" checkout --detach VERSION && "), "{said}");
+    }
+
+    /// The line as a shell runs it, with root's commands stood in for: a
+    /// first part that is refused leaves the part of the version gone back to
+    /// unreached, and one that passes reaches it.
+    #[test]
+    fn a_refused_first_part_leaves_the_part_of_the_version_gone_back_to_unreached() {
+        let get = |_: &str| String::new();
+        let d = dir("root-chain");
+        let calls = d.0.join("calls");
+        let run = |now: Option<String>| {
+            let said = upstream_off_at(&Stands::Copy, None, now, "v2.1.4", "boss", &get);
+            let line = said
+                .lines()
+                .nth(1)
+                .unwrap_or_default()
+                .trim()
+                .replace("sudo ", "run ");
+            let _ = fs::remove_file(&calls);
+            let script = format!(
+                "run() {{ echo \"$*\" >>'{}'; case \"$*\" in *VERSION*|*v9.9.9*) return 1;; esac; }}\n{line}\n",
+                calls.display()
+            );
+            let ok = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .status()
+                .unwrap();
+            (ok.success(), fs::read_to_string(&calls).unwrap_or_default())
+        };
+        for refused in [None, Some("v9.9.9".to_string())] {
+            let (ok, calls) = run(refused);
+            assert!(!ok, "{calls}");
+            assert!(
+                !calls.contains("v2.1.4"),
+                "the part of v2.1.4 was reached: {calls}"
+            );
+            assert!(!calls.contains("bootstrap.sh"), "{calls}");
+        }
+        let (ok, calls) = run(Some("v2.2.0".to_string()));
+        assert!(ok, "{calls}");
+        let order: Vec<&str> = calls.lines().collect();
+        assert_eq!(order.len(), 4, "{calls}");
+        assert!(order[0].ends_with("checkout --detach v2.2.0"), "{calls}");
+        assert!(order[2].ends_with("checkout --detach v2.1.4"), "{calls}");
+        assert!(order[3].ends_with("--upstream direct"), "{calls}");
     }
 
     #[test]

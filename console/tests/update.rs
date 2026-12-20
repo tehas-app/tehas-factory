@@ -1996,10 +1996,12 @@ fn a_factory_behind_an_upstream_is_not_taken_below_2_2_and_is_told_who_does_it()
             let r = h.update(args);
             assert_eq!(r.rc, 78, "{args:?}: {}", r.out);
             has(&r.out, "nothing was changed");
-            has(
-                &r.out,
-                &format!("industry factory upgrade <project> --tag {to}"),
-            );
+            // Below v2.0.0 no industry takes it, so no command of one is named.
+            let way = match to {
+                "v1.4.1" => "no industry takes a factory below v2.0.0".to_string(),
+                _ => format!("industry factory upgrade <project> --tag {to}"),
+            };
+            has(&r.out, &way);
             stands(&r);
         }
     }
