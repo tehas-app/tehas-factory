@@ -1525,7 +1525,9 @@ fn the_draft_s_words_name_the_issue_the_stopped_cycle_and_the_gate() {
     assert!(b.starts_with("Fixes #7."), "{b}");
     assert!(b.contains("a flaky test"), "{b}");
     assert!(
-        b.contains("Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"),
+        b.contains(
+            "Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"
+        ),
         "{b}"
     );
     assert!(!b.contains("did not pass"), "{b}");
