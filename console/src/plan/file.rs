@@ -330,7 +330,10 @@ mod tests {
             asked("Caf\u{e9} menu: don't count [old] parts, twice \u{2014} or 50%"),
             "menu: count parts, twice"
         );
-        assert_eq!(asked("Status does not show (all) items AND tasks"), "Status does show items tasks");
+        assert_eq!(
+            asked("Status does not show (all) items AND tasks"),
+            "Status does show items tasks"
+        );
         assert_eq!(asked(TITLE), TITLE);
         assert_eq!(asked("\u{e9}t\u{e9} - [x]"), "");
     }
