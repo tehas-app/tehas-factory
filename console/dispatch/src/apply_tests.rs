@@ -6188,6 +6188,36 @@ fn a_tick_to_close_files_the_plan_and_closes_the_original() {
     );
 }
 
+/// The document of a turn that settled a lost filing answer, as the console
+/// writes it: no question, the found plan filed, and the kept wish to close.
+/// One step applies it and closes the original exactly once.
+#[test]
+fn a_settled_filing_closes_the_original_once() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    let link = "https://fake.test/example-owner/example-product/t/9";
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": format!("Filed {link}: Faster search."),
+            "question": null, "filed": [link], "close": true}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.calls();
+    let closes = w
+        .iter()
+        .filter(|c| {
+            c.contains(&sent(&tehas_ports::Write::Close {
+                ticket: key(7),
+                reason: tehas_ports::CloseReason::NotPlanned,
+            }))
+        })
+        .count();
+    assert_eq!(closes, 1, "{w:?}");
+}
+
 /// The answer never guesses: with the tick to close, a filed plan whose
 /// section still names more work leaves the original open, and says why.
 #[test]
