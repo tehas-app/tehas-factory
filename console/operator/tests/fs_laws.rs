@@ -753,10 +753,13 @@ fn a_viewer_run_cannot_write_state() {
 
 /// Each host function of `fs` answers `timeout` at its deadline and the
 /// run keeps its own end: the port holds every call for six seconds, so
-/// only the deadline can free the run by then.
+/// only the deadline can free the run by then. On a slow host the run's own
+/// end can come first; `make` hands that error on, and it is as right.
 fn cut_at_deadline<R: std::fmt::Debug>(
     name: &str,
-    make: impl FnOnce(&mut Exports<'_, Host<Bundle<Slow, Lines>>>) -> Result<R, Error>,
+    make: impl FnOnce(
+        &mut Exports<'_, Host<Bundle<Slow, Lines>>>,
+    ) -> wasmtime::Result<(Result<R, Error>,)>,
 ) {
     let short = Limits {
         time: Duration::from_millis(250),
@@ -770,10 +773,10 @@ fn cut_at_deadline<R: std::fmt::Debug>(
         },
         Grants::new(wide()),
         short,
-        move |e| Ok(make(e)),
+        make,
     );
     match &ended {
-        Ok(answer) => assert_named(answer, "timeout"),
+        Ok((answer,)) => assert_named(answer, "timeout"),
         Err(Ended::Trapped(Cause::Time)) => {}
         other => panic!("{name} did not answer its timeout: {other:?}"),
     }
@@ -786,27 +789,29 @@ fn cut_at_deadline<R: std::fmt::Debug>(
 
 #[test]
 fn fs_read_is_cut_at_its_deadline() {
-    cut_at_deadline("fs.read", |e| read(e, "/out/a"));
+    cut_at_deadline::<Vec<u8>>("fs.read", |e| e.call("fs-read", ("/out/a",)));
 }
 
 #[test]
 fn fs_list_is_cut_at_its_deadline() {
-    cut_at_deadline("fs.list", |e| list(e, "/out", false));
+    cut_at_deadline::<Vec<Entry>>("fs.list", |e| e.call("fs-list", ("/out", false)));
 }
 
 #[test]
 fn fs_stat_is_cut_at_its_deadline() {
-    cut_at_deadline("fs.stat", |e| stat(e, "/out/a"));
+    cut_at_deadline::<FileStat>("fs.stat", |e| e.call("fs-stat", ("/out/a",)));
 }
 
 #[test]
 fn fs_write_is_cut_at_its_deadline() {
-    cut_at_deadline("fs.write", |e| write(e, "/out/a", b"x"));
+    cut_at_deadline::<()>("fs.write", |e| {
+        e.call("fs-write", ("/out/a", b"x".as_slice()))
+    });
 }
 
 #[test]
 fn fs_remove_is_cut_at_its_deadline() {
-    cut_at_deadline("fs.remove", |e| remove(e, "/out/a"));
+    cut_at_deadline::<()>("fs.remove", |e| e.call("fs-remove", ("/out/a",)));
 }
 
 #[test]
