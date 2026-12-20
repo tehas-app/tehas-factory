@@ -2624,7 +2624,7 @@ it, in the constants of `exit::remote`:
 | Status | When |
 | --- | --- |
 | 0 | The cycle is stopped and its leftovers are gone, or there was nothing to do |
-| 1 | The cycle still holds its lock, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, or the state store could not be read or written |
+| 1 | The cycle still holds its lock, a stop or a removal failed, the number is not an issue (a pull request's, or no item's), the label could not be read or taken off, `needs-human-attention` could not be put on, or the state store could not be read or written |
 | 64 | No issue number, one that is not a positive number, or an argument it does not know |
 | 78 | The settings are missing or malformed, or the state store is not installed or cannot be used |
 

@@ -176,7 +176,7 @@ impl SiteView {
         match (&self.inner.keys, self.until) {
             (None, _) => Vec::new(),
             (Some(keys), None) => keys.resolved(None),
-            (Some(keys), Some(_)) => self.names.of(keys.as_ref(), what, self.stamp_wait()),
+            (Some(keys), Some(_)) => self.names.of(keys.as_ref(), what, || self.stamp_wait()),
         }
     }
 

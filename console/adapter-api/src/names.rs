@@ -96,8 +96,14 @@ impl Names {
     /// is waited for twice in a view, not at each handle.
     ///
     /// The lock is held over the wait: a question beside this one takes
-    /// its answer, and both end at the one deadline of the view.
-    pub(crate) fn of(&self, keys: &dyn Lender, what: For, within: Option<Duration>) -> Resolved {
+    /// its answer, and both end at the one deadline of the view, since
+    /// `within`, the time that is left, is read once the lock is taken.
+    pub(crate) fn of(
+        &self,
+        keys: &dyn Lender,
+        what: For,
+        within: impl Fn() -> Option<Duration>,
+    ) -> Resolved {
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if held.as_ref().is_some_and(|r| r.began.elapsed() >= KEPT) {
             *held = None;
@@ -105,12 +111,12 @@ impl Names {
         match held.as_mut() {
             None => {
                 let began = Instant::now();
-                let got = keys.resolved(within);
+                let got = keys.resolved(within());
                 held.insert(Round { began, got }).got.clone()
             }
             Some(round) => {
                 if what == For::Call {
-                    let more = keys.missing(&round.got, within);
+                    let more = keys.missing(&round.got, within());
                     round.got.extend(more);
                 }
                 round.got.clone()
@@ -183,10 +189,10 @@ mod tests {
     fn a_failed_answer_is_asked_again_by_the_call() {
         let keys = Scripted::of(&[&[], &[API, FILES]]);
         let names = Names::default();
-        assert!(names.of(&keys, For::Handle, None).is_empty());
-        assert!(names.of(&keys, For::Handle, None).is_empty());
-        assert_eq!(names.of(&keys, For::Call, None), list(&[API, FILES]));
-        assert_eq!(names.of(&keys, For::Call, None), list(&[API, FILES]));
+        assert!(names.of(&keys, For::Handle, || None).is_empty());
+        assert!(names.of(&keys, For::Handle, || None).is_empty());
+        assert_eq!(names.of(&keys, For::Call, || None), list(&[API, FILES]));
+        assert_eq!(names.of(&keys, For::Call, || None), list(&[API, FILES]));
         assert_eq!(keys.asked().len(), 2, "once for the handles, once more");
     }
 
@@ -196,10 +202,10 @@ mod tests {
     fn a_silent_name_is_asked_again_alone() {
         let keys = Scripted::of(&[&[API], &[], &[FILES]]);
         let names = Names::default();
-        assert_eq!(names.of(&keys, For::Handle, None), list(&[API]));
-        assert_eq!(names.of(&keys, For::Handle, None), list(&[API]));
-        assert_eq!(names.of(&keys, For::Call, None), list(&[API]));
-        assert_eq!(names.of(&keys, For::Call, None), list(&[API, FILES]));
+        assert_eq!(names.of(&keys, For::Handle, || None), list(&[API]));
+        assert_eq!(names.of(&keys, For::Handle, || None), list(&[API]));
+        assert_eq!(names.of(&keys, For::Call, || None), list(&[API]));
+        assert_eq!(names.of(&keys, For::Call, || None), list(&[API, FILES]));
         let again = vec!["files.example"];
         assert_eq!(keys.asked(), [TWO.to_vec(), again.clone(), again]);
     }
@@ -211,13 +217,31 @@ mod tests {
         let moved = ("api.example", "192.0.2.9");
         let keys = Scripted::of(&[&[API, FILES], &[moved, FILES]]);
         let names = Names::default();
-        assert_eq!(names.of(&keys, For::Call, None), list(&[API, FILES]));
+        assert_eq!(names.of(&keys, For::Call, || None), list(&[API, FILES]));
         let mut held = names.0.lock().unwrap();
         let round = held.as_mut().expect("the answer is kept");
         round.began = round.began.checked_sub(KEPT).expect("a clock that old");
         drop(held);
-        assert_eq!(names.of(&keys, For::Handle, None), list(&[moved, FILES]));
+        assert_eq!(names.of(&keys, For::Handle, || None), list(&[moved, FILES]));
         assert_eq!(keys.asked().len(), 2);
+    }
+
+    /// The time that is left is read once the lock is taken, at the first
+    /// question and at the one for a silent name: a question that waited for
+    /// another one does not go on with the time it had before.
+    #[test]
+    fn the_time_left_is_read_under_the_lock() {
+        let keys = Scripted::of(&[&[API], &[FILES]]);
+        let names = Names::default();
+        let read = std::cell::Cell::new(0);
+        let within = || {
+            assert!(names.0.try_lock().is_err(), "read before the lock");
+            read.set(read.get() + 1);
+            None
+        };
+        names.of(&keys, For::Handle, within);
+        names.of(&keys, For::Call, within);
+        assert_eq!((read.get(), keys.asked().len()), (2, 2));
     }
 
     /// Two lenders of the same names share nothing.
@@ -226,9 +250,9 @@ mod tests {
         let other = ("api.example", "192.0.2.9");
         let (one, two) = (Scripted::of(&[&[API]]), Scripted::of(&[&[other]]));
         let (of_one, of_two) = (Names::default(), Names::default());
-        assert_eq!(of_one.of(&one, For::Handle, None), list(&[API]));
-        assert_eq!(of_two.of(&two, For::Handle, None), list(&[other]));
-        assert_eq!(of_one.of(&one, For::Handle, None), list(&[API]));
+        assert_eq!(of_one.of(&one, For::Handle, || None), list(&[API]));
+        assert_eq!(of_two.of(&two, For::Handle, || None), list(&[other]));
+        assert_eq!(of_one.of(&one, For::Handle, || None), list(&[API]));
     }
 
     /// The tests' resolver gives every name its one address, after its
