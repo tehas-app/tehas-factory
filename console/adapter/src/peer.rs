@@ -328,6 +328,24 @@ mod tests {
         }
     }
 
+    /// The unit may name the login user's own uid as the agent's. A
+    /// process of that uid without the instance's group then opens the
+    /// agent's socket alone: the service's check refuses it by its group.
+    #[test]
+    fn an_agent_of_the_login_users_uid_opens_its_own_socket_alone() {
+        let agent = Cred {
+            uid: 2002,
+            gid: 2002,
+        };
+        assert_eq!(accepts(&agent, &Peer::Own { uid: 2002 }, ""), Ok(()));
+        for group_text in ["", "tehas-ad-i:x:2102:", "tehas-ad-i:x:2102:other"] {
+            assert!(
+                accepts(&agent, &peer(), group_text).is_err(),
+                "the uid alone opens no service socket: {group_text:?}"
+            );
+        }
+    }
+
     /// A child serves its own account alone: an equal uid is the peer,
     /// root is admitted beside it as DS2's F-WIRE has it, and no other
     /// uid is a peer whatever its group. The group text of the service

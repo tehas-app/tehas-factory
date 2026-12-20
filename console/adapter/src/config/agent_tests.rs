@@ -111,6 +111,32 @@ fn the_host_holds_an_agent_socket_where_the_unit_named_the_uid() {
     assert_eq!(setting(&|_| Some(" \t ".to_string()), AGENT_UID), None);
 }
 
+/// The agent's uid may be the login user's own: the host loads, and each
+/// socket keeps its own check, the group's on the five and the uid's on
+/// the agent's.
+#[test]
+fn the_agents_uid_may_be_the_login_users_own() {
+    let run = temp();
+    let inner = happy(&run, "0a1b2c3d");
+    let lookup = |name: &str| match name {
+        AGENT_UID => Some(own().to_string()),
+        _ => inner(name),
+    };
+    let cfg = load(&lookup, own(), &passwd(), "").expect("the host loads");
+    assert_eq!(cfg.agent.expect("the unit named the uid").uid, own());
+    let crate::peer::Peer::Login {
+        login_uid,
+        group_gid,
+        ..
+    } = cfg.peer
+    else {
+        panic!("the five are the login user's");
+    };
+    let sock = fs::metadata(&cfg.sock_dir).expect("the socket directory");
+    assert_eq!(login_uid, own());
+    assert_eq!(group_gid, std::os::unix::fs::MetadataExt::gid(&sock));
+}
+
 /// A word of the agent's uid that is no uid stops the host at the load,
 /// before it binds, fetches or writes anything, and names the setting:
 /// never is such a word read as unset, which would bind no socket where
