@@ -124,7 +124,13 @@ this is the order and where to stop.
    through the adapter host, and its unit and the files of the tehas
    account are root's to write: the installer ran that part before there
    was an instance. When they are missing, setup starts no dispatcher and
-   its last line is the command. Show it to your person, who runs it as
+   its last line is the command. The unit is asked by the same name and
+   place install.sh asks it by: `tehas-ad-<id>.service` under the host's
+   `/etc/systemd/system`, the id the record of the instance under
+   `/etc/tehas/instances` names it by. Where the adapter host's program
+   does not stand in `~/tehas/libexec`, no host of the adapter belongs to
+   the instance and setup says nothing of the unit. Show it to your
+   person, who runs it as
    root. The running session does not have the new group yet, so your
    person logs out and in again, or reboots, before the socket can be
    opened; a second run of setup then starts the dispatcher. Until that
