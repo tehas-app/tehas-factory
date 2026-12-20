@@ -2016,6 +2016,38 @@ fn a_factory_behind_an_upstream_is_not_taken_below_2_2_and_is_told_who_does_it()
 }
 
 #[test]
+fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
+    if release_arch().is_none() {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    }
+    let mut h = Host::new("back-industry");
+    instance_from_release(&mut h, UPSTREAM);
+    host_at_release(&h, "v2.2.0");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    release_tree(&h.home.join("versions/v2.1.4"), "v2.1.4");
+    let _site = h.serve_site(&release_world("v2.2.0", "v2.1.4", "t", b"t"));
+    // The industry runs this very command, with the lines its settings give:
+    // while they name the pair it is refused, so the pair comes first.
+    let r = h.update(&["--to", "v2.1.4"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    let pair = r.out.find(
+        "take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml",
+    );
+    let command = r
+        .out
+        .find("industry factory upgrade <project> --tag v2.1.4");
+    assert!(pair.is_some() && pair < command, "{}", r.out);
+    // With the pair out, the industry pushes an instance without the lines.
+    instance_from_release(&mut h, &[]);
+    let r = h.update(&["--to", "v2.1.4"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.1.4");
+    assert_eq!(h.calls("install").trim_end(), "install v2.1.4");
+}
+
+#[test]
 fn a_release_not_whole_is_refused_before_the_switch_and_a_2_1_is_gone_back_to_as_before() {
     if release_arch().is_none() {
         eprintln!("SKIP: this machine has no tehas release to download");

@@ -302,7 +302,12 @@ tables or its kit is refused with 78 before `current` moves, and by its
 a checkout, and a version before 2.2 that `--to` goes back to, are not held to
 this. `--to` a version before 2.2 is refused with 78, with nothing changed,
 where `instance.env` names an upstream: the industry of that factory takes it
-back, with `industry factory upgrade <project> --tag <version>`.
+back. On the industry's host, first take `adapter_client_cert` and
+`adapter_client_key` out of `factories/<project>/factory.toml`, then run
+`industry factory upgrade <project> --tag <version>`. That command runs this
+same update on the factory. While the two settings are there it pushes the
+upstream's lines first, so it ends with the same 78 and leaves the factory
+drained; with the two out, run it again and it goes on.
 
 `~/tehas/state/update-hold` stops a plain `tehas update`. `--to` names its
 version and runs with the hold there.

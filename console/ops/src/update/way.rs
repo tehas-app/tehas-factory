@@ -98,10 +98,12 @@ pub(crate) fn whole(tree: &Path, target: &str) -> Result<(), (u8, String)> {
     ))
 }
 
-/// Why a factory that names an upstream does not go to `to` by itself, None
-/// for a version that it can.
+/// Why a factory that names an upstream does not go to `to`, None for a
+/// version that it can. Its industry runs this same update and pushes the
+/// upstream's lines before it for as long as its settings name the client
+/// pair, so the pair goes out first.
 pub(super) fn back(to: &str) -> Option<String> {
-    below(to).then(|| format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\ntehas update: on the host of the industry: industry factory upgrade <project> --tag {to}"))
+    below(to).then(|| format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\ntehas update: on the host of the industry, first take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml, then run: industry factory upgrade <project> --tag {to}\ntehas update: with the two still there that command pushes the upstream again and ends here too, and leaves the factory drained; run it again once they are out"))
 }
 
 #[cfg(test)]
