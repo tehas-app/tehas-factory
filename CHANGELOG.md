@@ -19,6 +19,18 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.1.4 (2026-12-20)
+
+A patch of tehas 2.1 with one fix, for instances that run read-only. It pairs with tehas-industry v2.1.3.
+
+### Changes
+
+- The guard of a read-only instance (`TEHAS_READ_ONLY=on`) reads the arguments of `gh api` more strictly, on the host and in a cycle's container. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run and ends with exit 64 and a line that says why: one with a flag the guard does not know, for example, or with a header that carries a login. A call known to write is refused as before, with exit 0, unless it carries a header that does not pass: then it ends with exit 64 too. The ordinary reads run as before. A read that names a preview (`-p`, `--preview`) now runs too. An instance that is not read-only is unchanged.
+
+### Adopter action
+
+None.
+
 ## v2.1.3 (2026-12-17)
 
 The last planned patch of tehas 2.1: the 2.1 line takes critical fixes only after it. It pairs with tehas-industry v2.1.3.

@@ -77,6 +77,9 @@ const FORBIDDEN: &str = "HTTP 403: rate limit exceeded";
 /// does not know, each named once here.
 const WOULD_WRITE: &str = "read-only: would gh issue comment o/r#7";
 const WOULD_UNKNOWN: &str = "read-only: would gh workflow run";
+/// The line of an api call that host cannot account for.
+const HELD: &str =
+    "read-only: would gh api repos/o/r; not run, this guard cannot account for every word of it";
 
 struct Shim {
     t: TestDir,
@@ -299,6 +302,31 @@ fn a_read_only_host_refuses_a_command_it_does_not_know_by_its_first_words() {
     );
     assert_eq!(s.calls().len(), 0);
     assert!(!s.log.exists());
+}
+
+#[test]
+fn a_read_only_host_ends_64_on_an_api_call_it_cannot_account_for() {
+    let s = Shim::new("held");
+    let home = s.t.join("home");
+    let call = ["api", "repos/o/r", "--verbose"];
+    let o = s.run(
+        &call,
+        &[
+            ("TEHAS_READ_ONLY", "1"),
+            ("TEHAS_HOME", home.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(64));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), format!("{HELD}\n"));
+    assert_eq!(s.calls().len(), 0);
+    assert!(!s.log.exists());
+    let kept = fs::read_to_string(Home::new(&home).state(State::ReadOnlyLog)).unwrap();
+    assert!(kept.ends_with(&format!("\t{HELD}\n")), "{kept:?}");
+    // Without the setting the same call goes to gh as before.
+    let o = s.run(&call, &[("GH_OUT", "the answer"), ("TEHAS_GH_RETRY", "0")]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(s.calls(), ["api repos/o/r --verbose ".to_string()]);
 }
 
 #[test]

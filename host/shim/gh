@@ -20,8 +20,9 @@
 # at all: it says `read-only: would gh <kind> <repo>#<n>` and exits 0. Without
 # a console that can be run the shim then runs nothing, not even a read.
 #
-# Exit: gh's own; 0 for a write a read-only instance refused; 1 when no token
-# could be had (tehasbot github-token says why), or read-only with no console.
+# Exit: gh's own; 0 for a write a read-only instance refused; 64 for an api call
+# it held, since the console cannot account for it; 1 when no token could be had
+# (tehasbot github-token says why), or read-only with no console.
 set -uo pipefail
 
 home=${TEHAS_HOME:-$HOME/tehas}
