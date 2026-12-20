@@ -13,7 +13,8 @@
 #   tehas-ask comment <no>            --body-file <file|-> [--project <p>]
 #
 # The answer's out and err are printed as the host gave them, and its
-# status comes back. The host is waited for TEHAS_RELAY_WAIT seconds [120];
+# status comes back. The host is waited for TEHAS_RELAY_WAIT seconds [120],
+# and ends its own calls inside them (ANSWER_BY in relay.rs);
 # TEHAS_RELAY_DIR names the relay directory and is the test's seam.
 #
 # Exit: the host's answer status; 69 when the container has no relay
@@ -120,7 +121,7 @@ n=0
 until [ -e "$res/done" ]; do
   if [ "$n" -ge "$wait" ]; then
     rm -rf "$req"
-    say "the host did not answer the relay"
+    say "the host did not answer the relay: whether it wrote is not known, read the issues before you ask again"
     exit 1
   fi
   sleep 1

@@ -183,7 +183,7 @@ t_case "no answer within the wait ends 1, names it, and leaves the request"
 ask_reset
 ask_ask "comment 3 --body-file '$T/x.md'"
 t_eq "$t_rc" 1
-t_eq "$(cat "$T/ask.err")" "tehas-ask: the host did not answer the relay"
+t_eq "$(cat "$T/ask.err")" "tehas-ask: the host did not answer the relay: whether it wrote is not known, read the issues before you ask again"
 t_eq "$(ls -A "$relay")" ""
 
 t_case "the answer path: out and err print and the status passes through"

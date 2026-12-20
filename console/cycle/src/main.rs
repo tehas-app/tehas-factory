@@ -657,14 +657,15 @@ fn ports_site() -> tehas_ports::Got<Arc<dyn tehas_ports::Site>> {
 
 /// The relay's blueprints write handle, from the operator's site. The
 /// operator's adapter answers the handle and the runner is never asked for:
-/// no token of the relay crosses the socket.
+/// no token of the relay crosses the socket. Its calls end by `until`.
 fn writes(
     _home: &Path,
     _repo: &str,
+    until: tehas_ports::At,
     _gh: Box<dyn tehas_core::forge::GhRunner>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let site = ports_site()?;
+    let site = ports_site()?.until(until);
     let writes: Box<dyn tehas_ports::BlueprintWrites> =
         site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("relay"))?;
     Ok(writes)
@@ -1497,6 +1498,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A minute from now, the time a relayed write is given here.
+    fn soon() -> tehas_ports::At {
+        tehas_ports::At::new(tehas_core::time::now() + 60)
+    }
+
+    /// The time of a relayed request goes to the site as the deadline.
+    #[test]
+    fn the_relays_calls_carry_the_time_of_their_request() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("home");
+        let repo = "acme/relay-until".to_string();
+        *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+            repo: repo.clone(),
+            inner: Arc::new(FakeSite::new(&World::new())),
+        }));
+        writes(&home, &repo, soon(), Box::new(NoRun)).expect("the handle");
+        assert!(opened(&repo).contains(&"until"));
+        clear();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The variables of a case, the home, and whether the adapter is taken.
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a PathBuf, bool);
 
@@ -1650,7 +1673,7 @@ mod tests {
         clear();
         let home = temp("nosite");
         let got = [
-            writes(&home, REPO, Box::new(NoRun)).map(|_| ()),
+            writes(&home, REPO, soon(), Box::new(NoRun)).map(|_| ()),
             handles(&home, REPO, std::time::Duration::from_secs(30)).map(|_| ()),
             finish_ports(&home, accounts()).map(|_| ()),
         ];
@@ -1712,7 +1735,8 @@ mod tests {
         // so a blueprint write cannot cross this host yet: the change
         // write above is the proof that a write crosses, and the ask to
         // route the method by its handle is in the run's report.
-        let mut relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let mut relay =
+            writes(&home, REPO, soon(), Box::new(NoRun)).expect("the relay gets its handle");
         let plan = relay
             .blueprint(
                 tehas_ports::BlueprintNo::new(1).unwrap(),
@@ -1903,7 +1927,8 @@ mod tests {
         }));
         let home = temp("home");
         let _ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
-        let _relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let _relay =
+            writes(&home, REPO, soon(), Box::new(NoRun)).expect("the relay gets its handle");
         let _report = handles(&home, REPO, std::time::Duration::from_secs(30))
             .expect("the report gets its handles");
         // The finish opens the code host's two handles, the relay the
@@ -1912,7 +1937,7 @@ mod tests {
         // of them is a port the caller's own socket serves (10.5).
         let ports = opened(REPO);
         assert!(!ports.is_empty());
-        for word in ports.iter() {
+        for word in ports.iter().filter(|w| **w != "until") {
             let port = Port::parse(word).expect(word);
             assert!(
                 serves(Socket::Cycle, port),

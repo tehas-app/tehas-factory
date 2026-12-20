@@ -469,6 +469,12 @@ in between, the cycle's `gh` fails with one line that says so, and the agent
 reads the issue again. GitHub cannot make the write itself conditional, so
 this covers the moment of the edit only, not an edit made before it.
 
+The container waits 120 seconds for the answer, and the host ends its calls to
+GitHub 110 seconds after the request was left. A request that waited so long
+behind others that under 60 of them are left is refused, and nothing was
+written. When the end of a write is not known, the answer says so and asks the
+agent to read the issue before it writes again.
+
 A write that is made answers the cycle's `gh` with its link, as gh prints
 one. A write GitHub refuses or that cannot reach it answers with one line in
 tehas's words, never GitHub's own error text.
