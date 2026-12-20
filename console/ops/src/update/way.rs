@@ -22,6 +22,17 @@ const WHOLE_SINCE: &str = "v2.2.0";
 /// What a person does about a release tree that is not whole.
 pub(super) const CURE: &str = "; remove this unpacked tree (the running programs are copies and go on), then unpack the release anew from its tarball or let tehas update --to its version download it again, or install another release";
 
+/// The version the host runs: the tree current names, else its checkout.
+pub(super) fn running(host: &super::Host) -> Option<String> {
+    let current = host.current();
+    let tree = if current.exists() {
+        current
+    } else {
+        host.checkout()
+    };
+    super::tree::named(&tree)
+}
+
 /// Whether `tag` is of a line before 2.2. A prerelease is of its release's line.
 fn below(tag: &str) -> bool {
     let of = version::prerelease(tag).map_or(tag, |(of, _, _)| of);
@@ -105,7 +116,7 @@ pub(crate) fn whole(tree: &Path, target: &str) -> Result<(), (u8, String)> {
 /// instance.env to root's unit, which still names the upstream then, so root
 /// takes it out between two runs of the industry: the first gives the factory
 /// its App key, and the host has to find that before its upstream goes.
-pub(super) fn back(to: &str) -> Option<String> {
+pub(super) fn back(to: &str, now: Option<String>) -> Option<String> {
     let head = format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\n");
     if !below(to) {
         return None;
@@ -117,9 +128,9 @@ pub(super) fn back(to: &str) -> Option<String> {
     }
     Some(format!(
         "{head}tehas update: 1. on the host of the industry: take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml and commit that, then run: industry factory upgrade <project> --tag {to}\n\
-         tehas update: 2. that run gives the factory its App key and stops. On the factory's machine, root runs these lines, which take the upstream off root's unit with the bootstrap.sh of {to} (without --upstream direct the unit keeps it); then put the copy of the state store back that the stop names:\n{}\n\
+         tehas update: 2. that run gives the factory its App key and stops. On the factory's machine, root runs these lines: the bootstrap.sh of the version that runs takes the upstream's credentials off the adapter host, and the one of {to} takes the upstream off root's unit (without --upstream direct the unit keeps it); then put the copy of the state store back that the stop names:\n{}\n\
          tehas update: 3. commit the change of factories/<project>/factory.toml that the first run left, which names {to}: the command refuses a checkout with it uncommitted. Then run the command of the industry again. While the two settings are still there it ends here too, and leaves the factory drained",
-        root::upstream_off(to)
+        root::upstream_off(now, to)
     ))
 }
 
@@ -192,7 +203,7 @@ mod tests {
     #[test]
     fn a_prerelease_of_2_2_is_no_way_back_and_every_version_before_it_is() {
         for to in ["v1.4.1", "v0.32.0", "v2.0.0-beta.3"] {
-            let said = back(to).unwrap_or_else(|| panic!("{to} was let through"));
+            let said = back(to, None).unwrap_or_else(|| panic!("{to} was let through"));
             assert!(
                 said.contains("no industry takes a factory below v2.0.0"),
                 "{said}"
@@ -200,7 +211,7 @@ mod tests {
             assert!(!said.contains("factory upgrade"), "{said}");
         }
         for to in ["v2.1.4", "v2.1.0-rc.1", "v2.0.0", "v2.0.0-rc.1"] {
-            let said = back(to).unwrap_or_else(|| panic!("{to} was let through"));
+            let said = back(to, None).unwrap_or_else(|| panic!("{to} was let through"));
             assert!(
                 said.contains(&format!("industry factory upgrade <project> --tag {to}")),
                 "{said}"
@@ -213,10 +224,10 @@ mod tests {
             "v2.10.0",
             "v3.0.0",
         ] {
-            assert_eq!(back(to), None, "{to}");
+            assert_eq!(back(to, None), None, "{to}");
         }
         // A number no machine word holds is compared all the same.
-        assert_eq!(back("v99999999999999999999.0.0"), None);
+        assert_eq!(back("v99999999999999999999.0.0", None), None);
     }
 
     /// A target whose own console answers `featured` with `body`.

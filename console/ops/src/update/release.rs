@@ -1177,7 +1177,7 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
     // --to was held to this before; a host that runs from a checkout can be
     // sent below 2.2 by the newest release too.
     if target != installed && crate::github::names_upstream() {
-        if let Some(words) = super::way::back(&target) {
+        if let Some(words) = super::way::back(&target, super::way::running(host)) {
             tell(&words);
             return 78;
         }

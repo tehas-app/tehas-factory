@@ -512,7 +512,7 @@ fn pass(host: &Host, asked: &Asked) -> u8 {
     let named = asked.to.as_deref();
     if let Some(words) = named
         .filter(|_| crate::github::names_upstream())
-        .and_then(way::back)
+        .and_then(|to| way::back(to, way::running(host)))
     {
         tell(&words);
         return tehas_core::exit::SETTINGS;

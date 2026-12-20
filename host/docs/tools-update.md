@@ -310,8 +310,9 @@ back, in three steps:
    `industry factory upgrade <project> --tag <version>`. It gives the factory
    its App key, runs this same update on it and stops.
 2. On the factory's machine, root runs the lines the refusal prints: they
-   clone root's copy, or fetch it, bring it to that version and run its
-   `bootstrap.sh plugins <user> --upstream direct` (see
+   clone root's copy, or fetch it, and run `bootstrap.sh plugins <user>
+   --upstream direct` of the version that runs, which takes the upstream's
+   credentials off the adapter host, then of the version gone back to (see
    [Root runs its own copy](/bootstrap#root-runs-its-own-copy)). The older version installs nothing while root's unit names an
    upstream that `instance.env` does not, and without `--upstream direct` the
    unit keeps it. Then put back the copy of the state store that the stop

@@ -61,28 +61,32 @@ fn plugins_part(user: &str, get: &dyn Fn(&str) -> String, upstream: &str) -> Str
     format!("plugins {user}{repo}{upstream}")
 }
 
-/// Root's step on the way back below 2.2 of a factory behind an upstream:
-/// root's copy brought to `to`, and the plugins part of that version with
-/// the upstream taken off root's unit. Without `--upstream direct` the
-/// bootstrap.sh of a 2.1 keeps the upstream the unit names.
-pub(crate) fn upstream_off(to: &str) -> String {
+/// Root's step on the way back below 2.2 of a factory behind an upstream,
+/// from the version `now` the host runs: root's copy, the plugins part of
+/// `now` with the upstream taken off, which writes the adapter host's drop
+/// in without the upstream's credentials (a 2.1 does not know that drop
+/// in), then the plugins part of `to` the same way, which writes the unit
+/// that version's install.sh holds instance.env to. Without `--upstream
+/// direct` the bootstrap.sh of a 2.1 keeps the upstream the unit names.
+pub(crate) fn upstream_off(now: Option<String>, to: &str) -> String {
     let get = |name: &str| std::env::var(name).unwrap_or_default();
     let setting = get("TEHAS_RELEASE_REPO");
     let project = release::repo_of(&setting);
     let stands = copy_of(Path::new("/"), Path::new(PLACE), 0, project);
     let address = hosts::shipped().address_of(project);
-    upstream_off_at(&stands, address, to, &crate::account::name(), &get)
+    upstream_off_at(&stands, address, now, to, &crate::account::name(), &get)
 }
 
 fn upstream_off_at(
     stands: &Stands,
     address: Option<String>,
+    now: Option<String>,
     to: &str,
     user: &str,
     get: &dyn Fn(&str) -> String,
 ) -> String {
     let part = plugins_part(account(user), get, " --upstream direct");
-    worded(stands, address, Some(to.to_string()), &part, None)
+    worded(stands, address, now, &part, Some(part_at(to, &part)))
 }
 
 /// Root's step on the way back to a 2.1: what the plugins part of this version
@@ -125,6 +129,12 @@ fn step(root: &Path, get: &dyn Fn(&str) -> String, part: &str, after: Option<Str
     worded(&stands, address, tree::named(root), part, after)
 }
 
+/// `part` of root's copy at `version`. One line, so no part runs when the
+/// version was not reached.
+fn part_at(version: &str, part: &str) -> String {
+    format!("sudo git -C {PLACE} checkout --detach {version} && sudo {PLACE}/bootstrap.sh {part}")
+}
+
 fn worded(
     stands: &Stands,
     address: Option<String>,
@@ -147,11 +157,8 @@ fn worded(
         }
     };
     // Never left out: the part of an older version takes away files this one
-    // needs. One line, so no part runs when the version was not reached.
-    let part = format!(
-        "sudo git -C {PLACE} checkout --detach {version} && sudo {PLACE}/bootstrap.sh {part}"
-    );
-    [first, part]
+    // needs.
+    [first, part_at(&version, part)]
         .into_iter()
         .chain(after)
         .map(|line| format!("  {line}"))
@@ -350,23 +357,35 @@ mod tests {
         };
         // The copy's lines are worded's, held by the laws below; the part is
         // the plugins part of the version gone back to, with the upstream off.
+        // The part of the version that runs comes first, so that its drop in
+        // loses the upstream's credentials, then the part of the version gone
+        // back to.
         let part = "plugins boss --repo acme/widget --upstream direct";
+        let now = || Some("v2.2.0".to_string());
         for stands in [Stands::Nothing, Stands::Copy] {
             let address = Some("https://git.example/acme/tehas".to_string());
             assert_eq!(
-                upstream_off_at(&stands, address.clone(), "v2.1.4", "boss", &get),
-                worded(&stands, address, Some("v2.1.4".into()), part, None),
+                upstream_off_at(&stands, address.clone(), now(), "v2.1.4", "boss", &get),
+                worded(&stands, address, now(), part, Some(part_at("v2.1.4", part))),
                 "{stands:?}"
             );
         }
-        let said = upstream_off_at(&Stands::Nothing, None, "v2.1.4", "Not A Name", &get);
-        assert_eq!(said.lines().count(), 2, "{said}");
+        let said = upstream_off_at(&Stands::Nothing, None, now(), "v2.1.4", "Not A Name", &get);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 3, "{said}");
+        let direct =
+            "/opt/tehas/bootstrap.sh plugins ACCOUNT_NAME --repo acme/widget --upstream direct";
         assert!(
-            said.ends_with(
-                " checkout --detach v2.1.4 && sudo /opt/tehas/bootstrap.sh plugins ACCOUNT_NAME --repo acme/widget --upstream direct"
-            ),
+            lines[1].ends_with(&format!(" checkout --detach v2.2.0 && sudo {direct}")),
             "{said}"
         );
+        assert!(
+            lines[2].ends_with(&format!(" checkout --detach v2.1.4 && sudo {direct}")),
+            "{said}"
+        );
+        // A version that cannot be named is left for the person to fill in.
+        let said = upstream_off_at(&Stands::Copy, None, None, "v2.1.4", "boss", &get);
+        assert!(said.contains(" checkout --detach VERSION && "), "{said}");
     }
 
     #[test]
