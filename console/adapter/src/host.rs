@@ -1408,7 +1408,7 @@ impl Data {
         // holds, beside the granted origins: a table of no entry keeps
         // the reach's rules inert, as it did before the entry held one.
         let grant = match table.as_ref().and_then(|t| t.reach.clone()) {
-            Some(reach) => Grant::with_reach(origins.clone(), &[], &[], reach)?,
+            Some(reach) => granted(origins.clone(), &reach)?,
             None => Grant::new(origins.clone(), &[], &[])?,
         };
         let mut hosts: Vec<String> = site_hosts.to_vec();

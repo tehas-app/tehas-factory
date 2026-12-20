@@ -412,6 +412,57 @@ fn a_rest_answer_is_not_walked() {
     assert_eq!(seen.all().len(), 1);
 }
 
+/// The headers of an answer that reach the adapter: the port's own list
+/// and those the vetted entry names to be read, in any case. One that
+/// the entry does not name stays with the host, the one it names for the
+/// request's id alone among them, and so does one the port never lets
+/// through, also where an entry names it. An entry that names none adds
+/// none.
+#[test]
+fn an_answer_gives_the_adapter_the_headers_its_entry_names_and_no_other() {
+    let sent = [
+        ("ETag", "e"),
+        ("X-Budget-Left", "0"),
+        ("x-budget-back", "1796083200"),
+        ("x-budget-pool", "core"),
+        ("x-trace", "t"),
+        ("set-cookie", "c"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    let read = |named: Option<&[&str]>| {
+        let mut reach = corpus_reach();
+        reach.headers.read = named.map(|l| l.iter().map(|w| w.to_string()).collect());
+        reach.headers.request_id = Some("x-trace".to_string());
+        let table = rest_table(&[rest("comments.list", "GET", comments(), &[])]);
+        let t = load(&table, None, &reach, Some(REPO)).expect("the table loads");
+        let mut d = Data::with_wire(
+            "p",
+            "i",
+            Vec::new(),
+            Some(Arc::new(t)),
+            Box::new(Fixed(Seen::default(), b"[]".to_vec(), sent.to_vec())),
+            &[],
+            Desk::new(limits().renew),
+        )
+        .expect("the data starts");
+        d.enter(Some((&port("comments.list"), &|_: &str| None)), soon());
+        let ask = wh::Outbound {
+            method: "GET".to_string(),
+            path: comments().to_string(),
+            body: None,
+            ..ask_graphql()
+        };
+        let answer = wh::Host::request(&mut d, ask).expect("an answer");
+        let names = answer.headers.into_iter().map(|(k, _)| k);
+        names.collect::<Vec<String>>()
+    };
+    assert_eq!(read(None), ["ETag"]);
+    assert_eq!(
+        read(Some(&["x-budget-left", "x-budget-back", "set-cookie"])),
+        ["ETag", "X-Budget-Left", "x-budget-back"]
+    );
+}
+
 // ---------------------------------------------------- the foreign
 // variants: each shape of another repository, refused whole with the
 // count reason, or admitted as the class the request proves it by.

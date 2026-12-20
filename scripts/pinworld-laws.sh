@@ -20,8 +20,9 @@
 # law of the standing pair, whose token rides both of its requests. The
 # laws of host::person_laws run beside them, each asked by name in the
 # filters and checked by name in the log. So do the laws of a foreign node,
-# over the staged documents and over the staged component. A law absent by
-# name is named on the error stream and falls the step
+# over the staged documents and over the staged component, and the law of a
+# limit, which a call answers with its time. A law absent by name is named
+# on the error stream and falls the step
 # (tehas-app/tehas-factory#5533, tehas-app/tehas-factory#5243,
 # tehas-app/tehas-industry#3100).
 set -u
@@ -99,6 +100,7 @@ for law in \
   host::credential_laws::the_typed_client_walks_the_upstream_row_end_to_end \
   host::answer_laws::the_published_documents_give_a_foreign_node_as_its_stub_alone \
   host::plugin_laws_tests::the_published_component_lists_a_target_with_a_closer_of_another_repository \
+  host::plugin_laws_tests::the_published_component_reads_a_limit_with_its_time \
   "$person::the_added_part_goes_whole_under_the_person" \
   "$person::the_code_host_facts_go_whole_under_the_person" \
   "$person::the_filed_ticket_goes_whole_under_the_person" \
@@ -127,4 +129,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the three laws of the readers, the eight laws of the rig, the two laws of a foreign node and the twenty laws of the person rule ran green on the staged release"
+echo "the three laws of the readers, the eight laws of the rig, the two laws of a foreign node, the law of a limit and the twenty laws of the person rule ran green on the staged release"

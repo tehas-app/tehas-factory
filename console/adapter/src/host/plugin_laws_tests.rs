@@ -3845,3 +3845,48 @@ fn the_published_component_lists_a_target_with_a_closer_of_another_repository() 
     ];
     assert_eq!(closed_by, want);
 }
+
+/// The limit law: where GitHub limits the factory, the call says that the
+/// budget is spent and when it is back, and no fault of the server; which
+/// budget is the component's word. The
+/// law asks it of the staged component over the vetted reach and the
+/// host's gate: of a question that is refused with no calls left, and of
+/// one whose answer says so in its body. With no staged release standing
+/// the law says SKIPPED by its name.
+#[test]
+fn the_published_component_reads_a_limit_with_its_time() {
+    use super::person_laws::laws::{run_with, DOCUMENT};
+    use hyper::StatusCode;
+    const LAW: &str = "the_published_component_reads_a_limit_with_its_time";
+    const LIMITED: &[(&str, &str)] = &[
+        ("x-ratelimit-remaining", "0"),
+        ("x-ratelimit-reset", "1796083200"),
+    ];
+    const REFUSED: &str = r#"{"message":"You may not ask now."}"#;
+    const PRICED: &str = r#"{"errors":[{"type":"RATE_LIMITED","message":"spent"}]}"#;
+    let Some(dir) = super::pinworld_laws::staged() else {
+        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
+        return;
+    };
+    for (status, body) in [(StatusCode::FORBIDDEN, REFUSED), (StatusCode::OK, PRICED)] {
+        let mut got = None;
+        let status: &'static str = status.as_str().to_string().leak();
+        let (sent, refused, _) = run_with(
+            &dir,
+            &[(DOCUMENT, status, body)],
+            LIMITED,
+            super::pinworld_laws::tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::tickets(a, &full(), C).expect("the tickets open");
+                got = Some(h.history(&k(7), Window::Whole(ALL_MAX), None));
+            },
+        );
+        let back = At::new(1_796_083_200);
+        assert!(
+            matches!(&got, Some(Err(Outcome::Spent { until, .. })) if *until == back),
+            "{status}: {got:?} {refused:?}"
+        );
+        assert_eq!(sent.len(), 1, "{status}: the call asked once");
+    }
+}
