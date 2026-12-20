@@ -35,7 +35,6 @@ pub const TARGET_DIR: &str = "/home/vscode/.tehas-target";
 // tehas setup asks the host's git for it too, and lib/adapter-app.sh gives a
 // login shell's git the same key.
 pub const HELPER_KEY: &str = "credential.https://github.com.helper";
-pub const HELPER: &str = "!gh auth git-credential";
 
 // A cycle's own: `tehas work` gives these itself, or not at all, whatever the
 // instance says. An instance's image directory would name a path no one mounted.

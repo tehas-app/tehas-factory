@@ -181,9 +181,13 @@ not how the status knows the poll ran it: the poll gives the status
 [tehasbot health](/tools-health#tehasbot-health)). The
 poll holds that token in memory: it is never logged, never written to a file,
 and never put in the poll's record. git's github.com credential helper is
-pointed at the same shim, as environment-level config (no file is written), and
-a `GH_TOKEN` in `~/.config/tehas/env` is refused (exit 78), so nothing acts as
-the user it belongs to. The dispatcher and the refresh take the
+`tehasbot git-credential`, set as environment-level config (no file is
+written). It gives git the host's own token, and the name git sends with it,
+for `https://github.com` alone: another host, another protocol or a question
+with a path gets no answer, and what git asks it to store or erase it lets
+pass. With no token to be had it gives no answer and ends 1, or 78 for a
+missing setting, the reason on standard error. A `GH_TOKEN` in `~/.config/tehas/env` is refused
+(exit 78), so nothing acts as the user it belongs to. The dispatcher and the refresh take the
 bot's login from `~/tehas/state/github/login`: an installation token cannot ask
 GitHub who it is.
 

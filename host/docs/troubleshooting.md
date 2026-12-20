@@ -981,9 +981,9 @@ helper and every push ended in
 `could not read Username for
 'https://github.com'`. `tehas work` now passes the
 helper and the bot's identity, and checks with a dry-run push before starting.
-The host's own git is covered the other way round: `tehas setup` gives it gh's
-helper for `github.com` and keeps one that is there (see
-[tehas setup](/tools-setup#tehas-setup)).
+The host's own git is covered by `~/tehas/env.sh`, which gives it
+`tehasbot git-credential` as its helper for `github.com`
+(see [tehasbot adapter-token](/tools-adapter#tehasbot-adapter-token)).
 
 Check the push by hand:
 

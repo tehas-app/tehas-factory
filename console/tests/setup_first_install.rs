@@ -208,7 +208,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     h.env("GIT_SSH", "/opt/personal/ssh");
     h.env("GIT_SSH_COMMAND", "ssh -o ProxyJump=person@example");
     // The factory's helper, as host/env.sh exports it for the login shell
-    // (lib/adapter-app.sh): the pairs that give git the shim's own
+    // (lib/adapter-app.sh): the pairs that give git the factory's own
     // credential helper. They are environment pairs too, and the ask of a
     // private repository authenticates through them.
     h.env("GIT_CONFIG_COUNT", "2");
@@ -217,7 +217,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     h.env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper");
     h.env(
         "GIT_CONFIG_VALUE_1",
-        &format!("!{}/shim/gh auth git-credential", s(&h.home)),
+        &format!("!{}/bin/tehasbot git-credential", s(&h.home)),
     );
     // The stub git writes the environment it stands in, marking a name
     // the environment holds nothing for. rev-parse passes to the real
@@ -308,7 +308,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
         );
     }
     // The person's own pairs are gone and the factory's stand in their
-    // place: the ask authenticates through the shim helper, which is how
+    // place: the ask authenticates through tehasbot's helper, which is how
     // the factory gives git its credential on the upstream path.
     want(
         "GIT_CONFIG_COUNT",
@@ -328,8 +328,8 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     );
     want(
         "GIT_CONFIG_VALUE_1",
-        &format!("!{}/shim/gh auth git-credential", s(&h.home)),
-        "the default branch lookup authenticates through the shim helper",
+        &format!("!{}/bin/tehasbot git-credential", s(&h.home)),
+        "the default branch lookup authenticates through the factory's helper",
     );
 }
 
