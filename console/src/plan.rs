@@ -242,20 +242,7 @@ pub fn outcome(
                 json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
             ];
             let tick = if refine {
-                options.push(json!({"label": "File as a new issue", "description": "file the plan above as one new issue"}));
-                // A plan that says nothing of later parts cannot answer
-                // whether the original has anything left: the person says
-                // it with this answer, which closes the original with the
-                // filing. The question lists it after the end of the session
-                // (q_render), so the end keeps its number. A plan with the
-                // section answers for itself, so it is offered two answers
-                // as before.
-                if later_parts(&spec).is_none() {
-                    options.push(json!({"label": FILE_AND_CLOSE, "description": "file the plan above as one new issue and close this issue"}));
-                    DRAFTED_REFINE_CLOSE
-                } else {
-                    DRAFTED_REFINE
-                }
+                refine_filing(&spec, &mut options)
             } else {
                 // `clear` tells the dispatcher to write the draft onto the
                 // issue without another tick, so it is said only of a draft
@@ -292,6 +279,57 @@ pub fn outcome(
         return Err("the turn said and asked nothing".into());
     }
     Ok(document(session, &text, &question, &filed, more))
+}
+
+/// The two filing answers of a refine draft's offer, put after the update:
+/// the plain filing always, and the one that closes when the plan says
+/// nothing of later parts. A plan that says nothing of later parts cannot
+/// answer whether the original has anything left: the person says it with
+/// this answer, which closes the original with the filing. The question
+/// lists it after the end of the session (q_render), so the end keeps its
+/// number. The words of the question that match the answers.
+fn refine_filing(spec: &str, options: &mut Vec<Value>) -> &'static str {
+    options.push(json!({"label": "File as a new issue", "description": "file the plan above as one new issue"}));
+    if later_parts(spec).is_none() {
+        options.push(json!({"label": FILE_AND_CLOSE, "description": "file the plan above as one new issue and close this issue"}));
+        DRAFTED_REFINE_CLOSE
+    } else {
+        DRAFTED_REFINE
+    }
+}
+
+/// The offer of a drafted plan whose filing was lost and whose look found
+/// nothing (plan/file.rs, `settle`): the same answers as the first offer,
+/// the plain filing and the one that closes when the plan still answers for
+/// itself, so the person can answer again. The numbers and the end are the
+/// dispatcher's to render, as ever.
+pub fn reoffer(session: &str, keep: &Path) -> Result<String, String> {
+    let draft: Value = serde_json::from_str(
+        &std::fs::read_to_string(keep.join("draft.json"))
+            .map_err(|_| "the drafted plan is not kept".to_string())?,
+    )
+    .map_err(|_| "the drafted plan could not be read".to_string())?;
+    let (Some(title), Some(body)) = (
+        draft.pointer("/shown/title").and_then(Value::as_str),
+        draft.pointer("/shown/body").and_then(Value::as_str),
+    ) else {
+        return Err("the plan is not kept as its question showed it".to_string());
+    };
+    let spec = draft.get("spec").and_then(Value::as_str).unwrap_or(body);
+    let mut options = vec![
+        json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
+    ];
+    let tick = refine_filing(spec, &mut options);
+    let text = format!(
+        "The earlier answer to file the plan did not reach the site, and the look found no issue filed under its title: the plan stands unfiled. Answer again to file it.\n\n### {title}\n\n{body}"
+    );
+    Ok(document(
+        session,
+        &text,
+        &json!({"question": tick, "options": options}),
+        &[],
+        "",
+    ))
 }
 
 /// The title and plan a drafted plan's question displays, as its comment
@@ -773,7 +811,7 @@ mod tests {
     /// The document of a filing answers the close with a key the dispatcher
     /// reads, and never without a filing.
     #[test]
-    fn a_filing_that_closes_the_original_says_so_and_one_that_did_not_filed_does_not() {
+    fn the_filing_document_says_close_only_when_an_issue_stands_filed() {
         let k = keep();
         let ran = r#"{"title":"Fast","url":"https://fake.test/acme/widget/b/8"}"#;
         let v = parsed(&outcome(0, "abc", &k, ran, false, true).unwrap());

@@ -289,9 +289,13 @@ fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
     // the dispatcher keeps when this try's answer is gone.
     let close = turn::chose_close_and_file(&fs::read(&w.answer).unwrap_or_default());
     let filed = match ports {
-        Some((mut read, mut write)) => {
-            file::file(Path::new(&w.keep), &w.session, &mut *read, &mut *write)
-        }
+        Some((mut read, mut write)) => file::file(
+            Path::new(&w.keep),
+            &w.session,
+            close,
+            &mut *read,
+            &mut *write,
+        ),
         None => Filed::Not(format!(
             "the code host could not be asked, so nothing was filed{why}"
         )),
@@ -306,11 +310,7 @@ fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
         }
         Filed::Not(why) => (failed(&w.session, &why), 2),
     };
-    let new = format!("{}.new", w.out);
-    let written = fs::write(&new, format!("{doc}\n")).and_then(|()| fs::rename(&new, &w.out));
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-        eprintln!("tehas plan: could not write {}", w.out);
+    if write_doc(w, &doc).is_err() {
         return 2;
     }
     if rc == 0 {
@@ -323,6 +323,85 @@ fn file_plan_on(w: &Words, branch: &Branch<'_>) -> u8 {
         eprintln!("tehas plan: issue={} the plan was not filed", w.issue);
     }
     rc
+}
+
+/// The next turn of a session whose filing answer was lost, with its branch
+/// given: it settles the kept filing before anything else runs and runs
+/// nothing itself. The plan is looked for by its title, as a lost answer
+/// left it; found, the turn ends as filed, the record's wish on the document
+/// so the original closes once. Not found, the plain filing and the one that
+/// closes are offered again, and the look says so on the document. A site
+/// that cannot tell keeps the record for the next turn. A refusal of the
+/// settle stops it with 78, as the filing does.
+fn file_settle_on(w: &Words, branch: &Branch<'_>) -> u8 {
+    let (read, why) = match crate::wiring::settle(
+        branch.lookup,
+        branch.home.as_deref(),
+        branch.pin.clone(),
+        branch.settle,
+    ) {
+        crate::wiring::Settled::Refused(why) => return refuse(format!("tehas plan: {why}")),
+        crate::wiring::Settled::Site(site) => {
+            use tehas_ports::{Actor, Caller, Scope};
+            match site.blueprints(&Actor::Ours(Scope::Full), Caller::new("plan")) {
+                Ok(read) => (
+                    Some(read as Box<dyn tehas_ports::Blueprints>),
+                    String::new(),
+                ),
+                Err(o) => (None, format!(" ({})", o.line())),
+            }
+        }
+        crate::wiring::Settled::Direct => return refuse(format!("tehas plan: {NO_SITE_FILING}")),
+    };
+    let settled = match read {
+        Some(mut read) => file::settle(Path::new(&w.keep), &mut *read),
+        None => file::Settled::Stay(format!("the code host could not be asked{why}")),
+    };
+    let (doc, rc, filed) = match settled {
+        file::Settled::At { link, title, close } => {
+            let ran = serde_json::json!({"url": link.as_str(), "title": title}).to_string();
+            match super::outcome(0, &w.session, Path::new(&w.keep), &ran, false, close) {
+                Ok(doc) => (doc, 0, true),
+                Err(why) => (failed(&w.session, &why), 2, false),
+            }
+        }
+        file::Settled::Reoffer => match super::reoffer(&w.session, Path::new(&w.keep)) {
+            Ok(doc) => (doc, 0, false),
+            Err(why) => (failed(&w.session, &why), 2, false),
+        },
+        file::Settled::Stay(why) => (failed(&w.session, &why), 2, false),
+    };
+    if write_doc(w, &doc).is_err() {
+        return 2;
+    }
+    if rc == 0 && filed {
+        tehas_core::outln!(
+            "tehas plan: issue={} session={} filed=yes",
+            w.issue,
+            w.session
+        );
+    } else if rc != 0 {
+        eprintln!(
+            "tehas plan: issue={} the kept filing was not settled",
+            w.issue
+        );
+    }
+    rc
+}
+
+/// The turn's document, written the way a turn writes it: beside the out
+/// file first, renamed once whole.
+fn write_doc(w: &Words, doc: &str) -> Result<(), ()> {
+    let new = format!("{}.new", w.out);
+    if fs::write(&new, format!("{doc}\n"))
+        .and_then(|()| fs::rename(&new, &w.out))
+        .is_err()
+    {
+        let _ = fs::remove_file(&new);
+        eprintln!("tehas plan: could not write {}", w.out);
+        return Err(());
+    }
+    Ok(())
 }
 
 /// The document of a turn that failed with its session known, as
@@ -608,12 +687,19 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     crate::session::tokens("tehas plan")?;
     let _ = fs::create_dir_all(format!("{home}/logs"));
 
+    if w.brief.is_empty() && chose_file(&w.keep, &w.answer) {
+        return Ok(file_plan(w));
+    }
+    // A filing whose answer was lost is settled before anything else runs:
+    // the plan is looked for by its title, and no container starts for a
+    // session whose plan may stand filed already (file.rs).
+    if w.brief.is_empty() && file::kept(Path::new(&w.keep)) {
+        let host_lookup = tehas_core::features::env_lookup;
+        return Ok(file_settle_on(w, &Branch::of_the_host(&host_lookup)));
+    }
     if w.brief.is_empty() && chose_update(&w.keep, &w.answer) {
         let host_lookup = tehas_core::features::env_lookup;
         return Ok(update_issue(w, &Branch::of_the_host(&host_lookup)));
-    }
-    if w.brief.is_empty() && chose_file(&w.keep, &w.answer) {
-        return Ok(file_plan(w));
     }
 
     // The bot's identity is the tehas user's own.
@@ -1407,6 +1493,126 @@ mod tests {
             .search(LAW_TITLE, Within::Titles, None, first)
             .expect("the search answers again");
         assert_eq!(hits.items.len(), 1, "the look and the open asked one site");
+    }
+
+    /// Law 2b: a filing whose answer the site lost. The record kept the wish
+    /// beside the session, and the next turn settles it before anything else
+    /// runs and opens nothing itself: the filed plan is found by its title,
+    /// the document names the filing and says the original closes with the
+    /// kept wish, and the record goes with the find. A record of the session
+    /// alone, as the older hosts wrote it, is no wish: the same settle says
+    /// no close.
+    #[test]
+    fn a_kept_filing_settles_as_filed_with_the_kept_wish() {
+        use tehas_ports::{Actor, Caller, Scope, Site, Within};
+        for (record, closes) in [
+            (format!("{LAW_PLAN_SESSION}\nclose\n"), true),
+            (format!("{LAW_PLAN_SESSION}\n"), false),
+        ] {
+            let spec = format!(
+                "## Spec\n\nCount them.\n\n<!-- pi-rukas:provenance v1 plan-session={LAW_PLAN_SESSION} -->\n"
+            );
+            let world = tehas_ports::fake::World::new()
+                .ticket(7, |t| t.title("Widgets"))
+                .blueprint(9, |b| b.title(LAW_TITLE).body(&spec));
+            reset_law_counters();
+            LAW_WORLD.with(|w| *w.borrow_mut() = Some(world.clone()));
+            let dir = keep_with_draft("plan-writes-settle");
+            let out = dir.join("out.json");
+            let w = law_words(dir.path(), &out);
+            fs::write(dir.join("filing"), &record).unwrap();
+            let branch = branch_over(&|_| None, None);
+            assert_eq!(
+                file_settle_on(&w, &branch),
+                0,
+                "the settle ends filed: {record}"
+            );
+            let said: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&out).expect("the document is written"))
+                    .expect("the document is JSON");
+            assert!(
+                said["filed"].is_array(),
+                "{record}: the found plan is named: {said}"
+            );
+            assert_eq!(
+                said.get("close") == Some(&serde_json::json!(true)),
+                closes,
+                "{record}: {said}"
+            );
+            assert!(
+                !dir.join("filing").exists(),
+                "the record goes with the find"
+            );
+            let site = tehas_ports::fake::FakeSite::new(&world);
+            let mut b = site
+                .blueprints(&Actor::Ours(Scope::Full), Caller::new("law"))
+                .expect("the world answers the blueprints reads");
+            let first = std::num::NonZeroU32::new(20).unwrap();
+            let hits = b
+                .search(LAW_TITLE, Within::Titles, None, first)
+                .expect("the search answers");
+            assert_eq!(hits.items.len(), 1, "the settle opens nothing new");
+        }
+    }
+
+    /// Law 2c: the same settle over a site that holds no filed plan says so
+    /// on the document and offers the answers again, the plain filing and
+    /// the one that closes, with no close of its own: nothing was filed.
+    /// The record goes with the look.
+    #[test]
+    fn a_filing_found_nowhere_offers_the_answers_again() {
+        let world = tehas_ports::fake::World::new().ticket(7, |t| t.title("Widgets"));
+        reset_law_counters();
+        LAW_WORLD.with(|w| *w.borrow_mut() = Some(world.clone()));
+        let dir = keep_with_draft("plan-writes-reoffer");
+        let out = dir.join("out.json");
+        let w = law_words(dir.path(), &out);
+        fs::write(dir.join("filing"), format!("{LAW_PLAN_SESSION}\nclose\n")).unwrap();
+        let branch = branch_over(&|_| None, None);
+        assert_eq!(
+            file_settle_on(&w, &branch),
+            0,
+            "the answers are offered again"
+        );
+        assert!(
+            !dir.join("filing").exists(),
+            "the record goes with the look"
+        );
+        let said: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&out).expect("the document is written"))
+                .expect("the document is JSON");
+        assert!(said.get("close").is_none(), "nothing was filed: {said}");
+        assert!(said.get("filed").is_none(), "nothing stands filed: {said}");
+        let text = said["text"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("stands unfiled"),
+            "the settle says so: {text}"
+        );
+        let labels: Vec<&str> = said["question"]["options"]
+            .as_array()
+            .expect("the offer carries its answers")
+            .iter()
+            .map(|o| o["label"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Update this issue",
+                "File as a new issue",
+                tehas_core::plan::FILE_AND_CLOSE,
+            ],
+            "the plain filing and the one that closes stand offered"
+        );
+        use tehas_ports::{Actor, Caller, Scope, Site, Within};
+        let site = tehas_ports::fake::FakeSite::new(&world);
+        let mut b = site
+            .blueprints(&Actor::Ours(Scope::Full), Caller::new("law"))
+            .expect("the world answers the blueprints reads");
+        let first = std::num::NonZeroU32::new(20).unwrap();
+        let hits = b
+            .search(LAW_TITLE, Within::Titles, None, first)
+            .expect("the search answers");
+        assert!(hits.items.is_empty(), "the settle files nothing itself");
     }
 
     /// Law 3, told over the refusal: an answer that gives no site files

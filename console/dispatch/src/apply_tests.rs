@@ -6214,12 +6214,12 @@ fn a_tick_to_close_still_leaves_a_plan_that_names_later_parts_open() {
         .any(|c| noted(c, Some(7)) && c.contains("the plan names later parts")));
 }
 
-/// A filing whose answer was lost: the turn's document stands beside the
+/// A store that did not take the end: the turn's document stands beside the
 /// session with its filed list and its close, so the next poll ends the
 /// session filed once and closed. The close key is not read off an answer
 /// the host no longer holds.
 #[test]
-fn a_lost_filing_answer_is_closed_once_by_the_next_poll() {
+fn an_end_the_store_refused_closes_the_original_once_when_taken() {
     let mut t = world();
     plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("The plan."));

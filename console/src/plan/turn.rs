@@ -42,8 +42,11 @@
 //!                   the top of the spec, when it placed one, and "shown":
 //!                   the spec as the runner gave it, which a tick to file
 //!                   files.
-//!   filing          a try to file the plan that may have filed it: the next
-//!                   try looks for it first (file.rs).
+//!   filing          a try to file the plan that may have filed it, with the
+//!                   answer's wish to close the original (a "close" line):
+//!                   the next try looks for the plan first, and a later turn
+//!                   that finds the record settles it before any container
+//!                   runs (file.rs).
 //!   images/         the issue's images, with TEHAS_WORK_IMAGES=1: fetched on
 //!                   the first turn as tehas work fetches a cycle's. Each turn is given
 //!                   a copy, $TEHAS_HOME/work/<name>-plan-<issue>.images,
@@ -62,6 +65,8 @@
 //!   after a plan was shown (12),
 //!     "File as a new issue"       nothing: the host files the plan the turn
 //!                                 showed (file.rs), and runs no container
+//!     "File as a new issue and     nothing: the host files it the same way,
+//!      close this one"             and the document says "close": true
 //!     "Update this issue"         nothing: the turn runs no container
 //!   any other answer              plan --resume <id> --answer <file>
 //! The runner writes one JSON document to stdout and NDJSON progress to stderr.
@@ -79,7 +84,12 @@
 //!                     refine; without it, "clear": true when no point is open.
 //!   10 duplicate-risk the turn's text; answered by a reply.
 //!    0 filed          the issue the host filed on a tick of "File as a new
-//!                     issue", under "filed" (file.rs); no runner runs.
+//!                     issue", under "filed" (file.rs); no runner runs. On a
+//!                     tick of "File as a new issue and close this one" the
+//!                     document says "close": true beside the filed list,
+//!                     and the dispatcher closes the original once by it; a
+//!                     filing whose answer the site lost keeps the wish in
+//!                     the record, so the next turn says it still.
 //! "filed" holds the issues this session filed; with none there is no such key.
 //! The dispatcher posts them on the issue and names them to the next turn.
 //! "update" is the drafted plan an answer chose to make the issue's text; the

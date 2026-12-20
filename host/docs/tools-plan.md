@@ -42,9 +42,17 @@ no gh. A plan the comment cut
 is not filed. The
 planner's container holds a token that reads issues alone, so it files
 nothing itself. A try that may have filed it leaves `filing` in the `--keep`
-directory, and the next try looks for that filing (a search of titles, each
+directory, with the wish to close the original that the answer carried (the
+answer **File as a new issue and close this one**; a record of the older
+hosts holds the session alone and says no wish), and the next try looks for
+that filing (a search of titles, each
 hit read whole: the factory's, with the session's line in its text)
-before it files again; while the look cannot tell, nothing is filed. One
+before it files again; while the look cannot tell, nothing is filed. The next
+turn of that session settles the record before anything else runs: the plan is
+looked for by its title before any container starts; found, the turn ends as
+filed and closes the original once when the kept wish says so; not found, the
+turn says so and offers the answers again, the plain filing and the one that
+closes. One
 that chose **Update this issue**
 runs no container: the turn reads the issue's title and body and hands the
 drafted plan, kept in the `--keep` directory as `draft.json`, to the
