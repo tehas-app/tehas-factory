@@ -1896,6 +1896,45 @@ fn a_reply_that_links_nothing_passes_where_no_host_stands() {
     assert_eq!(listing(&dir), ["manifest.json"]);
 }
 
+/// A reply is told only what was left out of it. Where the site answers that
+/// the reply links none of its files, nothing was, so there is no line to say.
+#[test]
+fn a_reply_the_site_lists_no_file_for_has_no_line_to_say() {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "plain-home");
+    let person = d.join("person-plain");
+    fs::create_dir_all(&person).unwrap();
+    let dir = format!("{base}/images");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({"images": [], "files": [], "leftOut": [], "issue": 7,
+        "approval": null, "leftOutMore": 0})
+    .to_string();
+    fs::write(format!("{dir}/manifest.json"), &manifest).unwrap();
+    let text = format!("{base}/reply");
+    fs::write(&text, "Yes, the second one.").unwrap();
+    let run = AnswerRun {
+        dir: &dir,
+        text: &text,
+        id: "42",
+        wants: ALL,
+    };
+    let w = Box::leak(Box::new(served_site(
+        "The issue.",
+        "alice",
+        Relation::Member,
+    )));
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let net = Children::new("attach-under-law");
+    let said = answer_entry(&run, &net, &fixed(&pairs), Some(&home), &|_l, _h, _d| {
+        Ok(Box::new(FakeSite::new(w)) as Box<dyn Site>)
+    });
+    assert_eq!(said, Ok((String::new(), String::new())));
+}
+
 /// The site's-word law: one attachment the site lists, one link of another
 /// project's folders and one link of another site. The listed one comes
 /// down to its bytes; the other two are never fetched and stand nowhere in
