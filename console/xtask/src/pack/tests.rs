@@ -596,25 +596,22 @@ fn an_out_dir_that_cannot_be_made_is_a_bad_argument() {
 // both, and the read back of the written files that keeps them the same.
 
 #[test]
-fn tags_compare_as_tags_for_the_first_release_under_the_new_name() {
-    assert_eq!(FIRST_NEW, "v2.2.0-alpha.7");
-    assert!(packs_both("v2.2.0-alpha.7"));
-    // The alpha cut before it stays on the old file alone.
-    assert!(!packs_both("v2.2.0-alpha.6"));
-    // The number is a number: ten follows nine, and is not sorted before
-    // six as text would put it.
-    assert!(packs_both("v2.2.0-alpha.9"));
-    assert!(packs_both("v2.2.0-alpha.10"));
-    assert!(!packs_both("v2.2.0-alpha.5"));
-    // alpha, beta, rc, final, in that order, and the parts of the base too.
-    assert!(packs_both("v2.2.0"));
-    assert!(packs_both("v2.2.0-beta.0"));
-    assert!(packs_both("v2.2.0-rc.1"));
-    assert!(!packs_both("v2.1.999"));
-    assert!(!packs_both("v2.1.999-rc.9"));
-    assert!(packs_both("v2.10.0-alpha.0"));
-    assert!(packs_both("v10.0.0-alpha.0"));
-    assert!(!packs_both("v0.0.1"));
+fn every_tag_of_2_2_is_packed_with_the_file_that_the_published_updaters_ask_for() {
+    // The updaters and installers of 2.0, of 2.1 and of 2.2 through beta.1
+    // ask for this name alone, written out here as they write it.
+    for tag in ["v2.2.0-beta.1", "v2.2.0-rc.1", "v2.2.0", "v2.2.7"] {
+        let t = Tree::new();
+        t.pack_with_tag(tag, &[]).unwrap();
+        let old = t.path(&format!("out/tehas-{tag}-linux-x86_64.tar.gz"));
+        let list = t.listing(&old.display().to_string());
+        assert!(
+            list.contains(&format!("tehas-{tag}/VERSION")),
+            "{tag}: {list:?}"
+        );
+        // And with the one an update of this tree asks for.
+        let new = tehas_core::release::package(tag, "x86_64");
+        assert!(t.path(&format!("out/{}", new.file)).is_file(), "{tag}");
+    }
 }
 
 #[test]

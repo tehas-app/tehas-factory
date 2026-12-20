@@ -1,13 +1,14 @@
 //! The release half of `tehas update`: the releases there are, a download and
-//! its two checks, the unpack beside the versions already on the host, the
+//! its checks, the unpack beside the versions already on the host, the
 //! instance checked against the target's own rules, and the switch of
 //! ~/tehas/current.
 //!
 //! The repository releases come from and the key a signature is checked with
 //! are built into tehas (tehas_core::release), never read from a file an
-//! earlier release left on the host or from the download. Nothing is unpacked before both checks pass, and current moves
-//! only after the unpack and the target's own settings check, so whatever
-//! fails leaves the host on the version it runs. An install.sh that says it
+//! earlier release left on the host or from the download. Nothing is unpacked
+//! before the checks pass, and current moves only after the unpack and the
+//! target's own settings check, so whatever fails leaves the host on the
+//! version it runs. An install.sh that says it
 //! installed nothing after the switch has current and the image tag put back
 //! (`undo`).
 //!
@@ -28,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
+use tehas_core::release::Package;
 use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
 use tehas_ports::{
@@ -275,10 +277,6 @@ fn arch() -> Result<&'static str, String> {
     })
 }
 
-fn tarball_of(tag: &str, arch: &str) -> String {
-    format!("tehas-{tag}-linux-{arch}.tar.gz")
-}
-
 /// A .sha256 names the tarball and nothing else, so the check is of this file.
 fn sum_names(sums: &str, tarball: &str) -> bool {
     let names: Vec<&str> = sums
@@ -291,7 +289,7 @@ fn sum_names(sums: &str, tarball: &str) -> bool {
 }
 
 /// The members of `tar -tv` that a release does not hold: anything not a file
-/// or a directory, anything outside tehas-<tag>/, anything that climbs out.
+/// or a directory, anything outside `top`, anything that climbs out.
 fn strangers(listing: &str, top: &str) -> Vec<String> {
     listing
         .lines()
@@ -607,12 +605,14 @@ fn download(site: Releases, repo: &str, tag: &str, dir: &Path, names: &[String])
     true
 }
 
-/// Both checks of a download; false when either cannot say yes.
-fn verify(dir: &Path, tarball: &str) -> bool {
-    verify_with(dir, tarball, "minisign")
+/// The checks of a download: its sum, its signature, and that the signature
+/// says this tag and this file. False when one cannot say yes.
+fn verify(dir: &Path, package: &Package) -> bool {
+    verify_with(dir, package, "minisign")
 }
 
-fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
+fn verify_with(dir: &Path, package: &Package, minisign: &str) -> bool {
+    let tarball = package.file.as_str();
     let sums = format!("{tarball}.sha256");
     let signature = format!("{tarball}.minisig");
     for name in [tarball, &sums, &signature] {
@@ -645,24 +645,34 @@ fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
         ));
         return false;
     }
+    // -Q prints the trusted comment and nothing else, once the signature
+    // holds. The comment is never read out of the .minisig: a line added to
+    // that file would be read too.
     let ran = Command::new(minisign)
-        .args(["-q", "-V", "-p"])
+        .args(["-Q", "-V", "-p"])
         .arg(&key)
         .arg("-m")
         .arg(dir.join(tarball))
         .arg("-x")
         .arg(dir.join(&signature))
-        .stdout(Stdio::null())
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .output();
     match ran {
         Err(_) => {
             fault("minisign is not installed, so the signature cannot be checked (sudo apt-get install minisign)");
             false
         }
-        Ok(s) if !s.success() => {
+        Ok(said) if !said.status.success() => {
             fault(&format!(
                 "{tarball} is not signed by the release key built into tehas (host/release/minisign.pub)"
+            ));
+            false
+        }
+        Ok(said) if said.stdout != format!("{}\n", package.comment).as_bytes() => {
+            fault(&format!(
+                "the signature of {tarball} is of another file or another version: it does not say {}",
+                package.comment
             ));
             false
         }
@@ -670,12 +680,12 @@ fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
     }
 }
 
-/// Every member under tehas-<tag>/, a file or a directory, no member that climbs
-/// out: what is unpacked is the release and nothing beside it. It goes into a
-/// directory beside the versions and is renamed into place, so a version that
-/// is there is whole.
-fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
-    let tarball = dir.join(tarball_name);
+/// Every member under the package's top folder, a file or a directory, no
+/// member that climbs out: what is unpacked is the release and nothing beside
+/// it. It goes into a directory beside the versions and is renamed into place,
+/// so a version that is there is whole.
+fn unpack(host: &Host, tag: &str, dir: &Path, package: &Package) -> bool {
+    let tarball = dir.join(&package.file);
     let versions = host.home.join("versions");
     let tree = versions.join(tag);
     if first_line(&tree.join("VERSION")) == tag {
@@ -690,7 +700,7 @@ fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
     let bad = if rc != 0 {
         vec!["(unreadable)".to_string()]
     } else {
-        strangers(&listing, &format!("tehas-{tag}/"))
+        strangers(&listing, &format!("{}/", package.top))
     };
     if !bad.is_empty() {
         let named: String = bad.iter().take(3).map(|n| format!("{n} ")).collect();
@@ -719,7 +729,7 @@ fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
         fault(&format!("could not unpack {}", tarball.display()));
         return false;
     }
-    let top = stage.join(format!("tehas-{tag}"));
+    let top = stage.join(&package.top);
     if first_line(&top.join("VERSION")) != tag {
         let _ = fs::remove_dir_all(&stage);
         fault(&format!(
@@ -1067,10 +1077,12 @@ fn bring(site: Releases, host: &Host, target: &str, tree: &Path, arch: &str) -> 
         tell("release: cannot make a directory to download into; nothing was changed");
         return 1;
     };
-    let tarball = tarball_of(target, arch);
-    let brought = fetch(site, target, &download, &tarball)
-        && verify(&download, &tarball)
-        && unpack(host, target, &download, &tarball);
+    // The tag alone says which file to ask for: one that is not there ends the
+    // update, and is never looked for under the other name.
+    let package = release::package(target, arch);
+    let brought = fetch(site, target, &download, &package.file)
+        && verify(&download, &package)
+        && unpack(host, target, &download, &package);
     let _ = fs::remove_dir_all(&download);
     if !brought {
         tell(&format!(
@@ -1755,10 +1767,6 @@ mod tests {
         assert_eq!(arch_of("arm64"), None);
         assert_eq!(arch_of("riscv64"), None);
         assert_eq!(arch_of(""), None);
-        assert_eq!(
-            tarball_of("v1.2.0", "x86_64"),
-            "tehas-v1.2.0-linux-x86_64.tar.gz"
-        );
     }
 
     #[test]
@@ -1804,63 +1812,115 @@ mod tests {
         );
     }
 
+    /// The tarball of `package` in `dl/`, everything under `top`.
+    fn tarred(d: &super::super::testing::Dir, package: &Package, top: &str) {
+        d.file("dl/.keep", "");
+        let (rc, said) = output(
+            Command::new("tar")
+                .args(["-czf", &format!("../dl/{}", package.file), top])
+                .current_dir(d.0.join("src")),
+        );
+        assert_eq!(rc, 0, "{said}");
+    }
+
     #[test]
     fn a_release_that_carries_the_engine_and_the_front_unpacks_whole() {
         // From v2.1.0-beta.3 the tarball holds them under libexec/; the
         // update takes them as it takes any member of the release.
-        let d = dir("unpack-carried");
         let carried = [
             "libexec/engine/engine.wasm",
             "libexec/engine/engine.wasm.wit",
             "libexec/front/tehas-front",
         ];
-        d.file("src/tehas-v1.2.0/VERSION", "v1.2.0\n");
-        for f in carried {
-            d.file(format!("src/tehas-v1.2.0/{f}"), f);
+        for package in [
+            release::old_package("v1.2.0", "x86_64"),
+            release::new_package("v1.2.0", "x86_64"),
+        ] {
+            let top = &package.top;
+            let d = dir(&format!("unpack-carried-{top}"));
+            d.file(format!("src/{top}/VERSION"), "v1.2.0\n");
+            for f in carried {
+                d.file(format!("src/{top}/{f}"), f);
+            }
+            tarred(&d, &package, top);
+            let home = d.0.join("home");
+            assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), &package));
+            for f in carried {
+                let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
+                assert_eq!(got.ok().as_deref(), Some(f));
+            }
         }
-        d.file("dl/.keep", "");
-        let (rc, said) = output(
-            Command::new("tar")
-                .args(["-czf", "../dl/t.tar.gz", "tehas-v1.2.0"])
-                .current_dir(d.0.join("src")),
-        );
-        assert_eq!(rc, 0, "{said}");
-        let home = d.0.join("home");
-        assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), "t.tar.gz"));
-        for f in carried {
-            let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
-            assert_eq!(got.ok().as_deref(), Some(f));
+    }
+
+    #[test]
+    fn a_file_with_the_other_top_folder_is_refused() {
+        let old = release::old_package("v1.2.0", "x86_64");
+        let new = release::new_package("v1.2.0", "x86_64");
+        for (package, other) in [(&old, &new.top), (&new, &old.top)] {
+            let d = dir(&format!("unpack-other-{other}"));
+            d.file(format!("src/{other}/VERSION"), "v1.2.0\n");
+            tarred(&d, package, other);
+            let home = d.0.join("home");
+            assert!(!unpack(&host(&home), "v1.2.0", &d.0.join("dl"), package));
+            assert!(!home.join("versions/v1.2.0").exists(), "{other}");
         }
     }
 
     // A download as a release gives it, a key on the host that is not the
     // release key, and a minisign that answers `rc` when it is handed the key
-    // built into tehas and 1 for any other.
-    fn signed(d: &super::super::testing::Dir, rc: u8) -> (String, PathBuf) {
-        let t = "tehas-v1.2.0-linux-x86_64.tar.gz".to_string();
+    // built into tehas and 1 for any other. As the real one does with -Q, it
+    // says the trusted comment, here the .minisig's first line, when `rc` is 0.
+    fn signed(d: &super::super::testing::Dir, rc: u8) -> (Package, PathBuf) {
+        let package = release::old_package("v1.2.0", "x86_64");
+        let t = &package.file;
         d.file(format!("dl/{t}"), "a release\n");
-        let (_, sum) = output(
-            Command::new("sha256sum")
-                .arg(&t)
-                .current_dir(d.0.join("dl")),
-        );
+        let (_, sum) = output(Command::new("sha256sum").arg(t).current_dir(d.0.join("dl")));
         d.file(format!("dl/{t}.sha256"), &format!("{sum}\n"));
-        d.file(format!("dl/{t}.minisig"), "signed\n");
+        d.file(format!("dl/{t}.minisig"), &format!("{}\n", package.comment));
         d.file("home/release/minisign.pub", "a key a release left\n");
         d.file("built-in.pub", release::KEY);
         let stub = d.0.join("minisign");
         let script = format!(
-            "#!/bin/sh\nk=\nwhile [ $# -gt 0 ]; do [ \"$1\" != -p ] || k=$2; shift; done\ncmp -s \"$k\" '{}' || exit 1\nexit {rc}\n",
+            "#!/bin/sh\nk=\nx=\nQ=\nwhile [ $# -gt 0 ]; do case $1 in -p) k=$2 ;; -x) x=$2 ;; -Q) Q=1 ;; esac; shift; done\ncmp -s \"$k\" '{}' || exit 1\n[ {rc} = 0 ] || exit {rc}\n[ -z \"$Q\" ] || head -n 1 \"$x\"\n",
             d.0.join("built-in.pub").display()
         );
         tehas_core::testing::write_exe(&stub, script).unwrap();
-        (t, stub)
+        (package, stub)
     }
 
     #[test]
     fn a_download_passes_only_with_both_checks() {
         let d = dir("verify-good");
         let (t, stub) = signed(&d, 0);
+        assert!(verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
+    }
+
+    #[test]
+    fn the_whole_comment_is_compared() {
+        let d = dir("verify-comment");
+        let (t, stub) = signed(&d, 0);
+        let sig = format!("dl/{}.minisig", t.file);
+        let good = t.comment.as_str();
+        // The release key signed each of these: another tag, another file,
+        // the other name's word, a part of the comment or more than it.
+        for said in [
+            release::old_package("v1.1.0", "x86_64").comment,
+            release::new_package("v1.2.0", "x86_64").comment,
+            good.replacen("tehas ", "tehas-factory ", 1),
+            "tehas v1.2.0 install".to_string(),
+            "tehas v1.2.0".to_string(),
+            format!("{good} "),
+            format!(" {good}"),
+            format!("{good}.sha256"),
+            String::new(),
+        ] {
+            d.file(&sig, &format!("{said}\n{good}\n"));
+            assert!(
+                !verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()),
+                "{said:?}"
+            );
+        }
+        d.file(&sig, &format!("{good}\n"));
         assert!(verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
     }
 
@@ -1882,7 +1942,7 @@ mod tests {
     fn a_sum_that_does_not_match_stops_before_the_signature() {
         let d = dir("verify-bad-sum");
         let (t, stub) = signed(&d, 0);
-        d.file(format!("dl/{t}"), "tampered\n");
+        d.file(format!("dl/{}", t.file), "tampered\n");
         assert!(!verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
     }
 
@@ -1891,7 +1951,7 @@ mod tests {
         for gone in ["tar.gz", "tar.gz.sha256", "tar.gz.minisig"] {
             let d = dir(&format!("verify-{gone}"));
             let (t, stub) = signed(&d, 0);
-            let name = t.replace("tar.gz", gone);
+            let name = t.file.replace("tar.gz", gone);
             fs::remove_file(d.0.join("dl").join(name)).unwrap();
             assert!(!verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
         }

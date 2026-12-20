@@ -7,7 +7,7 @@
 //! every check has passed, and the packages and their .sha256 reach the out
 //! dir last, the .sha256 first.
 //!
-//! A tag at or past [`FIRST_NEW`] is packed twice from the one staged tree:
+//! A tag at or past [`release::FIRST_NEW`] is packed twice from the one staged tree:
 //! as `tehas-factory-<tag>/...`, whose name an outside reader of the release
 //! takes as its own, and under the older `tehas-<tag>/`, so that hosts of
 //! 2.0 and 2.1 keep finding the file they ask for. The two written files are
@@ -26,6 +26,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use tehas_core::features::AdapterPin;
+use tehas_core::release;
 
 /// A refusal: the exit status and what is said after "pack-release: ".
 #[derive(Debug, PartialEq)]
@@ -159,66 +160,6 @@ pub fn help(script: &str) -> String {
 /// vX.Y.Z, or a prerelease of one: vX.Y.Z-alpha.N, -beta.N or -rc.N.
 pub fn is_tag(tag: &str) -> bool {
     tehas_core::version::is_tag(tag)
-}
-
-/// The first tag packed under both names. A tag at or past it gets the new
-/// `tehas-factory-<tag>-linux-<arch>.tar.gz` beside the older name; an older
-/// tag keeps the older file alone. It names the next tag to be cut when the
-/// rule lands and moves only on the release manager's word, to the next
-/// alpha no one has cut yet.
-pub const FIRST_NEW: &str = "v2.2.0-alpha.7";
-
-/// Whether one run of digits is below, equal to or over another, as a number:
-/// more significant digits wins, and level digits compare as text.
-fn cmp_digits(a: &str, b: &str) -> std::cmp::Ordering {
-    let a = a.trim_start_matches('0');
-    let b = b.trim_start_matches('0');
-    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-}
-
-/// The parts of a tag that say where it stands: its three base numbers, and
-/// for a prerelease its stage and its number. A tag that [`is_tag`] took
-/// parses here; the rest of the pack refuses the others.
-fn tag_key(tag: &str) -> ([&str; 3], Option<(u8, &str)>) {
-    let (base, pre) = match tehas_core::version::prerelease(tag) {
-        Some((base, stage, n)) => (base, Some((stage as u8, n))),
-        None => (tag, None),
-    };
-    let mut parts = base.trim_start_matches('v').split('.');
-    (
-        [
-            parts.next().unwrap_or_default(),
-            parts.next().unwrap_or_default(),
-            parts.next().unwrap_or_default(),
-        ],
-        pre,
-    )
-}
-
-/// Whether `tag` is `first` or comes after it. Versions compare as tags do:
-/// the base numbers part by part, and within one release an alpha before a
-/// beta before a release candidate before the release itself.
-fn at_least(tag: &str, first: &str) -> bool {
-    let (a_base, a_pre) = tag_key(tag);
-    let (b_base, b_pre) = tag_key(first);
-    for (a, b) in a_base.iter().zip(&b_base) {
-        match cmp_digits(a, b) {
-            std::cmp::Ordering::Equal => continue,
-            o => return o == std::cmp::Ordering::Greater,
-        }
-    }
-    match (a_pre, b_pre) {
-        (_, None) => true,
-        (None, Some(_)) => true,
-        (Some((sa, na)), Some((sb, nb))) => {
-            sa.cmp(&sb).then_with(|| cmp_digits(na, nb)) != std::cmp::Ordering::Less
-        }
-    }
-}
-
-/// Whether a tag is packed under both names.
-pub fn packs_both(tag: &str) -> bool {
-    at_least(tag, FIRST_NEW)
 }
 
 /// The two bytes of e_machine, at offset 18 of an ELF header, little endian.
@@ -533,7 +474,7 @@ fn mv(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// What a pack wrote: the tarball's path and the line of its .sha256. A pack
-/// of a tag at or past [`FIRST_NEW`] names the newer file, as it named the
+/// of a tag at or past [`release::FIRST_NEW`] names the newer file, as it named the
 /// only file before.
 #[derive(Debug, PartialEq)]
 pub struct Packed {
@@ -1027,8 +968,8 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         );
     }
 
-    let name = format!("tehas-{}", a.tag);
-    let tarball = format!("{name}-linux-{}.tar.gz", a.arch);
+    let old = release::old_package(&a.tag, &a.arch);
+    let (name, tarball) = (old.top, old.file);
     // The architecture the tarball's name promises is read from the programs.
     let given_programs: Vec<&String> = [&a.console, &a.front, &a.vipune, &a.oo]
         .into_iter()
@@ -1072,9 +1013,9 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     let out_dir = at(&a.out_dir);
     // Both names are checked before a byte is staged: a repack either takes
     // the whole set or leaves the out dir as it found it.
-    let both = packs_both(&a.tag);
-    let new_name = format!("tehas-factory-{}", a.tag);
-    let new_tarball = format!("{new_name}-linux-{}.tar.gz", a.arch);
+    let both = release::packs_both(&a.tag);
+    let new = release::new_package(&a.tag, &a.arch);
+    let (new_name, new_tarball) = (new.top, new.file);
     let mut wanted = vec![tarball.clone(), format!("{tarball}.sha256")];
     if both {
         wanted.push(new_tarball.clone());

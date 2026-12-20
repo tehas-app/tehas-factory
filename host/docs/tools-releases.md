@@ -571,26 +571,32 @@ curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/r
 From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
 and their `.minisig` files only: the installer is inside each tarball, at
 its `<top>/host/release/install`, and no longer published beside it. A
-release from v2.2.0-alpha.7 through 2.2 publishes six files: the same tree
+release from v2.2.0-alpha.8 through 2.2 publishes six files: the same tree
 twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
 host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`
 names) of this machine: the asset is `tehas-<version>-linux-<arch>.tar.gz`,
-`<arch>` the architecture `uname -m` answers. The release workflow builds for
+`<arch>` the architecture `uname -m` answers. From 2.3 on it is
+`tehas-factory-<version>-linux-<arch>.tar.gz`. The release workflow builds for
 `x86_64` only, with `amd64` read as that. A machine whose `uname -m` says
 anything else, `aarch64` among them, stops before anything is downloaded,
 with the words it answered, and the machine is checked before `minisign` is
 installed. It installs `minisign` with apt-get when the host has none, and
 checks the `.sha256` and the signature with the key written
 into it, which `test/release_install_test.sh` keeps equal to
-`host/release/minisign.pub`. Only after both checks pass does it extract the
+`host/release/minisign.pub`. The signature's trusted comment has to name this
+version and this file, whole. Only after these checks pass does it extract the
 release's own installer from the checked tarball, as a regular file at its
 exact path, and run it with `--from`, the resolved `--version` and the
 arguments it was given; `--from` itself is refused here (64), because get
-exists to download. Nothing from the download runs before both checks pass.
-The installer checks the `.sha256` and the signature again before it unpacks
-anything. It runs that release's `bootstrap.sh root <user>` (not with
-`--no-bootstrap`), then puts the release in
+exists to download. Nothing from the download runs before they pass.
+The installer downloads nothing: without `--from` it stops with 64 and names
+get. It takes the files under the name `tehas-factory-<version>` when one of
+them is in the directory, and under the older name `tehas-<version>` when none
+is. A set that is not whole, or fails a check, stops it: the other name is not
+tried. It checks the `.sha256`, the signature and the signature's comment
+again before it unpacks anything. It runs that release's
+`bootstrap.sh root <user>` (not with `--no-bootstrap`), then puts the release in
 `~<user>/tehas/versions/<version>`, points `~<user>/tehas/current` at it,
 gives both to the user and says to run `tehas setup` as that user. A failed
 check or a failed `bootstrap.sh` puts nothing in the user's home. The adapter
