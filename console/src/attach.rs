@@ -79,8 +79,6 @@ fn take(bin: &Path, issue: &str, dir: &str, approved: &str) -> Result<(), String
     take_said(rc, &String::from_utf8_lossy(&out)).map_or(Ok(()), Err)
 }
 
-use attach::link::may_link;
-
 fn empty_manifest(issue: &str) -> String {
     attach::manifest::nothing(issue, "null", false)
 }
@@ -93,26 +91,28 @@ const NO_SITE_READS: &str = "no site serves the ticket reads: stand up the \
     operator site of the adapter host, the install of the plugin's host for \
     this instance, and the read of the issue's text runs through it";
 
-/// The issue's text, asked of the operator's site: the one read the check of
-/// a start without the attachment program makes, through the tickets port
-/// alone. The settle answers in the caller's branch, so a law hands its own.
-/// An answer that gives no site refuses in the poll's words, a refusal keeps
-/// its own line, and a read that answers nothing is the unread issue. The
-/// body is asked whole, never at the cut depth: a link behind the cut would
-/// let a text that must refuse pass, and a body too large to give whole
-/// leaves the issue unread and the start stopped.
-fn issue_text(issue: &str, branch: &crate::plan::Branch<'_>) -> Result<String, String> {
-    use tehas_ports::{Actor, Caller, Depth, Scope, TicketKey};
-    let site = match crate::wiring::settle(
+/// The operator's site, settled once for a check: its own line on a
+/// refusal, the poll's words when no site serves the reads.
+fn site_of(branch: &crate::plan::Branch<'_>) -> Result<Box<dyn tehas_ports::Site>, String> {
+    match crate::wiring::settle(
         branch.lookup,
         branch.home.as_deref(),
         branch.pin.clone(),
         branch.settle,
     ) {
-        crate::wiring::Settled::Site(site) => site,
-        crate::wiring::Settled::Refused(why) => return Err(why),
-        crate::wiring::Settled::Direct => return Err(NO_SITE_READS.to_string()),
-    };
+        crate::wiring::Settled::Site(site) => Ok(site),
+        crate::wiring::Settled::Refused(why) => Err(why),
+        crate::wiring::Settled::Direct => Err(NO_SITE_READS.to_string()),
+    }
+}
+
+/// The text as the operator's site holds it, asked through the tickets port:
+/// the one read the check of a start without the attachment program makes.
+/// The body is asked whole, never at the cut depth: a link behind the cut
+/// would let a text that must refuse pass, and a body too large to give whole
+/// leaves the issue unread and the start stopped.
+fn issue_text_from(site: &dyn tehas_ports::Site, issue: &str) -> Result<String, String> {
+    use tehas_ports::{Actor, Caller, Depth, Scope, TicketKey};
     let unread = "the issue could not be read for its images";
     let Ok(no) = issue.parse::<std::num::NonZeroU64>() else {
         return Err(unread.to_string());
@@ -131,12 +131,32 @@ fn issue_text(issue: &str, branch: &crate::plan::Branch<'_>) -> Result<String, S
     .map_err(|_| unread.to_string())
 }
 
-// With no program nothing can be checked, so a text that links a file stops and
-// one that links nothing goes on. Err is why. The text is read from the
-// operator's site, never from a command of the host.
+/// The site's word on which files of `text` it holds as its own: the reader
+/// asks on the blueprints port and holds no link rule of its own. An answer
+/// that could not be read says so: it is never taken for an empty one.
+fn ask_of(
+    site: &dyn tehas_ports::Site,
+    text: &str,
+) -> Result<Vec<tehas_ports::Attachment>, String> {
+    use tehas_ports::{Actor, Caller, Scope};
+    site.blueprints(&Actor::Ours(Scope::Read), Caller::new("attach"))
+        .and_then(|h| h.attachments_in(text))
+        .map_err(|why| {
+            format!(
+                "the site's list of the issue's files could not be read: {}; no checker starts",
+                why.line()
+            )
+        })
+}
+
+/// With no attachment program nothing can be checked, so a text whose files
+/// the site lists stops and one that lists none goes on. Err is why. The
+/// text and its files' list come from the operator's site, in one settle,
+/// never from a command of the host; a list that could not be read stops too.
 fn gives_nothing(issue: &str, dir: &str, branch: &crate::plan::Branch<'_>) -> Result<(), String> {
-    let text = issue_text(issue, branch)?;
-    if may_link(&text) {
+    let site = site_of(branch)?;
+    let text = issue_text_from(&*site, issue)?;
+    if !ask_of(&*site, &text)?.is_empty() {
         return Err(NOT_INSTALLED.to_string());
     }
     let manifest = Path::new(dir).join("manifest.json");
@@ -182,7 +202,13 @@ fn answer_said(rc: i32, out: &str) -> Result<(String, String), String> {
 pub fn answer_images(dir: &str, text: &str, id: &str) -> Result<(String, String), String> {
     let Some(bin) = program() else {
         let reply = fs::read(text).map_err(|_| NOT_INSTALLED.to_string())?;
-        if may_link(&String::from_utf8_lossy(&reply)) {
+        // The same rule as the start's check: the host branch's site says
+        // which of the reply's links are its files, and an answer it cannot
+        // give stops the turn.
+        let host_lookup = tehas_core::features::env_lookup;
+        let branch = crate::plan::Branch::of_the_host(&host_lookup);
+        let site = site_of(&branch)?;
+        if !ask_of(&*site, &String::from_utf8_lossy(&reply))?.is_empty() {
             return Err(NOT_INSTALLED.to_string());
         }
         return Ok((String::new(), String::new()));
@@ -302,26 +328,6 @@ mod tests {
                 take_said(rc, out).unwrap(),
                 format!("the issue's files could not be checked (attach: issue exited {rc})")
             );
-        }
-    }
-
-    #[test]
-    fn a_text_that_may_link_a_file_is_known_as_the_shell_knew_it() {
-        for link in [
-            "see https://github.com/user-attachments/assets/1",
-            "https://github.com/a/b/files/2/x.md",
-            r#"{"body":"https:\/\/github.com\/a\/assets\/1"}"#,
-            "https://user-images.githubusercontent.com/1/x.png",
-        ] {
-            assert!(may_link(link), "{link}");
-        }
-        for plain in [
-            "",
-            "https://github.com/a/b",
-            "/assets/ before https://github.com/a",
-            "https://example.com/x/assets/1",
-        ] {
-            assert!(!may_link(plain), "{plain}");
         }
     }
 
@@ -552,14 +558,23 @@ printf '%s\n' 'ANSWER'
         /// The world the law's fake site answers from.
         static LAW_WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
             const { std::cell::RefCell::new(None) };
+        /// Set when the law wants the site to refuse the ask for the text's
+        /// files.
+        static LAW_FAULT_ASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     fn plant(world: Option<tehas_ports::fake::World>) {
         LAW_WORLD.with(|w| *w.borrow_mut() = world);
     }
 
+    /// The key of item 7 of a law's world.
+    fn number(n: u64) -> tehas_ports::TicketKey {
+        tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+    }
+
     /// A settle that answers with the law's fake site over its world, or
-    /// with the direct answer where the law planted none.
+    /// with the direct answer where the law planted none. With the ask
+    /// faulted, the site answers no question about a text's files.
     fn law_settle(
         _lookup: &dyn Fn(&str) -> Option<String>,
         _home: Option<&std::path::Path>,
@@ -567,7 +582,15 @@ printf '%s\n' 'ANSWER'
     ) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
         let world = LAW_WORLD.with(|w| w.borrow().clone());
         Ok(world.map(|world| {
-            Box::new(tehas_ports::fake::FakeSite::new(&world)) as Box<dyn tehas_ports::Site>
+            let site = tehas_ports::fake::FakeSite::new(&world);
+            if LAW_FAULT_ASK.with(|f| f.get()) {
+                Box::new(
+                    tehas_ports::fake::Faulty::new(site)
+                        .on_attachments_in(tehas_ports::fake::Fault::Timeout),
+                ) as Box<dyn tehas_ports::Site>
+            } else {
+                Box::new(site) as Box<dyn tehas_ports::Site>
+            }
         }))
     }
 
@@ -628,6 +651,7 @@ printf '%s\n' 'ANSWER'
         let linking = tehas_ports::fake::World::new().ticket(7, |t| {
             t.text("see https://github.com/user-attachments/assets/1")
         });
+        assert!(linking.list_file(&number(7), "https://github.com/user-attachments/assets/1"));
         plant(Some(linking));
         let d = tehas_core::testdir::TestDir::new("attach-links");
         assert_eq!(
@@ -660,12 +684,14 @@ printf '%s\n' 'ANSWER'
     #[test]
     fn a_link_at_the_very_end_of_a_long_text_is_seen() {
         let far = format!(
-            "{}https://github.com/user-attachments/assets/9",
+            "{} https://github.com/user-attachments/assets/9",
             "x".repeat(300)
         );
         let world = tehas_ports::fake::World::new().ticket(7, |t| t.text(&far));
+        assert!(world.list_file(&number(7), "https://github.com/user-attachments/assets/9"));
         plant(Some(world));
-        let text = issue_text("7", &branch_over(&|_| None, law_settle))
+        let site = site_of(&branch_over(&|_| None, law_settle)).unwrap();
+        let text = issue_text_from(&*site, "7")
             .expect("the long text is given whole, not cut short of its end");
         assert!(
             text.ends_with("user-attachments/assets/9"),
@@ -680,6 +706,33 @@ printf '%s\n' 'ANSWER'
             ),
             Err(NOT_INSTALLED.to_string()),
             "a link behind the reach of the cut depth passed the check"
+        );
+        plant(None);
+    }
+
+    /// A list of the issue's files that could not be read is never taken
+    /// for an empty one: the check stops, says so, and makes nothing.
+    #[test]
+    fn an_unread_list_of_the_issues_files_stops_the_check_and_says_so() {
+        let plain = tehas_ports::fake::World::new().ticket(7, |t| t.text("plain words only"));
+        plant(Some(plain));
+        LAW_FAULT_ASK.with(|f| f.set(true));
+        let d = tehas_core::testdir::TestDir::new("attach-ask-unread");
+        let why = gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, law_settle),
+        )
+        .unwrap_err();
+        LAW_FAULT_ASK.with(|f| f.set(false));
+        assert!(
+            why.contains("the site's list of the issue's files could not be read"),
+            "{why}"
+        );
+        assert!(why.contains("no checker starts"), "{why}");
+        assert!(
+            !d.path().join("manifest.json").exists(),
+            "a manifest was made"
         );
         plant(None);
     }

@@ -26,24 +26,24 @@ for shared in src/mask.rs src/time.rs Cargo.toml; do
   done
 done
 
-# The console, the dispatcher and the cycle supervisor take the attachment
-# library; the analytics, the store and the MCP server do not: the server's
-# GitHub reads left with the move onto the plugin, and its manifest takes the
-# attachment library no longer.
-t_case "a change to the attachment checker builds it and the three that take it, and its tests build nothing"
+# The console and the cycle supervisor take the attachment library; the
+# dispatcher, the analytics, the store and the MCP server do not: the
+# dispatcher's readers ask the site for a text's files, and its manifest takes
+# the attachment library no longer.
+t_case "a change to the attachment checker builds it and the two that take it, and its tests build nothing"
 rm -f "$T/calls/cargo"
 echo "// changed" >>"$part/console/attach/src/main.rs"
 t_run "$part/install.sh --check"
-for prog in attach console tehas-dispatch tehas-cycle; do
+for prog in attach console tehas-cycle; do
   t_contains "$t_out" "differs: $th/libexec/$prog"
 done
-for prog in analytics store tehas-mcp; do
+for prog in analytics store tehas-mcp tehas-dispatch; do
   t_lacks "$t_out" "differs: $th/libexec/$prog"
 done
 t_run "$part/install.sh"
 t_eq "$t_rc" 0
-t_eq "$(t_calls cargo | wc -l)" 4
-for prog in attach console tehas-dispatch tehas-cycle; do
+t_eq "$(t_calls cargo | wc -l)" 3
+for prog in attach console tehas-cycle; do
   t_contains "$(t_calls cargo)" "-p $prog"
 done
 t_eq "$(stat -c %a "$th/libexec/attach")" 755

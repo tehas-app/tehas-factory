@@ -366,6 +366,38 @@ fn the_socket_decides_the_port_set() {
     assert_eq!(gate.tickets(&full(), C).err(), Some(Outcome::Forbidden));
 }
 
+/// The road of an installed host (tehas-app/tehas-factory#5587): the
+/// dispatcher is another process and asks over the socket, while the
+/// host makes the two identity calls of the write answer inside the
+/// call. Over the dispatcher's own socket file, as the shipped table
+/// names it, under the caller row the shipped dispatcher carries, the
+/// answer of a writer reaches Ok(true): the resolve and the standing
+/// are not refused for this caller.
+#[test]
+fn the_dispatcher_on_its_socket_reaches_the_write_answer() {
+    probe_built();
+    let w = World::same_item().with_account("alice", AccountKind::Person, Standing::Write);
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::None))
+    })
+    .expect("the sockets bind");
+    // The dispatcher reaches the host by its own socket file, the
+    // operator's name for it as `sockets` ships it.
+    let site = AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None))
+        .expect("the dispatcher connects");
+    // The caller row of the shipped dispatcher: the name its mains give
+    // every served ask of a poll (`tehas-dispatch`, main.rs).
+    let mut h = site
+        .code_host(&full(), Caller::new("poll"))
+        .expect("the code host opens for the dispatcher");
+    assert_eq!(
+        h.may_write(&Login::new("alice")),
+        Ok(true),
+        "the resolve and the standing the host asks inside the answer are not refused on the dispatcher's socket"
+    );
+}
+
 #[test]
 fn the_site_names_its_marks_and_realms_as_the_fake_does() {
     let w = World::same_item();

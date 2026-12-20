@@ -1294,11 +1294,23 @@ run it, and it is not recorded as owed. Run the command it names yourself:
   then `install.sh --check` says `Dependencies: NOT OK`.
 - `later: ~/tehas/bin/tehas index`: the code index was not built. It needs the
   sandbox image and the product checkout.
-- `later: sudo <root-owned copy>/bootstrap.sh dev <user>`: root's copy of the
-  command behind `tehas dev` for other accounts is not this checkout's. Only
-  root can install it, from a copy of the platform root owns at this version,
-  not from the checkout: see
+- `later: /usr/local/bin/tehas is not this checkout's host/login/tehas; ...`:
+  root's copy of the command behind `tehas dev` for other accounts is an older
+  one. Only root can install it. The commands under the line do it, from root's
+  own copy of the platform and not from the checkout: see
   [Root runs its own copy](/bootstrap#root-runs-its-own-copy).
+- `later: the adapter host's unit, the callers' drop ins and the person's socket
+  file are what a plugins run writes for this account; ...`: the factory starts
+  nothing and no call of it reaches GitHub until root has run the commands under
+  the line, all of them and in order. It is printed too where the unit stands and
+  nothing names its socket directory to this account, as on a factory without an
+  upstream where root ran the plugins part of 2.1; the reason is then in brackets.
+- `later: restart tehas-ad-<id>.service ...`: the restart failed, or the adapter
+  host did not answer within 30 seconds of it. The reason is in brackets.
+- `later: reboot, or run sudo loginctl terminate-user <user> and log in again, ...`:
+  the session that ran the update began before root's step, so it does not have
+  the group the adapter host's sockets open to. Either way ends the cycles that
+  run, so drain first.
 - `later: ./install.sh again ...`: old files were left in place. The line says
   when to run it.
 

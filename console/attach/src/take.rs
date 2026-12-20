@@ -5,8 +5,11 @@
 //! This process holds no token and fetches nothing on its own word. What an
 //! issue is given is what the site's own attachments answer lists, brought
 //! down through the adapter host's socket as this program's own caller with
-//! read scope alone; a link the rule of old finds outside that answer is
-//! named left out, with its place in the text, and never fetched. The served
+//! read scope alone. No link rule stands here any more: a text holds no
+//! known link except what that answer lists, so a link the site does not
+//! list is never fetched and stands nowhere. The links an approval record
+//! holds are read from the record, and what the site does not list of them
+//! is named left out, with its place in the record. The served
 //! read of `issue_entry` starts no child either: it is one ask of the
 //! operator's tickets port. What was fetched is read by this program run again as a
 //! child: no token and no other environment, and the same 60 seconds of a read
@@ -16,9 +19,7 @@
 //! of a closed list. Nothing of a link names a place on the disk.
 
 use crate::comments;
-use crate::fetch::{self, Full};
 use crate::given::{self, AsLeaf, Linked, Ordered};
-use crate::link;
 use crate::manifest::{self, Given};
 use crate::unpack;
 use serde::de::DeserializeOwned;
@@ -153,20 +154,30 @@ fn last_part(link: &str) -> &str {
     link.rsplit('/').next().unwrap_or(link)
 }
 
-/// The naming with the reason a person reads given: two faults stand
-/// apart, the site listing nothing and no host answering at all.
-fn named_left_saying(
-    text: &str,
-    fetched: &[String],
-    source: &str,
-    have: &[&str],
-    why: &str,
-) -> Vec<Ordered> {
-    link::links(text)
-        .into_iter()
-        .filter(|l| !fetched.iter().any(|f| f == l) && !have.contains(&l.as_str()))
-        .map(|l| left_said(&l, why, source, text))
-        .collect()
+/// The status a fetch answers with when the bytes are over the cap of one
+/// fetch.
+const TOO_BIG: i32 = 63;
+
+/// Why there is no room for one more file.
+#[derive(Debug, PartialEq)]
+enum Full {
+    /// As many files as the limit allows.
+    Count,
+    /// No bytes left.
+    Bytes,
+}
+
+/// The bytes left for one more file: `count` files of at most `most` are held,
+/// using `used` of `limit` bytes. The count is asked first.
+fn room(count: i64, most: i64, used: i64, limit: i64) -> Result<i64, Full> {
+    if count >= most {
+        return Err(Full::Count);
+    }
+    let left = limit - used;
+    if left <= 0 {
+        return Err(Full::Bytes);
+    }
+    Ok(left)
 }
 
 /// One left-out entry: the reason a person reads, with the byte of `text`
@@ -251,7 +262,7 @@ pub struct Failure {
 /// What this module asks of the world.
 pub trait Net {
     /// Bring a listed attachment down into a file of at most `most` bytes:
-    /// 0 the bytes are there, [`fetch::TOO_BIG`] over the cap of a fetch,
+    /// 0 the bytes are there, [`TOO_BIG`] over the cap of a fetch,
     /// 1 nothing came and [`Net::why`] says the host's word of it.
     fn fetch(&self, link: &str, file: &str, most: i64) -> i32;
     /// `attach sniff` run as a child on a file, for what its bytes say.
@@ -260,11 +271,10 @@ pub trait Net {
     /// of the archive.
     fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure>;
     /// The links of `text` the site's own attachments answer lists: these,
-    /// and no others, may be fetched. Where no site answers, the rule of
-    /// old reads the text, and nothing is fetched by its word alone.
-    fn listed(&self, text: &str) -> Vec<String> {
-        link::links(text)
-    }
+    /// and no others, may be fetched. Where the site could not be asked,
+    /// the answer is empty and [`Net::ask_said`] says why; an empty list
+    /// from a site that answered is its word that it lists nothing.
+    fn listed(&self, text: &str) -> Vec<String>;
     /// The attachments the site answered, so a fetch can name the one it asks.
     fn told(&self, _held: &[Attachment]) {}
     /// Keep the blueprints handle the fetches go through.
@@ -383,7 +393,7 @@ fn fetch_in(port: &mut Port, link: &str, file: &str, most: i64) -> i32 {
     };
     match blues.fetch(&id, most as u64, &mut out) {
         Ok(()) => 0,
-        Err(Outcome::Unread(Unread::TooLarge)) => fetch::TOO_BIG,
+        Err(Outcome::Unread(Unread::TooLarge)) => TOO_BIG,
         Err(other) => {
             port.why = other.line().to_string();
             1
@@ -782,7 +792,7 @@ impl Take<'_> {
 
     fn image(&mut self, l: &Linked) -> Result<(), String> {
         let other = self.wants.other();
-        let left = match fetch::room(self.n.count, MOST_IMAGES, self.n.used, LIMIT) {
+        let left = match room(self.n.count, MOST_IMAGES, self.n.used, LIMIT) {
             Ok(left) => left,
             Err(Full::Count) => {
                 self.leave(l, &format!("More than {MOST_IMAGES} images."), None);
@@ -795,7 +805,7 @@ impl Take<'_> {
         };
         match self.fetch(&l.link, left) {
             0 => {}
-            fetch::TOO_BIG => {
+            TOO_BIG => {
                 self.leave(l, OVER, None);
                 return Ok(());
             }
@@ -829,7 +839,7 @@ impl Take<'_> {
     }
 
     fn text(&mut self, l: &Linked, ext: &str, kind: &str) -> Result<(), String> {
-        let room = match fetch::room(self.n.fcount, MOST_FILES, self.n.fused, FLIMIT) {
+        let room = match room(self.n.fcount, MOST_FILES, self.n.fused, FLIMIT) {
             Ok(room) => room,
             Err(Full::Count) => {
                 self.leave(l, &format!("More than {MOST_FILES} files."), None);
@@ -844,7 +854,7 @@ impl Take<'_> {
         let over = if left == ONE_FILE { FBIG } else { FOVER };
         match self.fetch(&l.link, left) {
             0 => {}
-            fetch::TOO_BIG => {
+            TOO_BIG => {
                 self.leave(l, over, None);
                 return Ok(());
             }
@@ -882,7 +892,7 @@ impl Take<'_> {
     /// left of the 4 MB of an issue's files, and no more than the 4 MB of one
     /// download. What is unpacked from it is paid for file by file.
     fn archive(&mut self, l: &Linked) -> Result<(), String> {
-        let room = match fetch::room(self.n.zcount, MOST_ZIPS, self.n.fused, FLIMIT) {
+        let room = match room(self.n.zcount, MOST_ZIPS, self.n.fused, FLIMIT) {
             Ok(room) => room,
             Err(Full::Count) => {
                 self.leave(l, &format!("More than {MOST_ZIPS} archives."), None);
@@ -895,7 +905,7 @@ impl Take<'_> {
         };
         match self.fetch(&l.link, room.min(ZLIMIT)) {
             0 => {}
-            fetch::TOO_BIG => {
+            TOO_BIG => {
                 let mb = ZLIMIT / 1024 / 1024;
                 let why = format!(
                     "A zip of more than {mb} MB, or of more than is left of the 4 MB of an issue's files."
@@ -1344,8 +1354,9 @@ pub(crate) fn issue_read(
         }
     };
     // The links as the approval saw them, with a record: no record of which
-    // links were approved is no ground to fetch any. What the rule of old
-    // finds besides the site's list is named left out, with its place.
+    // links were approved is no ground to fetch any. The body's links are
+    // the site's list for the text and nothing else: a link the site does
+    // not list is not known here, so a body names nothing left out.
     let (approval, links, left_out) = if run.record.is_empty() {
         let body = answer["body"].as_str().unwrap_or_default();
         let listed = listed_of(body);
@@ -1356,11 +1367,7 @@ pub(crate) fn issue_read(
                 link: link.clone(),
             })
             .collect();
-        (
-            Ordered::Null,
-            links,
-            named_left_saying(body, &listed, "body", &[], &why_of()),
-        )
+        (Ordered::Null, links, Vec::new())
     } else {
         let values = given::values_of(run.record).map_err(|_| not_read())?;
         let record = values
@@ -1385,8 +1392,18 @@ pub(crate) fn issue_read(
             .collect();
         (approval, links, left_out)
     };
+    // Nothing to fetch: the manifest says which word stands. Only a site
+    // that answered and listed nothing may be told as holding no file; a
+    // faulted ask and a silent host say themselves, never the empty list.
     let unavailable = if links.is_empty() && left_out.is_empty() {
-        Ordered::text(manifest::NO_LINKS)
+        let said = net.ask_said();
+        if !said.is_empty() {
+            Ordered::text(&said)
+        } else if blues.is_none() {
+            Ordered::text(NO_HOST)
+        } else {
+            Ordered::text(manifest::NO_LINKS)
+        }
     } else {
         Ordered::Null
     };
@@ -1571,18 +1588,20 @@ pub fn answer_entry(
         }
         None => false,
     };
-    answer(run, net, if asked { NOT_LISTED } else { NO_HOST })
+    answer(run, net, if asked { manifest::NO_LINKS } else { NO_HOST })
 }
 
-/// A planning session's directory grows by what each reply links. The reply is
-/// the text the dispatcher accepted as the answer, from an allowed account, so
-/// its links are approved as the label approves the body's. A link already there
-/// is not fetched again. Only what the site's own attachments answer lists is
-/// fetched; what the rule of old finds besides it is named left out, with its
-/// place in the text. The work is done on a copy, which replaces the directory
-/// only when it is whole. Answers the lines that say what was added and what was
-/// left out; Err, with the reason and the directory as it was, when a link could
-/// not be fetched.
+/// A planning session's directory grows by what the site lists for the
+/// reply. The reply is the text the dispatcher accepted as the answer, from
+/// an allowed account, so its files are approved as the label approves the
+/// body's. A link already there is not fetched again. Only what the site's
+/// own attachments answer lists is fetched; no link of the reply is known
+/// apart from that answer. The work is done on a copy, which replaces the
+/// directory only when it is whole. Answers the lines that say what was
+/// added and what was left out, and the word of the list when neither has
+/// anything to say: the faulted ask and the silent host are told themselves,
+/// never as the site listing nothing. Err, with the reason and the directory
+/// as it was, when a link could not be fetched.
 pub fn answer(
     run: &AnswerRun,
     net: &dyn Net,
@@ -1615,10 +1634,6 @@ pub fn answer(
         .collect();
     let reply = given::read(run.text).unwrap_or_default();
     let listed = net.listed(&reply);
-    // A faulted ask keeps its own words: the links it could not name are
-    // never told as the site listing nothing.
-    let said = net.ask_said();
-    let why: &str = if said.is_empty() { why } else { said.as_str() };
     let links: Vec<Linked> = listed
         .iter()
         .filter(|l| !have.contains(&l.as_str()))
@@ -1627,7 +1642,6 @@ pub fn answer(
             link: link.clone(),
         })
         .collect();
-    let left_out = named_left_saying(&reply, &listed, &source, &have, why);
 
     let mut take = Take {
         net,
@@ -1651,7 +1665,6 @@ pub fn answer(
         let _ = rm_rf(&copy);
         return Err(why);
     }
-    take.left.extend(left_out);
 
     let mut whole = kept;
     let mut left: Vec<Ordered> = Ordered::items(whole.get("leftOut")).to_vec();
@@ -1680,11 +1693,26 @@ pub fn answer(
         .map(|e| format!("- {}: {}", e.shown("link"), e.shown("reason")))
         .collect();
 
+    let (new, out) = (new.join("\n"), out.join("\n"));
     if let Err(why) = swap(dir, &copy, &new_path) {
         let _ = rm_rf(&copy);
         return Err(why);
     }
-    Ok((new.join("\n"), out.join("\n")))
+    // Nothing added and nothing left out: the word of the list stands, so a
+    // reply is never told as holding no file on an ask that faulted or a
+    // host that never answered. Only the site's own empty answer lets the
+    // caller's not-listed word stand.
+    let out = if new.is_empty() && out.is_empty() {
+        let said = net.ask_said();
+        if said.is_empty() {
+            why.to_string()
+        } else {
+            said
+        }
+    } else {
+        out
+    };
+    Ok((new, out))
 }
 
 /// Puts the session's `copy` in the place of `dir`. Once the copy is in, the

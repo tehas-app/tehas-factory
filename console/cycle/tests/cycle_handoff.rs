@@ -6,11 +6,12 @@
 mod common;
 
 use common::{count_lines, has, issue_answer, lacks, through, World};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
+use tehas_core::home::{Home, Live};
 use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Fault, Faulty, Op, World as FakeWorld};
 use tehas_ports::{At, ChangeState, Refusal};
 
@@ -34,7 +35,7 @@ fn beside(w: &World, ext: &str) -> PathBuf {
 /// branch has ended as merged. The site's clock reads ahead of the host's,
 /// so the end of the change counts as an end while the cycle ran.
 fn merged_world(branch: &str) -> FakeWorld {
-    let at = At::new(tehas_core::time::now() + 120);
+    let at = At::new(tehas_core::time::now() + 1200);
     FakeWorld::new()
         .on_clock(Clock::new(at))
         .ticket(7, |t| t.title("Install.sh checks the instance env"))
@@ -305,4 +306,85 @@ fn a_mark_that_cannot_be_taken_off_is_said_after_the_three_tries_not_taken_as_go
         &w.report_log(),
         "WARN: label change on pull request #9 failed",
     );
+}
+
+#[test]
+fn the_runners_output_is_in_the_issues_log() {
+    let w = World::new("ho-log");
+    w.work(r#"echo "from the runner"; echo "and its error stream" >&2"#);
+    let r = w.run7();
+    let log = fs::read_to_string(w.home.join("logs/dispatch-work-7.log")).unwrap();
+    assert_eq!(log.trim_end(), "from the runner\nand its error stream");
+    lacks(&r.out, "from the runner");
+}
+
+/// What the container alone read or wrote beside the workspace is gone at
+/// every end, though the workspace of one that stopped is kept.
+fn gone_at_every_end(name: &str, ext: &str, plant: impl Fn(&World)) {
+    for (status, step) in [("handoff", "commit-pr"), ("aborted", "develop")] {
+        let mut w = World::new(name);
+        w.ended(status, step, "feature/x", "");
+        w.mark_workspaces();
+        plant(&w);
+        let (_served, _site) = w.serves(&open_world("feature/x"));
+        let r = w.run7();
+        assert_eq!(r.rc, 0, "{status}: {}", r.out);
+        assert!(!beside(&w, ext).exists(), "{status}");
+        assert_eq!(w.workdir().exists(), status == "aborted", "{status}");
+    }
+}
+
+#[test]
+fn the_issues_images_are_gone_when_the_cycle_is_over_however_it_ended() {
+    gone_at_every_end("ho-images", ".images", |w| {
+        fs::create_dir_all(beside(w, ".images")).unwrap();
+    });
+}
+
+#[test]
+fn the_cycles_own_state_directory_is_gone_when_the_cycle_is_over_however_it_ended() {
+    gone_at_every_end("ho-state", ".state", |w| {
+        let st = beside(w, ".state");
+        fs::create_dir_all(st.join("cache")).unwrap();
+        fs::create_dir_all(st.join("memory")).unwrap();
+        fs::write(st.join("memory/note.json"), "planted\n").unwrap();
+    });
+}
+
+#[test]
+fn a_runner_that_started_no_cycle_exit_4_is_parked_without_naming_a_cause_it_cannot_know() {
+    let mut w = World::new("ho-exit4");
+    w.work("exit 4");
+    let world = open_world("feature/x");
+    let _served = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let said = dump(&world);
+    has(&said, "Tehas started no cycle: tehas work refused the start before its runner ran (runner exit 4). It refuses one, for example, when the issue changed after its approval, when the approval or the issue cannot be read, or when an image or file the issue links cannot be given to the cycle.");
+    let (off, on) = (said.find("State(Running)"), said.find("State(NeedsPerson)"));
+    assert!(off.is_some() && off < on, "Running comes off first: {said}");
+    lacks(&said, "stopped without a pull request");
+    // Exit 4 has many causes and only tehas work's own comment names which:
+    // an edited body is not said to be an image that could not be given.
+    lacks(&said, "could not be given to it");
+    has(&r.out, "#7: tehas work refused the start before its runner ran (exit 4): the comment tehas work posted on the issue says why");
+    let live = fs::read_to_string(Home::new(&w.home).live(Live::Running)).unwrap();
+    let live: Value = serde_json::from_str(&live).unwrap();
+    assert_eq!(
+        live["last"]["statusText"],
+        "the comment tehas work posted on the issue says why"
+    );
+}
+
+#[test]
+fn a_mark_the_pull_request_has_not_got_counts_as_gone_and_is_not_tried_again() {
+    // That the site's own answer for a mark that is not there reads as done
+    // is its adapter's to say; here the mark is off before the report.
+    let mut w = World::new("ho-unmarked");
+    refresh_started(&mut w);
+    let (_served, site) = w.serves(&open_world("feature/x"));
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "WARN: label change on pull request #9");
+    assert_eq!(site.calls(Op::CodeHost(CodeHostOp::UnmarkChange)), 1);
 }

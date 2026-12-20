@@ -452,17 +452,20 @@ fn adapter_refusal(
 }
 
 /// Why the `TEHAS_ADAPTER` line does not name the adapter this row serves,
-/// None when it names it: the row serves the plugin the release's default
-/// entries name, so only that plugin at the commit the pin holds is named
-/// here, and the words of a refusal name the setting and what it accepts.
-/// The selector's rule takes the line unset, empty, or naming the release's
-/// default adapter with its one plugin name, the entry's own word and never
-/// its label, and choosing that default does what empty does
-/// (tehas-app/tehas-factory#5094): the name answers as if the line were not
-/// there. This is the row's half of the expand wiring, the path the load
-/// opens beside the rule when the contract step names the value.
+/// None when it names it or names nothing: the row serves the plugin the
+/// release's default entries name, so only that plugin at the commit the
+/// pin holds is named here, and the words of a refusal name the setting
+/// and what it accepts. A line that names nothing is read as unset, the
+/// words the 2.0 manual wrote for the default among them
+/// (tehas-app/tehas-factory#5110). The selector's rule takes the line
+/// unset, empty, or naming the release's default adapter with its one
+/// plugin name, the entry's own word and never its label, and choosing
+/// that default does what empty does (tehas-app/tehas-factory#5094): the
+/// name answers as if the line were not there. This is the row's half of
+/// the expand wiring, the path the load opens beside the rule when the
+/// contract step names the value.
 fn named_refusal(named: &str, name: &str, pin: &AdapterPin) -> Option<String> {
-    if named.is_empty()
+    if tehas_core::settings::rules::selector_names_nothing(named)
         || tehas_core::features::release_adapter_plugin(RELEASE_DEFAULTS.as_bytes(), RELEASE_PIN)
             .is_ok_and(|plugin| plugin == named)
     {
@@ -1873,11 +1876,17 @@ mod tests {
 
     /// The release's own pin is the source of the row: it parses, and the
     /// row's commit and asset digest are the pin's. The top level names the
-    /// release's default with the selector unset or empty.
+    /// release's default with the selector unset, empty, or holding one of
+    /// the words that name nothing (tehas-app/tehas-factory#5110).
     #[test]
     fn the_adapter_row_carries_the_releases_own_pin() {
         let pin = AdapterPin::parse(RELEASE_PIN).unwrap();
-        for get in [vars(&[]), vars(&[("TEHAS_ADAPTER", "")])] {
+        for get in [
+            vars(&[]),
+            vars(&[("TEHAS_ADAPTER", "")]),
+            vars(&[("TEHAS_ADAPTER", "off")]),
+            vars(&[("TEHAS_ADAPTER", "0")]),
+        ] {
             let home = TestDir::new("adapter-release-pin");
             let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(adapter_row(
                 home.path(),

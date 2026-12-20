@@ -578,7 +578,8 @@ settings loaded. `install.sh` builds the program and installs the unit only
 while `TEHAS_PLUGIN` is on, and a first install enables it. It listens on
 `TEHAS_PLUGIN_GATE_ADDR`. It reads the GitHub App's client from
 `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, which
-must be mode 600. Off, it says so and ends 0. A setting or a client file
+must be mode 600; with an upstream named it reads the client id alone, and the
+industry's gateway holds the secret. Off, it says so and ends 0. A setting or a client file
 missing or malformed ends it with 78, and systemd does not start it again;
 any other end is restarted after 5 seconds. A restart signs everyone out.
 The gate reads its settings once, when it starts, so `tehas update` restarts

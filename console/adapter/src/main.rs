@@ -38,6 +38,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tehas_adapter::{config, confine, egress, fetch, host, peer};
+use tehas_adapter_api::credential::CredentialHost;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::{serve, sockets::Socket};
@@ -276,7 +277,14 @@ struct Bound {
 fn bind_folders(dir: &Path, projects: &[RepoName], socket: Socket) -> std::io::Result<Vec<Bound>> {
     let mut bound = Vec::new();
     for project in projects {
-        let folder = dir.join(tehas_adapter_api::child::socket_folder(project));
+        let rel =
+            tehas_adapter_api::child::socket_folder_for(dir, project, socket).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("{} is too deep a base for a socket", dir.display()),
+                )
+            })?;
+        let folder = dir.join(rel);
         std::fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -336,6 +344,14 @@ impl Drop for Place {
 /// instance per connection, as the service does.
 type Make = dyn Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static;
 
+/// What a child answers its callers' ask and credential ports with: the
+/// recorded mint and the child's own credential desk. The child makes
+/// these once and every caller thread borrows them.
+struct ChildServers {
+    mint: Arc<host::CycleMint>,
+    cred: Arc<dyn CredentialHost>,
+}
+
 /// One connection of a child, seen from the listener: refused on sight
 /// if its peer is not the account that started the child (or root
 /// beside it, as DS2's F-WIRE has it), answered on a thread of its own
@@ -346,7 +362,7 @@ fn child_accept(
     want: &peer::Peer,
     group: &str,
     make: &Arc<Make>,
-    mint: &Arc<host::CycleMint>,
+    servers: &Arc<ChildServers>,
     live: &Arc<AtomicUsize>,
 ) {
     if let Err(why) = peer::check(&stream, want, group) {
@@ -369,12 +385,21 @@ fn child_accept(
     let socket = served.socket;
     let make = make.clone();
     let live = live.clone();
-    let mint = mint.clone();
+    let servers = Arc::clone(servers);
     std::thread::spawn(move || {
         let _place = Place(live);
         let desk = Desk::new(RENEW);
         let site = make(&desk);
-        serve::answer_with(stream, socket, site.as_ref(), &desk, Some(mint.as_ref()));
+        // The child answers the credential port from its own desk: the
+        // caller signs, the child holds no key (DS4 3.2).
+        serve::answer_credentials(
+            stream,
+            socket,
+            site.as_ref(),
+            &desk,
+            Some(servers.mint.as_ref()),
+            Some(servers.cred.as_ref()),
+        );
     });
 }
 
@@ -385,7 +410,7 @@ fn child_threads(
     cfg: &config::Config,
     bound: Vec<Bound>,
     make: Arc<Make>,
-    mint: Arc<host::CycleMint>,
+    servers: Arc<ChildServers>,
 ) -> Vec<JoinHandle<()>> {
     let live = Arc::new(AtomicUsize::new(0));
     bound
@@ -394,12 +419,14 @@ fn child_threads(
             let want = cfg.peer.clone();
             let group = cfg.group_text.clone();
             let make = make.clone();
-            let mint = mint.clone();
+            let servers = Arc::clone(&servers);
             let live = live.clone();
             std::thread::spawn(move || {
                 for stream in b.listener.incoming() {
                     match stream {
-                        Ok(stream) => child_accept(stream, &b, &want, &group, &make, &mint, &live),
+                        Ok(stream) => {
+                            child_accept(stream, &b, &want, &group, &make, &servers, &live)
+                        }
                         Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                         Err(_) => return,
                     }
@@ -505,6 +532,18 @@ fn child_run(words: &[&str]) -> Result<Over, String> {
         std::process::exit(code as i32);
     }
     let rt = Arc::new(rt);
+    // The child answers the credential port from a desk of its own, the
+    // way the service makes one (10.5, tehas-app/tehas-factory#5179):
+    // the desk rides the same runtime and the same way out as the site,
+    // and takes no `for` (the child is no settings row's host). The
+    // child holds no key: the caller's holder signs the host's
+    // questions inside each call, and the connection closes when the
+    // call ends (DS4 3.2).
+    let cred: Arc<dyn CredentialHost> = Arc::new(host::CredentialDesk::new(
+        Arc::clone(&rt),
+        Some(way.clone()),
+        cfg.settings_row,
+    ));
     let make: Arc<Make> = Arc::new(move |desk: &Desk| -> Arc<dyn p::Site> {
         match host::instance(&rt, desk, Some(way.clone())) {
             Ok(adapter) => Arc::new(adapter) as Arc<dyn p::Site>,
@@ -516,7 +555,8 @@ fn child_run(words: &[&str]) -> Result<Over, String> {
     // The child has no upstream, so its mint port answers as a host with
     // none does (DS4 3.2, 3.3).
     let mint = Arc::new(host::CycleMint::new(None, cfg.repo.clone()));
-    let _threads = child_threads(&cfg, bound, make, mint);
+    let servers = Arc::new(ChildServers { mint, cred });
+    let _threads = child_threads(&cfg, bound, make, servers);
     let over = wait_over(
         || {
             let mut sink = [0u8; 256];

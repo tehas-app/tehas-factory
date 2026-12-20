@@ -123,9 +123,6 @@ sigstore-merkle = { version = "=0.18.0", default-features = false, optional = tr
 sigstore-crypto = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"], optional = true }
 
 [dev-dependencies]
-# The link rule, which the issue feed's tests read links by. The feed itself
-# takes it as a parameter: core depends on nothing of the workspace.
-attach = { path = "../attach" }
 # The patterns of api/plugin-manifest.schema.json, which the manifest's tests
 # hold the reader to.
 regex = "1"

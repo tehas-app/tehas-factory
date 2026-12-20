@@ -17,6 +17,13 @@ plugin_host() { # <program to put in libexec, or none> <units: yes or no>
   [ "$2" = no ] || touch "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service" "$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"
   [ "$1" = none ] || { echo '#!/bin/sh' >"$th/libexec/$1" && chmod +x "$th/libexec/$1"; }
 }
+# A sudo and a console that say whether the dispatcher's lock is held when the
+# restart and the wait come; the wait ends with WAIT_RC.
+at='flock -n "$HOME/tehas/state/dispatch.lock" true && at=free || at=held; echo "${0##*/} $at" >>"$T/calls/order"'
+t_stub waiting '[ "$1 $2" = "update adapter" ] || exec "'"$T_CONSOLE"'" "$@"
+'"$at"'
+[ "$WAIT_RC" = 0 ] || echo "the socket is silent" >&2; exit "$WAIT_RC"'
+waiting="TEHAS_SETTINGS_CMD='$T/bin/waiting'"
 
 t_case "an installed program's unit is restarted through the rule, and no other"
 fresh
@@ -26,6 +33,46 @@ t_run "$install"
 t_eq "$t_rc" 0
 t_eq "$(t_calls sudo)" "-n /usr/bin/systemctl restart tehas-ad-0a1b2c3d.service"
 t_lacks "$(t_calls systemctl)" "tehas-ad-"
+# The wait is the console's own here, and this host has no drop in to ask by,
+# which another restart does not change.
+t_lacks "$t_out" "later: restart"
+
+t_case "a factory of 2.1 with the units and no drop ins is told root's step once, and no restart, on both ways out"
+fresh
+instance
+plugin_host tehas-adapter yes
+plugin_host tehas-operator yes
+for out in "next: " "tehas is up to date"; do
+  rm -f "$T/calls/sudo"
+  t_run "$install"
+  t_eq "$t_rc:$(t_calls sudo | grep -c 'restart tehas-[ao][dp]-0a1b2c3d.service$')" "0:2"
+  t_contains "$t_out" "$out"
+  t_contains "$(grep -A4 "^later: the adapter host's unit, .* starts nothing (nothing names the adapter host's socket directory to this account). Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
+  t_eq "$(grep -c "Root's step:" <<<"$t_out")" 1
+  t_lacks "$t_out" "later: restart"
+done
+
+t_case "the restart and the wait for the adapter host come under the dispatcher's lock, on both ways out"
+fresh
+instance
+plugin_host tehas-adapter yes
+t_stub sudo "$at"
+t_run "$waiting WAIT_RC=0 '$install'"
+t_eq "$t_rc:$(t_calls order)" $'0:sudo held\nwaiting held'
+t_contains "$(t_calls waiting)" "update adapter wait $th 30"
+t_lacks "$t_out" "later: restart"
+rm "$T/calls/order"
+# The second run finds nothing to change, and its host stays silent: a later
+# line with the reason, not a failed install.
+t_run "$waiting WAIT_RC=1 '$install'"
+t_contains "$t_out" "tehas is up to date"
+t_eq "$t_rc:$(t_calls order)" $'0:sudo held\nwaiting held'
+t_contains "$t_out" "later: restart tehas-ad-0a1b2c3d.service through the instance's sudo rule   (the socket is silent)"
+# A session older than its group: the wait says the cure, and it is no restart.
+t_run "$waiting WAIT_RC=77 '$install'"
+t_contains "$t_out" "later: the socket is silent"
+t_lacks "$t_out" "later: restart"
+t_stub sudo
 
 t_case "with no program installed, nothing is restarted and nothing is said"
 fresh
@@ -43,7 +90,7 @@ plugin_host tehas-operator no
 t_run "$install"
 t_eq "$t_rc" 0
 t_eq "$(t_calls sudo)" ""
-t_contains "$t_out" "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo acme/widget   ("
+t_contains "$(grep -A4 "^later: the adapter host's unit, .*Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
 
 t_case "a restart the rule refuses is a later line, not a failed install"
 fresh
@@ -71,7 +118,7 @@ t_contains "$t_out" "later: the plugin units run the programs in $home/tehas/lib
 # The adapter host's upstream, in instance.env and on the unit bootstrap.sh wrote.
 u=https://adapter.example.org:8443 p=$(printf 'a%.0s' {1..64}) uc=/etc/tehas/upstream/alice/cert.pem uk=/etc/tehas/upstream/alice/key.pem
 up=("TEHAS_ADAPTER_UPSTREAM=$u" "TEHAS_ADAPTER_UPSTREAM_SPKI=$p" "TEHAS_ADAPTER_UPSTREAM_CERT=$uc" "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=$uk")
-fix="sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --upstream $u --upstream-spki \"$p\" --upstream-cert $uc --upstream-cert-key $uk"
+fix=" && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget --upstream $u --upstream-spki \"$p\" --upstream-cert $uc --upstream-cert-key $uk"
 none="78::./tehas/libexec/tehas-adapter" # refused: the home holds only what plugin_host put there
 up_unit() { printf '%s\n' "Environment=TEHAS_ADAPTER_UPSTREAM=$1" "Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$2\"" "LoadCredential=upstream-cert:$3" "LoadCredential=upstream-key:$4" >"$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service"; }
 t_case "a unit that carries the instance's upstream, or none for direct, is restarted"
@@ -97,7 +144,7 @@ for n in 0 1 2 3; do
   up_unit "${v[@]}"
   t_run "$install"
   t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "$none"
-  t_contains "$t_out" "${up[n]%%=*} is ${v[n]} on $dev_etc/systemd/system/tehas-ad-0a1b2c3d.service and ${up[n]#*=} in instance.env: run $fix; nothing was installed"
+  t_contains "$(grep -FA3 "${up[n]%%=*} is ${v[n]} on $dev_etc/systemd/system/tehas-ad-0a1b2c3d.service and ${up[n]#*=} in instance.env; nothing was installed" <<<"$t_out")" "$fix"
 done
 
 t_case "an upstream in instance.env and none on the unit, or the reverse, stops the run with 78 before any change"
@@ -113,7 +160,7 @@ plugin_host tehas-adapter yes
 up_unit "$u" "$p" "$uc" "$uk"
 t_run "$install"
 t_eq "$t_rc:$(t_calls sudo):$(installed_files)" "$none"
-t_contains "$t_out" "and none in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --upstream direct; nothing was installed"
+t_contains "$(grep -A3 "and none in instance.env; nothing was installed" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget --upstream direct"
 
 t_case "with no plugin unit or no record there is no upstream check, and the later line carries the upstream"
 fresh
@@ -121,7 +168,7 @@ instance "${up[@]}"
 plugin_host tehas-adapter no
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo acme/widget --upstream $u --upstream-spki \"$p\" --upstream-cert $uc --upstream-cert-key $uk   ("
+t_contains "$(grep -A4 "^later: .*Root's step:" <<<"$t_out")" "$fix"
 fresh
 plugin_host tehas-adapter yes
 rm "$dev_etc/tehas/instances/0a1b2c3d"

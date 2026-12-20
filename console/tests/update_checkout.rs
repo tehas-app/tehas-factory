@@ -9,6 +9,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tehas_core::home::{Home, State};
+use tehas_core::testing::write_exe;
 
 /// A host with the minimal instance and a platform `behind` commits behind.
 fn host(behind: u32, body: &str) -> Host {
@@ -341,7 +342,7 @@ fn check_exits_3_when_only_the_checkout_is_behind() {
 fn check_names_what_an_update_does_not_fix_apart_from_something_to_update_exit_1() {
     for finding in [
         "Dependencies: NOT OK",
-        "Slice:        MISSING (sudo ./bootstrap.sh slice)",
+        "Slice:        MISSING. Root's step:\n  sudo git ",
         "Login:        NOT CURRENT",
         "Tests:        FAILED",
         "Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)",
@@ -542,6 +543,27 @@ fn a_sandbox_build_that_is_not_installed_stops_the_update() {
     );
     assert_eq!(h.calls("build"), "");
     assert_eq!(h.calls(DOCKER_BIN), "");
+}
+
+#[test]
+fn roots_step_is_said_once_after_the_image_build_and_after_one_that_failed() {
+    let step = "later: the unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; x. Root's step:\n  sudo one\n  then two";
+    let h = host(
+        1,
+        &format!("printf '%s\\n' \"{step}\"\necho 'next: sandbox'"),
+    );
+    let build = h.home.join("sandbox/build.sh");
+    for (body, rc) in [("exit 0", 0), ("exit 1", 1)] {
+        write_exe(&build, format!("#!/bin/sh\necho 'the build ran'\n{body}\n")).unwrap();
+        let r = h.update(&[]);
+        assert_eq!(r.rc, rc, "{}", r.out);
+        let (before, after) = r
+            .out
+            .split_once(step)
+            .unwrap_or_else(|| panic!("{}", r.out));
+        has(before, "the build ran");
+        lacks(after, "Root's step:");
+    }
 }
 
 #[test]

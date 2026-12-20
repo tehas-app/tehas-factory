@@ -607,6 +607,129 @@ fn a_refresh_on_an_image_that_does_not_take_continue_pr_starts_nothing() {
     has(&r.out, "the flag --continue-pr");
 }
 
+/// The words of the cycle from its image on, each followed by a space.
+fn from_image(w: &World) -> String {
+    let args = w.cycle_args();
+    let i = args.iter().position(|a| *a == w.image).unwrap();
+    args[i..].iter().map(|a| format!("{a} ")).collect()
+}
+
+#[test]
+fn a_refresh_passes_continue_pr_when_the_image_takes_it_with_the_same_mounts_and_variables_as_any_start(
+) {
+    let w = world("refresh-continue");
+    caps_fresh(&w);
+    w.caps_continue();
+    let r = w.work7();
+    assert_eq!(r.rc, 2, "{}", r.out);
+    let plain_v = sorted(w.after("-v"));
+    let plain_e = names(w.after("-e"));
+    assert!(!plain_v.is_empty() && !plain_e.is_empty());
+    lacks(&from_image(&w), "--continue-pr");
+    caps_fresh(&w);
+    refresh_record(&w, "refresh");
+    let r = w.work7();
+    assert_eq!(r.rc, 2, "{}", r.out);
+    assert_eq!(
+        from_image(&w),
+        format!(
+            "{} {RUNNER} work-classic 7 --timeout 360 --json --continue-pr ",
+            w.image
+        )
+    );
+    assert_eq!(sorted(w.after("-v")), plain_v);
+    assert_eq!(names(w.after("-e")), plain_e);
+}
+
+#[test]
+fn a_start_of_any_other_how_never_passes_continue_pr_also_when_the_image_takes_it() {
+    for how in ["approved", "reply", "outage-retry", "millwright", "host"] {
+        let w = world(&format!("how-{how}"));
+        caps_fresh(&w);
+        w.caps_continue();
+        refresh_record(&w, how);
+        let r = w.work7();
+        assert_eq!(r.rc, 2, "{how}: {}", r.out);
+        // The start rests on the approval on record, not on a hand.
+        lacks(&r.out, "a run by hand");
+        assert_eq!(
+            from_image(&w),
+            format!("{} {RUNNER} work-classic 7 --timeout 360 --json ", w.image),
+            "{how}"
+        );
+    }
+}
+
+/// A branch of a pull request that writes `file`, and main moved on with
+/// `file` written too for a conflict: the branch's head.
+fn pr_branch(w: &World, branch: &str, file: &str, conflict: bool) -> String {
+    let u = &w.upstream;
+    git_out(u, &["checkout", "-q", "-b", branch]);
+    w.commit_upstream("the pull request", Some((file, "the pull request's line")));
+    let head = git_out(u, &["rev-parse", "HEAD"]);
+    git_out(u, &["checkout", "-q", "main"]);
+    if conflict {
+        w.commit_upstream("main moves", Some((file, "main moved on")));
+    }
+    w.fetched();
+    head
+}
+
+#[test]
+fn a_refresh_that_conflicts_in_one_file_starts_no_container_on_an_image_that_cannot_verify_its_merge_and_names_the_file(
+) {
+    let w = world("refresh-conflict");
+    caps_fresh(&w);
+    w.caps_continue();
+    let head = pr_branch(&w, "feature/one", "conflict.txt", true);
+    w.refresh_start(&head);
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    assert!(w.cycle_args().is_empty());
+    has(
+        &r.out,
+        "pull request #50 conflicts with origin/main in 1 file(s)",
+    );
+    has(&r.out, "    conflict.txt");
+    assert_eq!(
+        w.refresh_conflict(),
+        r#"{"branch":"main","more":0,"paths":["conflict.txt"],"pr":50}"#
+    );
+    // The workspace is left as it was made: main's tip, no merge in it.
+    assert_eq!(git_out(&w.ws, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(w.ws.join("conflict.txt")).unwrap(),
+        "main moved on\n"
+    );
+}
+
+#[test]
+fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_merge() {
+    let w = world("refresh-verify");
+    caps_fresh(&w);
+    w.caps_continue();
+    let head = pr_branch(&w, "feature/one", "conflict.txt", true);
+    w.caps_edit(|v| v["features"]["continuePrMergeVerify"] = json!(true));
+    w.refresh_start(&head);
+    let r = w.work7();
+    assert_eq!(r.rc, 2, "{}", r.out);
+    has(&w.cycle_args().join(" "), "--continue-pr");
+    assert_eq!(w.refresh_conflict(), "");
+}
+
+#[test]
+fn a_refresh_that_merges_cleanly_runs_as_before() {
+    let w = world("refresh-clean");
+    caps_fresh(&w);
+    w.caps_continue();
+    let head = pr_branch(&w, "feature/two", "clean.txt", false);
+    w.refresh_start(&head);
+    let r = w.work7();
+    assert_eq!(r.rc, 2, "{}", r.out);
+    has(&w.cycle_args().join(" "), "--continue-pr");
+    assert_eq!(w.refresh_conflict(), "");
+}
+
 #[test]
 fn a_lean_refresh_is_78_before_anything_moves_though_the_image_takes_continue_pr_for_work_classic()
 {

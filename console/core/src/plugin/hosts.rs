@@ -270,6 +270,16 @@ impl Hosts {
         let path = path.strip_suffix(".git").unwrap_or(path);
         crate::settings::rules::is_repo(path).then(|| path.to_string())
     }
+
+    /// The address a project is cloned from, the other way of
+    /// [`Hosts::project_of`]: on the host of the first row, the release's
+    /// own. None for a file that names no host, and for a project that is no
+    /// owner and name or would not be read back as the same one.
+    pub fn address_of(&self, project: &str) -> Option<String> {
+        let url = format!("https://{}/{project}", self.git.first()?.host);
+        let dots = project.split('/').any(|part| matches!(part, "." | ".."));
+        (!dots && self.project_of(&url).as_deref() == Some(project)).then_some(url)
+    }
 }
 
 #[cfg(test)]
@@ -298,6 +308,30 @@ mod tests {
             None
         );
         assert_eq!(none.project_of("https://github.com/o/r.git"), None);
+    }
+
+    #[test]
+    fn the_address_of_a_project_is_read_back_as_the_project_on_every_row() {
+        for row in &shipped().git {
+            let alone = Hosts {
+                git: vec![row.clone()],
+            };
+            let url = alone.address_of("acme/widget_1.x").unwrap();
+            assert_eq!(url, format!("https://{}/acme/widget_1.x", row.host));
+            assert_eq!(alone.project_of(&url).as_deref(), Some("acme/widget_1.x"));
+        }
+        let two = hosts(TWO).address_of("o/r");
+        assert_eq!(
+            two.as_deref(),
+            Some("https://github.com/o/r"),
+            "the first row"
+        );
+        assert_eq!(Hosts { git: Vec::new() }.address_of("o/r"), None);
+        for bad in [
+            "", "o", "o/r/s", "../r", "o/..", "o/r;id", "o/ r", "o/r.git", "/o/r",
+        ] {
+            assert_eq!(hosts(GOOD).address_of(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

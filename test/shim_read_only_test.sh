@@ -3,7 +3,8 @@
 # GitHub App's token. The one law here answers the read-only marker of the
 # host (#608): a write verb under TEHAS_READ_ONLY=1 is refused before gh
 # runs, the shim says what it would have done, and the run ends well so the
-# work goes on. A call the rule reads runs gh as any other.
+# work goes on. A call the rule reads runs gh as any other. The api rule is the
+# sandbox shim's too: test/gh_shim_test.sh asks both shims every api call it reads.
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 

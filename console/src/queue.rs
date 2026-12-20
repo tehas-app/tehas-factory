@@ -1134,6 +1134,7 @@ pub fn main() -> u8 {
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         let _ = signal_hook::flag::register(signal, Arc::clone(&stop));
     }
+    tehas_adapter_api::caller::stop_on(Some(Arc::clone(&stop)));
     queue(&home, &live, &analytics, &stop);
     analytics.publish();
     if !from_poll {

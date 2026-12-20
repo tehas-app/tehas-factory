@@ -10,8 +10,12 @@
 //! instance.env, models.json, ~/.config/tehas/env,
 //! the app's key and its login. The app's token is made by src/github.rs.
 //! With an upstream given or kept it writes the upstream's lines to
-//! instance.env too, and says the run of bootstrap.sh that takes them
-//! onto the adapter host's unit.
+//! instance.env too. The adapter host's unit and the five files a root
+//! run of bootstrap.sh writes for this account are what lets the factory
+//! reach GitHub: while one of them is missing the run starts no
+//! dispatcher, and the last thing it prints is the command of that root
+//! step with the account and the repository filled in. The step is said,
+//! not failed, and a dispatcher that runs already is left to run.
 //! Nothing is written before every check passed, except what --new-app
 //! writes as soon as GitHub made the app (setup/manifest.rs): its key,
 //! TEHAS_ADAPTER_APP_ID and the client id and secret of the plugins' sign-in.
@@ -33,7 +37,7 @@ use crate::forge::runnable;
 use crate::github;
 use crate::poll_timer;
 use crate::settings;
-use crate::update::host::{login_name, ROOT_COPY};
+use crate::update::root;
 use crate::update::steps;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -44,13 +48,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use tehas_core::exit;
+use tehas_core::settings::load::{self, Vars};
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
-use tehas_core::settings::{
-    load::{self, Vars},
-    INSTANCE_SETTINGS,
-};
 use tehas_core::verb::Verb;
-use tehas_core::{call, exit};
 
 const USAGE: &str = "usage: tehas setup [--repo owner/name] [--labelers \"a b\"] [--new-app [--app-owner login] [--app-name name] | --app-id id --app-key-file f] [--app-client-id id --app-secret-file f] [--endpoint url] [--model id] [--model-key-file f|-] [--provider name] [--upstream url --upstream-spki \"pin[ pin]\" --upstream-cert f --upstream-cert-key f | --upstream direct] [--no-build] [--force]";
 
@@ -113,10 +114,26 @@ pub fn main(given: &[String]) -> u8 {
     };
     let mut vars = settings::this_environment();
     let dir = settings::instance_dir(&vars);
-    let done = files(Path::new(&dir), rest)
-        .and_then(|written| steps(Path::new(libexec), &shell, &mut vars, &written));
+    let done = files(
+        Path::new(&dir),
+        rest,
+        &Path::new(libexec).join("tehas-adapter"),
+    )
+    .and_then(|written| {
+        steps(Path::new(libexec), &shell, &mut vars, &written).map(|()| written.plugins)
+    });
     match done {
-        Ok(()) => 0,
+        Ok(plugins) => {
+            // The root step of the adapter host, the last word of the
+            // run, from the settings the steps loaded: it is said, not
+            // failed.
+            if plugins {
+                let tree = Path::new(libexec).join("..");
+                let step = root::plugins(&tree, &crate::account::name(), &|name| vars.text(name));
+                tell(&format!("the last step is root's:\n{step}"));
+            }
+            0
+        }
         Err(Stop(status)) => status,
         Err(Fail::Usage) => {
             eprintln!("{USAGE}");
@@ -374,14 +391,6 @@ fn base_url(models: &Value, provider: &str) -> String {
         .to_string()
 }
 
-/// gh with the token in its environment; its standard output, trimmed, when
-/// it exits 0.
-fn gh(token: &str, args: &[&str]) -> Option<String> {
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let out = call::run_input_env("gh", &args, None, call::GH_BOUND, &[("GH_TOKEN", token)]);
-    out.ok().then(|| out.out.trim().to_string())
-}
-
 /// The ids of the models the endpoint lists. The key goes to curl on
 /// standard input, never on its command line.
 fn model_ids(endpoint: &str, key: &str) -> Vec<String> {
@@ -487,7 +496,7 @@ fn kept_upstream(g: &mut Given, inst: &Path) -> Result<(), Fail> {
 /// The upstream's lines as instance.env carries them and `put` writes
 /// them: none when no upstream is given or kept, `direct` alone when it
 /// names none, and the address with its pins and the two paths otherwise.
-/// The order is install.sh's `upstream_opts`; the pins are quoted, as the
+/// The order is bootstrap.sh's; the pins are quoted, as the
 /// settings line and the unit hold them.
 fn upstream_writes(g: &Given) -> Vec<(&'static str, String, bool)> {
     let mut out = Vec::new();
@@ -542,34 +551,28 @@ fn upstream_option(name: &str) -> &'static str {
     }
 }
 
-/// The run of bootstrap.sh that takes the upstream onto the adapter host's
-/// unit, in the form install.sh prints for its later line: root's copy,
-/// the account, the repository, and the upstream's options in
-/// `upstream_opts` order, the pins in their quotes. None when no upstream
-/// is given or kept, or when the kept set is not whole: setup never
-/// prints half an upstream.
-fn bootstrap_plugins(user: &str, repo: &str, g: &Given) -> Option<String> {
-    let up = upstream_writes(g);
-    if up.is_empty() {
-        return None;
-    }
-    if up[0].1 != UPSTREAM_DIRECT && up.len() != 4 {
-        return None;
-    }
-    let opts: String = up
-        .iter()
-        .map(|(name, value, quoted)| {
-            let value = if *quoted {
-                format!("\"{value}\"")
-            } else {
-                value.clone()
-            };
-            format!(" {} {value}", upstream_option(name))
-        })
-        .collect();
-    Some(format!(
-        "sudo {ROOT_COPY}/bootstrap.sh plugins {user} --repo {repo}{opts}"
-    ))
+/// The four caller units bootstrap.sh writes drop ins for, so the
+/// factory's units reach the adapter host through its socket directory
+/// (the `plugin_callers` of bootstrap.sh). Their drop ins and the
+/// person's own socket file, five files under the account's home, are
+/// what a plugins run of bootstrap.sh writes for it: while one of them
+/// is missing, every poll of the dispatcher ends at 78.
+const PLUGIN_CALLERS: [&str; 4] = [
+    "tehas-dispatch.service",
+    "tehas-cycle@.service",
+    "tehas-mcp.service",
+    "tehas-plugin-gate.service",
+];
+
+/// Whether the five files of this account that a plugins run writes all
+/// stand. One missing file asks for the run: a run of plugins that died
+/// halfway leaves the callers after it without their way.
+fn plugins_written(home: &Path) -> bool {
+    PLUGIN_CALLERS.iter().all(|caller| {
+        home.join(".config/systemd/user")
+            .join(format!("{caller}.d/tehas-adapter.conf"))
+            .is_file()
+    }) && home.join(crate::github::ADAPTER_SOCK_FILE).is_file()
 }
 
 /// What the files leave for the steps: the app's login and its user's ID,
@@ -578,6 +581,12 @@ struct Written {
     build: bool,
     bot: (String, String),
     repo_id: String,
+    /// Whether the root step is printed last: the account still owes it, or
+    /// this run named an upstream to take onto its unit.
+    plugins: bool,
+    /// Whether one of the five files of the account is missing: while one
+    /// is, the steps start no dispatcher.
+    plugins_owed: bool,
 }
 
 /// The words of a refused way to give the factory an account, as the
@@ -680,9 +689,126 @@ fn callback(inst: &Path) -> Result<Option<String>, Fail> {
     Ok((!domain.is_empty()).then(|| tehas_core::plugin::callback_url(&domain, one_level)))
 }
 
+/// The lender of a run that lends nothing: the credential calls of the App
+/// asks are answered by the child host from its own desk, and this end
+/// lends no token to them.
+struct NoKeys;
+
+impl tehas_adapter_api::site::Lender for NoKeys {
+    fn lend(&self) -> Option<tehas_ports::Token> {
+        None
+    }
+}
+
+/// The opener of the App asks' child host: the shape a law hands its own
+/// credential handle over the ports' fake while the real one execs the
+/// program, as the labels' opener does their writes. The `holder` signs the
+/// host's assertion question where the call needs the App's credential.
+type ChildCredentials<'a> = dyn Fn(
+        &Path,
+        &tehas_ports::RepoName,
+        std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+        Option<std::sync::Arc<dyn tehas_ports::CredentialHolder>>,
+    ) -> Result<Box<dyn tehas_ports::Credentials + Send>, String>
+    + 'a;
+
+/// A credential handle with the child it stands on: the child ends when
+/// the run lets go of the handle. Every call of the credential port is
+/// one connection that closes when its call ends, so no call stands
+/// open under a handle the run has dropped, and the child of the owner
+/// question is gone before the run waits for the pasted code.
+struct ChildHandle {
+    creds: tehas_adapter_api::credential::AdapterCredentials,
+    _child: tehas_adapter_api::child::Child,
+}
+
+impl tehas_ports::Reports for ChildHandle {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+        self.creds.take_reports()
+    }
+}
+
+impl tehas_ports::Credentials for ChildHandle {
+    fn app(&mut self) -> tehas_ports::Got<tehas_ports::AppFacts> {
+        self.creds.app()
+    }
+    fn is_group(&mut self, name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+        self.creds.is_group(name)
+    }
+    fn mint(&mut self, scope: tehas_ports::Scope) -> tehas_ports::Got<tehas_ports::Minted> {
+        self.creds.mint(scope)
+    }
+    fn signed_in(
+        &mut self,
+        code: &tehas_ports::SignInCode,
+        back: &tehas_ports::WebLink,
+    ) -> tehas_ports::Got<tehas_ports::SignedIn> {
+        self.creds.signed_in(code, back)
+    }
+    fn app_made(
+        &mut self,
+        code: &tehas_ports::SetupCode,
+    ) -> tehas_ports::Got<tehas_ports::AppMade> {
+        self.creds.app_made(code)
+    }
+}
+
+/// The lender the App asks' child dials under: the run's lender kept,
+/// wrapped to name the entry's hosts (10.3). An entry that carries none
+/// is said in the setup's own word and gives the opener nothing, so no
+/// App ask starts a child that dials nameless.
+fn credential_lender(
+    hosts: Result<Vec<String>, String>,
+    keys: std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+) -> Result<std::sync::Arc<dyn tehas_adapter_api::site::Lender>, String> {
+    tehas_adapter_api::direct::lender(
+        hosts,
+        Some(keys),
+        &|why| eprintln!("tehas: setup: {why}, so the child dials no host"),
+    )
+    .ok_or_else(|| {
+        "the release's entry names no host for the child to dial, so the App ask stops: nothing was written"
+            .to_string()
+    })
+}
+
+/// The setup's real opener for the App asks: the adapter's program as the
+/// child of the instance's repository, bound on the console socket, its
+/// credential port asked as the factory. The call lends no token of its
+/// own but names the entry's hosts, so a direct run sends; the holder
+/// alone answers the host's questions inside the call it opens. The child
+/// rides the handle and ends with it.
+fn open_credential_child(
+    adapter: &Path,
+    repo: &tehas_ports::RepoName,
+    hosts: Result<Vec<String>, String>,
+    keys: std::sync::Arc<dyn tehas_adapter_api::site::Lender>,
+    holder: Option<std::sync::Arc<dyn tehas_ports::CredentialHolder>>,
+) -> Result<Box<dyn tehas_ports::Credentials + Send>, String> {
+    let keys = credential_lender(hosts, keys)?;
+    let child = tehas_adapter_api::child::Child::start(
+        adapter,
+        tehas_adapter_api::sockets::Socket::Console,
+        repo,
+        None,
+    )
+    .map_err(|down| down.why)?;
+    let dir = child.dir().join(child.folder());
+    Ok(Box::new(ChildHandle {
+        creds: tehas_adapter_api::credential::AdapterCredentials::new(
+            &dir,
+            tehas_adapter_api::sockets::Socket::Console,
+            keys,
+            holder,
+        ),
+        _child: child,
+    }))
+}
+
 /// Steps 1 to 6 of "The wizard": the manifest goes to GitHub in the owner's
-/// browser, the code comes back pasted, and GitHub's conversion gives the
-/// app's ID, key and client. The key and TEHAS_ADAPTER_APP_ID are written
+/// browser, the code comes back pasted, and the conversion gives the
+/// app's ID, key and client over the credential port. The key and
+/// TEHAS_ADAPTER_APP_ID are written
 /// together, as soon as the app is made: a code works once, and a second run
 /// then finds the app and only checks it. Then waits for the app to be
 /// installed. With a `callback`, the plugins' sign-in returns there.
@@ -692,13 +818,30 @@ fn make_app(
     repo: &str,
     callback: Option<&str>,
     paths: (&Path, &Path, &Path),
+    adapter: &Path,
+    open: &ChildCredentials<'_>,
 ) -> Result<github::App, Fail> {
     let (dir, config, app_key) = paths;
-    let is_org = github::is_org(owner).map_err(|why| {
+    let repo_name = tehas_ports::RepoName::new(repo)
+        .map_err(|_| Die(format!("{repo} is not <owner>/<name>; nothing was written")))?;
+    // The owner question rides a child that ends with the ask: no child
+    // stands while the person works in the browser. The code lives an
+    // hour and the child half of it, so the child of the conversion
+    // stands only after the code was pasted.
+    let mut probe = open(adapter, &repo_name, std::sync::Arc::new(NoKeys), None).map_err(|why| {
         Die(format!(
-            "could not ask GitHub whether {owner} is an organisation ({why}); nothing was written"
+            "could not ask GitHub whether {owner} is an organisation: no adapter host answers for {repo} ({why}); nothing was written"
         ))
     })?;
+    let is_org = probe
+        .is_group(&tehas_ports::Login::new(owner))
+        .map_err(|why| {
+            Die(format!(
+                "could not ask GitHub whether {owner} is an organisation ({}); nothing was written",
+                why.line()
+            ))
+        })?;
+    drop(probe);
     let owner_url = format!("https://github.com/{owner}");
     let manifest = manifest::json(name, &owner_url, &owner_url, callback);
     let action = manifest::form_url(owner, is_org);
@@ -745,12 +888,52 @@ fn make_app(
             "{why}; no app was made, run tehas setup --new-app again"
         ))
     })?;
-    let answer = github::convert_manifest(&code).map_err(|why| {
-        Die(format!(
-            "GitHub did not make the app from the code ({why}); a code lasts one hour and works once, run tehas setup --new-app again"
+    // The code is pasted and read: only now the child of the conversion
+    // stands, so its half hour covers the calls and not the person's
+    // browser.
+    let mut creds =
+        open(adapter, &repo_name, std::sync::Arc::new(NoKeys), None).map_err(|why| {
+            Die(format!(
+                "could not make the app from the code: no adapter host answers for {repo} ({why}); the code was pasted but never sent, so it may live its hour yet: mend why the host does not answer, run tehas setup --new-app again and paste the fresh link it prints"
+            ))
+        })?;
+    let made = creds
+        .app_made(&tehas_ports::SetupCode::new(&code))
+        .map_err(|why| {
+            // The site's refusal of the conversion is its own answer,
+            // given to a code that is spent or was never taken at all.
+            // Name both and what each one asks of the person, so the
+            // standing app is found rather than a second one made, and a
+            // code that was never taken is answered with a new app. The
+            // other faults spent the code on their way: it is spent now
+            // whatever came back, and the row of the conversion drops an
+            // answer that carries no client pair, so its key goes with
+            // the answer and nothing of it is kept.
+            let head = format!(
+                "GitHub did not answer the making of the app from the code ({})",
+                why.line()
+            );
+            if matches!(
+                why,
+                tehas_ports::Outcome::Unavailable {
+                    sent: tehas_ports::Sent::No,
+                    ..
+                }
+            ) {
+                return Die(format!(
+                    "{head}: nothing left this host, so the code is not spent. The app may stand on GitHub already: run tehas setup --new-app again within the code's hour and paste the same code again, making no second app. If the code no longer answers, mend why the host cannot be reached and follow the fresh link the command prints"
+                ));
+            }
+            if why == tehas_ports::Outcome::Forbidden {
+                return Die(format!(
+                    "{head}: the code is spent or was never taken. If the code was spent, the app may stand: find it among your GitHub Apps, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If the code was never taken, make the app again"
+                ));
+            }
+            Die(format!(
+            "{head}; a code lasts one hour and works once, and it is spent now: the app may stand. Find it among your GitHub Apps, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If GitHub's answer carried no client id and secret, the key went with the answer and nothing of it was kept"
         ))
-    })?;
-    let (id, slug) = keep_new_app(&answer, dir, app_key, |slug| {
+        })?;
+    let (id, slug) = keep_new_app(&made, dir, app_key, |slug| {
         app_settings(owner, is_org, slug)
     })?;
     if kept_page.is_ok() {
@@ -783,7 +966,9 @@ fn make_app(
         }
         if started.elapsed() >= INSTALL_WAIT {
             return Err(Die(format!(
-                "the app {slug} is not installed after 10 minutes. Install it at {install} and run tehas setup again: it finds app {id} and checks it"
+                "the app {slug} is not installed after 10 minutes; its ID and its key stand at {} and {}, so you need make no new app: install it at {install} and run tehas setup again: it finds app {id} and checks it",
+                dir.join("instance.env").display(),
+                app_key.display()
             )));
         }
         std::thread::sleep(INSTALL_POLL);
@@ -792,64 +977,71 @@ fn make_app(
     Ok(app)
 }
 
-/// GitHub's answer to the conversion, kept: the key at `app_key` (a new file,
+/// The App the credential port answered for the conversion, kept: the key
+/// at `app_key` (a new file,
 /// mode 600) and TEHAS_ADAPTER_APP_ID in the instance, in one step, then the
 /// client beside the key. The key and the secret are never printed. A client
 /// that is missing or not written is said, not a failure: the app is made.
 /// The app's ID and slug.
 fn keep_new_app(
-    answer: &[u8],
+    made: &tehas_ports::AppMade,
     dir: &Path,
     app_key: &Path,
     settings_page: impl Fn(&str) -> String,
 ) -> Result<(String, String), Fail> {
-    let made = manifest::made(answer).ok_or_else(|| {
-        Die("GitHub's answer for the new app held no ID, name and key; find the app among your GitHub Apps, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>".to_string())
-    })?;
-    let manifest::Made {
-        id,
-        slug,
-        pem,
-        client,
-    } = made;
-    manifest::write_key(app_key, &pem).map_err(|e| {
+    let id = made.app.as_str();
+    let slug = made.login.as_str();
+    let key = made.key.expose();
+    if !is_number(id) || !is_login(slug) || !key.starts_with("-----BEGIN") {
+        return Err(Die("GitHub's answer for the new app held no ID, name and key; find the app among your GitHub Apps, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>".to_string()));
+    }
+    manifest::write_key(app_key, key).map_err(|e| {
         Die(format!(
             "the app {slug} (ID {id}) was made, but its key could not be written to {}: {e}. Make a new private key at {} and run tehas setup --app-id {id} --app-key-file <key>",
             app_key.display(),
-            settings_page(&slug)
+            settings_page(slug)
         ))
     })?;
-    drop(pem);
     let inst = dir.join("instance.env");
     if !inst.exists() {
-        write_new(&inst, INSTANCE_HEADER)?;
+        write_new(&inst, INSTANCE_HEADER).map_err(|_| {
+            Die(format!(
+                "could not make {}; the app's ID is {id} and its key stands at {}, so make the file yourself with the line TEHAS_ADAPTER_APP_ID={id} and run tehas setup again: it finds app {id} and checks it",
+                inst.display(),
+                app_key.display()
+            ))
+        })?;
     }
-    put(&inst, "TEHAS_ADAPTER_APP_ID", &id, false).map_err(|_| {
+    put(&inst, "TEHAS_ADAPTER_APP_ID", id, false).map_err(|_| {
         Die(format!(
-            "could not write {}; the app's ID is {id}",
-            inst.display()
+            "could not write {}; the app's ID is {id} and its key stands at {}, so write the line TEHAS_ADAPTER_APP_ID={id} yourself and run tehas setup again: it finds app {id} and checks it",
+            inst.display(),
+            app_key.display()
         ))
     })?;
     let _ = fs::set_permissions(&inst, fs::Permissions::from_mode(0o600));
     let config = app_key.parent().unwrap_or(Path::new("."));
     let later = format!(
         "the plugins' sign-in needs it: make a client secret at {} and run tehas setup --app-client-id <id> --app-secret-file <file>",
-        settings_page(&slug)
+        settings_page(slug)
     );
-    match client {
-        Some((client_id, secret)) => {
-            if let Err(e) = keep_client(config, &client_id, &secret) {
+    match &made.client {
+        Some(client)
+            if tehas_core::plugin::is_client_value(&client.id)
+                && tehas_core::plugin::is_client_value(client.secret.expose()) =>
+        {
+            if let Err(e) = keep_client(config, &client.id, client.secret.expose()) {
                 say(&format!(
                     "the app's client could not be written to {} ({e}); {later}",
                     config.display()
                 ));
             }
         }
-        None => say(&format!(
+        _ => say(&format!(
             "GitHub's answer for the new app held no client id and secret; {later}"
         )),
     }
-    Ok((id, slug))
+    Ok((id.to_string(), slug.to_string()))
 }
 
 const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -869,6 +1061,8 @@ fn check_app(
     inst: &Path,
     scratch: &Path,
     after: &str,
+    adapter: &Path,
+    open: &ChildCredentials<'_>,
 ) -> Result<(String, String, String, String), Fail> {
     let installation = app
         .installation(repo, scratch)
@@ -912,9 +1106,37 @@ fn check_app(
             )),
         }
     }
-    let id = gh(&token, &["api", &format!("users/{login}"), "--jq", ".id"])
+    // The bot's own id rides the credential port with the App's facts:
+    // the row of the App call takes the bot account, its login and its id
+    // both, and the App's key answers the host's assertion question
+    // inside this call alone.
+    let holder: std::sync::Arc<dyn tehas_ports::CredentialHolder> =
+        std::sync::Arc::new(github::App {
+            id: app.id.clone(),
+            key: app.key.clone(),
+        });
+    let repo_name = tehas_ports::RepoName::new(repo)
+        .map_err(|_| Die(format!("{repo} is not <owner>/<name>; {after}")))?;
+    let mut creds = open(adapter, &repo_name, std::sync::Arc::new(NoKeys), Some(holder))
+        .map_err(|why| {
+            Die(format!(
+                "GitHub did not give the ID of {login}: no adapter host answers for {repo} ({why}); {after}"
+            ))
+        })?;
+    // The port's end rides the line: a read that failed is told with
+    // its cause, never dropped as if the answer had come.
+    let facts = creds.app().map_err(|why| {
+        Die(format!(
+            "GitHub did not give the ID of {login} ({}); {after}",
+            why.line()
+        ))
+    })?;
+    let id = facts
+        .account
+        .id
+        .map(|id| id.as_str().to_string())
         .filter(|id| is_number(id))
-        .ok_or_else(|| Die(format!("GitHub did not give the ID of {login}; {after}")))?;
+        .ok_or_else(|| Die(format!("GitHub's answer held no ID for {login}; {after}")))?;
     let repo_id = github::repository_id(&token, repo)
         .map_err(|why| {
             Die(format!(
@@ -943,7 +1165,7 @@ fn check_app(
 /// holds `..` or a space, and a `tehas` resolved under a `HOME` that is
 /// unset, empty or relative: none of them is a home the run loads by,
 /// so none of them is swept.
-fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
+fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let tehas_home = match std::env::var_os("TEHAS_HOME") {
         Some(v) if v.is_empty() => home.join("tehas"),
@@ -963,7 +1185,23 @@ fn files(dir: &Path, args: &[String]) -> Result<Written, Fail> {
         ));
         return Err(Stop(exit::SETTINGS));
     }
-    files_in(dir, args, &home, &tehas_home, io::stdin().is_terminal())
+    files_in(
+        dir,
+        args,
+        &home,
+        &tehas_home,
+        io::stdin().is_terminal(),
+        adapter,
+        &|adapter, repo, keys, holder| {
+            open_credential_child(
+                adapter,
+                repo,
+                tehas_core::features::release_entry_hosts(),
+                keys,
+                holder,
+            )
+        },
+    )
 }
 
 /// The settings, the checks and the files, with the two homes and the
@@ -978,6 +1216,8 @@ fn files_in(
     home: &Path,
     tehas_home: &Path,
     is_tty: bool,
+    adapter: &Path,
+    open: &ChildCredentials<'_>,
 ) -> Result<Written, Fail> {
     let tehas_home = tehas_home.to_path_buf();
     let mut g = parse(args)?;
@@ -1353,6 +1593,18 @@ fn files_in(
     }
     say(&format!("the endpoint offers {}", g.model));
 
+    // The credential child answers the App check, the group question and
+    // the made app, as the assignee's check and the labels' road answer
+    // beside it: the program it execs must stand before the run asks it.
+    // Where no program stands the run ends here, with the advice that
+    // names what to install, before anything is written, cloned or asked
+    // of GitHub (tehas-app/tehas-factory#5240).
+    if way.is_some() && !adapter.is_file() {
+        return Err(Bad(format!(
+            "no adapter host stands for this instance: the adapter program is not installed at {}; install tehas from a release package, then run tehas setup again",
+            adapter.display()
+        )));
+    }
     // GitHub. A given key is checked where it is: nothing is installed yet.
     // With no app to choose the run asks GitHub nothing and keeps no names.
     let (app, login, bot_id, repo_id) = match &way {
@@ -1389,12 +1641,15 @@ fn files_in(
                         &g.repo,
                         sign_in.as_deref(),
                         (dir, &config, &app_key),
+                        adapter,
+                        open,
                     )?,
                     "the app's ID and key are written; fix that and run tehas setup again"
                         .to_string(),
                 ),
             };
-            let (login, bot_id, _, repo_id) = check_app(&app, &g.repo, &inst, &scratch.0, &after)?;
+            let (login, bot_id, _, repo_id) =
+                check_app(&app, &g.repo, &inst, &scratch.0, &after, adapter, open)?;
             drop(scratch);
             (app, login, bot_id, repo_id)
         }
@@ -1439,19 +1694,13 @@ fn files_in(
         }
     }
     let _ = fs::set_permissions(&inst, fs::Permissions::from_mode(0o600));
-    // The unit's four lines are root's to write, so the run says the
-    // command that takes them, as install.sh prints its later line.
-    if !g.upstream.is_empty() {
-        let user = crate::account::name();
-        let user = if login_name(&user) {
-            user.as_str()
-        } else {
-            "<tehas user>"
-        };
-        if let Some(run) = bootstrap_plugins(user, &g.repo, &g) {
-            say(&run);
-        }
-    }
+    // The adapter host's unit and the files that lead the programs to it
+    // are root's to write, as install.sh prints its later line. While one
+    // of the account's five files is missing the steps start no
+    // dispatcher and main says the command last, once they are done; a
+    // run that named an upstream says it too, to take it onto the unit.
+    let plugins_owed = !plugins_written(home);
+    let plugins = plugins_owed || !g.upstream.is_empty();
     let lookups = Home::new(&tehas_home).token_dir(TokenDir::App);
     if let Some(way) = &way {
         let mut stale: &[&str] = if kept_id == app.id {
@@ -1484,11 +1733,13 @@ fn files_in(
         }
         let _ = fs::set_permissions(&app_key, fs::Permissions::from_mode(0o600));
         // What was kept for another app, or made with the key before this one,
-        // in the app's own place and in the places of its narrowed reads.
+        // in the app's own place and in the places of its narrowed reads. The
+        // push rides the cycle's folder too, so the sweep takes it.
         for dir in [
             TokenDir::App,
             TokenDir::Access,
             TokenDir::Release,
+            TokenDir::Cycle,
             TokenDir::GitRead,
             TokenDir::GitPush,
         ] {
@@ -1603,6 +1854,8 @@ fn files_in(
         build: g.build,
         bot: (login, bot_id),
         repo_id,
+        plugins,
+        plugins_owed,
     })
 }
 
@@ -1776,18 +2029,8 @@ fn give_git_an_identity(vars: &Vars, login: &str, id: &str) -> Result<(), Fail> 
 /// tehas_require_instance_settings, on what the load left: the line for
 /// standard error, without its `tehas: `, or nothing when all are good.
 fn missing_setting(vars: &Vars) -> Option<String> {
-    let dir = vars.text("TEHAS_INSTANCE_DIR");
-    let dir = if dir.is_empty() { "?" } else { &dir };
-    let bad = load::bad(vars);
-    INSTANCE_SETTINGS.iter().find_map(|name| {
-        if vars.text(name).trim_matches(' ').is_empty() {
-            return Some(format!("{name} is not set (see {dir}/instance.env)"));
-        }
-        let (_, why) = bad.iter().find(|(n, _)| n == name)?;
-        Some(format!(
-            "{name} is not valid: {why} (see {dir}/instance.env)"
-        ))
-    })
+    let line = settings::instance_refusal(vars)?;
+    Some(line.trim_start_matches("tehas: ").to_string())
 }
 
 /// TEHAS_ASSIGNEE, when set, is a login the site assigns on the
@@ -1851,11 +2094,10 @@ fn unassignable_owner_over(
         ));
     }
     // The token is had on the run's own road, through the one host
-    // function: the settings this run loaded answer it, never the
-    // environment, which holds no App name of a setup run and has had the
-    // person's token taken out of it. The mint port of the adapter host
-    // answers on the upstream road; on the direct road a token the load
-    // left stands, the App's made where none was left.
+    // function: the token command asked bare answers it, the settings
+    // this run loaded answering the ask, never the environment, which
+    // holds no App name of a setup run and has had the person's token
+    // taken out of it. No token the load left stands for a child.
     let token = match pair_of_the_run(vars) {
         Ok(token) => token,
         Err(why) => {
@@ -1944,7 +2186,7 @@ fn open_assignee_child(
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| "the child holds of the run are closed".to_string())?
-        .push((child, std::sync::Arc::clone(&site)));
+        .push((child, Some(std::sync::Arc::clone(&site))));
     site.identity(&Actor::Ours(Scope::Read), Caller::new("setup assignee"))
         .map_err(|outcome| outcome.line().to_string())
 }
@@ -2122,16 +2364,17 @@ fn origin_agrees(url: &str, want: &str) -> bool {
 /// The one host function of ops that starts the factory's git: the
 /// clone, the fast forward's fetch, init-product's read of origin and
 /// its push, and the pair the run lends its children. It FIRST asks the
-/// token road for a good token, which keeps and renews its files under
-/// the road's lock, and ONLY THEN starts git, so an expired file is
-/// renewed before git starts and no file the road has not just vouched
-/// for answers. Git goes over https with the helper install.sh carries to
+/// token command for the row of the ask (the read row for the reads, the
+/// cycle's for the push, bare for the pair and with an upstream named),
+/// and ONLY THEN starts git: the command mints by its own table, held to
+/// the record of the project, keeps the token in its own folder, and a
+/// run that gets no token starts nothing. Git goes over https with the helper install.sh carries to
 /// the home's sandbox directory, named by argument with the one origin,
 /// and `TEHAS_CREDENTIAL_DIR` in the call's own environment set to the
-/// very directory the road vouched for; the person's askpass programs and
-/// environment-level git config go before the start, as `tehas update`'s
-/// proof pushes. Where the road gives no token the run refuses with the
-/// road's own line, before anything is made.
+/// very folder the token command kept its answer in; the person's
+/// askpass programs and environment-level git config go before the
+/// start, as `tehas update`'s proof pushes. Where the command gives no
+/// token the run refuses with its own line, before anything is made.
 pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, String> {
     let look = |name: &str| {
         let v = vars.text(name);
@@ -2142,13 +2385,6 @@ pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, S
             return Some(v);
         }
         (!v.is_empty()).then_some(v)
-    };
-    let cred_ask = match &ask {
-        FactoryGit::Clone { .. } | FactoryGit::Fetch { .. } | FactoryGit::Peek { .. } => {
-            crate::github::CredAsk::Read
-        }
-        FactoryGit::Push { .. } => crate::github::CredAsk::Push,
-        FactoryGit::Pair => crate::github::CredAsk::Pair,
     };
     // The checkout's origin is held to the one project before git starts:
     // fetch, push and the read of origin go to whatever the checkout
@@ -2172,8 +2408,12 @@ pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, S
             ));
         }
     }
-    let cred = crate::github::token_for_the_child(&look, cred_ask)
-        .map_err(|missed| missed.why().to_string())?;
+    // The child's credential token, had from the token command: the
+    // factory's git asks it with the row of the ask. Nothing of the ask
+    // is judged here: the command's table gives the narrowing, the
+    // folder kept and the refusal's line, and no token of a load stands
+    // in any child of this run.
+    let cred = token_of_the_command(vars, &look, &ask)?;
     let origin = format!("https://{GIT_HOST}");
     let helper = format!(
         "credential.helper=!{}/sandbox/tehas-git-credential {origin}",
@@ -2211,9 +2451,9 @@ pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, S
                 .args(["ls-remote", "--heads", "origin", branch]);
             (c, true)
         }
-        FactoryGit::Pair => return Ok(FactoryRan::Pair(cred.token)),
+        FactoryGit::Pair => return Ok(FactoryRan::Pair(cred.0)),
     };
-    command.env("TEHAS_CREDENTIAL_DIR", &cred.dir);
+    command.env("TEHAS_CREDENTIAL_DIR", &cred.1);
     neutral_git(vars, &mut command);
     if reads {
         let done = command
@@ -2234,8 +2474,67 @@ pub fn the_factory_git(vars: &Vars, ask: FactoryGit<'_>) -> Result<FactoryRan, S
     }
 }
 
+/// The credential token of the factory's git and of the children it
+/// lends, had from the token command: the home's own `tehasbot
+/// adapter-token`, each ask with its row's word, no token ever standing
+/// in an argument. The reads (clone, fetch, peek) ask `--read` and ride
+/// the read row kept in the access folder; the push asks `--cycle` and
+/// rides the cycle token; the pair asks bare and the App's folder is
+/// named with it. With an upstream named every ask stays bare, as the
+/// command refuses `--read` there, and the cycle's folder is named. The
+/// folder named back follows the row: it is where the command kept its
+/// answer, and the helper reads it from there. The command's own line
+/// rides the refusal, its stderr gathered for it: that line holds no
+/// token, as the command's laws hold it. A home that never carried the
+/// git credential helper says so before the ask, the thing to do named:
+/// the install. `Err` is the line to say beside the refusal, never a
+/// token.
+fn token_of_the_command(
+    vars: &Vars,
+    look: &dyn Fn(&str) -> Option<String>,
+    ask: &FactoryGit,
+) -> Result<(String, PathBuf), String> {
+    let home = PathBuf::from(vars.text("TEHAS_HOME"));
+    if !matches!(ask, FactoryGit::Pair) && !home.as_os_str().is_empty() {
+        let helper = home.join("sandbox/tehas-git-credential");
+        if !helper.is_file() {
+            return Err(format!(
+                "the git credential helper is not installed at {}: run the install of this version to carry it before the factory's git signs anything",
+                helper.display()
+            ));
+        }
+    }
+    // The row follows the ask, and the kept folder follows the row. With
+    // an upstream named every ask is the bare one: the read row is no
+    // route there, as the command's laws hold it.
+    let (row, kept) = if github::names_upstream_with(look) {
+        (tehas_core::token_ask::Row::Host, TokenDir::Cycle)
+    } else {
+        match ask {
+            FactoryGit::Push { .. } => (tehas_core::token_ask::Row::Cycle, TokenDir::Cycle),
+            FactoryGit::Pair => (tehas_core::token_ask::Row::Host, TokenDir::App),
+            _ => (tehas_core::token_ask::Row::Read, TokenDir::Access),
+        }
+    };
+    // The ask goes through the one asker of the token command: the home's
+    // bin asked with the row's word, the child's environment cleared and
+    // held to the run's vars, the answer one line of a token or a refusal
+    // that carries the command's own line: that line holds no token, as
+    // the command's laws hold it.
+    let token = tehas_core::token_ask::token_of_the_command(
+        &tehas_core::token_ask::Program::Home(home.clone()),
+        row,
+        Some(vars),
+    )
+    .map_err(|said| format!("the token command gave the factory's git no token: {said}"))?
+    .expose()
+    .to_string();
+    let dir = Home::new(home).token_dir(kept);
+    Ok((token, dir))
+}
+
 /// The token pair the run lends a child host, had through the one host
-/// function so the road's own line is the refusal's line.
+/// function so the command's own line is the refusal's line.
 fn pair_of_the_run(vars: &Vars) -> Result<String, String> {
     let token = the_factory_git(vars, FactoryGit::Pair)?.token();
     if token.is_empty() {
@@ -2272,24 +2571,23 @@ fn clone_the_product(vars: &Vars) -> Result<(), Fail> {
     }
 }
 
-fn is_sandbox(line: &str) -> bool {
-    steps::step_id(line.split(' ').next().unwrap_or("")) == "sandbox"
-}
-
 /// Whether the record of steps owed holds the sandbox build, as install.sh
 /// leaves it when the instance's sandbox.Dockerfile or the platform's recipe
 /// changed. An unreadable record owes nothing here; tehas update reports it.
 fn sandbox_owed(home: &Path) -> bool {
-    steps::read_record(home).is_ok_and(|lines| lines.iter().any(|l| is_sandbox(l)))
+    steps::read_record(home).is_ok_and(|lines| lines.iter().any(|l| steps::is_id(l, "sandbox")))
 }
 
-/// Take the build off the record once it ran, so tehas update does not run
-/// it again. The other lines stay as they were.
-fn sandbox_done(home: &Path) {
-    if let Ok(lines) = steps::read_record(home) {
-        let rest: Vec<String> = lines.into_iter().filter(|l| !is_sandbox(l)).collect();
-        let _ = steps::write_record(home, &rest);
-    }
+/// Take a step of this id off the record once the run did its work, so
+/// tehas update does not run it again. The other lines stay as they were.
+fn done_with(home: &str, id: &str) {
+    let _ = steps::take_off(Path::new(home), |l| steps::is_id(l, id));
+}
+
+/// The follow-ups of these ids the install recorded, run as tehas update
+/// runs them, so the run leaves owed only what it did not do.
+fn run_the_owed(home: &str, ids: &[&str]) -> Result<(), Fail> {
+    crate::update::finish::run_owed(Path::new(home), ids).map_err(Die)
 }
 
 fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
@@ -2303,9 +2601,7 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
         build.arg("--if-moved");
     }
     step("the sandbox build", &mut build)?;
-    if owed {
-        sandbox_done(Path::new(home));
-    }
+    done_with(home, "sandbox");
     let check = libexec.join("../bin/tehas");
     if runnable(&check) {
         step(
@@ -2539,16 +2835,18 @@ fn entry_lender(
     )
 }
 
-/// A child this setup started, with the site it handed over: the pair
-/// the run holds until it ends.
+/// A child this setup started, with the site it handed over where one
+/// took it: the pair the run holds until it ends. A child opened for the
+/// credential port hands over no site: its calls ride the socket alone.
 type HeldChild = (
     tehas_adapter_api::child::Child,
-    std::sync::Arc<dyn tehas_ports::Site + Send + Sync>,
+    Option<std::sync::Arc<dyn tehas_ports::Site + Send + Sync>>,
 );
 
 /// The children this setup has started: each stands until the run ends,
 /// since dropping one would take its socket away beneath a call still
-/// open. A setup makes one for the labels and one for the assignee ask.
+/// open. A setup makes one for the labels and one for the assignee ask;
+/// the children of the App asks ride their handles and end with them.
 static HELD_CHILDREN: std::sync::OnceLock<std::sync::Mutex<Vec<HeldChild>>> =
     std::sync::OnceLock::new();
 
@@ -2578,7 +2876,7 @@ fn open_labels_child(
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| "the child holds of the run are closed".to_string())?
-        .push((child, std::sync::Arc::clone(&site)));
+        .push((child, Some(std::sync::Arc::clone(&site))));
     site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("setup labels"))
         .map(|h| h as Box<dyn tehas_ports::TicketWrites + Send>)
         .map_err(|_| "the child host serves no ticket writes port".to_string())
@@ -2608,11 +2906,11 @@ fn labels_on_child(
         }
     };
     // The token is had on the run's own road, the same one the assignee
-    // ask takes through the one host function: a token the load left in
-    // the settings stands, and the App's mint answers where none was
-    // left, its names read from the load and never from the environment,
-    // which a setup run holds none of them in. It is had before the child
-    // stands.
+    // ask takes through the one host function: the token command asked
+    // bare, its settings read from the load and never from the
+    // environment, which a setup run holds none of the App's names in.
+    // No token the load left stands for a child. It is had before the
+    // child stands.
     let token = match pair_of_the_run(vars) {
         Ok(token) => token,
         Err(why) => {
@@ -2736,6 +3034,7 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
         tell("no install.sh beside this command; run the platform's install.sh yourself");
     }
     make_the_labels(upstream, vars, &home, &libexec.join("tehas-adapter"))?;
+    done_with(&home, "labels");
     if done.build {
         the_sandbox(vars, libexec, &home)?;
     }
@@ -2745,23 +3044,35 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &Written) -> Resu
         "systemctl --user daemon-reload",
         program(vars, "systemctl").args(["--user", "daemon-reload"]),
     )?;
-    step(
-        "enabling the dispatcher",
-        program(vars, "systemctl").args([
-            "--user",
-            "enable",
-            "--now",
-            poll_timer::TIMER,
-            "tehas-dispatch.path",
-        ]),
-    )?;
-    // enable --now leaves a timer that was already running on its old times.
-    if poll.changed() {
+    // A unit the copies changed and that already runs restarts at once,
+    // which leaves a running unit as it was; none is left owed.
+    run_the_owed(&home, &["units"])?;
+    // While the account owes the root step of the adapter host its units
+    // cannot reach it and every poll ends at 78: the run starts no
+    // dispatcher. One that runs already is left to run, not stopped; the
+    // command of the step is said last, and the next setup starts it.
+    if !done.plugins_owed {
         step(
-            "restarting the dispatch timer",
-            program(vars, "systemctl").args(["--user", "restart", poll_timer::TIMER]),
+            "enabling the dispatcher",
+            program(vars, "systemctl").args([
+                "--user",
+                "enable",
+                "--now",
+                poll_timer::TIMER,
+                "tehas-dispatch.path",
+            ]),
         )?;
+        // enable --now leaves a timer that was already running on its old times.
+        if poll.changed() {
+            step(
+                "restarting the dispatch timer",
+                program(vars, "systemctl").args(["--user", "restart", poll_timer::TIMER]),
+            )?;
+        }
     }
+    // A container that runs is renewed on its changed files first; the up
+    // below then starts the docs server where it does not run yet.
+    run_the_owed(&home, &["docs", "edge"])?;
     let docs = format!("{home}/edge/docs.compose.yaml");
     if fs::File::open(&docs).is_ok() {
         step(
@@ -3030,7 +3341,11 @@ fn owed_pin_at(
 
 /// The owed project pin at the start of a poll, asked the way
 /// `record_the_upstream_pin` asks it and read from the settings this
-/// process loaded. See [`owed_pin_at`] for what each answer means.
+/// process loaded. See [`owed_pin_at`] for what each answer means. The
+/// pin still mints in this process through `token_env` on the upstream
+/// road, unlike the programs that ask the token command (plan, dev, the
+/// cycle, setup's git and pair, and the gate), until
+/// tehas-app/tehas-factory#5246 takes this ask to the command too.
 pub fn record_the_owed_pin() -> Result<bool, String> {
     crate::github::give_the_process_the_adapter_socket();
     let Some(home) = std::env::var_os("TEHAS_HOME").map(PathBuf::from) else {
@@ -3054,7 +3369,10 @@ pub fn record_the_owed_pin() -> Result<bool, String> {
 /// and GitHub is not asked. The token the ids record minted is kept
 /// beside the cycle's: the pin reads GitHub behind it and asks no second
 /// mint while it lasts. `Err` is the one plain line naming what could not
-/// be had.
+/// be had. The pin still mints in this process through `token_env` on the
+/// upstream road, unlike the programs that ask the token command (plan,
+/// dev, the cycle, setup's git and pair, and the gate), until
+/// tehas-app/tehas-factory#5246 takes this ask to the command too.
 pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
     crate::github::give_the_process_the_adapter_socket();
     let Ok(home) = std::env::var("TEHAS_HOME") else {
@@ -3144,7 +3462,11 @@ fn pin_at(
 /// before anything of it starts a unit that asks for a token
 /// (tehas-app/tehas-factory#5226). The mint follows the settings the
 /// caller carries: with an upstream named the adapter host answers it,
-/// without one the App's own mint. See [`pin_at`] for the answers.
+/// without one the App's own mint. See [`pin_at`] for the answers. The
+/// pin still mints in this process through `token_env` on the upstream
+/// road, unlike the programs that ask the token command (plan, dev, the
+/// cycle, setup's git and pair, and the gate), until
+/// tehas-app/tehas-factory#5246 takes this ask to the command too.
 pub fn record_the_project_pin() -> Result<(), String> {
     let Ok(home) = std::env::var("TEHAS_HOME") else {
         return Err("TEHAS_HOME is not set".to_string());
@@ -3401,6 +3723,7 @@ fn with_provider(mut models: Value, p: &str, url: &str, api_key: &str, model: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
     use tehas_core::home::State;
     use tehas_core::sandbox::{HELPER, HELPER_KEY};
 
@@ -3408,12 +3731,26 @@ mod tests {
         tehas_core::testdir::TestDir::new(&format!("setup-{name}"))
     }
 
+    /// The App the credential port answers for a made conversion.
+    fn made_app(client: Option<(&str, &str)>) -> tehas_ports::AppMade {
+        let mut made = tehas_ports::AppMade::new(
+            "9".to_string(),
+            tehas_ports::Login::new("acme-factory"),
+            tehas_ports::Secret::new(
+                "-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----\n",
+            ),
+        );
+        made.client = client.map(|(id, secret)| {
+            tehas_ports::Client::new(id.to_string(), tehas_ports::Secret::new(secret))
+        });
+        made
+    }
+
     #[test]
     fn conversion_writes_key_600_and_id() {
         let d = scratch("conversion");
         let key = d.join("adapter-app.pem");
-        let answer = br#"{"id":9,"slug":"acme-factory","pem":"-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----\n","client_secret":"cs"}"#;
-        let (id, slug) = keep_new_app(answer, d.path(), &key, |s| s.to_string())
+        let (id, slug) = keep_new_app(&made_app(None), d.path(), &key, |s| s.to_string())
             .ok()
             .unwrap();
         assert_eq!((id.as_str(), slug.as_str()), ("9", "acme-factory"));
@@ -3437,13 +3774,19 @@ mod tests {
         let other = scratch("conversion-again");
         let there = other.join("adapter-app.pem");
         fs::write(&there, "old key").unwrap();
-        let again = keep_new_app(answer, other.path(), &there, |s| s.to_string());
+        let again = keep_new_app(&made_app(None), other.path(), &there, |s| s.to_string());
         assert!(matches!(again, Err(Die(m)) if !m.contains("BEGIN")));
         assert_eq!(fs::read_to_string(&there).unwrap(), "old key");
         assert!(!other.join("instance.env").exists());
+        // An answer whose id is no number, whose slug is no login and
+        // whose key is no key names the fault and keeps nothing.
+        let no_id = tehas_ports::AppMade::new(
+            "nine".to_string(),
+            tehas_ports::Login::new("a b"),
+            tehas_ports::Secret::new("not a key"),
+        );
         assert!(matches!(
-            keep_new_app(br#"{"id":9}"#, other.path(), &d.join("x.pem"), |s| s
-                .to_string()),
+            keep_new_app(&no_id, other.path(), &d.join("x.pem"), |s| s.to_string()),
             Err(Die(_))
         ));
     }
@@ -3452,10 +3795,14 @@ mod tests {
     fn conversion_keeps_the_client_beside_the_key_600() {
         let d = scratch("conversion-client");
         let key = d.join("adapter-app.pem");
-        let answer = br#"{"id":9,"slug":"acme-factory","pem":"-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----\n","client_id":"Iv23li0123","client_secret":"0123abcd","webhook_secret":"ws"}"#;
-        keep_new_app(answer, d.path(), &key, |s| s.to_string())
-            .ok()
-            .unwrap();
+        keep_new_app(
+            &made_app(Some(("Iv23li0123", "0123abcd"))),
+            d.path(),
+            &key,
+            |s| s.to_string(),
+        )
+        .ok()
+        .unwrap();
         for (name, value) in [
             (tehas_core::plugin::CLIENT_ID_FILE, "Iv23li0123\n"),
             (tehas_core::plugin::CLIENT_SECRET_FILE, "0123abcd\n"),
@@ -3469,7 +3816,23 @@ mod tests {
             );
         }
         let inst = fs::read_to_string(d.join("instance.env")).unwrap();
-        assert!(!inst.contains("0123abcd") && !inst.contains("ws"));
+        assert!(!inst.contains("0123abcd"));
+        // A client whose values the client rule refuses is said, not
+        // kept: the app stands, its client does not.
+        let bad = scratch("conversion-bad-client");
+        said_reset();
+        keep_new_app(
+            &made_app(Some(("Iv23li0123", "c s"))),
+            bad.path(),
+            &bad.join("adapter-app.pem"),
+            |s| s.to_string(),
+        )
+        .ok()
+        .unwrap();
+        assert!(!bad.join(tehas_core::plugin::CLIENT_SECRET_FILE).exists());
+        assert!(said_lines()
+            .iter()
+            .any(|l| l.contains("no client id and secret")));
     }
 
     #[test]
@@ -3757,6 +4120,47 @@ mod tests {
         assert_eq!(said, "a value/none");
     }
 
+    /// The opener of the App asks falls when the entry names no host, so
+    /// a direct run never starts a child that dials nameless: the law
+    /// calls the opener itself, and removing the entry wrapping from
+    /// `open_credential_child` would turn it red. Where hosts stand, the
+    /// lender names their addresses and keeps what its caller lends: the
+    /// App ask lends no token of its own.
+    #[test]
+    fn the_credential_opener_falls_when_the_entry_names_no_host() {
+        let repo = tehas_ports::RepoName::new("acme/widget").expect("a repository name");
+        let down = match open_credential_child(
+            Path::new("/no/program/stands/here"),
+            &repo,
+            Err("the entry carries no host".to_string()),
+            std::sync::Arc::new(NoKeys),
+            None,
+        ) {
+            Ok(_) => panic!("an entry without hosts gives the opener no child"),
+            Err(why) => why,
+        };
+        assert!(down.contains("no host"), "{down}");
+        assert!(down.contains("nothing was written"), "{down}");
+        let up = credential_lender(
+            Ok(vec!["localhost".to_string()]),
+            std::sync::Arc::new(NoKeys),
+        )
+        .expect("an entry with a host gives the opener its lender");
+        let named = tehas_adapter_api::site::Lender::resolved(
+            &*up,
+            Some(std::time::Duration::from_secs(5)),
+        );
+        let loop_back = named.iter().any(|(host, adds)| {
+            host == "localhost" && adds.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST))
+        });
+        assert!(loop_back, "the lender names the host's address: {named:?}");
+        assert!(
+            tehas_adapter_api::site::Lender::lend(&*up).is_none()
+                && tehas_adapter_api::site::Lender::scope(&*up).is_none(),
+            "the opener lends what its caller does not lend"
+        );
+    }
+
     #[test]
     fn the_helper_key_names_the_host() {
         assert_eq!(HELPER_KEY, format!("credential.https://{GIT_HOST}.helper"));
@@ -3805,6 +4209,12 @@ mod tests {
         vars.set("TEHAS_ALLOWED_LABELERS", "alice");
         vars.set("PI_ENSEMBLE_SUBAGENT_MODEL", "m");
         vars.set("PI_ENSEMBLE_SUBAGENT_PROVIDER", "p");
+        assert_eq!(missing_setting(&vars), None);
+        vars.set("PI_RUKAS_FOLLOW", "release");
+        assert!(missing_setting(&vars)
+            .unwrap()
+            .starts_with("PI_RUKAS_FOLLOW=release follows "));
+        vars.set("PI_RUKAS_FOLLOW", "release:1.0");
         assert_eq!(missing_setting(&vars), None);
     }
 
@@ -3884,6 +4294,8 @@ mod tests {
             build: false,
             bot: ("acme-factory[bot]".into(), "42".into()),
             repo_id: "123456".into(),
+            plugins: false,
+            plugins_owed: false,
         };
         let home_path = home.path().to_str().unwrap().to_string();
         assert!(
@@ -4000,9 +4412,31 @@ mod tests {
         ]
     }
 
-    /// The printed run, in install.sh's form, with its options.
+    /// The last line but one of the root step, from the lines this run writes
+    /// in instance.env, which the steps load before the step is said.
+    fn printed_run(g: &Given) -> String {
+        let lines = upstream_writes(g);
+        let step = root::plugins(Path::new("/nonexistent"), "boss", &|name| match name {
+            "TEHAS_REPO" => "acme/widget".to_string(),
+            _ => lines
+                .iter()
+                .find(|(k, _, _)| *k == name)
+                .map(|(_, v, _)| v.clone())
+                .unwrap_or_default(),
+        });
+        let line = step.lines().rev().nth(1).unwrap_or(&step);
+        line.split(" && ").last().unwrap_or(line).to_string()
+    }
+
+    /// The printed run with its options. The bare command when none: no
+    /// trailing space either.
     fn expected_run(opts: &str) -> String {
-        format!("sudo <root-owned copy>/bootstrap.sh plugins boss --repo acme/widget {opts}")
+        let opts = if opts.is_empty() {
+            String::new()
+        } else {
+            format!(" {opts}")
+        };
+        format!("sudo /opt/tehas/bootstrap.sh plugins boss --repo acme/widget{opts}")
     }
 
     /// The home a law that never reaches the app's files gives `files_in`:
@@ -4016,7 +4450,15 @@ mod tests {
     /// environment.
     fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
         said_reset();
-        files_in(dir, args, home, &home.join("tehas"), false)
+        files_in(
+            dir,
+            args,
+            home,
+            &home.join("tehas"),
+            false,
+            Path::new("/nonexistent/libexec/tehas-adapter"),
+            &|_, _, _, _| panic!("no App ask opens a child in this law"),
+        )
     }
 
     /// One `files` in a child of this test binary with the law's
@@ -4071,7 +4513,11 @@ mod tests {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        let rc = match files(Path::new(&dir), &args) {
+        let rc = match files(
+            Path::new(&dir),
+            &args,
+            Path::new("/nonexistent/libexec/tehas-adapter"),
+        ) {
             Ok(_) => 0,
             Err(Stop(s)) => s,
             Err(Die(_)) => 1,
@@ -4388,22 +4834,59 @@ mod tests {
             .ok()
             .unwrap();
         assert_eq!(
-            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
-            Some(expected_run(
+            printed_run(&g),
+            expected_run(
                 &format!("--upstream {UP_URL} --upstream-spki \"{pins}\" --upstream-cert {UP_CERT} --upstream-cert-key {UP_KEY}")
-            ).as_str()),
-            "the pins are one quoted argument, in upstream_opts order"
+            ),
+            "the pins are one quoted argument, in bootstrap.sh's order"
         );
         let g = parse(&a(&["--upstream", "direct"])).ok().unwrap();
-        assert_eq!(
-            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
-            Some(expected_run("--upstream direct").as_str())
-        );
+        assert_eq!(printed_run(&g), expected_run("--upstream direct"));
         let g = parse(&a(&[])).ok().unwrap();
         assert_eq!(
-            bootstrap_plugins("boss", "acme/widget", &g),
-            None,
-            "no upstream: nothing new is printed"
+            printed_run(&g),
+            expected_run(""),
+            "no upstream: the bare command, so the owed root step is said too"
+        );
+    }
+
+    /// The five files a plugins run of bootstrap.sh writes for the
+    /// account: the four callers' drop ins and the person's own socket
+    /// file. The steps ask none of them and start no dispatcher while one
+    /// is missing, so a fresh install is owed the root step and a run of
+    /// plugins that died halfway is found too (tehas-app/tehas-factory#5605).
+    #[test]
+    fn the_five_files_of_the_account_are_what_a_plugins_run_writes() {
+        let d = scratch("plugins-written");
+        let home = d.path();
+        assert!(
+            !plugins_written(home),
+            "a fresh install writes none of the five"
+        );
+        for caller in PLUGIN_CALLERS {
+            let drop_in = home
+                .join(".config/systemd/user")
+                .join(format!("{caller}.d/tehas-adapter.conf"));
+            fs::create_dir_all(drop_in.parent().unwrap()).unwrap();
+            fs::write(&drop_in, "[Service]\n").unwrap();
+            assert!(
+                !plugins_written(home),
+                "the socket file comes with the drop ins: {caller}"
+            );
+        }
+        let sock = home.join(crate::github::ADAPTER_SOCK_FILE);
+        fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        fs::write(&sock, "TEHAS_ADAPTER_SOCK_DIR=/run/tehas-ad/sock\n").unwrap();
+        assert!(plugins_written(home), "the five standing files ask nothing");
+        // One missing file of a run that died halfway asks for the run.
+        fs::remove_file(
+            home.join(".config/systemd/user")
+                .join("tehas-plugin-gate.service.d/tehas-adapter.conf"),
+        )
+        .unwrap();
+        assert!(
+            !plugins_written(home),
+            "the last drop in missing is found too"
         );
     }
 
@@ -4612,6 +5095,8 @@ mod tests {
             build: false,
             bot: (String::new(), String::new()),
             repo_id: String::new(),
+            plugins: false,
+            plugins_owed: false,
         };
         assert!(
             matches!(
@@ -4653,6 +5138,8 @@ mod tests {
             build: false,
             bot: ("acme-factory[bot]".to_string(), "42".to_string()),
             repo_id: "123456".to_string(),
+            plugins: false,
+            plugins_owed: false,
         };
         assert!(
             matches!(
@@ -4791,6 +5278,8 @@ mod tests {
             build: false,
             bot: (String::new(), String::new()),
             repo_id: String::new(),
+            plugins: false,
+            plugins_owed: false,
         };
         said_reset();
         let mut asks = 0;
@@ -4849,6 +5338,8 @@ mod tests {
             build: false,
             bot: (String::new(), String::new()),
             repo_id: String::new(),
+            plugins: false,
+            plugins_owed: false,
         };
         let words = match the_finish(
             &fvars,
@@ -4888,6 +5379,8 @@ mod tests {
             build: false,
             bot: (String::new(), String::new()),
             repo_id: String::new(),
+            plugins: false,
+            plugins_owed: false,
         };
         // The mint itself fails: the line names the upstream, and the
         // App is no fallback.
@@ -4964,6 +5457,8 @@ mod tests {
             build: false,
             bot: (String::new(), String::new()),
             repo_id: String::new(),
+            plugins: false,
+            plugins_owed: false,
         };
         the_finish(
             &fvars,
@@ -5287,6 +5782,8 @@ mod tests {
             build: false,
             bot: ("acme-factory[bot]".to_string(), "42".to_string()),
             repo_id: "123456".to_string(),
+            plugins: false,
+            plugins_owed: false,
         };
         said_reset();
         assert!(
@@ -5825,14 +6322,19 @@ mod tests {
     }
 
     /// The tree of a child-host law: the adapter's program beside its
-    /// libexec, and the settings the labels ask by.
+    /// libexec, the token command of the home answering the pair ask,
+    /// and the settings the labels ask by.
     fn child_tree(d: &tehas_core::testdir::TestDir) -> (Vars, PathBuf) {
         let libexec = d.join("libexec");
         fs::create_dir_all(&libexec).unwrap();
         let adapter = libexec.join("tehas-adapter");
         fs::write(&adapter, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(d.join("bin")).unwrap();
+        tehas_core::testing::write_exe(d.join("bin/tehasbot"), "#!/bin/sh\necho ghs_test\n")
+            .unwrap();
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        vars.set("TEHAS_HOME", d.path().to_str().unwrap());
         vars.set("TEHAS_REPO", "acme/widget");
         vars.set("GH_TOKEN", "ghs_test");
         (vars, adapter)
@@ -6058,9 +6560,10 @@ mod tests {
     }
 
     /// A true first run on the upstream road whose load sets the socket
-    /// directory to no text: the mint road finds the wrong setting before
-    /// any host is asked, and the refusal it gives names the setting by
-    /// its own name, opening no child and asking no mint.
+    /// directory to no text: the token command refuses the ask naming
+    /// the setting by its own name, and the run's refusal carries that
+    /// line, opening no child and asking no mint. The command's own
+    /// laws hold the check of the setting; this one holds the carry.
     #[test]
     fn an_empty_adapter_socket_dir_stops_the_upstream_mint_naming_it() {
         let d = scratch("assignee-empty-sock-upstream");
@@ -6070,15 +6573,19 @@ mod tests {
         vars.set("TEHAS_HOME", d.path().display().to_string());
         vars.set("TEHAS_ADAPTER_UPSTREAM", "https://up.example");
         vars.set("TEHAS_ADAPTER_SOCK_DIR", "");
+        token_command(
+            &d,
+            "#!/bin/sh\nif [ \"$1\" = adapter-token ]; then echo 'TEHAS_ADAPTER_SOCK_DIR is set but names no usable socket directory, so the mint through the adapter host gives the run no token to lend' >&2; exit 78; fi\n",
+        );
         let line = unassignable_owner_over(&vars, &adapter, &|_, _, _| {
             panic!("no child is opened where the setting is wrong")
         })
         .expect("the ask that cannot run refuses");
         assert!(
             line.starts_with(
-                "TEHAS_ASSIGNEE cannot be checked: TEHAS_ADAPTER_SOCK_DIR is set but names no usable socket directory"
+                "TEHAS_ASSIGNEE cannot be checked: the token command gave the factory's git no token: TEHAS_ADAPTER_SOCK_DIR is set but names no usable socket directory"
             ),
-            "the refusal names the setting that is wrong: {line}"
+            "the refusal carries the command's line on the setting: {line}"
         );
         assert!(
             line.contains("instance.env"),
@@ -6149,9 +6656,16 @@ mod tests {
         (vars, adapter)
     }
 
-    /// The token the App kept beside the home, as a step before the ask
-    /// kept it: the ask hands this one out under the lock and mints
-    /// nothing, so no case reaches the network.
+    /// The token command of the law's home, printing what the road is
+    /// to be lent: the laws point it at the kept folder, so what comes
+    /// back is what stands kept there, never an environment read-back.
+    fn token_command(d: &tehas_core::testdir::TestDir, body: &str) {
+        fs::create_dir_all(d.join("bin")).unwrap();
+        tehas_core::testing::write_exe(d.join("bin/tehasbot"), body).unwrap();
+    }
+
+    /// The token the App kept beside the home, as the token command
+    /// keeps it, answering the ask with what stands kept there.
     fn plant_app_token(d: &tehas_core::testdir::TestDir, token: &str) {
         let dir = tehas_core::home::Home::new(d.path().to_path_buf())
             .token_dir(tehas_core::home::TokenDir::App);
@@ -6162,10 +6676,15 @@ mod tests {
             (tehas_core::time::now() + 3600).to_string(),
         )
         .unwrap();
+        token_command(
+            d,
+            &format!("#!/bin/sh\nhead -1 \"{}\"\n", dir.join("token").display()),
+        );
     }
 
     /// The token the upstream mint kept under its own mark, as the cycle
-    /// kept it: the ask hands this one out and asks no host.
+    /// kept it, answering the ask with what stands kept in the cycle's
+    /// folder.
     fn plant_upstream_token(d: &tehas_core::testdir::TestDir, token: &str) {
         let dir = tehas_core::home::Home::new(d.path().to_path_buf())
             .token_dir(tehas_core::home::TokenDir::Cycle);
@@ -6177,6 +6696,10 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("token.upstream"), "1").unwrap();
+        token_command(
+            d,
+            &format!("#!/bin/sh\nhead -1 \"{}\"\n", dir.join("token").display()),
+        );
     }
 
     /// A true first run on the direct road ends with a token lent to the
@@ -6381,9 +6904,10 @@ mod tests {
     }
 
     // ---- The laws of the one host function of the factory's git
-    // (tehas-app/tehas-factory#5560): the road is asked before git
-    // starts, the helper and the vouched directory travel in the call,
-    // and where the road gives no token nothing is made. ----
+    // (tehas-app/tehas-factory#5560, tehas-app/tehas-factory#5237): the
+    // token command is asked before git starts, the helper and the kept
+    // directory travel in the call, and where the command gives no
+    // token nothing is made. ----
 
     /// The stub git and timeout: the git call is recorded with the
     /// environment names the laws read, and nothing else runs. The
@@ -6416,32 +6940,34 @@ mod tests {
             "#!/bin/sh\necho helper\n",
         )
         .unwrap();
+        // The token command of the law's home: the road's ask of it is
+        // the way, so the stub answers bare with a token of the law,
+        // records each ask, and refuses when the law says so. The
+        // answer's bytes belong to the stub alone: the road never says
+        // them anywhere.
+        write_exe(
+            bin.join("tehasbot"),
+            "#!/bin/sh\necho \"$*\" >>\"$TEHAS_TOKEN_RECORD\"\nif [ -n \"${TEHAS_TOKEN_REFUSE-}\" ]; then echo 'the token command of the law refuses' >&2; exit 1; fi\necho ghs_vouched\n",
+        )
+        .unwrap();
         let mut vars = Vars::new([(
             b"PATH".to_vec(),
             format!("{}:/usr/bin:/bin", bin.display()).into_bytes(),
         )]);
         vars.set("TEHAS_GIT_RECORD", record.to_str().unwrap());
+        vars.set(
+            "TEHAS_TOKEN_RECORD",
+            d.join("token-asked").to_str().unwrap(),
+        );
         vars.set("TEHAS_HOME", d.path().to_str().unwrap());
         vars.set("TEHAS_REPO", "acme/widget");
         vars.set("TEHAS_ADAPTER_APP_ID", "77");
         (vars, record)
     }
 
-    /// One ask's kept directory, as the road's keep leaves it: a name, a
-    /// token, an expiry an hour ahead, and the note naming the App and
-    /// the project the token was minted for.
-    fn plant_git_dir(d: &tehas_core::testdir::TestDir, push: bool) -> PathBuf {
-        let dir = Home::new(d.path().to_path_buf()).git_token_dir(push);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("user"), "x-access-token\n").unwrap();
-        fs::write(dir.join("token"), "ghs_vouched\n").unwrap();
-        fs::write(
-            dir.join("token.expires"),
-            format!("{}\n", tehas_core::time::now() + 3600),
-        )
-        .unwrap();
-        fs::write(dir.join("token.app"), "77 acme/widget\n").unwrap();
-        dir
+    /// The asks the road sent to the token command, one line each.
+    fn token_asks(d: &tehas_core::testdir::TestDir) -> String {
+        fs::read_to_string(d.join("token-asked")).unwrap_or_default()
     }
 
     /// The git calls of the road, the guard's reads of the origin left
@@ -6465,8 +6991,11 @@ mod tests {
             .join("\n")
     }
 
+    /// The clone asks the token command bare, carries the helper and
+    /// the command's kept directory, and starts nothing until the
+    /// command has answered.
     #[test]
-    fn the_clone_carries_the_helper_its_origin_and_the_vouched_directory() {
+    fn the_clone_carries_the_helper_its_origin_and_the_kept_directory() {
         let d = scratch("git-clone-args");
         let (mut vars, record) = stub_road_git(&d);
         // The person's sources, which the call's own environment loses.
@@ -6478,7 +7007,6 @@ mod tests {
         vars.set("GIT_CONFIG_PARAMETERS", "'credential.helper'='store'");
         vars.set("GH_TOKEN", "ghs_person");
         vars.set("GITHUB_TOKEN", "ghp_person");
-        plant_git_dir(&d, false);
         let work = d.join("repos/widget");
         let ran = the_factory_git(
             &vars,
@@ -6500,7 +7028,7 @@ mod tests {
             &format!(
                 "TEHAS_CREDENTIAL_DIR={}",
                 Home::new(d.path().to_path_buf())
-                    .git_token_dir(false)
+                    .token_dir(TokenDir::Access)
                     .display()
             ),
             "GIT_TERMINAL_PROMPT=0",
@@ -6517,12 +7045,18 @@ mod tests {
             assert!(said.contains(want), "{want} missing from: {said}");
         }
         assert!(work.parent().unwrap().is_dir(), "the parent is made");
+        assert_eq!(
+            token_asks(&d),
+            "adapter-token --read\n",
+            "the clone asked the token command for its row, once"
+        );
     }
 
     #[test]
     fn a_fresh_clone_refuses_before_anything_is_made() {
         let d = scratch("git-clone-noroad");
-        let (vars, record) = stub_road_git(&d);
+        let (mut vars, record) = stub_road_git(&d);
+        vars.set("TEHAS_TOKEN_REFUSE", "1");
         let work = d.join("repos/widget");
         let why = the_factory_git(
             &vars,
@@ -6532,11 +7066,8 @@ mod tests {
             },
         )
         .err()
-        .expect("no App, no kept file: no token to ride");
-        assert!(
-            why.contains("made no token") || why.contains("no token to lend"),
-            "the road's own line: {why}"
-        );
+        .expect("the command gives no token: nothing to ride");
+        assert!(why.contains("no token"), "the command's own line: {why}");
         assert!(git_calls(&record).is_empty(), "no git started: {why}");
         assert!(
             !d.join("repos").exists(),
@@ -6551,24 +7082,31 @@ mod tests {
         }
     }
 
-    fn refused_clone(d: &tehas_core::testdir::TestDir, vars: &Vars, wants: &[&str]) {
+    fn refused_clone(d: &tehas_core::testdir::TestDir, vars: &Vars, wants: &[&str]) -> String {
         let work = d.join("repos/widget");
-        let why = the_factory_git(vars, clone_ask(work.to_str().unwrap()));
-        let why = why.err().expect("the clone is refused");
+        let why = the_factory_git(vars, clone_ask(work.to_str().unwrap()))
+            .err()
+            .expect("the clone is refused");
         assert!(wants.iter().all(|w| why.contains(w)), "the refusal: {why}");
         assert!(git_calls(&d.join("git-calls")).is_empty(), "no git: {why}");
+        why
     }
 
-    // A keep of another App or project is stale: the mint goes out afresh.
+    // What a kept folder answers for is the command's judgment, not the
+    // road's: the road hands the command's refusal up in its own line,
+    // and no token of the answer rides it.
     #[test]
-    fn a_keep_of_another_app_or_another_project_is_refused_and_the_mint_fails() {
-        for other in ["78 acme/widget", "77 other/widget"] {
-            let d = scratch("git-keep-other");
-            let (vars, _) = stub_road_git(&d);
-            let dir = plant_git_dir(&d, false);
-            fs::write(dir.join("token.app"), format!("{other}\n")).unwrap();
-            refused_clone(&d, &vars, &["made no token"]);
-        }
+    fn the_command_s_refusal_refuses_the_run_and_names_no_token() {
+        let d = scratch("git-command-refuses");
+        let (mut vars, _) = stub_road_git(&d);
+        vars.set("TEHAS_TOKEN_REFUSE", "1");
+        let why = refused_clone(&d, &vars, &["no token"]);
+        assert!(!why.contains("ghs_"), "no token byte rides the line: {why}");
+        assert_eq!(
+            token_asks(&d),
+            "adapter-token --read\n",
+            "the refusal came from the ask of the command"
+        );
     }
 
     #[test]
@@ -6636,7 +7174,6 @@ mod tests {
     fn the_guard_reads_the_origin_in_the_form_of_the_ask() {
         let d = scratch("git-origin-form-fetch");
         let (vars, record) = stub_road_git(&d);
-        plant_git_dir(&d, false);
         let work = "/work/widget";
         the_factory_git(&vars, FactoryGit::Fetch { work }).ok();
         let reads = url_reads(&record);
@@ -6650,7 +7187,6 @@ mod tests {
         );
         let d = scratch("git-origin-form-push");
         let (vars, record) = stub_road_git(&d);
-        plant_git_dir(&d, true);
         let tree = "/work/widget";
         the_factory_git(
             &vars,
@@ -6693,69 +7229,53 @@ mod tests {
         assert!(git_calls(&record).is_empty(), "no git: {why}");
     }
 
+    /// The helper of the home is held for before the ask: a home that
+    /// never carried it gets the thing to do, and no ask of the command
+    /// goes out behind it.
     #[test]
     fn a_home_without_the_helper_refuses_with_the_install_line_and_no_call() {
         let d = scratch("git-no-helper");
         let (vars, _) = stub_road_git(&d);
         fs::remove_file(d.join("sandbox/tehas-git-credential")).unwrap();
-        plant_git_dir(&d, false);
         refused_clone(&d, &vars, &["run the install of this version"]);
+        assert!(token_asks(&d).is_empty(), "no ask behind a missing helper");
     }
 
+    /// The clone asks the command with its row and rides its answer
+    /// alone: no token of a load stands in the git it starts, whatever
+    /// the load carried.
     #[test]
-    fn the_clone_never_rides_a_push_token_or_a_person_s_token() {
-        let d = scratch("git-clone-push-only");
-        let (vars, _) = stub_road_git(&d);
-        plant_git_dir(&d, true);
-        refused_clone(&d, &vars, &["made no token"]);
-        let d = scratch("git-no-person-token");
-        let (mut vars, _) = stub_road_git(&d);
+    fn the_clone_asks_the_command_with_its_row_and_no_load_token_rides_it() {
+        let d = scratch("git-clone-no-load");
+        let (mut vars, record) = stub_road_git(&d);
         vars.set("GH_TOKEN", "ghs_person");
-        refused_clone(&d, &vars, &["made no token"]);
-    }
-
-    #[test]
-    fn an_expired_file_answers_nothing_and_starts_no_git() {
-        let d = scratch("git-clone-expired");
-        let (vars, record) = stub_road_git(&d);
-        let dir = plant_git_dir(&d, false);
-        fs::write(dir.join("token.expires"), "1\n").unwrap();
-        let why = the_factory_git(
+        let work = d.join("repos/widget");
+        let ran = the_factory_git(
             &vars,
             FactoryGit::Clone {
                 repo: "acme/widget",
-                work: d.join("repos/widget").to_str().unwrap(),
+                work: work.to_str().unwrap(),
             },
         )
-        .err()
-        .expect("an expired file does not mint: the road refuses");
-        assert!(git_calls(&record).is_empty(), "no git started: {why}");
-        assert!(
-            !d.join("repos").exists(),
-            "the fresh work directory was not made"
+        .unwrap();
+        assert_eq!(ran.rc(), 0);
+        assert_eq!(
+            token_asks(&d),
+            "adapter-token --read\n",
+            "the clone had its token from the command, with its row"
         );
+        let said = git_calls(&record);
+        assert!(said.contains("GH_TOKEN=<unset>"), "no load token: {said}");
     }
 
-    /// The asks keep apart: the clone rides the read directory and the
-    /// push the write one, and neither answers the other.
+    /// The push rides the cycle's kept folder, and carries the helper
+    /// with the one origin: the ask names the cycle's row, wider than
+    /// the reads by pull requests and the reading of issues, and no
+    /// in-process mint road stands between.
     #[test]
-    fn the_push_never_rides_the_clone_s_read_token() {
-        let d = scratch("git-push-read-only");
-        let (vars, record) = stub_road_git(&d);
-        plant_git_dir(&d, false);
-        let why = the_factory_git(
-            &vars,
-            FactoryGit::Push {
-                tree: d.path().to_str().unwrap(),
-                branch: "tehas/init-product",
-            },
-        )
-        .err()
-        .expect("the read token is not the push's to ride");
-        assert!(git_calls(&record).is_empty(), "no git started: {why}");
+    fn the_push_rides_the_kept_folder_and_carries_the_helper() {
         let d = scratch("git-push-own");
         let (vars, record) = stub_road_git(&d);
-        let dir = plant_git_dir(&d, true);
         let ran = the_factory_git(
             &vars,
             FactoryGit::Push {
@@ -6767,17 +7287,26 @@ mod tests {
         assert_eq!(ran.rc(), 0);
         let said = git_calls(&record);
         assert!(
-            said.contains(&format!("TEHAS_CREDENTIAL_DIR={}", dir.display())),
-            "the push rides its own directory: {said}"
+            said.contains(&format!(
+                "TEHAS_CREDENTIAL_DIR={}",
+                Home::new(d.path().to_path_buf())
+                    .token_dir(TokenDir::Cycle)
+                    .display()
+            )),
+            "the push rides the cycle's kept folder: {said}"
         );
         assert!(said.contains("push -q origin tehas/init-product"), "{said}");
+        assert_eq!(
+            token_asks(&d),
+            "adapter-token --cycle\n",
+            "one ask of the cycle's row: {said}"
+        );
     }
 
     #[test]
     fn the_fetch_carries_the_helper_under_its_time_limit() {
         let d = scratch("git-fetch-args");
         let (vars, record) = stub_road_git(&d);
-        plant_git_dir(&d, false);
         let ran = the_factory_git(
             &vars,
             FactoryGit::Fetch {
@@ -6798,23 +7327,41 @@ mod tests {
             )),
             "the fetch of origin, with the helper: {said}"
         );
+        assert_eq!(
+            token_asks(&d),
+            "adapter-token --read\n",
+            "the fetch asked the token command for its row: {said}"
+        );
     }
 
+    /// The pair the run lends its children is the command's answer,
+    /// not a token the load carried: no load token stands for a child
+    /// of this run, and a pair starts no git.
     #[test]
-    fn the_pair_starts_no_git_and_the_load_s_token_stands() {
+    fn the_pair_asks_the_command_and_starts_no_git() {
         let d = scratch("git-pair");
         let (mut vars, record) = stub_road_git(&d);
         vars.set("GH_TOKEN", "ghs_load");
         let ran = the_factory_git(&vars, FactoryGit::Pair).unwrap();
-        assert_eq!(ran.token(), "ghs_load");
+        assert_eq!(
+            ran.token(),
+            "ghs_vouched",
+            "the pair is the command's answer, not the load's token"
+        );
         assert!(git_calls(&record).is_empty(), "a pair starts no git");
+        assert_eq!(
+            token_asks(&d),
+            "adapter-token\n",
+            "the pair asked the command bare"
+        );
     }
 
     #[test]
-    fn an_upstream_run_without_a_host_refuses_the_clone_in_its_own_line() {
+    fn an_upstream_run_without_an_answer_refuses_the_clone_in_its_own_line() {
         let d = scratch("git-clone-upstream");
         let (mut vars, record) = stub_road_git(&d);
         vars.set("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+        vars.set("TEHAS_TOKEN_REFUSE", "1");
         let why = the_factory_git(
             &vars,
             FactoryGit::Clone {
@@ -6823,11 +7370,8 @@ mod tests {
             },
         )
         .err()
-        .expect("no adapter host stands: the clone stops first");
-        assert!(
-            why.contains("no adapter host answers the mint"),
-            "the road's words of the missing host: {why}"
-        );
+        .expect("the command answers nothing: the clone stops first");
+        assert!(why.contains("no token"), "its own line: {why}");
         assert!(git_calls(&record).is_empty(), "no git started: {why}");
         assert!(
             !d.join("repos").exists(),
@@ -6835,58 +7379,28 @@ mod tests {
         );
     }
 
-    // The host's fake: its cycle socket answers every connection with one typed frame.
+    /// With an upstream named the road asks the same bare ask, and the
+    /// folder it names for the helper is the cycle's kept folder: the
+    /// mint through the port is the command's own to make and keep, as
+    /// its laws hold it. The folders stay apart: no other kept folder
+    /// is ever named.
     #[test]
     fn an_upstream_run_clones_with_the_cycle_mint_of_the_host() {
-        use std::io::Read;
-        use std::net::{IpAddr, Ipv4Addr};
-        use std::os::unix::net::UnixListener;
-        use tehas_adapter_api::frame::{encode, Body, Frame, Item, Kind, PROTOCOL_V};
         let d = scratch("git-clone-up-mint");
         let (mut vars, record) = stub_road_git(&d);
         vars.set("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
-        vars.set("TEHAS_ADAPTER_SOCK_DIR", d.join("sock").to_str().unwrap());
-        fs::create_dir_all(d.join("sock")).unwrap();
-        let until = tehas_core::time::now() + 3600;
-        let ok = Item::Map(vec![
-            ("token".to_string(), Item::Text("ghs_upstream_mint".into())),
-            ("until".to_string(), Item::Int(until)),
-        ]);
-        let body = Body::map(vec![("ok".to_string(), ok)]);
-        // The mint is the connection's first call: seq and call start at zero.
-        let answer = encode(&Frame {
-            v: PROTOCOL_V,
-            seq: 0,
-            call: 0,
-            kind: Kind::End,
-            body,
-        });
-        let listener = UnixListener::bind(d.join("sock/cycle.sock")).expect("the socket binds");
-        std::thread::spawn(move || {
-            while let Ok((mut stream, _)) = listener.accept() {
-                let mut header = [0u8; 4];
-                if stream.read_exact(&mut header).is_ok() {
-                    let _ = stream.write_all(&answer);
-                }
-            }
-        });
-        crate::github::set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         let work = d.join("repos/widget");
         let ran = the_factory_git(&vars, clone_ask(work.to_str().unwrap()));
-        crate::github::clear_law_resolver();
-        assert_eq!(ran.expect("the host answers the mint").rc(), 0);
+        assert_eq!(ran.expect("the command answers the ask").rc(), 0);
         let kept = Home::new(d.path().to_path_buf()).token_dir(TokenDir::Cycle);
-        assert_eq!(
-            fs::read_to_string(kept.join("token")).unwrap().trim(),
-            "ghs_upstream_mint"
-        );
         let said = git_calls(&record);
         let clone = "clone -q https://github.com/acme/widget.git";
         let cred = format!("TEHAS_CREDENTIAL_DIR={}", kept.display());
         assert!(
             said.contains(clone) && said.contains(&cred),
-            "the clone ran: {said}"
+            "the clone ran on the cycle's kept folder: {said}"
         );
+        assert_eq!(token_asks(&d), "adapter-token\n", "one bare ask");
     }
 
     /// The upstream run says in one plain line that the product clone
@@ -7410,13 +7924,10 @@ mod tests {
         assert_eq!(g.upstream_cert, UP_CERT);
         assert_eq!(g.upstream_cert_key, UP_KEY);
         assert_eq!(
-            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
-            Some(
-                expected_run(
+            printed_run(&g),
+            expected_run(
                     &format!("--upstream {UP_URL} --upstream-spki \"{pins}\" --upstream-cert {UP_CERT} --upstream-cert-key {UP_KEY}")
-                )
-                .as_str()
-            ),
+                ),
             "a run again prints the line from the kept values"
         );
         // A kept direct prints the run with --upstream direct alone.
@@ -7426,18 +7937,16 @@ mod tests {
             kept_upstream(&mut g, &inst).is_ok(),
             "the kept upstream reads"
         );
-        assert_eq!(
-            bootstrap_plugins("boss", "acme/widget", &g).as_deref(),
-            Some(expected_run("--upstream direct").as_str())
-        );
-        // No upstream anywhere: the run prints nothing new.
+        assert_eq!(printed_run(&g), expected_run("--upstream direct"));
+        // No upstream anywhere: the command is the bare one, and only an
+        // owed root step makes the run say it.
         fs::write(&inst, "TEHAS_REPO=a/b\n").unwrap();
         let mut g = parse(&a(&[])).ok().unwrap();
         assert!(
             kept_upstream(&mut g, &inst).is_ok(),
             "the kept upstream reads"
         );
-        assert_eq!(bootstrap_plugins("boss", "acme/widget", &g), None);
+        assert_eq!(printed_run(&g), expected_run(""));
     }
 
     #[test]
@@ -7605,6 +8114,55 @@ mod tests {
             tehas_core::sum::sha256_hex(&bytes),
             pinned.component,
             "the component beside the program is not the pinned one"
+        );
+    }
+
+    /// The App ask leaves the setup's own opener (10.3, the credential
+    /// proof): over the optimized builds, `open_credential_child` stands
+    /// the child with the entry's lender and nothing else, a made-up
+    /// code is asked of the conversion, and the call ends Forbidden,
+    /// the component's own table for a site that answered the code with
+    /// its refusal. The port counts ends and not requests; what shows a
+    /// request left is the control of the earlier proof log, where the
+    /// same call with no address lent ended Unavailable with sent no:
+    /// here the host had addresses to dial and the end is the site's
+    /// answer, so a request left and the site spoke. It reaches the
+    /// network and starts a real child, so it stands ignored beside its
+    /// siblings: a person runs it with the word `TEHAS_PROOF_DIR` naming
+    /// the folder where the optimized release's files stand, and its log
+    /// goes with the report. The law lends nothing of its own: the run's
+    /// lender keeps none, so the entry's hosts alone name the way out.
+    #[test]
+    #[ignore]
+    fn the_made_up_code_leaves_the_setups_own_opener_and_comes_back_forbidden() {
+        let root = proof_folder();
+        let adapter = root.join("libexec").join("tehas-adapter");
+        let repo = tehas_ports::RepoName::new(tehas_core::release::repo().expect("a project"))
+            .expect("a name");
+        let mut creds = open_credential_child(
+            &adapter,
+            &repo,
+            tehas_core::features::release_entry_hosts(),
+            std::sync::Arc::new(NoKeys),
+            None,
+        )
+        .expect("the setup's own opener stands the child");
+        let got = creds.app_made(&tehas_ports::SetupCode::new(
+            "a-code-that-was-never-taken-by-any-browser",
+        ));
+        assert_eq!(
+            got.as_ref().err(),
+            Some(&tehas_ports::Outcome::Forbidden),
+            "the made-up code ended with the component's refusal of the site's answer: {got:?}"
+        );
+        let reports = creds.take_reports().expect("the take answers");
+        let ended = reports
+            .iter()
+            .find(|r| r.outcome == tehas_ports::Outcome::Forbidden)
+            .expect("the port counted the Forbidden end of the call it made");
+        assert!(
+            ended.calls >= 1,
+            "the count of ends says one call left: {reports:?}"
         );
     }
 }

@@ -9,7 +9,7 @@
     {
       "id": "web",
       "host": "github.com",
-      "credential": "person"
+      "credential": "none"
     },
     {
       "id": "objects",
@@ -19,6 +19,21 @@
     {
       "id": "assets",
       "host": "release-assets.githubusercontent.com",
+      "credential": "none"
+    },
+    {
+      "id": "images",
+      "host": "user-images.githubusercontent.com",
+      "credential": "none"
+    },
+    {
+      "id": "user-asset",
+      "host": "github-production-user-asset-6210df.s3.amazonaws.com",
+      "credential": "none"
+    },
+    {
+      "id": "codeload",
+      "host": "codeload.github.com",
       "credential": "none"
     }
   ],
@@ -419,7 +434,7 @@
       "operation": "pulls.review_comments",
       "kind": "rest",
       "method": "GET",
-      "path": "/repos/{owner}/{repo}/pulls/{number}/review-comments",
+      "path": "/repos/{owner}/{repo}/pulls/{number}/comments",
       "origin": "api",
       "keys": [
         [
@@ -939,12 +954,12 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
+          "source": "adapter"
         },
         {
           "name": "files",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -972,7 +987,7 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
+          "source": "adapter"
         }
       ]
     },
@@ -1027,8 +1042,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "states",
@@ -1065,8 +1080,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "states",
@@ -1298,7 +1313,7 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
+          "source": "adapter"
         }
       ]
     },
@@ -1469,9 +1484,47 @@
           "source": "adapter"
         },
         {
-          "name": "labels",
-          "ty": "list(text(255))?",
+          "name": "milestone",
+          "ty": "text(255)?",
           "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "ClosedSinceMarked",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "since",
+          "ty": "datetime",
+          "source": "adapter"
+        },
+        {
+          "name": "label",
+          "ty": "label",
+          "source": "adapter"
         },
         {
           "name": "milestone",
@@ -1503,13 +1556,54 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "since",
-          "ty": "datetime?",
-          "source": "argument"
+          "ty": "datetime",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "deltas.comments",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/comments",
+      "origin": "api",
+      "keys": [
+        [
+          "sort",
+          "text(7)"
+        ],
+        [
+          "direction",
+          "text(4)"
+        ],
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "since",
+          "datetime"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
         }
       ]
     },
@@ -1536,8 +1630,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -1778,7 +1872,7 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
+          "source": "adapter"
         },
         {
           "name": "cursor",
@@ -2107,9 +2201,47 @@
           "source": "argument"
         },
         {
-          "name": "labels",
-          "ty": "list(text(255))?",
+          "name": "milestone",
+          "ty": "text(255)?",
           "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "IssueListMarked",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))?",
+          "source": "argument"
+        },
+        {
+          "name": "label",
+          "ty": "label",
+          "source": "adapter"
         },
         {
           "name": "milestone",
@@ -2302,8 +2434,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -2755,8 +2887,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -2783,8 +2915,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -2839,8 +2971,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -2867,8 +2999,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -2895,8 +3027,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "types",
@@ -2986,8 +3118,8 @@
         },
         {
           "name": "cursor",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "types",
@@ -3055,6 +3187,350 @@
       ]
     },
     {
+      "operation": "OpenWorkNotes",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkChangesNotes",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkEventsNotes",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "OpenWorkEventsChangesNotes",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "types",
+          "ty": "list(text(32))",
+          "source": "argument",
+          "words": [
+            {
+              "kind": "marked",
+              "word": "LABELED_EVENT"
+            },
+            {
+              "kind": "unmarked",
+              "word": "UNLABELED_EVENT"
+            },
+            {
+              "kind": "assigned",
+              "word": "ASSIGNED_EVENT"
+            },
+            {
+              "kind": "unassigned",
+              "word": "UNASSIGNED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "MILESTONED_EVENT"
+            },
+            {
+              "kind": "targeted",
+              "word": "DEMILESTONED_EVENT"
+            },
+            {
+              "kind": "retitled",
+              "word": "RENAMED_TITLE_EVENT"
+            },
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_ADDED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_CHANGED_EVENT"
+            },
+            {
+              "kind": "kind",
+              "word": "ISSUE_TYPE_REMOVED_EVENT"
+            },
+            {
+              "kind": "blocker-added",
+              "word": "BLOCKED_BY_ADDED_EVENT"
+            },
+            {
+              "kind": "blocker-removed",
+              "word": "BLOCKED_BY_REMOVED_EVENT"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "OneTicketNotes",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "notes",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "before",
+          "ty": "cursor",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "OneTicketClosers",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
       "operation": "PullEvents",
       "kind": "graphql",
       "method": "POST",
@@ -3078,7 +3554,7 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
+          "source": "adapter"
         },
         {
           "name": "cursor",
@@ -3111,7 +3587,7 @@
         {
           "name": "number",
           "ty": "number",
-          "source": "argument"
+          "source": "adapter"
         },
         {
           "name": "cursor",
@@ -3640,8 +4116,8 @@
         },
         {
           "name": "after",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "states",
@@ -3693,8 +4169,8 @@
         },
         {
           "name": "after",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "states",
@@ -3746,8 +4222,8 @@
         },
         {
           "name": "after",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "states",
@@ -3799,8 +4275,8 @@
         },
         {
           "name": "after",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         },
         {
           "name": "states",
@@ -3879,7 +4355,7 @@
         {
           "name": "q",
           "ty": "text(255)",
-          "source": "argument"
+          "source": "adapter"
         },
         {
           "name": "first",
@@ -3934,8 +4410,8 @@
         },
         {
           "name": "after",
-          "ty": "text(255)?",
-          "source": "argument"
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -3959,6 +4435,11 @@
           "name": "name",
           "ty": "text(255)",
           "source": "instance"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -3974,31 +4455,10 @@
       "credential": "factory"
     },
     {
-      "operation": "code_host.download",
-      "kind": "sink",
-      "method": "GET",
-      "path": "/objects/{name}",
-      "origin": "objects",
-      "pools": [
-        "calls"
-      ],
-      "credential": "none",
-      "accept": "application/octet-stream",
-      "expect_size": "1073741824",
-      "limit": "1073741824",
-      "variables": [
-        {
-          "name": "name",
-          "ty": "text(255)",
-          "source": "adapter"
-        }
-      ]
-    },
-    {
       "operation": "code_host.release_download",
       "kind": "sink",
       "method": "GET",
-      "path": "/assets/{name}",
+      "path": "/github-production-release-asset/{no}/{id}",
       "origin": "assets",
       "pools": [
         "calls"
@@ -4009,8 +4469,44 @@
       "limit": "1073741824",
       "variables": [
         {
+          "name": "no",
+          "ty": "bigid",
+          "source": "adapter"
+        },
+        {
+          "name": "id",
+          "ty": "tag",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "code_host.commit_archive",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/{owner}/{name}/legacy.tar.gz/{sha}",
+      "origin": "codeload",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "login",
+          "source": "instance"
+        },
+        {
           "name": "name",
-          "ty": "text(255)",
+          "ty": "tag",
+          "source": "instance"
+        },
+        {
+          "name": "sha",
+          "ty": "sha",
           "source": "adapter"
         }
       ]
@@ -4290,7 +4786,7 @@
       "keys": [
         [
           "creator",
-          "number"
+          "login"
         ],
         [
           "state",
@@ -4401,7 +4897,7 @@
         {
           "name": "path",
           "ty": "text(1024)",
-          "source": "argument"
+          "source": "adapter"
         }
       ]
     },
@@ -4759,7 +5255,7 @@
         },
         {
           "name": "ref",
-          "ty": "sha",
+          "ty": "text(1024)",
           "source": "adapter"
         }
       ]
@@ -4816,8 +5312,82 @@
         },
         {
           "name": "range",
-          "ty": "sha",
+          "ty": "text(1024)",
           "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "identity.standing_account",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/user/{id}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "id",
+          "ty": "bigid",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "git.ref.update",
+      "kind": "rest",
+      "method": "PATCH",
+      "path": "/repos/{owner}/{repo}/git/refs/{ref}",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "repo",
+          "ty": "text(100)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "ref",
+          "source": "intent"
+        }
+      ]
+    },
+    {
+      "operation": "identity.standing_permission",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{name}/collaborators/{account-login}/permission",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "login",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "tag",
+          "source": "instance"
+        },
+        {
+          "name": "account-login",
+          "ty": "login",
+          "source": "taken"
         }
       ]
     },
@@ -4884,6 +5454,384 @@
           "source": "adapter"
         }
       ]
+    },
+    {
+      "operation": "blueprints.user_asset",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/user-attachments/assets/{id}",
+      "origin": "web",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "id",
+          "ty": "tag",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "blueprints.user_file",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/user-attachments/files/{no}/{file}",
+      "origin": "web",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "no",
+          "ty": "bigid",
+          "source": "adapter"
+        },
+        {
+          "name": "file",
+          "ty": "filename",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "blueprints.repo_asset",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/{owner}/{name}/assets/{no}/{id}",
+      "origin": "web",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "login",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "tag",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "bigid",
+          "source": "adapter"
+        },
+        {
+          "name": "id",
+          "ty": "tag",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "blueprints.repo_file",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/{owner}/{name}/files/{no}/{file}",
+      "origin": "web",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "login",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "tag",
+          "source": "instance"
+        },
+        {
+          "name": "no",
+          "ty": "bigid",
+          "source": "adapter"
+        },
+        {
+          "name": "file",
+          "ty": "filename",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "blueprints.image",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/{uid}/{file}",
+      "origin": "images",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "uid",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "file",
+          "ty": "filename",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "blueprints.user_asset_s3",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/{no}/{file}",
+      "origin": "user-asset",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "no",
+          "ty": "bigid",
+          "source": "adapter"
+        },
+        {
+          "name": "file",
+          "ty": "filename",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "blueprints.file_objects",
+      "kind": "sink",
+      "method": "GET",
+      "path": "/github-production-repository-file-5c1aeb/{no}/{at}",
+      "origin": "objects",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "accept": "application/octet-stream",
+      "expect_size": "1073741824",
+      "limit": "1073741824",
+      "variables": [
+        {
+          "name": "no",
+          "ty": "bigid",
+          "source": "adapter"
+        },
+        {
+          "name": "at",
+          "ty": "bigid",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "credentials.installation",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/repos/{owner}/{name}/installation",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "app",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "login",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "tag",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "credentials.token",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/app/installations/{grant}/access_tokens",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "app",
+      "variables": [
+        {
+          "name": "grant",
+          "ty": "number",
+          "source": "taken"
+        },
+        {
+          "name": "name",
+          "ty": "text(100)",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "credentials.app",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/app",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "app",
+      "variables": []
+    },
+    {
+      "operation": "credentials.is_group",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/users/{group}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "variables": [
+        {
+          "name": "group",
+          "ty": "login",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "credentials.bot",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/users/{bot}",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "none",
+      "variables": [
+        {
+          "name": "bot",
+          "ty": "login",
+          "source": "taken"
+        }
+      ]
+    },
+    {
+      "operation": "credentials.installations",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/app/installations",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "app",
+      "variables": []
+    },
+    {
+      "operation": "credentials.exchange",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/login/oauth/access_token",
+      "origin": "web",
+      "pools": [
+        "writes"
+      ],
+      "credential": "none",
+      "variables": [
+        {
+          "name": "client-id",
+          "ty": "client",
+          "source": "holder"
+        },
+        {
+          "name": "client-secret",
+          "ty": "client",
+          "source": "holder"
+        },
+        {
+          "name": "code",
+          "ty": "code",
+          "source": "taken"
+        },
+        {
+          "name": "back",
+          "ty": "link",
+          "source": "taken"
+        }
+      ]
+    },
+    {
+      "operation": "credentials.person",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/user",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "taken",
+      "variables": []
+    },
+    {
+      "operation": "identity.me",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/user",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "person",
+      "variables": []
+    },
+    {
+      "operation": "credentials.manifest",
+      "kind": "rest",
+      "method": "POST",
+      "path": "/app-manifests/{code}/conversions",
+      "origin": "api",
+      "pools": [
+        "writes"
+      ],
+      "credential": "none",
+      "variables": [
+        {
+          "name": "code",
+          "ty": "code",
+          "source": "taken"
+        }
+      ]
     }
   ],
   "methods": {
@@ -4892,7 +5840,24 @@
       "writes": 0,
       "operations": [
         "issues.get",
-        "tickets.notes"
+        "tickets.notes",
+        "IssueCommentEdits"
+      ]
+    },
+    "tickets.delta": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "DeltaIssues"
+      ]
+    },
+    "code-host.delta": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "DeltaPullsOldest",
+        "deltas.comments",
+        "pulls.get"
       ]
     },
     "tickets.targets": {
@@ -4900,6 +5865,15 @@
       "writes": 0,
       "operations": [
         "tickets.targets"
+      ]
+    },
+    "blueprints.delta": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "DeltaIssues",
+        "deltas.comments",
+        "issues.get"
       ]
     },
     "code-host.releases": {
@@ -4913,15 +5887,16 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "Viewer"
+        "Viewer",
+        "identity.me"
       ]
     },
     "identity.standing": {
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "identity.user_by_id",
-        "identity.permission"
+        "identity.standing_account",
+        "identity.standing_permission"
       ]
     },
     "identity.account_by_login": {
@@ -5015,7 +5990,8 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "ClosedSince"
+        "ClosedSince",
+        "ClosedSinceMarked"
       ]
     },
     "tickets.kinds": {
@@ -5036,7 +6012,8 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "IssueList"
+        "IssueList",
+        "IssueListMarked"
       ]
     },
     "tickets.count": {
@@ -5116,7 +6093,11 @@
         "OpenWork",
         "OpenWorkEvents",
         "OpenWorkChanges",
-        "OpenWorkEventsChanges"
+        "OpenWorkEventsChanges",
+        "OpenWorkNotes",
+        "OpenWorkChangesNotes",
+        "OpenWorkEventsNotes",
+        "OpenWorkEventsChangesNotes"
       ]
     },
     "board.as_blockers": {
@@ -5131,7 +6112,13 @@
       "writes": 0,
       "operations": [
         "BoardPulls",
-        "BoardPullsFiles"
+        "BoardPullsFiles",
+        "BoardMoreFiles",
+        "BoardOnePull",
+        "PullEvents",
+        "PullEventsLast",
+        "issues.get",
+        "repos.get"
       ]
     },
     "code-host.changes": {
@@ -5188,7 +6175,8 @@
         "pulls.reviews",
         "pulls.review_comments",
         "BoardMoreFiles",
-        "ChangeEdits"
+        "ChangeEdits",
+        "IssueCommentEdits"
       ]
     },
     "code-host.reviews": {
@@ -5209,7 +6197,8 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "tickets.notes"
+        "tickets.notes",
+        "IssueCommentEdits"
       ]
     },
     "code-host.remote": {
@@ -5225,7 +6214,8 @@
       "operations": [
         "issues.get",
         "BodyEdit",
-        "tickets.notes"
+        "tickets.notes",
+        "IssueCommentEdits"
       ]
     },
     "tickets.ticket": {
@@ -5245,14 +6235,16 @@
       "writes": 0,
       "operations": [
         "issues.get",
-        "tickets.notes"
+        "tickets.notes",
+        "IssueCommentEdits"
       ]
     },
     "blueprints.comments_by_id": {
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "comments.get"
+        "comments.get",
+        "IssueCommentEdits"
       ]
     },
     "ticket-writes.apply": {
@@ -5338,7 +6330,8 @@
       "operations": [
         "issues.get",
         "BodyEdit",
-        "tickets.notes"
+        "tickets.notes",
+        "IssueCommentEdits"
       ]
     },
     "ticket-writes.close_at": {
@@ -5371,6 +6364,19 @@
       "intent": {
         "no": "number"
       }
+    },
+    "blueprints.fetch": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "blueprints.user_asset",
+        "blueprints.user_file",
+        "blueprints.repo_asset",
+        "blueprints.repo_file",
+        "blueprints.image",
+        "blueprints.user_asset_s3",
+        "blueprints.file_objects"
+      ]
     },
     "ticket-writes.edit": {
       "credential": "factory",
@@ -5551,9 +6557,12 @@
         "git.tree",
         "git.commit",
         "git.ref",
+        "git.ref.update",
         "pulls.create"
       ],
-      "intent": {}
+      "intent": {
+        "ref": "ref"
+      }
     },
     "code-host-writes.unmark_change": {
       "credential": "factory",
@@ -5605,14 +6614,16 @@
       "writes": 0,
       "operations": [
         "code_host.release",
-        "code_host.release_file"
+        "code_host.release_file",
+        "code_host.release_download"
       ]
     },
     "code-host.archive": {
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "code_host.source_archive"
+        "code_host.source_archive",
+        "code_host.commit_archive"
       ]
     },
     "board.work_item": {
@@ -5623,9 +6634,10 @@
         "IssueFirst",
         "BodyEdit",
         "repos.get",
-        "OpenWorkEvents",
-        "OpenWorkChanges",
-        "OpenWorkEventsChanges"
+        "IssueEventsLast",
+        "IssuesWithClosers",
+        "OneTicketClosers",
+        "OneTicketNotes"
       ]
     },
     "code-host-writes.edit_change": {
@@ -5652,6 +6664,7 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
+        "identity.user_by_id",
         "tickets.filed_by"
       ]
     },
@@ -5661,7 +6674,10 @@
       "operations": [
         "tickets.find_marked",
         "tickets.find_marked_issue",
-        "tickets.find_marked_comments"
+        "tickets.find_marked_comments",
+        "BodyEdit",
+        "IssueCommentEdits",
+        "identity.permission"
       ]
     },
     "code-host-writes.close_change": {

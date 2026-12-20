@@ -12,7 +12,7 @@
 //! words, and the site's item type names stand in the table's rows.
 
 use tehas_ports::{
-    BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, Mark, TagName,
+    BoardAsk, Branch, ChangeAsk, ChangeFilter, ChangeStates, Filter, HappenedKind, TagName,
 };
 
 /// One call's words: each route variable's name and its values.
@@ -23,6 +23,26 @@ const NUMBERS: [&str; 10] = ["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8
 const USED: [&str; 10] = [
     "use0", "use1", "use2", "use3", "use4", "use5", "use6", "use7", "use8", "use9",
 ];
+
+pub(super) const ALIASED: usize = NUMBERS.len();
+
+/// The number words of up to ten keys asked as their decimals: alias k is
+/// `nk` beside `usek` true, `0` beside false past the keys asked; none past
+/// the ten, the read splits first (tehas-app/tehas-factory#5604).
+pub(super) fn numbers(nos: &[String]) -> Option<Words> {
+    if nos.len() > NUMBERS.len() {
+        return None;
+    }
+    let mut words = Words::new();
+    for (k, (n, used)) in NUMBERS.iter().zip(USED).enumerate() {
+        let (no, is) = nos
+            .get(k)
+            .map_or(("0".to_string(), "false"), |no| (no.clone(), "true"));
+        words.push((n, vec![no]));
+        words.push((used, vec![is.to_string()]));
+    }
+    Some(words)
+}
 
 /// The kinds of a whole history: every kind the caller's rule makes that
 /// a history's item types give, in the order the caller's rule lists
@@ -117,26 +137,22 @@ pub(super) fn filter(f: &Filter) -> Option<Words> {
     (*f == Filter::default()).then(Vec::new)
 }
 
-/// A ticket filter's words for the list read: the `states`, `labels` and
-/// `milestone` of its question, by the names its route gives them, made
-/// as the GitHub adapter's own fill makes them (its `list`: a `states` of
-/// one IssueState for `open`, the `labels` of the marks it carries, and
-/// the milestone number for a target of one). A mark's label is the
-/// site's word for it: the fill names none, so a closed mark, whose name
-/// the call does not carry, holds the call, and so does a filter the
-/// question cannot narrow: `carrying_any`, which the adapter takes on the
-/// search and not on the list, and a kind, a blocker, a part or a mention,
-/// which name no word of it. A filter of no narrowing is wordless.
+/// A ticket filter's words for the list read: the `states` of its open
+/// word and the `milestone` of a target that names a number, by the names
+/// its route gives them. The marks narrow at the plugin, which filters
+/// each page after the read by state, marks, kind and target, so the
+/// adapter sends no `labels` word of its own, not even for a project
+/// mark: the label is a word of GitHub and the plugin gives it (its
+/// source adapter turn, tehas-app/tehas-plugin-github#305). `carrying`,
+/// `carrying_any` and a kind therefore narrow nothing here and hold
+/// nothing. A blocker, a part or a mention holds the call, as a target
+/// that names no milestone number does: no word of the list carries
+/// them. A filter of no narrowing is wordless.
 pub(super) fn list_filter(f: &Filter) -> Option<Words> {
     if *f == Filter::default() {
         return Some(Vec::new());
     }
-    if !f.carrying_any.is_empty()
-        || f.kind.is_some()
-        || f.blocker.is_some()
-        || f.part.is_some()
-        || f.mention.is_some()
-    {
+    if f.blocker.is_some() || f.part.is_some() || f.mention.is_some() {
         return None;
     }
     let mut words = Words::new();
@@ -145,16 +161,6 @@ pub(super) fn list_filter(f: &Filter) -> Option<Words> {
             "states",
             vec![if open { "OPEN" } else { "CLOSED" }.to_string()],
         ));
-    }
-    let mut labels = Vec::new();
-    for m in &f.carrying {
-        let Mark::Project(name) = m else {
-            return None;
-        };
-        labels.push(name.as_str().to_string());
-    }
-    if !labels.is_empty() {
-        words.push(("labels", labels));
     }
     if let Some(target) = &f.target {
         let no = target.as_str();
@@ -168,35 +174,45 @@ pub(super) fn list_filter(f: &Filter) -> Option<Words> {
 
 /// A board's ask's words: none, for an ask whose ticket filter narrows
 /// nothing. One that narrows holds the call, as a ticket filter does: no
-/// read of the board takes a word of it.
+/// read of the board takes a word of it. Beside the filter, the ask's own
+/// history names its `types`: the kinds of `history_by_kind` in the order
+/// asked, every kind that gives an item type for a bare `history`, and no
+/// types for an ask that reads no history (tehas-app/tehas-factory#5608).
 pub(super) fn board_ask(a: &BoardAsk) -> Option<Words> {
-    filter(&a.filter)
+    let mut words = filter(&a.filter)?;
+    let kinds: Vec<String> = if !a.history_by_kind.is_empty() {
+        a.history_by_kind
+            .iter()
+            .map(|(k, _)| kind_word(k).to_string())
+            .collect()
+    } else if a.history.is_some() {
+        HISTORY_KINDS
+            .iter()
+            .map(|k| kind_word(k).to_string())
+            .collect()
+    } else {
+        return Some(words);
+    };
+    words.push(("types", kinds));
+    Some(words)
 }
 
-/// A change filter's words. For numbers, each alias `nk` the k-th number
-/// beside `usek` true, every alias past them `0` beside false, as the
-/// adapter's `by_number_words`. Otherwise the `states` taken, the `order`
-/// and `direction` of the list, updated newest first where a merge or an
+/// A change filter's words. For numbers, the words of [`numbers`] beside
+/// the ten aliases. Otherwise the `states` taken, the `order` and
+/// `direction` of the list, updated newest first where a merge or an
 /// update time is named and created oldest first otherwise, as its
 /// `pulls_words`, and the `head` branch where one is named. An author,
 /// closing blueprints and the times are taken by the adapter from what
-/// the list selects, and give no word. Held: more numbers than the ten
-/// aliases, and a mark, which no word of the fill carries.
+/// the list selects, and give no word. Held: a mark, which no word of
+/// the fill carries; and more numbers than the ten, which the read
+/// splits part by part (tehas-app/tehas-factory#5604).
 pub(super) fn change_filter(f: &ChangeFilter) -> Option<Words> {
-    if !f.carrying.is_empty() || f.numbers.len() > NUMBERS.len() {
+    if !f.carrying.is_empty() {
         return None;
     }
     if !f.numbers.is_empty() {
-        let mut words = Words::new();
-        for (k, (n, used)) in NUMBERS.iter().zip(USED).enumerate() {
-            let (no, is) = match f.numbers.get(k) {
-                Some(no) => (no.get().to_string(), "true"),
-                None => ("0".to_string(), "false"),
-            };
-            words.push((n, vec![no]));
-            words.push((used, vec![is.to_string()]));
-        }
-        return Some(words);
+        let nos: Vec<String> = f.numbers.iter().map(|n| n.get().to_string()).collect();
+        return numbers(&nos);
     }
     let (order, direction) = if f.merged_since.is_some() || f.updated_since.is_some() {
         ("UPDATED_AT", "DESC")
@@ -210,14 +226,13 @@ pub(super) fn change_filter(f: &ChangeFilter) -> Option<Words> {
 }
 
 /// A board's ask of changes: the `states` and the `head` of its filter,
-/// which the board's lists carry alone. Held: a filter past them, an
-/// author, a mark, closing blueprints, a time or numbers, which no word
-/// of those lists carries.
+/// which the board's lists carry alone. An author and the marks narrow
+/// at the plugin after each page, so they hold nothing and give no word
+/// here. Held: closing blueprints, a merged or updated time, or numbers,
+/// which no word of those lists carries.
 pub(super) fn change_ask(a: &ChangeAsk) -> Option<Words> {
     let f = &a.filter;
-    let past = f.author.is_some()
-        || !f.carrying.is_empty()
-        || !f.closing.is_empty()
+    let past = !f.closing.is_empty()
         || f.merged_since.is_some()
         || f.updated_since.is_some()
         || !f.numbers.is_empty();
@@ -299,43 +314,44 @@ mod laws {
             list_filter(&whole),
             Some(vec![
                 ("states", vec!["OPEN".to_string()]),
-                ("labels", vec!["build".to_string(), "gate".to_string()]),
                 ("milestone", vec!["7".to_string()]),
             ]),
-            "the three words, in the order the question names them"
+            "the two words the question names, in its order: the marks give no labels word, the plugin narrows them and gives that word itself"
         );
     }
 
-    /// Every narrowing the question carries on no word holds the call:
-    /// `carrying_any`, which the adapter takes on the search; a closed
-    /// mark, whose label the site names and the call does not carry; a
-    /// target that is no milestone number; and a kind, a blocker, a part
-    /// or a mention, which name no word of the question at all.
+    /// The marks and a kind narrow at the plugin, which filters each
+    /// page after the read, so they hold nothing: a filter of marks and
+    /// kinds alone is wordless. Held still are the narrowings no word of
+    /// the list carries at all: a blocker, a part, a mention, and a
+    /// target that names no milestone number.
     #[test]
-    fn a_narrowing_the_question_carries_on_no_word_holds_the_list() {
-        let held = |f: &Filter| assert_eq!(list_filter(f), None, "{f:?} is held");
-        held(&Filter {
+    fn the_marks_narrow_at_the_plugin_and_only_the_wordless_holds_stay() {
+        let wordless =
+            |f: &Filter| assert_eq!(list_filter(f), Some(Vec::new()), "{f:?} is wordless");
+        wordless(&Filter {
             carrying_any: vec![project("build")],
             ..Filter::default()
         });
-        held(&Filter {
+        wordless(&Filter {
             carrying: vec![Mark::Epic],
             ..Filter::default()
         });
-        held(&Filter {
+        wordless(&Filter {
             carrying: vec![project("build"), Mark::Epic],
             ..Filter::default()
         });
+        wordless(&Filter {
+            kind: Some(Kind::Task),
+            ..Filter::default()
+        });
+        let held = |f: &Filter| assert_eq!(list_filter(f), None, "{f:?} is held");
         held(&Filter {
             target: Some(TargetId::new("spring")),
             ..Filter::default()
         });
         held(&Filter {
             target: Some(TargetId::new("")),
-            ..Filter::default()
-        });
-        held(&Filter {
-            kind: Some(Kind::Task),
             ..Filter::default()
         });
         held(&Filter {

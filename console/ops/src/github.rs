@@ -18,18 +18,19 @@
 //! state/adapter-read, a folder of its own so a kept token of the old
 //! --access ask is never picked up by it.
 //! A planning turn and a dev session are given the same body in
-//! state/adapter-session (--session), which a thread of the command keeps
-//! fresh while the container runs, as `tehas-cycle renew` keeps a cycle's
-//! (`renew_session`). A container is given one of those, never the app's own. `tehasbot adapter-token` is what
-//! the gh shim, the poll and `tehas-cycle renew` ask: `console run` loads the
+//! state/adapter-session (--session): their programs ask it here, as
+//! the cycle asks --cycle, and a thread of the asking program asks this
+//! command again while the container runs, as `tehas-cycle renew` keeps
+//! a cycle's. A container is given one of those, never the app's own. `tehasbot adapter-token` is what
+//! the gh shim, the poll, `tehas-cycle renew`, the factory's git and
+//! the programs' session and gate roads ask: `console run` loads the
 //! settings and comes here.
 //!
-//! The plugin gate is the one program whose lender comes here (spec
-//! 10.4, [`lender`]): on the upstream path the stamping lender, which
+//! The plugin gate is the named caller of the read row (spec 10.4,
+//! [`lender`]): on the upstream path the stamping lender, which
 //! lends no token and asks no mint whatever the settings hold, and on
-//! the direct path the adapter's reads (the `read` scope) minted
-//! on TEHAS_REPO with that narrowing, held in memory while they have
-//! at least 10 minutes left and never kept in a file. The other
+//! the direct path this command asked with --read, its answer kept in
+//! state/adapter-read like every other row's. The other
 //! callers take the stamping lender, or none, from the adapter api
 //! directly: no port call of theirs asks this module for a token.
 //!
@@ -81,7 +82,6 @@ use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tehas_adapter_api::caller::{Connection, End};
@@ -102,6 +102,8 @@ use tehas_ports::{Outcome, Passing, Sent, Unread};
 const USAGE: &str = "usage: tehasbot adapter-token [--cycle | --session | --read] [--check]";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
+/// The seconds a token 2.1 kept has left for the record of the ids.
+const RECORD_LEFT: i64 = 120;
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 pub struct App {
@@ -209,32 +211,6 @@ fn curl_config(
     ))
 }
 
-/// GitHub's answer to POST /app-manifests/{code}/conversions, which needs no
-/// authentication and works once per code. The code goes to curl on standard
-/// input, inside the URL.
-pub fn convert_manifest(code: &str) -> Result<Vec<u8>, String> {
-    let config = format!(
-        "url = \"{}\"\nrequest = \"POST\"\n",
-        quoted(&format!("{}/app-manifests/{code}/conversions", api()))
-    );
-    curl_config(&config, &[], None, Sent::Maybe).map_err(|o| o.line().to_string())
-}
-
-/// Whether a GitHub account is an organisation, from GET /users/{login}.
-pub fn is_org(login: &str) -> Result<bool, String> {
-    let config = format!(
-        "url = \"{}\"\n",
-        quoted(&format!("{}/users/{login}", api()))
-    );
-    let answer = curl_config(&config, &[], None, Sent::No).map_err(|o| o.line().to_string())?;
-    let answer: Value =
-        serde_json::from_slice(&answer).map_err(|_| "its answer was not JSON".to_string())?;
-    match answer["type"].as_str() {
-        Some(kind) => Ok(kind == "Organization"),
-        None => Err("its answer named no account type".to_string()),
-    }
-}
-
 fn curl(bearer: &str, flags: &[&str], url: &str) -> Option<Vec<u8>> {
     curl_why(bearer, flags, url).ok()
 }
@@ -330,7 +306,7 @@ impl App {
         ];
         let answer = curl(&jwt, &flags, &url);
         if answer.is_none() {
-            eprintln!("tehas: GitHub did not give the app a token for installation {installation}");
+            eprintln!("{}", mint_refused(installation, narrowing));
         }
         answer
     }
@@ -494,6 +470,24 @@ impl App {
     }
 }
 
+/// The App as the credential port's holder: the host asks it for the
+/// assertion inside a call this caller opened, and the key signs it as
+/// [`App::jwt`] does, with the end GitHub gives a nine-minute claim. The
+/// App has no client of its own to lend a sign-in.
+impl tehas_ports::CredentialHolder for App {
+    fn assertion(&self) -> Option<tehas_ports::Token> {
+        let jwt = self.jwt()?;
+        Some(tehas_ports::Token::new(
+            tehas_ports::Secret::new(jwt),
+            tehas_ports::At::new(time::now() + 540),
+        ))
+    }
+
+    fn client(&self) -> Option<tehas_ports::Client> {
+        None
+    }
+}
+
 fn digits(word: &str) -> bool {
     !word.is_empty() && word.len() <= 20 && word.bytes().all(|c| c.is_ascii_digit())
 }
@@ -510,6 +504,17 @@ fn not_found(repo: &str, slug: Option<&str>, why: &Outcome) -> String {
             why.line()
         )
     }
+}
+
+/// What is said when GitHub gives no token for `installation`. The token
+/// names the repository of TEHAS_REPO, so a repository renamed on GitHub can
+/// be why: the poll that would name the new name never runs without a token,
+/// and the line names the setting and the rename itself.
+fn mint_refused(installation: &str, narrowing: &Narrowing) -> String {
+    let repo = narrowing.repo();
+    format!(
+        "tehas: GitHub did not give the app a token for installation {installation} on {repo}; if {repo} was renamed on GitHub, set TEHAS_REPO to its new name"
+    )
 }
 
 /// What is said when the app has no installation on `repo`.
@@ -863,11 +868,15 @@ enum Narrow {
     /// The App mint of a scope of the credential port.
     Scope(tehas_ports::Scope),
     /// The factory's own push (tehas-app/tehas-factory#5560): the
-    /// repository's contents written, nothing else.
+    /// repository's contents written, nothing else. The factory's git
+    /// asks the token command for its row now, so only the laws mint
+    /// with it.
+    #[cfg(test)]
     Push,
 }
 
 /// Contents write alone: what the App mints the factory's push with.
+#[cfg(test)]
 const PUSH_WRITE: &[(&str, &str)] = &[("contents", "write")];
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
@@ -892,7 +901,9 @@ impl Narrowing {
     }
 
     /// The push ask's narrowing on `repo`: contents write, nothing
-    /// wider. With the same rule for the name as [`Narrowing::of`].
+    /// wider. With the same rule for the name as [`Narrowing::of`]. The
+    /// push asks the token command now, so only the laws mint with it.
+    #[cfg(test)]
     fn push(repo: &str) -> Option<Narrowing> {
         narrowing(repo, Narrow::Push, false)
     }
@@ -920,6 +931,7 @@ impl Narrowing {
         }
         let pairs: &[(&str, &str)] = match self.ask {
             Narrow::Scope(scope) => tehas_adapter_api::stamp::permissions(scope, self.read_only),
+            #[cfg(test)]
             Narrow::Push => PUSH_WRITE,
         };
         let quote = |w: &str| Value::String(w.to_string()).to_string();
@@ -1632,6 +1644,18 @@ impl UpstreamMint {
         kept(dir, (self.now)() + LEFT, Some(read_only))
     }
 
+    /// The token 2.1 kept of this path in the folder `dir` had there. Its
+    /// updater asked for [`LEFT`] before the download, so less is asked here:
+    /// what the record itself takes.
+    fn kept_by_2_1(&self, dir: &Path, read_only: bool) -> Option<String> {
+        let row = tehas_core::carry::carried_new(dir.file_name()?.to_str()?)?;
+        let old = dir.with_file_name(row.old);
+        // 2.1 kept no name beside a token, so the name is not asked for.
+        old.join(UPSTREAM_MARK)
+            .exists()
+            .then(|| kept_token(&old, (self.now)() + RECORD_LEFT, Some(read_only)))?
+    }
+
     /// Whether the last refusal was within [`FAILED_WAIT`] of now. Only
     /// a time the clock has reached counts: a time ahead of it beyond
     /// [`CLOCK_SLACK`], and one that does not parse, are no recent
@@ -1769,7 +1793,7 @@ impl UpstreamMint {
 /// there print as [`UNKNOWN_CAUSE`], so no carriage return, no forged
 /// line and no escape of a hostile host reaches the journal.
 fn host_cause(cause: &str) -> String {
-    const CAUSES: [Cause; 13] = [
+    const CAUSES: [Cause; 15] = [
         Cause::KeyMismatch,
         Cause::CertificateMissing,
         Cause::CertificateExpired,
@@ -1778,6 +1802,8 @@ fn host_cause(cause: &str) -> String {
         Cause::NoAddress,
         Cause::Unformed,
         Cause::Destination,
+        Cause::NotInstalled,
+        Cause::NotAllowed,
         Cause::NotServed,
         Cause::Busy,
         Cause::Supplier,
@@ -2139,11 +2165,12 @@ pub(crate) fn own_git_home(home: &Path) -> std::io::Result<PathBuf> {
 const NEEDS_WITHOUT_APP: [&str; 2] = ["TEHAS_HOME", "TEHAS_REPO"];
 
 fn kept_in(cycle: bool) -> PathBuf {
-    token_dir(if cycle {
-        TokenDir::Cycle
+    let row = if cycle {
+        tehas_core::token_ask::Row::Cycle
     } else {
-        TokenDir::App
-    })
+        tehas_core::token_ask::Row::Host
+    };
+    token_dir(row.kept_dir())
 }
 
 /// The token `ask` names: its narrowing, the directory it is kept in and the
@@ -2212,6 +2239,41 @@ pub fn token_env() -> Result<String, u8> {
     token_env_with(&env_lookup)
 }
 
+/// The token a record of the ids is made with ([`crate::ids`]): `token_env`'s,
+/// save on the first update from 2.1 with an upstream named. The adapter host
+/// that runs then is 2.1's, which closes a connection on the frames of this
+/// release, so no mint can be asked of it before this release is installed.
+/// The updater of 2.1 asked it a moment ago and kept the answer, which is read
+/// here and kept nowhere: it has the permissions of 2.1, and the carry takes
+/// its folder away (src/update/carry.rs).
+pub(crate) fn token_of_the_record() -> Result<String, u8> {
+    UpstreamMint::of(&env_lookup, law_resolve())
+        .and_then(|mint| mint.kept_by_2_1(&kept_in(true), read_only::on()))
+        .map_or_else(token_env, Ok)
+}
+
+/// The host's whole token for the operator's direct connect, asked in this
+/// process rather than by starting the console as its own child: the
+/// command's answer, the kept token of the host row read beside it, and
+/// the kept token's own end. Refused when the kept token is not the one
+/// the command answered, or stands with no end to read: the holder lends
+/// nothing its desk could not verify. The two rounds and their lines are
+/// the one asker's of `tehas_core::token_ask::whole_token_with`, which the
+/// child asker ends in too: a renewal turned by another mint between the
+/// answer and the end is asked once more in the process as it is by the
+/// child, and ends as no token there when the pair never fits.
+pub fn host_whole_token() -> Result<tehas_ports::Token, String> {
+    let dir = kept_in(false);
+    tehas_core::token_ask::whole_token_with(
+        &|| {
+            token_env()
+                .map(tehas_ports::Secret::new)
+                .map_err(|_| "the token command gave no token".to_string())
+        },
+        &dir,
+    )
+}
+
 /// `token_env` over the settings `lookup` gives: the one ask of a command
 /// that holds its instance's settings in what it loaded and not in its own
 /// process environment. A setup run decides the path from what the load
@@ -2272,221 +2334,35 @@ pub(crate) fn token_env_with(lookup: &dyn Fn(&str) -> Option<String>) -> Result<
     )
 }
 
-/// Why the run's own token could not be had, in words that suit the ask
-/// that carried it: the setup's assignee check and its labels tell it
-/// beside their own refusal. Its fields stay private, and its words never
-/// borrow the ids record's "no user id was recorded" — neither the check
-/// nor the labels record a user id.
-#[derive(Debug)]
-pub(crate) struct ChildMiss {
-    why: String,
-}
-
-impl ChildMiss {
-    fn said(why: &str) -> ChildMiss {
-        ChildMiss {
-            why: why.to_string(),
-        }
-    }
-
-    /// The line the caller says beside its own refusal. Never the token.
-    pub(crate) fn why(&self) -> &str {
-        &self.why
-    }
-}
-
-/// What [`token_for_the_child`] is asked for. The two git asks mint with
-/// the narrowing of their own call and are kept in a directory of their
-/// own, so a push never rides a write token into a clone
-/// (tehas-app/tehas-factory#5560); where the mint of the adapter host
-/// answers, its table is the cycle's either way.
-pub(crate) enum CredAsk {
-    /// The clone of the product, the fast forward's fetch and the read of
-    /// origin: reads, and nothing written.
-    Read,
-    /// The push of init-product: contents write, nothing wider.
-    Push,
-    /// The token pair setup lends its child hosts: the road as it stands.
-    Pair,
-}
-
-/// What the road handed: the token text, and the directory it is kept in
-/// with its expiry and its name beside it, where the helper of
-/// [`crate::github`]'s keeping reads them from. Only the road's own
-/// answer makes a [`Cred`]: a file of the directory answers for nothing
-/// until this road has just vouched for its token.
-pub(crate) struct Cred {
-    pub(crate) token: String,
-    pub(crate) dir: PathBuf,
-}
-
-/// The one token road for a run that holds its instance's settings in
-/// what it loaded: the token its child host lends its calls with, or the
-/// token the factory's own git signs with, judged
-/// from `lookup` alone — no name of the App, no person's token and no
-/// socket directory is read from the process environment, and nothing of
-/// a token is written to it there. A fresh mint of the App's own token on
-/// the direct road may still adopt the App's login into it: where
-/// `TEHAS_BOT_LOGIN` stands unset or empty, the new token writes the
-/// login there, as the mint of a new token does everywhere else. This is
-/// the road [`token_env_with`] was for, made
-/// whole: a setup run decides its path from the load, takes the person's
-/// `GH_TOKEN` out of its own environment, and never exports the App's
-/// names there at all (#4421, tehas-app/tehas-factory#5560,
-/// tehas-app/tehas-factory#5566) — so the environment road leaves such a
-/// run with no token on either path.
-///
-/// With an upstream named in `lookup` the cycle's mint of the adapter
-/// host answers, kept in the cycle's own directory under the upstream
-/// mark; without one a token the load left under `GH_TOKEN` stands for
-/// the pair ask alone, and every other ask is the App's, made from the
-/// names `lookup` gives with the ask's own narrowing and kept in the
-/// directory of that ask. A kept file answers while it has ten minutes
-/// left; an expired one is minted anew before the road answers. The
-/// error is the reason, worded for the ask, never the token.
-pub(crate) fn token_for_the_child(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    ask: CredAsk,
-) -> Result<Cred, ChildMiss> {
-    let home = PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default());
-    // A home that never carried the helper says so before any road is
-    // asked, the industry's answer behind it included: the thing to do
-    // is the install, and no miss of a host may stand in front of that
-    // word for the two git asks (tehas-app/tehas-factory#5560).
-    if matches!(ask, CredAsk::Read | CredAsk::Push) && !home.as_os_str().is_empty() {
-        let helper = home.join("sandbox/tehas-git-credential");
-        if !helper.is_file() {
-            return Err(ChildMiss::said(&format!(
-                "the git credential helper is not installed at {}: run the install of this version to carry it before the factory's git signs anything",
-                helper.display()
-            )));
-        }
-    }
-    if let Some(mint) = UpstreamMint::of(lookup, law_resolve()) {
-        for name in NEEDS_WITHOUT_APP {
-            if lookup(name)
-                .unwrap_or_default()
-                .trim_matches(' ')
-                .is_empty()
-            {
-                return Err(ChildMiss::said(&format!(
-                    "{name} is not set, so the upstream has nothing to mint with"
-                )));
-            }
-        }
-        let repo = lookup("TEHAS_REPO").unwrap_or_default();
-        let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
-        if Narrowing::of(&repo, tehas_ports::Scope::Session, on).is_none() {
-            return Err(ChildMiss::said(&format!(
-                "TEHAS_REPO ({repo}) is not <owner>/<name>, so the upstream mints no token"
-            )));
-        }
-        let dir = Home::new(home).token_dir(TokenDir::Cycle);
-        return mint
-            .token(&dir, lookup, on, "cycle token")
-            .map(|token| Cred { token, dir })
-            .map_err(|miss| {
-                ChildMiss::said(match miss {
-                    Miss::Unreached => "no adapter host answers the mint, so the run has no token to lend",
-                    Miss::Reached => "the adapter host refused the mint, so the run has no token to lend",
-                    Miss::Settings => {
-                        "TEHAS_ADAPTER_SOCK_DIR is set but names no usable socket directory, so the mint through the adapter host gives the run no token to lend"
-                    }
-                })
-            });
-    }
-    let app_dir = Home::new(home.clone()).token_dir(TokenDir::App);
-    if matches!(ask, CredAsk::Pair) {
-        if let Some(token) = lookup("GH_TOKEN").filter(|t| !t.is_empty()) {
-            return Ok(Cred {
-                token,
-                dir: app_dir,
-            });
-        }
-        for name in NEEDS {
-            if lookup(name)
-                .unwrap_or_default()
-                .trim_matches(' ')
-                .is_empty()
-            {
-                return Err(ChildMiss::said(&format!(
-                    "{name} is not set, so the GitHub App can make no token for the run"
-                )));
-            }
-        }
-    }
-    let repo = lookup("TEHAS_REPO").unwrap_or_default();
-    let on = lookup("TEHAS_READ_ONLY").is_some_and(|v| v == "1");
-    let (narrowing, dir) = match ask {
-        CredAsk::Read => (
-            Narrowing::of(&repo, tehas_ports::Scope::Read, on),
-            Home::new(home.clone()).git_token_dir(false),
-        ),
-        CredAsk::Push => (
-            Narrowing::push(&repo),
-            Home::new(home.clone()).git_token_dir(true),
-        ),
-        CredAsk::Pair => (
-            Narrowing::of(&repo, tehas_ports::Scope::Full, on),
-            app_dir.clone(),
-        ),
-    };
-    let Some(narrowing) = narrowing else {
-        return Err(ChildMiss::said(&format!(
-            "TEHAS_REPO ({repo}) is not <owner>/<name>, so the GitHub App mints no token"
-        )));
-    };
-    // The two git asks judge their settings and their helper before
-    // anything is made: a home that cannot keep, an App no name answers
-    // for, or a home that never carried the helper (an upgrade from
-    // 2.1, say) stops with the thing to do, before a token is asked and
-    // before git starts (tehas-app/tehas-factory#5560).
-    let mut ident = None;
-    if !matches!(ask, CredAsk::Pair) {
-        if home.as_os_str().is_empty() {
-            return Err(ChildMiss::said(
-                "TEHAS_HOME is not set, so the factory's git has nowhere to keep its token",
-            ));
-        }
-        let app_id = lookup("TEHAS_ADAPTER_APP_ID").unwrap_or_default();
-        if app_id.trim_matches(' ').is_empty() {
-            return Err(ChildMiss::said(
-                "TEHAS_ADAPTER_APP_ID is not set, so the factory's git has no App to mint its token",
-            ));
-        }
-        let helper = home.join("sandbox/tehas-git-credential");
-        if !helper.is_file() {
-            return Err(ChildMiss::said(&format!(
-                "the git credential helper is not installed at {}: run the install of this version to carry it before the factory's git signs anything",
-                helper.display()
-            )));
-        }
-        // What the kept token is for: this App, this project. A keep of
-        // another is never used; the sweeps of setup reach the folders,
-        // and this name is the look that catches what a sweep missed.
-        ident = Some(format!("{app_id} {repo}"));
-    }
-    let app = App::loaded_with(lookup);
-    token(&app, &dir, &app_dir, &narrowing, ident.as_deref(), &home)
-        .map(|token| Cred { token, dir })
-        .map_err(|_| ChildMiss::said("the GitHub App made no token for the run to lend"))
-}
-
 /// What a lender asks of the app: GitHub's whole answer for a token of the
-/// narrowing, or None.
+/// narrowing, or None. The mint road stands for the laws alone now: the
+/// factory's programs ask the token command.
+#[cfg(test)]
 type Mint = Box<dyn Fn(&Narrowing) -> Option<Vec<u8>> + Send + Sync>;
 
-/// One caller's lender over the app's mint: its narrowing, and the token
-/// last minted, held in memory alone and lent again while it has at least
-/// 10 minutes left, so the host's renewal, asked with less than nine
-/// minutes left, always gets a new one. After a failed mint it lends
-/// nothing, and asks no mint, for [`FAILED_WAIT`]. The lock is held only
-/// to read or store what is kept, never across a mint: two lends that find
-/// no fresh token may both mint, and the token that lasts longer is kept,
-/// whichever answers last. A mint that fails leaves a kept token in place.
+/// What a lender answers from: the App's mint, exchanged here from
+/// GitHub's whole answer, or the token command's own answer, a token text
+/// with its end, made whole by the ask.
+enum Road {
+    /// The App's mint, judged with its narrowing: built by the laws
+    /// alone, as no program of the factory mints on it now.
+    #[cfg(test)]
+    Mint { narrowing: Narrowing, mint: Mint },
+    /// The ask of the token command, over a closure that returns the
+    /// token text with its end, or nothing.
+    Minted(Box<dyn Fn() -> Option<(String, i64)> + Send + Sync>),
+}
+
+/// One caller's lender over one road: the token last had, held in memory
+/// alone and lent again while it has at least 10 minutes left, so the
+/// host's renewal, asked with less than nine minutes left, always gets a
+/// new one. After a failed mint or a failed ask it lends nothing, and
+/// asks nothing, for [`FAILED_WAIT`]. The lock is held only to read or
+/// store what is kept, never across a mint: two lends that find no fresh
+/// token may both ask, and the token that lasts longer is kept, whichever
+/// answers last. A mint that fails leaves a kept token in place.
 struct Minted {
-    narrowing: Narrowing,
-    mint: Mint,
+    road: Road,
     now: Clock,
     kept: std::sync::Mutex<Kept>,
 }
@@ -2519,10 +2395,22 @@ const MAX_ANSWER_AHEAD: i64 = 86_400;
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 
 impl Minted {
+    /// The mint road's lender, built by the laws: the factory's
+    /// programs ask the token command, none composes this road now.
+    #[cfg(test)]
     fn new(narrowing: Narrowing, mint: Mint) -> Minted {
         Minted {
-            narrowing,
-            mint,
+            road: Road::Mint { narrowing, mint },
+            now: Box::new(time::now),
+            kept: std::sync::Mutex::new(Kept::default()),
+        }
+    }
+
+    /// The same lender over the ask road: the closure asks the token
+    /// command and returns its answer whole, or nothing.
+    fn asked(ask: Box<dyn Fn() -> Option<(String, i64)> + Send + Sync>) -> Minted {
+        Minted {
+            road: Road::Minted(ask),
             now: Box::new(time::now),
             kept: std::sync::Mutex::new(Kept::default()),
         }
@@ -2545,7 +2433,13 @@ impl tehas_adapter_api::site::Lender for Minted {
                 return None;
             }
         }
-        let minted = (self.mint)(&self.narrowing).and_then(|a| exchanged(&a, (self.now)()));
+        let minted = match &self.road {
+            #[cfg(test)]
+            Road::Mint { narrowing, mint } => {
+                mint(narrowing).and_then(|a| exchanged(&a, (self.now)()))
+            }
+            Road::Minted(ask) => ask(),
+        };
         let mut kept = self.kept();
         let Some((token, until)) = minted else {
             kept.failed = Some((self.now)());
@@ -2566,38 +2460,53 @@ impl tehas_adapter_api::site::Lender for Minted {
 /// The plugin gate's lender, the one composition (spec 10.4): on the
 /// upstream path the stamping lender, which stamps the gate's read bound
 /// and the upstream's addresses, lends no token and asks no mint; on the
-/// direct path the adapter's reads, minted by ops with their own
-/// narrowing; None where the settings name no app, so nothing needs one.
-/// Both halves read the settings `lookup` gives: the stamp's choice and
-/// the mint's never come from two sources. The gate's program and the
-/// law below call this one function, so the law runs the composition the
-/// gate runs.
+/// direct path the token command's read row, asked with `--read`; None
+/// where the settings name no app, so nothing needs one. Both halves
+/// read the settings `lookup` gives: the stamp's choice and the ask's
+/// never come from two sources. The gate's program and the law below
+/// call this one function, so the law runs the composition the gate
+/// runs (tehas-app/tehas-factory#5237).
 pub fn lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
     tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
-        .or_else(|| lender_with(lookup, tehas_ports::Scope::Read))
+        .or_else(|| read_ask_lender(lookup))
 }
 
-/// The minted half of [`lender`]: the adapter's reads with `scope`'s
-/// narrowing, minted from the app the settings `lookup` gives. The
-/// direct path's composition, where no upstream is named.
-fn lender_with(
+/// The gate's lender over the token command's read row, built as a
+/// [`Minted`] over an ask closure: the ask runs the home's own
+/// `tehasbot adapter-token --read` through the one asker of the token
+/// command, and its end is read from the expiry the command kept beside
+/// the token in the access folder, apart from every other lender's. The
+/// kept answer is lent again while it has [`LEFT`] seconds left, and a
+/// failed ask is asked no again inside [`FAILED_WAIT`], so the gate
+/// asks the command once a minute at most, not on every call of a port.
+/// The command alone mints and keeps: no in-process mint road is
+/// reached here. `None` where the settings name no app to ask for, so
+/// nothing needs a lender; `None` from a lend when the command gives no
+/// token.
+pub fn read_ask_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
-    scope: tehas_ports::Scope,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
     let set = |name: &str| lookup(name).filter(|v| !v.is_empty());
     if NEEDS.iter().any(|name| set(name).is_none()) {
         return None;
     }
-    let narrowing = Narrowing::of(&set("TEHAS_REPO")?, scope, read_only::on())?;
-    let app = App::loaded_with(lookup);
-    let dir = Home::new(PathBuf::from(set("TEHAS_HOME")?)).token_dir(TokenDir::App);
-    let mint: Mint = Box::new(move |n: &Narrowing| {
-        let installation = app.installation(n.repo(), &dir)?;
-        app.mint(&installation, n)
+    let home = PathBuf::from(set("TEHAS_HOME")?);
+    let dir = Home::new(home.clone()).token_dir(TokenDir::Access);
+    let ask: Box<dyn Fn() -> Option<(String, i64)> + Send + Sync> = Box::new(move || {
+        let token = tehas_core::token_ask::token_of_the_command(
+            &tehas_core::token_ask::Program::Home(home.clone()),
+            tehas_core::token_ask::Row::Read,
+            None,
+        )
+        .ok()?;
+        // The end is the command's kept answer, never a time made here:
+        // a token whose end cannot be read is lent by no hand.
+        let until = text(&dir.join("token.expires"))?.parse::<i64>().ok()?;
+        Some((token.expose().to_string(), until))
     });
-    Some(std::sync::Arc::new(Minted::new(narrowing, mint)))
+    Some(std::sync::Arc::new(Minted::asked(ask)))
 }
 
 // The settle lives in the neutral module `crate::operator`. The
@@ -2619,165 +2528,6 @@ pub fn give_gh_the_app() -> Result<(), u8> {
     env::set_var("GH_TOKEN", &token);
     env::set_var("TEHAS_GH_TOKEN", &token);
     Ok(())
-}
-
-/// The session's token on a host that keeps the adapter host (tehas-factory
-/// #4986), minted by core in this process as the site's design says (plugin
-/// spec 10.2: no secret crosses the socket, core mints the tokens): the
-/// operator's site is asked nothing and its refusal of the token ask is
-/// never met, because the ask is never made. `Ok(Some(token))` is the
-/// minted token, kept in the session's directory beside the mount the
-/// container reads, the same names and marks the direct path keeps. `Ok(None)`
-/// says no adapter host stands for this home (or its callers run on the gh
-/// of their own PATH): the caller's direct helpers run as today. `Err` is
-/// the status whose reason was said on standard error: a drop in that names
-/// no usable directory, a mint that answers with no token, an answer past
-/// its expiry, or a directory that cannot be kept in. The container's names
-/// come down before the mint, so a refusal holds nothing in the environment,
-/// and a failed mint keeps nothing beside the mount; the mint's own refusals
-/// are not asked again inside their minute.
-fn core_session_token(who: &'static str) -> Result<Option<String>, u8> {
-    // Suites and lab builds keep their callers on the gh of their own
-    // PATH, as every other caller of the adapter host does there.
-    let get = |name: &str| env_lookup(name).unwrap_or_default();
-    if tehas_core::features::gh_stub_in(&get) {
-        return Ok(None);
-    }
-    let home = Home::from_env().map(|home| home.root().to_path_buf());
-    if !tehas_core::features::adapter_installed_in(&env_lookup, home.as_deref()) {
-        return Ok(None);
-    }
-    // The host stands where its socket directory is settled, the same
-    // rule the rest of the callers follow: a drop in that names no usable
-    // directory stops the start here, fail closed.
-    match tehas_core::features::adapter_sock_dir(&env_lookup) {
-        Ok(Some(_)) => {}
-        Ok(None) => return Ok(None),
-        Err(why) => {
-            eprintln!("tehas: {who}: {why}");
-            return Err(78);
-        }
-    }
-    // The names come down before the ask: a mint that refuses leaves no
-    // token in the environment, and the App's own token never stands in
-    // `GH_TOKEN` on this branch.
-    env::remove_var("GH_TOKEN");
-    env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
-    let token = session_token_env().inspect_err(|_| {
-        eprintln!("{who}: the session's token was not minted for the container");
-    })?;
-    Ok(Some(token))
-}
-
-/// Give this process the two tokens a planning turn's or a dev session's
-/// container is started with, the one owner of that pair. On a host that
-/// keeps the adapter host core mints the session's token in this process,
-/// as the site's design says: nothing is asked of the site's socket, the
-/// container's name holds the minted token alone and nothing of the App's
-/// own stands in `GH_TOKEN`. With an upstream named the App is asked
-/// nothing either: the host's own name comes down and the session's mint
-/// through the port is all the container is given. Without one the App's
-/// token stands in `GH_TOKEN` and the narrowed one in the container's
-/// name. `who` names the asking command in the lines said on standard
-/// error; `Err` is the status whose reason was said there.
-pub fn give_session_tokens(who: &'static str) -> Result<(), u8> {
-    // On a host that keeps the adapter host, core mints the session's
-    // token here: the container's name holds it alone, under the same
-    // name as today. A refusal stops here, with nothing in the
-    // environment.
-    if let Some(token) = core_session_token(who)? {
-        env::set_var(tehas_core::sandbox::CYCLE_TOKEN, token);
-        // The container reads it from its directory for as long as it runs.
-        renew_session();
-        return Ok(());
-    }
-    if names_upstream() {
-        // With an upstream named the App is asked nothing: the session's
-        // mint below is all the session is given, and the host's ask
-        // answers with the cycle's mint alone.
-        env::remove_var("GH_TOKEN");
-    } else {
-        let token = token_env().inspect_err(|_| {
-            eprintln!("{who}: no GitHub token for the app");
-        })?;
-        if token.is_empty() {
-            eprintln!("{who}: GH_TOKEN is not set (source ~/tehas/env.sh)");
-            return Err(64);
-        }
-        env::set_var("GH_TOKEN", token);
-    }
-    // What the container is given instead: the narrowed one, which reads
-    // issues. The command keeps the app's own for what it writes itself.
-    env::remove_var(tehas_core::sandbox::CYCLE_TOKEN);
-    let narrowed = session_token_env().inspect_err(|_| {
-        eprintln!("{who}: no narrowed GitHub token for the app");
-    })?;
-    env::set_var(tehas_core::sandbox::CYCLE_TOKEN, narrowed);
-    // The container reads it from its directory for as long as it runs.
-    renew_session();
-    Ok(())
-}
-
-/// The narrowed token of a planning turn's or a dev session's container, kept
-/// in state/adapter-session: the product repository, Contents and Pull
-/// requests write, Issues read. The command keeps the app's own token (see
-/// `token_env`) for what it writes to the tracker itself.
-fn session_token_env() -> Result<String, u8> {
-    let mint = UpstreamMint::of(&env_lookup, law_resolve());
-    let needs: &[&str] = if mint.is_some() {
-        &NEEDS_WITHOUT_APP
-    } else {
-        &NEEDS
-    };
-    settings::require(needs)?;
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let Some(narrowing) = Narrowing::of(&repo, tehas_ports::Scope::Session, read_only::on()) else {
-        eprintln!("tehas: TEHAS_REPO ({repo}) is not <owner>/<name>");
-        return Err(78);
-    };
-    let session = token_dir(TokenDir::Session);
-    if let Some(mint) = mint {
-        let _ = narrowing;
-        return mint
-            .token(&session, &env_lookup, read_only::on(), "session token")
-            .map_err(|_| 1);
-    }
-    token(
-        &App::loaded(),
-        &session,
-        &kept_in(false),
-        &narrowing,
-        None,
-        &PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default()),
-    )
-}
-
-/// Keeps state/adapter-session fresh for the rest of this process, as
-/// `tehas-cycle renew` keeps a cycle's token: a thread asks `tehasbot
-/// adapter-token --session` every TEHAS_ADAPTER_RENEW_EVERY seconds, as
-/// `renew::every` reads it, the first one period after the start, and
-/// `renew::RETRY` seconds after a failed ask. A planning turn and a dev session
-/// run their container in this process, so the thread ends with them.
-fn renew_session() {
-    static NEVER: AtomicBool = AtomicBool::new(false);
-    let every = renew::every(&env::var("TEHAS_ADAPTER_RENEW_EVERY").unwrap_or_default());
-    let cmd = home_dir("bin/tehasbot");
-    session_renewer(cmd, every, renew::RETRY, &NEVER, renew::epoch_seconds);
-}
-
-fn session_renewer(
-    cmd: PathBuf,
-    every: u64,
-    retry: u64,
-    stop: &'static AtomicBool,
-    now: renew::Now,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        // The command has just made the token: the first ask is one period on.
-        renew::stand_still(every, stop, now);
-        let args = ["adapter-token".to_string(), "--session".to_string()];
-        renew::renew(&cmd, &args, every, retry, stop, now);
-    })
 }
 
 pub fn main(given: &[String]) -> u8 {
@@ -2868,8 +2618,6 @@ mod tests {
     /// of [`crate::holds`] do: nothing crosses this module for it.
     static API: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[cfg(test)]
-    mod served_session_tests;
     #[cfg(test)]
     mod upstream_tests;
 
@@ -3667,47 +3415,23 @@ mod tests {
 
     #[test]
     fn a_cycles_token_is_kept_apart_from_the_apps() {
-        assert!(kept_in(true).ends_with("state/adapter-cycle"));
-        assert!(kept_in(false).ends_with("state/github"));
-        assert!(token_dir(TokenDir::Session).ends_with("state/adapter-session"));
-    }
-
-    // A turn or a session that runs past one renewal period reads a token
-    // made after it started: the stand-in for tehasbot writes a new one each
-    // time it is asked, as adapter-token --session does once the kept one is
-    // near its end. It writes the token before it notes the ask, so two asks
-    // noted mean the second token is in place. The clock moves a period at
-    // every reading, so no wait stands on the wall.
-    #[test]
-    fn a_session_past_one_renewal_period_reads_a_fresh_token() {
-        static STOP: AtomicBool = AtomicBool::new(false);
-        static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        fn racing() -> u64 {
-            CLOCK.fetch_add(1000, std::sync::atomic::Ordering::SeqCst)
+        let d = dir("kept-apart");
+        let old_home = env::var_os("TEHAS_HOME");
+        env::set_var("TEHAS_HOME", d.path());
+        let (cycle, app, session) = (kept_in(true), kept_in(false), token_dir(TokenDir::Session));
+        match old_home {
+            Some(v) => env::set_var("TEHAS_HOME", v),
+            None => env::remove_var("TEHAS_HOME"),
         }
-        let d = dir("session-renew");
-        let kept = Home::new(d.path()).token_dir(TokenDir::Session);
-        fs::create_dir_all(&kept).unwrap();
-        fs::write(kept.join("token"), "ghs_first\n").unwrap();
-        let cmd = d.path().join("tehasbot");
-        tehas_core::testing::write_exe(&cmd, format!(
-                "#!/bin/sh\n[ \"$*\" = \"adapter-token --session\" ] || exit 64\nn=$(($(cat '{0}/asked' 2>/dev/null | wc -l) + 1))\nprintf 'ghs_%s\\n' \"$n\" >'{1}/token.new' && mv '{1}/token.new' '{1}/token'\necho \"$*\" >>'{0}/asked'\n",
-                d.path().display(),
-                kept.display()
-            ),
-        ).unwrap();
-        let thread = session_renewer(cmd, 1, 1, &STOP, racing);
-        let until = Instant::now() + Duration::from_secs(10);
-        let asked = || fs::read_to_string(d.path().join("asked")).unwrap_or_default();
-        while asked().lines().count() < 2 && Instant::now() < until {
-            sleep(Duration::from_millis(50));
-        }
-        STOP.store(true, std::sync::atomic::Ordering::SeqCst);
-        thread.join().unwrap();
-        assert!(asked().lines().count() >= 2, "{}", asked());
-        let token = fs::read_to_string(kept.join("token")).unwrap();
-        assert_ne!(token, "ghs_first\n");
-        assert_ne!(token, "ghs_1\n");
+        // The places are the table's own: what each ask keeps is the
+        // folder Home names for its row, and no two asks share one.
+        let home = Home::new(d.path().to_path_buf());
+        assert_eq!(cycle, home.token_dir(TokenDir::Cycle));
+        assert_eq!(app, home.token_dir(TokenDir::App));
+        assert_eq!(session, home.token_dir(TokenDir::Session));
+        assert_ne!(cycle, app);
+        assert_ne!(session, cycle);
+        assert_ne!(session, app);
     }
 
     // A fake GitHub on a local port: each route is (METHOD path, status,
@@ -3892,6 +3616,21 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_mint_names_the_setting_and_a_rename_as_a_cause() {
+        let said = mint_refused("174742089", &writer());
+        assert_eq!(
+            said,
+            "tehas: GitHub did not give the app a token for installation 174742089 on acme/widget; if acme/widget was renamed on GitHub, set TEHAS_REPO to its new name"
+        );
+        // A narrowed read-only ask says the same of the repository it names.
+        // The cycle's own scope is no ask of this mint (#5226): it goes
+        // through the upstream's port.
+        let read = Narrowing::of("acme/other", tehas_ports::Scope::Session, true).unwrap();
+        assert!(mint_refused("1", &read)
+            .contains("if acme/other was renamed on GitHub, set TEHAS_REPO to its new name"));
+    }
+
+    #[test]
     fn not_installed_says_the_repo_and_the_link() {
         let d = dir("inst-404");
         let app = app_of(&d);
@@ -3933,38 +3672,6 @@ mod tests {
                 )
             );
         }
-    }
-
-    #[test]
-    fn a_manifest_code_is_converted_without_auth() {
-        let f = fake(&[(
-            "POST /app-manifests/abc123/conversions",
-            201,
-            r#"{"id":9,"slug":"acme-factory"}"#,
-        )]);
-        let (made, again) = against(&f, || {
-            (convert_manifest("abc123"), convert_manifest("other"))
-        });
-        assert_eq!(made, Ok(br#"{"id":9,"slug":"acme-factory"}"#.to_vec()));
-        assert_eq!(again, Err(Outcome::NotFound.line().to_string()));
-        assert_eq!(f.count("POST /app-manifests/abc123/conversions"), 1);
-    }
-
-    #[test]
-    fn an_account_is_an_organisation_or_a_user() {
-        let f = fake(&[
-            ("GET /users/acme", 200, r#"{"type":"Organization"}"#),
-            ("GET /users/alice", 200, r#"{"type":"User"}"#),
-        ]);
-        let got = against(&f, || (is_org("acme"), is_org("alice"), is_org("ghost")));
-        assert_eq!(
-            got,
-            (
-                Ok(true),
-                Ok(false),
-                Err(Outcome::NotFound.line().to_string())
-            )
-        );
     }
 
     #[test]
@@ -4161,9 +3868,9 @@ mod tests {
             "TEHAS_ADAPTER_UPSTREAM" => Some("https://adapter.example.org".to_string()),
             _ => None,
         };
-        // The app's lender would be made: the upstream path must not
-        // reach it.
-        assert!(super::lender_with(&lookup, tehas_ports::Scope::Read).is_some());
+        // The settings hold all the NEEDS names, so a lender would be
+        // made on the direct path: the upstream path must reach no mint.
+        assert!(super::read_ask_lender(&lookup).is_some());
         let keys = super::lender(&lookup).expect("the gate's lender is made");
         assert_eq!(
             keys.scope(),
@@ -4180,11 +3887,12 @@ mod tests {
         );
     }
 
-    /// The gate's stamp choice and its mint choice read the one
-    /// `lookup`: with no upstream named the same settings make the mint,
-    /// and no stamping lender answers on the direct path.
+    /// The gate's stamp choice and its read ask read the one `lookup`:
+    /// with no upstream named the same settings make the ask of the
+    /// read row, and no stamping lender answers on the direct path. The
+    /// command's record is the witness: it holds the ask alone.
     #[test]
-    fn the_direct_composition_lends_the_mint_and_the_upstream_one_does_not() {
+    fn the_direct_composition_asks_the_read_row_and_the_upstream_one_does_not() {
         let d = dir("gate-lender-direct");
         let key = d.join("app.pem");
         let made = Command::new("openssl")
@@ -4197,6 +3905,22 @@ mod tests {
         assert!(made.success(), "a key the mint can sign with");
         let home = d.path().display().to_string();
         let key_at = key.display().to_string();
+        // The command of the law's home, recording each ask and keeping
+        // its answer's end beside the access folder as the row does.
+        let asked = d.join("asked");
+        let access =
+            tehas_core::home::Home::new(d.path().to_path_buf()).token_dir(TokenDir::Access);
+        fs::create_dir_all(d.join("bin")).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("bin/tehasbot"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >>{}\nmkdir -p {}\nprintf '%s\\n' $(( $(date +%s) + 3600 )) >{}/token.expires\necho ghs_law_read_token\n",
+                asked.display(),
+                access.display(),
+                access.display()
+            ),
+        )
+        .unwrap();
         let base = |name: &str| match name {
             "TEHAS_HOME" => Some(home.clone()),
             "TEHAS_REPO" => Some("acme/widget".to_string()),
@@ -4204,7 +3928,7 @@ mod tests {
             "TEHAS_ADAPTER_APP_KEY" => Some(key_at.clone()),
             _ => None,
         };
-        // No upstream named: the mint's lender, not the stamp.
+        // No upstream named: the ask of the read row, not the stamp.
         let direct = |name: &str| {
             if name == "TEHAS_ADAPTER_UPSTREAM" {
                 Some("direct".to_string())
@@ -4213,25 +3937,30 @@ mod tests {
             }
         };
         let f = fake(&[SLUG, INSTALLED, MINTED]);
-        let keys = super::lender(&direct).expect("the settings make the mint's lender");
+        let keys = super::lender(&direct).expect("the settings make the gate's lender");
         assert_eq!(keys.scope(), None, "the direct path stamps nothing");
         let got = against(&f, || keys.lend());
-        assert!(got.is_some(), "the direct path keeps the mint's lender");
+        assert!(got.is_some(), "the direct path lends the row's token");
         assert_eq!(
             f.count(MINTED.0),
-            1,
-            "the factory's own token still goes through the App"
+            0,
+            "no in-process mint is asked on the direct path"
+        );
+        assert_eq!(
+            fs::read_to_string(&asked).unwrap_or_default(),
+            "adapter-token --read\n",
+            "the gate asked the token command's read row"
         );
     }
 
-    /// The gate's real direct composition lends exactly
-    /// what main's lender lent it: the App's mint and nothing else. No
+    /// The gate's real direct composition asks exactly the read row
+    /// and nothing else: the command's record holds one ask of it. No
     /// scope word, and no resolved entry, so a direct frame carries
     /// neither (the bytes themselves are held at the site, in caller_laws).
-    /// A wrapper over the mint that stamped or resolved anything of its
-    /// own is red here.
+    /// A wrapper that minted, stamped or resolved anything of its own
+    /// is red here.
     #[test]
-    fn the_direct_gate_composition_lends_only_the_mint() {
+    fn the_direct_gate_composition_asks_the_read_row_alone() {
         let d = dir("gate-direct-plain");
         let key = d.join("app.pem");
         let made = Command::new("openssl")
@@ -4244,6 +3973,20 @@ mod tests {
         assert!(made.success(), "a key the mint can sign with");
         let home = d.path().display().to_string();
         let key_at = key.display().to_string();
+        let asked = d.join("asked");
+        let access =
+            tehas_core::home::Home::new(d.path().to_path_buf()).token_dir(TokenDir::Access);
+        fs::create_dir_all(d.join("bin")).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("bin/tehasbot"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >>{}\nmkdir -p {}\nprintf '%s\\n' $(( $(date +%s) + 3600 )) >{}/token.expires\necho ghs_law_read_token\n",
+                asked.display(),
+                access.display(),
+                access.display()
+            ),
+        )
+        .unwrap();
         // The App's id and key are present and no upstream is named:
         // the settings make the direct composition.
         let lookup = |name: &str| match name {
@@ -4254,7 +3997,7 @@ mod tests {
             "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
             _ => None,
         };
-        let keys = super::lender(&lookup).expect("the settings make the mint's lender");
+        let keys = super::lender(&lookup).expect("the settings make the gate's lender");
         assert_eq!(keys.scope(), None, "the direct composition stamps no scope");
         assert!(
             keys.resolved(None).is_empty(),
@@ -4266,11 +4009,118 @@ mod tests {
         );
         let f = fake(&[SLUG, INSTALLED, MINTED]);
         let got = against(&f, || keys.lend());
-        assert!(got.is_some(), "the mint still answers on the direct path");
+        assert!(got.is_some(), "the read row answers on the direct path");
+        assert_eq!(f.count(MINTED.0), 0, "the gate reaches no in-process mint");
         assert_eq!(
-            f.count(MINTED.0),
-            1,
-            "the factory's own token still goes through the App"
+            fs::read_to_string(&asked).unwrap_or_default(),
+            "adapter-token --read\n",
+            "the gate asked the token command's read row, once"
+        );
+    }
+
+    /// Two lends, one ask: the kept answer is lent again while it has
+    /// its minutes left, so the gate asks the command no more than its
+    /// hour demands. The command's record is the witness: one line.
+    #[test]
+    fn the_gate_lends_one_ask_to_two_lends() {
+        let d = dir("gate-lender-reuse");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let asked = d.join("asked");
+        let access =
+            tehas_core::home::Home::new(d.path().to_path_buf()).token_dir(TokenDir::Access);
+        fs::create_dir_all(d.join("bin")).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("bin/tehasbot"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >>{}\nmkdir -p {}\nprintf '%s\\n' $(( $(date +%s) + 3600 )) >{}/token.expires\necho ghs_law_read_token\n",
+                asked.display(),
+                access.display(),
+                access.display()
+            ),
+        )
+        .unwrap();
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+            "TEHAS_ADAPTER_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
+            _ => None,
+        };
+        let keys = super::lender(&lookup).expect("the settings make the gate's lender");
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let (first, second) = against(&f, || (keys.lend(), keys.lend()));
+        let (first, second) = (
+            first.expect("the read row answers"),
+            second.expect("the kept answer is lent again"),
+        );
+        assert_eq!(
+            first.secret.expose(),
+            second.secret.expose(),
+            "the second lend rode the first's answer"
+        );
+        assert_eq!(
+            fs::read_to_string(&asked).unwrap_or_default(),
+            "adapter-token --read\n",
+            "two lends asked the command once"
+        );
+        assert_eq!(f.count(MINTED.0), 0, "the gate reaches no in-process mint");
+    }
+
+    /// A failed ask is asked once in its minute: two lends after a
+    /// refusal make one ask line, and neither lend answers. The real
+    /// clock serves: the minute is longer than the law.
+    #[test]
+    fn a_failed_ask_is_asked_once_in_its_minute() {
+        let d = dir("gate-lender-failed");
+        let key = d.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "a key the mint can sign with");
+        let home = d.path().display().to_string();
+        let key_at = key.display().to_string();
+        let asked = d.join("asked");
+        fs::create_dir_all(d.join("bin")).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("bin/tehasbot"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >>{}\necho 'the command of the law refuses' >&2\nexit 1\n",
+                asked.display()
+            ),
+        )
+        .unwrap();
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+            "TEHAS_ADAPTER_APP_KEY" => Some(key_at.clone()),
+            "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
+            _ => None,
+        };
+        let keys = super::lender(&lookup).expect("the settings make the gate's lender");
+        let f = fake(&[SLUG, INSTALLED, MINTED]);
+        let (first, second) = against(&f, || (keys.lend(), keys.lend()));
+        assert!(first.is_none(), "a refused ask lends nothing");
+        assert!(second.is_none(), "nor does the next lend inside the minute");
+        assert_eq!(
+            fs::read_to_string(&asked).unwrap_or_default(),
+            "adapter-token --read\n",
+            "the failed ask was asked once in its minute"
         );
     }
 
@@ -4794,80 +4644,6 @@ mod tests {
         assert_eq!(mint["grants"]["session"]["pull_requests"], "write");
     }
 
-    /// The road's push ask mints with the narrowing above and never with
-    /// the full one: what the fake sees sent is the write of contents
-    /// alone, so a swap of the full narrowing for the push's reads RED
-    /// here and not only where the two bodies are written (tehas-app/
-    /// tehas-factory#5560).
-    #[test]
-    fn the_push_ask_mints_its_own_narrowing_and_never_the_full_one() {
-        let d = dir("push-narrowing");
-        app_of(&d);
-        let sandbox = d.join("sandbox");
-        fs::create_dir_all(&sandbox).unwrap();
-        tehas_core::testing::write_exe(
-            sandbox.join("tehas-git-credential"),
-            "#!/bin/sh\necho helper\n",
-        )
-        .unwrap();
-        let seen = tehas_core::home::Home::new(d.path()).token_dir(TokenDir::App);
-        fs::create_dir_all(&seen).unwrap();
-        fs::write(seen.join("installation"), "acme 77\n").unwrap();
-        let home = d.path().to_str().unwrap().to_string();
-        let key = d.join("app.pem").to_str().unwrap().to_string();
-        let lookup = |name: &str| -> Option<String> {
-            match name {
-                "TEHAS_HOME" => Some(home.clone()),
-                "TEHAS_REPO" => Some("acme/widget".to_string()),
-                "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
-                "TEHAS_ADAPTER_APP_KEY" => Some(key.clone()),
-                _ => None,
-            }
-        };
-        let f = fake(&[SLUG, MINTED_WITH_ID]);
-        against(&f, || token_for_the_child(&lookup, CredAsk::Push))
-            .expect("the fake mints the push token");
-        let sent = f.sent("POST /app/installations/77/access_tokens");
-        assert_eq!(
-            sent.len(),
-            1,
-            "the push ask went to the mint once: {sent:?}"
-        );
-        assert_eq!(
-            sent[0], r#"{"repositories":["widget"],"permissions":{"contents":"write"}}"#,
-            "the push asks its own narrowing, never the full one"
-        );
-    }
-
-    /// A home that never carried the helper says so itself, with the
-    /// thing to do, even where an industry stands named behind it: the
-    /// miss of a host never stands in front of the install's word for
-    /// the two git asks (tehas-app/tehas-factory#5560).
-    #[test]
-    fn a_missing_helper_is_named_before_the_industry_is_asked() {
-        let d = dir("helper-behind-industry");
-        let home = d.path().to_str().unwrap().to_string();
-        let upstream = "https://adapter.example".to_string();
-        let lookup = |name: &str| -> Option<String> {
-            match name {
-                "TEHAS_HOME" => Some(home.clone()),
-                "TEHAS_REPO" => Some("acme/widget".to_string()),
-                "TEHAS_ADAPTER_UPSTREAM" => Some(upstream.clone()),
-                _ => None,
-            }
-        };
-        for ask in [CredAsk::Read, CredAsk::Push] {
-            let missed = token_for_the_child(&lookup, ask)
-                .err()
-                .expect("no helper stands in this home, on either git ask");
-            let why = missed.why().to_string();
-            assert!(
-                why.contains("run the install of this version"),
-                "the helper's own line, not the industry's: {why}"
-            );
-        }
-    }
-
     /// A folder kept for another project whose new note will not go: the
     /// old token goes first and the call hands out nothing at all, so
     /// the old token of the other project never answers under the new
@@ -5008,11 +4784,15 @@ mod tests {
             _ => None,
         };
         let f = fake(&[MINTED_WITH_ID]);
-        let lent = against(&f, || {
-            lender_with(&settings, tehas_ports::Scope::Read)
-                .expect("a lender")
-                .lend()
+        let mint_app = App::loaded_with(&settings);
+        let narrowing =
+            Narrowing::of("acme/widget", tehas_ports::Scope::Read, false).expect("a narrowing");
+        let dir = kept.clone();
+        let mint: Mint = Box::new(move |n: &Narrowing| {
+            let installation = mint_app.installation(n.repo(), &dir)?;
+            mint_app.mint(&installation, n)
         });
+        let lent = against(&f, || Minted::new(narrowing, mint).lend());
         assert_eq!(lent.expect("a token").secret.expose(), "ghs_new");
         assert_eq!(
             f.sent("POST /app/installations/77/access_tokens"),

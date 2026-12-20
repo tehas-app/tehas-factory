@@ -1261,4 +1261,122 @@ mod tests {
             fs::remove_dir_all(dir.join(before)).unwrap();
         }
     }
+
+    /// token_login keeps its own token in every case, behind an industry
+    /// too. The served host says
+    /// whose the brought token is, and the token command of this host is
+    /// asked not at all: the holder's kept token never takes its place.
+    #[test]
+    fn token_login_keeps_its_own_token_behind_an_industry() {
+        use std::sync::Arc;
+        use tehas_adapter_api::serve::Served;
+        use tehas_ports::fake::{FakeSite, World};
+        let w = World::new().person("alice", "alice");
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the socket binds");
+        let home = std::env::temp_dir().join(format!("login-law-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let record = home.join("asked");
+        let bin = home.join("libexec/console");
+        fs::create_dir_all(bin.parent().expect("the folder of the console")).expect("made");
+        tehas_core::testing::write_exe(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' 'ghs_holder_line'",
+                record.display()
+            ),
+        )
+        .expect("the law's console stands");
+        std::env::set_var("TEHAS_ADAPTER_SOCK_DIR", served.dir());
+        std::env::set_var("TEHAS_CONSOLE_CMD", &bin);
+        std::env::set_var("TEHAS_ADAPTER_UPSTREAM", "https://industry.example");
+        let whose = crate::wiring::token_login("acme/widget").expect("the repo names one project");
+        let answer = whose("alice", "ghu_own_token_letters0")
+            .unwrap_or_else(|down| panic!("the served host answers whose the token is: {down:?}"));
+        assert_eq!(answer, "alice", "the person the served host knows");
+        assert!(
+            !record.exists(),
+            "the holder's token never takes the brought one's place: the token command was asked not at all"
+        );
+        std::env::remove_var("TEHAS_ADAPTER_SOCK_DIR");
+        std::env::remove_var("TEHAS_CONSOLE_CMD");
+        std::env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+        drop(served);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// Behind an industry the host is handed the upstream's name and
+    /// nothing else, and lends the person's brought token alone: the
+    /// names of the addresses that reach it are read from the one settle
+    /// itself, not from a served fake that would take any call. The fake
+    /// resolver answers the upstream's name, so no law stands on DNS.
+    #[test]
+    fn token_login_hands_the_host_the_upstream_names_only() {
+        use std::net::IpAddr;
+        use std::sync::Arc;
+        use tehas_ports::PersonKey;
+        let lookup = |name: &str| {
+            (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://industry.example".to_string())
+        };
+        let resolve = |name: &str| -> Vec<IpAddr> {
+            (name == "industry.example")
+                .then(|| IpAddr::from([127, 0, 0, 1]))
+                .into_iter()
+                .collect()
+        };
+        let keys = crate::wiring::login_keys(
+            &lookup,
+            "alice".to_string(),
+            "ghu_own_token_letters0".to_string(),
+            Some(Arc::new(resolve)),
+        )
+        .expect("an upstream named lends a desk");
+        let names: Vec<String> = keys
+            .resolved(None)
+            .into_iter()
+            .map(|(host, _)| host)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["industry.example".to_string()],
+            "the host is handed the upstream's name and nothing else"
+        );
+        let brought = keys
+            .person(&PersonKey::new("alice"))
+            .expect("the person's own token rides along");
+        assert_eq!(
+            brought.token.secret.expose(),
+            "ghu_own_token_letters0",
+            "the token the person typed, never a kept one"
+        );
+        assert!(keys.lend().is_none(), "this desk lends no factory token");
+    }
+
+    /// The file's law stands on the login check too: the factory behind
+    /// an industry whose env.sh the shell lacks takes no direct arm, the
+    /// refusal names what is missing, and the entry's addresses go
+    /// unsent with the brought token.
+    #[test]
+    fn token_login_behind_a_missing_env_sh_dials_nothing() {
+        let dir = std::env::temp_dir().join(format!("login-refuse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("the instance's folder");
+        fs::write(
+            dir.join("instance.env"),
+            "TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_UPSTREAM=https://industry.example\n",
+        )
+        .expect("the file names the industry");
+        let name = dir.to_str().expect("plain text").to_string();
+        let lookup = |key: &str| (key == "TEHAS_INSTANCE_DIR").then(|| name.clone());
+        let keys = crate::wiring::login_keys(
+            &lookup,
+            "alice".to_string(),
+            "ghu_own_token_letters0".to_string(),
+            None,
+        );
+        assert!(
+            keys.is_none(),
+            "a plain shell behind an industry takes no direct arm"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

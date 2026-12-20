@@ -219,6 +219,11 @@ pub fn issue(o: &Open) -> Map<String, Value> {
     if let Some(p) = n.get("parts").filter(|p| p.is_array()) {
         work["parts"] = p.clone();
     }
+    // The site's answer on the files of the text, stamped at the queue
+    // read: absent when the queue never stamped it.
+    if let Some(a) = n.get("attachments") {
+        work["attachments"] = a.clone();
+    }
     // The open blockers of its native blocked-by links, in the REST answer's
     // shape: `blocked_by` counts the open ones, the closed ones hold nothing.
     // A forge that answers no such field leaves it out, and nothing is held.

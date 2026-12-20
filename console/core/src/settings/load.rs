@@ -973,6 +973,22 @@ fn check_values(vars: &Vars, given: &BTreeSet<&str>, file: &str) -> Result<(), S
     Ok(())
 }
 
+/// Every selector, checked already, that holds a word naming nothing: the
+/// line goes out, so every reader sees the setting unset. The 2.0 manual
+/// documented `TEHAS_ADAPTER=off` as the default, and 2.1.0 refused the
+/// documented line, so an instance that copied it ran no command until a
+/// person edited instance.env (tehas-app/tehas-factory#5110).
+fn selectors(vars: &mut Vars) {
+    for setting in TABLE {
+        if !matches!(setting.rule, rules::Rule::Selector) || !has(vars, setting.name) {
+            continue;
+        }
+        if rules::selector_names_nothing(&vars.text(setting.name)) {
+            vars.unset(setting.name.as_bytes());
+        }
+    }
+}
+
 /// Every switch, checked already, exported in the form of its default, which
 /// is the form its readers compare with: `1` and `0`, or `on` and `off` for
 /// TEHAS_ANALYTICS.
@@ -1344,6 +1360,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     let building = features::refuse_building_settings(&set, &|name| vars.text(name));
     defaults(vars, host, uid);
     check_values(vars, &gave, &file)?;
+    selectors(vars);
     plugin_grants(vars, &file)?;
     plugin_origins(vars, &file)?;
     host_values(vars, &text, &file)?;
@@ -1874,9 +1891,7 @@ mod tests {
         let pin = format!("plugin:github@{PIN}");
         for value in [
             "on",
-            "off",
             "1",
-            "0",
             "builtin",
             "GitHub",
             "GitHub ",
@@ -1898,6 +1913,23 @@ mod tests {
         assert!(!vars.is_set("TEHAS_ADAPTER") || vars.text("TEHAS_ADAPTER").is_empty());
         let vars = loads(&[]);
         assert!(!vars.is_set("TEHAS_ADAPTER"));
+        // The words the 2.0 manual wrote for the default load as unset,
+        // each of them, alone and with a test that names the adapter
+        // (tehas-app/tehas-factory#5110).
+        for value in ["off", "0"] {
+            let vars = loads(&[&format!("TEHAS_ADAPTER={value}")]);
+            assert!(!vars.is_set("TEHAS_ADAPTER"), "TEHAS_ADAPTER={value}");
+            assert!(
+                vars.text("TEHAS_ADAPTER").is_empty(),
+                "TEHAS_ADAPTER={value}"
+            );
+            let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
+            let line = format!("TEHAS_ADAPTER={value}");
+            assert_eq!(load(&mut vars, &mut Fake::with(&[&line]), "1000"), Ok(()));
+            assert!(!vars.is_set("TEHAS_ADAPTER"), "TEHAS_ADAPTER={value}");
+            // The feature reads as on, as it does with the line unset.
+            assert!(crate::features::on_in("adapter", &|n| vars.text(n)));
+        }
         // The one plugin name of the default loads, and choosing it does
         // what empty does: the adapter is on, as it is with the line out.
         let chosen = crate::features::release_adapter_plugin(

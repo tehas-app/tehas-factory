@@ -2,7 +2,9 @@
 # The adapter host: the one process of the instance that reaches the network
 # for an adapter plugin, as a user of its own (plugin spec 10.5). It serves
 # the callers of the login user @LOGIN@ on sockets in @VAR@/sock, which only
-# that user's group for the instance can open.
+# that user's group for the instance can open. It also binds the MCP
+# server's own socket in @VAR@/mcp, the folder of that one socket, which the
+# server's container is given read only.
 [Unit]
 Description=Tehas: the adapter host of the instance @ID@
 # Installed before the program is: until install.sh puts it in place, a start
@@ -30,6 +32,10 @@ BindReadOnlyPaths=@HOME@/tehas/libexec
 InaccessiblePaths=-@HOME@/.config/tehas -@HOME@/tehas/state -@INSTANCE@
 ProtectSystem=strict
 ReadWritePaths=@VAR@/sock
+# The folder of the MCP server's own socket, made by bootstrap.sh with the
+# instance's group and mode 2711: the host binds its one socket in it, and
+# the server's container holds the folder itself read only.
+ReadWritePaths=@VAR@/mcp
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes

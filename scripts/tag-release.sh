@@ -136,15 +136,15 @@
 # chain run of another repository reads the adapter's default entries and
 # the blessed list from a release alone.
 #
-# The tag gate of the RipHub plan reads the rest of the head's tree before
-# it tags, by the stage it has chosen: a beta, a release candidate and a
-# final are refused without the fixture proof .tehas/riphub-neutral.proof
-# and without a live ledger with a day on every row
-# (.tehas/riphub-live-ledger.tsv); a release candidate and a final are
-# refused further while the built-in code host crate still stands among the
-# members of the console workspace, while .tehas/riphub-count.max is
-# absent, or while .tehas/riphub-red.list holds a row. An alpha carries no
-# extra refusal, and a dry run checks the same head.
+# The tag gate of the RipHub plan reads the rest of the head's tree before it tags, by the
+# stage it has chosen: a beta, a release candidate and a final are refused without the fixture
+# proof .tehas/riphub-neutral.proof and without the factory ledger whole, a day on every row
+# (.tehas/riphub-live-ledger.tsv). A beta asks the industry ledger
+# (.tehas/riphub-live-ledger-industry.tsv) to stand, its undated rows proven at the industry's
+# beta.1; a release candidate and a final ask both ledgers whole. They are refused further
+# while the built-in code host crate still stands among the members of the console workspace,
+# while .tehas/riphub-count.max is absent, or while .tehas/riphub-red.list holds a row. An
+# alpha carries no extra refusal, and a dry run checks the same head.
 #
 # Exit: 0 tagged, or the head already carries the newest tag; 1 git, the
 #       remote, GitHub or docker failed, the newest tag is not on the branch,

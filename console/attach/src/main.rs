@@ -305,19 +305,49 @@ fn operator_site(
             lookup(name)
         }
     };
+    // The direct arm, the operator's shape: the entry's hosts and the host
+    // row's kept token, and the file's law: where the instance's own file
+    // names an upstream the stamp could not be made from, the checker
+    // refuses by name rather than dial the entry and take a factory behind
+    // an industry for a standalone one.
+    let keys =
+        match tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup)
+        {
+            Some(keys) => Some(keys),
+            None => {
+                tehas_core::features::direct_allowed(lookup)?;
+                // The desk asks only where it has something kept to ask
+                // about, as the operator's arm does.
+                let program = tehas_core::token_ask::Program::of_this_host(lookup);
+                let kept =
+                    tehas_core::token_ask::kept_folder(&program, tehas_core::token_ask::Row::Host);
+                let inner = kept.is_some_and(|dir| dir.is_dir()).then(|| {
+                    let ask_token = move || {
+                        tehas_core::token_ask::whole_token(
+                            &program,
+                            tehas_core::token_ask::Row::Host,
+                            None,
+                        )
+                    };
+                    tehas_adapter_api::holder::lender(
+                        Box::new(ask_token),
+                        Box::new(|why| eprintln!("attach: {why}, so the checker carries no token")),
+                        Box::new(std::time::Instant::now),
+                    )
+                });
+                tehas_adapter_api::direct::lender(
+                    tehas_core::features::release_entry_hosts(),
+                    inner,
+                    &|why| eprintln!("attach: {why}, so the checker dials no host"),
+                )
+            }
+        };
     tehas_adapter_api::operator::connect_with(
         &ask,
         tehas_adapter_api::sockets::Socket::Console,
         Ok(None),
         home.and_then(|home| tehas_core::accounts::bot(home).1),
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup)
-            .or_else(|| {
-                tehas_adapter_api::direct::lender(
-                    tehas_core::features::release_entry_hosts(),
-                    None,
-                    &|why| eprintln!("attach: {why}, so the checker dials no host"),
-                )
-            }),
+        keys,
     )
     .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
     .map_err(|down| down.why)
@@ -374,5 +404,74 @@ fn main() {
         Some("answer") => answer_verb(&args[1..]),
         Some(other) => usage(&format!("no verb {other}")),
         None => usage("no verb"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::operator_site;
+    use std::sync::Arc;
+    use tehas_adapter_api::serve::Served;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{Actor, Caller, Item, Scope};
+
+    /// The checker of a factory that stands alone is answered by its
+    /// healthy host and not with unavailable: the connect carries the
+    /// entry's hosts, and the token command of this host is asked once for
+    /// the host row bare, so the kept token rides the read.
+    #[test]
+    fn the_checker_connect_carries_the_addresses_and_the_token() {
+        let w = World::new().ticket(12, |t| t.title("law"));
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let home = std::env::temp_dir().join(format!("attach-law-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let kept = tehas_core::home::Home::new(home.clone())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        std::fs::create_dir_all(&kept).expect("the row's folder");
+        std::fs::write(kept.join("token"), "ghs_law_line\n").expect("the token kept");
+        std::fs::write(
+            kept.join("token.expires"),
+            format!("{}\n", tehas_core::time::now() + 86400),
+        )
+        .expect("the end kept");
+        let record = home.join("asked");
+        let bin = home.join("libexec/console");
+        std::fs::create_dir_all(bin.parent().expect("the folder of the console")).expect("made");
+        tehas_core::testing::write_exe(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' 'ghs_law_line'",
+                record.display()
+            ),
+        )
+        .expect("the law's console stands");
+        let cmd = bin.to_str().expect("the name is plain text").to_string();
+        let lookup = |name: &str| (name == "TEHAS_CONSOLE_CMD").then(|| cmd.clone());
+        let dir = served
+            .dir()
+            .to_str()
+            .expect("the name is plain text")
+            .to_string();
+        let site =
+            operator_site(&lookup, Some(&home), &dir).expect("the served host answers the checker");
+        let mut handle = site
+            .tickets(&Actor::Ours(Scope::Read), Caller::new("attach"))
+            .expect("the served host serves the read");
+        assert!(
+            matches!(
+                handle.what_is(std::num::NonZeroU64::new(12).expect("twelve")),
+                Ok(Item::Ticket(_))
+            ),
+            "a healthy host is not answered unavailable"
+        );
+        let asked = std::fs::read_to_string(&record)
+            .expect("the connect asked the token command of the host");
+        assert_eq!(
+            asked.trim(),
+            format!("{} tehasbot adapter-token", bin.display()),
+            "the host's own row, asked once"
+        );
+        drop(served);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

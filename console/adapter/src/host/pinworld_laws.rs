@@ -332,43 +332,54 @@ impl Script {
     /// The table for an instance speaking `repo`.
     pub(super) fn table_at(&self, repo: &str) -> BTreeMap<String, (u16, String)> {
         let mut out: BTreeMap<String, (u16, String)> = BTreeMap::new();
-        let mut put = |shape: String, body: Option<&String>| {
+        // Each row answers with the status the code host's own
+        // description gives for its call, so the row cannot pass a
+        // law the real answer would fail: the two created answers
+        // stand, every read and the token exchange answer 200.
+        let mut put = |shape: String, status: u16, body: Option<&String>| {
             let (status, body) = match body {
-                Some(b) => (200u16, b.clone()),
+                Some(b) => (status, b.clone()),
                 None => (404u16, r#"{"message":"Not Found"}"#.to_string()),
             };
             out.insert(shape, (status, body));
         };
         put(
             format!("GET /repos/{repo}/installation"),
+            200u16,
             self.installation.as_ref(),
         );
         put(
             format!("POST /app/installations/{GRANT}/access_tokens"),
+            201u16,
             Some(&self.token),
         );
-        put("GET /app".to_string(), Some(&self.app));
-        put(format!("GET /users/{BOT}"), Some(&self.bot));
+        put("GET /app".to_string(), 200u16, Some(&self.app));
+        put(format!("GET /users/{BOT}"), 200u16, Some(&self.bot));
         put(
             "GET /app/installations".to_string(),
+            200u16,
             Some(&self.installations),
         );
         put(
             "POST /login/oauth/access_token".to_string(),
+            200u16,
             self.exchange.as_ref(),
         );
-        put("GET /user".to_string(), Some(&self.person));
+        put("GET /user".to_string(), 200u16, Some(&self.person));
         put(
             format!("POST /app-manifests/{CODE}/conversions"),
+            201u16,
             Some(&self.conversions),
         );
-        put(format!("GET /users/{ORG}"), self.group.as_ref());
+        put(format!("GET /users/{ORG}"), 200u16, self.group.as_ref());
         put(
             format!("GET /user/{STANDING_ID}"),
+            200u16,
             self.standing_account.as_ref(),
         );
         put(
             format!("GET /repos/{repo}/collaborators/{ASKED_LOGIN}/permission"),
+            200u16,
             self.standing_permission.as_ref(),
         );
         for (shape, where_to) in &self.redirect {

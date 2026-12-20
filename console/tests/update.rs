@@ -671,6 +671,39 @@ fn with_no_console_that_can_finish_what_install_sh_did_stays_owed_and_the_run_is
     assert_eq!(h.calls("build"), "");
 }
 
+/// `update steps owed` with no record is an empty answer that makes nothing.
+/// A record this account cannot open holds steps somebody owed: reading it
+/// and recording into it both fail with the words that name it, also when
+/// it is empty, and it stays as it was.
+#[test]
+fn no_record_owes_nothing_and_one_that_cannot_be_opened_is_refused_and_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Host::new("steps-unreadable");
+    h.instance();
+    let owed = r#""$TEHAS_CONSOLE" update steps owed"#;
+    let before = h.home.exists();
+    let r = h.sh(owed);
+    assert_eq!((r.rc, r.out.as_str()), (0, ""));
+    assert_eq!(h.home.exists(), before);
+    let file = Home::new(&h.home).state(State::UpdatePending);
+    for line in ["units tehas-dispatch.timer\n", ""] {
+        h.record(&[]);
+        fs::write(&file, line).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        for verb in [
+            owed,
+            r#""$TEHAS_CONSOLE" update steps record sandbox/Dockerfile"#,
+        ] {
+            let r = h.sh(verb);
+            assert_eq!(r.rc, 1, "{verb}: {}", r.out);
+            has(&r.out, "cannot read the follow-up record");
+            lacks(&r.out, "units");
+        }
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), line);
+    }
+}
+
 #[test]
 fn a_later_line_of_install_sh_is_printed_and_is_no_step() {
     let h = host(
@@ -1106,10 +1139,7 @@ fn tehas_update_prints_install_shs_later_line_for_a_stale_login_copy_and_runs_no
     let dev_bin = s(&h.dev_bin);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "later: sudo <root-owned copy>/bootstrap.sh dev boss",
-    );
+    has(&r.out, "only root installs it. Root's step:\n  sudo git ");
     lacks(
         &r.out,
         &format!("sudo {}/bootstrap.sh", h.checkout.display()),
@@ -1125,7 +1155,7 @@ fn tehas_update_prints_install_shs_later_line_for_a_stale_login_copy_and_runs_no
     assert_eq!(r.rc, 1, "{}", r.out);
     has(&r.out, "Login:        NOT CURRENT");
     has(&r.out, &format!("differs: {dev_bin}/tehas"));
-    has(&r.out, "sudo <root-owned copy>/bootstrap.sh dev boss");
+    has(&r.out, " && sudo /opt/tehas/bootstrap.sh dev boss");
     assert_eq!(h.calls("sudo"), "");
     assert_eq!(h.login_state(), before);
 }
@@ -1147,7 +1177,7 @@ fn a_checkout_that_no_longer_has_the_login_source_says_so_not_that_the_host_diff
     has(&r.out, &missing);
     has(&r.out, "no follow-up was run");
     lacks(&r.out, &format!("differs: {dev_bin}/tehas"));
-    lacks(&r.out, "sudo <root-owned copy>/bootstrap.sh dev boss");
+    lacks(&r.out, "bootstrap.sh dev boss");
     assert_eq!(h.owed_steps(), "");
     assert_eq!(h.login_state(), before);
     let r = h.update(&["--check"]);
@@ -1764,4 +1794,313 @@ fn the_labels_step_names_the_hosts_command_and_is_owed_when_it_is_not_there() {
     );
     assert_eq!(h.calls("tehas"), "");
     assert_eq!(h.owed_steps(), "labels");
+}
+
+// The release line: a host installed from a release, updated over the
+// served site. The releases and their files answer on the ports' fake
+// world, as the deleted releases suite held them at home.
+
+/// The machine's release architecture: releases are published for x86_64
+/// only, so another machine says the word and passes, as the deleted suite
+/// did for a host with no release to download.
+fn release_arch() -> Option<&'static str> {
+    let out = Command::new("uname").arg("-m").output().ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "x86_64" | "amd64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
+/// MINIMAL, the release line, the release repository read, and `extra`:
+/// the instance of a host that updates from releases. The update loads the
+/// settings over the process environment, so a release read sees what the
+/// instance names and nothing the run's own environment added.
+fn instance_from_release(h: &mut Host, extra: &[&str]) {
+    let mut lines = MINIMAL.to_vec();
+    lines.push("TEHAS_UPDATE_FROM=release");
+    lines.push("TEHAS_RELEASE_REPO=acme/widget");
+    lines.extend(extra);
+    h.instance_with(&lines);
+}
+
+/// A home running the release `tag`: its tree beside the others, current
+/// pointing at it, and the history the switch to it left.
+fn host_at_release(h: &Host, tag: &str) {
+    let versions = h.home.join("versions");
+    fs::create_dir_all(versions.join(tag)).unwrap();
+    fs::write(versions.join(tag).join("VERSION"), format!("{tag}\n")).unwrap();
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
+    fs::write(
+        Home::new(&h.home).state(State::ReleaseHistory),
+        format!("{tag}\n"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(format!("versions/{tag}"), h.home.join("current")).unwrap();
+}
+
+/// What current names.
+fn current_of(h: &Host) -> String {
+    s(&fs::read_link(h.home.join("current")).unwrap())
+}
+
+/// The versions kept on the host, sorted.
+fn versions_of(h: &Host) -> String {
+    let mut kept: Vec<String> = fs::read_dir(h.home.join("versions"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    kept.join("\n")
+}
+
+/// The release tree of `tag` as the tarball carries it: its VERSION, the
+/// settings rules its lib/config.sh runs, and the install.sh that records
+/// its call in the run's records.
+fn release_tree(dir: &Path, tag: &str) {
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("VERSION"), format!("{tag}\n")).unwrap();
+    fs::write(
+        dir.join("lib/config.sh"),
+        "tehas_load() { :; }\ntehas_require_instance_settings() { true; }\n",
+    )
+    .unwrap();
+    let install = format!(
+        "#!/usr/bin/env bash\nprintf \"install %s\\n\" \"{tag} ${{*:-}}\" >>\"$T/calls/install\"\n"
+    );
+    write_exe(dir.join("install.sh"), install).unwrap();
+}
+
+/// The tarball of the release `tag` for `arch`, packed with the host's own
+/// tar as a release is packed, with its name and its bytes.
+fn pack_release(h: &Host, tag: &str, arch: &str) -> (String, Vec<u8>) {
+    let pack = h.join("pack");
+    let _ = fs::remove_dir_all(&pack);
+    release_tree(&pack.join(format!("tehas-{tag}")), tag);
+    let tarball = format!("tehas-{tag}-linux-{arch}.tar.gz");
+    let file = h.join("rel").join(&tarball);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let out = Command::new("tar")
+        .arg("-czf")
+        .arg(&file)
+        .arg("-C")
+        .arg(&pack)
+        .arg(format!("tehas-{tag}"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "tar: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (tarball, fs::read(&file).unwrap())
+}
+
+/// The world the release reads answer on: `newest` as the newest release
+/// beside the `old` the host runs, the newest carrying its tarball, the
+/// sha256 naming the tarball and its minisig, as the deleted releases
+/// fixture packed them.
+fn release_world(old: &str, newest: &str, tarball: &str, bytes: &[u8]) -> tehas_ports::fake::World {
+    let sums = format!("{}  {tarball}\n", tehas_core::sum::sha256_hex(bytes));
+    tehas_ports::fake::World::new()
+        .named("acme/widget")
+        .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
+            tehas_core::time::now(),
+        )))
+        .release(old, &[])
+        .release(
+            newest,
+            &[
+                (tarball, bytes),
+                (&format!("{tarball}.sha256"), sums.as_bytes()),
+                (
+                    &format!("{tarball}.minisig"),
+                    b"untrusted comment: the signature of the release key\n" as &[u8],
+                ),
+            ],
+        )
+}
+
+#[test]
+fn a_follow_line_the_targets_image_cannot_run_stops_the_update_before_anything_changes() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = Host::new("follow-line");
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &["PI_RUKAS_FOLLOW=release:0.16"]);
+    host_at_release(&h, "v2.0.0");
+    let (tarball, bytes) = pack_release(&h, "v2.1.0", arch);
+    h.stub("minisign", "");
+    h.stub(SYSTEMCTL_BIN, "");
+    // IMAGE_LAYER is the tehas.layer label of an image that is there; the
+    // uid tag names sha256:before.
+    h.stub(
+        DOCKER_BIN,
+        r#"case "$1 $2" in "image inspect")
+  [ "${IMAGE_RC:-1}" != 0 ] || case "$*" in
+    *tehas.layer*) printf "%s\n" "${IMAGE_LAYER:-}" ;;
+    *.Id*) echo sha256:before ;;
+  esac
+  exit "${IMAGE_RC:-1}" ;; esac"#,
+    );
+    let _site = h.serve_site(&release_world("v2.0.0", "v2.1.0", &tarball, &bytes));
+    // The instance follows a line of its own whose newest release has no
+    // work-classic: the target's sandbox image could not run its programs.
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "rukas: ");
+    has(&r.out, "sets PI_RUKAS_FOLLOW=release:0.16");
+    has(&r.out, "set PI_RUKAS_FOLLOW=release:0.17 in");
+    has(&r.out, "nothing was switched");
+    assert_eq!(current_of(&h), "versions/v2.0.0");
+    assert_eq!(h.calls("install"), "");
+    assert_eq!(versions_of(&h), "v2.0.0");
+    // The same instance on a line the image runs switches.
+    instance_from_release(&mut h, &["PI_RUKAS_FOLLOW=release:0.17"]);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.1.0");
+    has(&h.calls("install"), "install v2.1.0");
+}
+
+/// What a refusal before the switch leaves: the host on v2.0.0, its history
+/// and settings as they were, nothing unpacked and no install.sh run.
+fn stands_on_v2_0_0(h: &Host, settings: &[u8]) {
+    assert_eq!(current_of(h), "versions/v2.0.0");
+    assert_eq!(versions_of(h), "v2.0.0");
+    assert_eq!(
+        fs::read_to_string(Home::new(&h.home).state(State::ReleaseHistory)).unwrap(),
+        "v2.0.0\n"
+    );
+    assert_eq!(h.calls("install"), "");
+    let env_file = h.instance_dir().join("instance.env");
+    assert_eq!(fs::read(env_file).unwrap(), settings);
+}
+
+/// `text` with each run of white space as one space, so a law reads words
+/// and not line ends.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_release_repository_that_is_not_public_changes_nothing_and_says_why() {
+    let mut h = Host::new("release-private");
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, "v2.0.0");
+    h.stub("minisign", "");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    let settings = fs::read(h.instance_dir().join("instance.env")).unwrap();
+    let _site = h.serve_site(&release_world("v2.0.0", "v2.1.0", "t", b"t").private());
+    for args in [&[][..], &["--to", "v2.1.0"], &["--check"]] {
+        let r = h.update(args);
+        assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
+        has(
+            &r.out,
+            "could not list the releases of acme/widget: not found, or not visible to this actor",
+        );
+        // Both readings of the one answer, and neither as the known one.
+        has(
+            &r.out,
+            "there is no public repository acme/widget: the name is wrong, or the repository is private",
+        );
+        has(&r.out, "GitHub answers the same for both");
+        has(
+            &r.out,
+            "tehas 2.2 cannot read releases from a private repository yet",
+        );
+        has(
+            &r.out,
+            "the version installed and the settings stand as they were; nothing was changed",
+        );
+        lacks(&r.out, "gh signed in");
+        stands_on_v2_0_0(&h, &settings);
+    }
+}
+
+#[test]
+fn a_file_missing_from_a_public_release_is_not_called_private() {
+    if release_arch().is_none() {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    }
+    let mut h = Host::new("release-file-missing");
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, "v2.0.0");
+    h.stub("minisign", "");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    let settings = fs::read(h.instance_dir().join("instance.env")).unwrap();
+    // The list is read, so the repository is public: the release has no such file.
+    let _site = h.serve_site(&release_world("v2.0.0", "v2.1.0", "t", b"t"));
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "could not download tehas-v2.1.0-linux-x86_64.tar.gz",
+    );
+    has(&r.out, "v2.1.0 was not installed; nothing was changed");
+    lacks(&r.out, "private");
+    stands_on_v2_0_0(&h, &settings);
+}
+
+#[test]
+fn the_help_and_the_manual_promise_no_private_release_repository() {
+    let docs = root().join("host/docs");
+    for (name, page) in [
+        ("the help", root().join("console/src/usage/update.txt")),
+        ("tools-update.md", docs.join("tools-update.md")),
+        ("tools.md", docs.join("tools.md")),
+    ] {
+        let text = flat(&fs::read_to_string(page).unwrap().replace('`', ""));
+        assert!(
+            text.contains("2.2 cannot read releases from a private repository yet"),
+            "{name} does not say it"
+        );
+        for gone in ["reaches a private repository", "gh when it is signed in"] {
+            assert!(!text.contains(gone), "{name} still promises: {gone}");
+        }
+    }
+}
+
+#[test]
+fn a_follow_line_past_the_targets_image_stops_the_update_before_anything_is_fetched() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = Host::new("follow-past");
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, "v2.1.3");
+    let (tarball, bytes) = pack_release(&h, "v2.2.0", arch);
+    h.stub("minisign", "");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    let _site = h.serve_site(&release_world("v2.1.3", "v2.2.0", &tarball, &bytes));
+    for follow in ["release", "release:1", "release:2"] {
+        instance_from_release(&mut h, &[&format!("PI_RUKAS_FOLLOW={follow}")]);
+        let r = h.update(&[]);
+        assert_eq!(r.rc, 78, "{}", r.out);
+        has(
+            &r.out,
+            &format!(
+                "rukas: {}/instance.env sets PI_RUKAS_FOLLOW={follow}, which follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW=release:1.0, or drop the line to follow the pin v2.2.0 carries; nothing was switched",
+                h.instance_dir().display()
+            ),
+        );
+        assert_eq!(h.calls("minisign"), "");
+        assert_eq!(versions_of(&h), "v2.1.3");
+        assert_eq!(current_of(&h), "versions/v2.1.3");
+        assert_eq!(h.calls("install"), "");
+    }
+    // A branch is the sandbox build's to judge.
+    instance_from_release(&mut h, &["PI_RUKAS_FOLLOW=branch:main"]);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.2.0");
 }

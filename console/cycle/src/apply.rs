@@ -19,7 +19,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
-use tehas_core::call::{store_try, GH_BOUND, GRACE};
+use tehas_core::call::{store_try, GH_BOUND};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
@@ -27,8 +27,8 @@ use tehas_core::journal::{settle as rules, Found, Journal, Journaled, RowId};
 use tehas_core::question::is_handoff_marker;
 use tehas_core::verb::Verb;
 use tehas_ports::{
-    At, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed, State,
-    TicketKey, Window, Write,
+    At, Blobs, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed,
+    State, TicketKey, Window, Write, Writes,
 };
 
 /// The comment a park posts when its question's label could not be added.
@@ -39,31 +39,41 @@ fn env(name: &str) -> String {
 }
 
 /// The bounds of the report's calls to GitHub. After a stop every call is one
-/// bounded try, and KILL: the report ignores TERM, and gh inherits that.
+/// bounded try: the report ignores TERM, so the bound alone ends it.
 #[derive(Clone, Copy)]
-struct Gh {
+struct Gh<'a> {
     tries: u32,
     retry_wait: Duration,
     bound: Duration,
-    grace: Duration,
+    again: Again<'a>,
 }
 
-impl Gh {
-    fn of(signalled: bool) -> Gh {
+/// Makes the handles again for each call, where the bound is a call's own: a
+/// view of the site has one deadline for every call made through it.
+pub type Again<'a> = Option<&'a dyn Fn() -> tehas_ports::Got<Handles>>;
+
+impl Gh<'_> {
+    /// The handles of the next call, with the whole of its bound. None keeps
+    /// the ones there are.
+    fn fresh(&self) -> Option<Handles> {
+        self.again.and_then(|make| make().ok())
+    }
+
+    fn of(signalled: bool) -> Gh<'static> {
         let wait = env("TEHAS_CYCLE_RETRY_WAIT").parse().unwrap_or(5);
         if !signalled {
             return Gh {
                 tries: 3,
                 retry_wait: Duration::from_secs(wait),
                 bound: GH_BOUND,
-                grace: GRACE,
+                again: None,
             };
         }
         Gh {
             tries: 1,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(stop_wait()),
-            grace: Duration::ZERO,
+            again: None,
         }
     }
 }
@@ -84,7 +94,7 @@ fn stop_wait() -> u64 {
 /// ports with the report's tries.
 struct Tried<'a> {
     issue: u64,
-    gh: Gh,
+    gh: Gh<'a>,
     /// The handle the branch's changes are read through: None when the
     /// wiring made none, and the list is then unread.
     code_host: Option<&'a mut dyn tehas_ports::CodeHost>,
@@ -145,7 +155,11 @@ impl Ask for Tried<'_> {
             bodies: true,
             ..Default::default()
         };
-        let h = self.code_host.as_deref_mut()?;
+        let mut fresh = self.gh.fresh();
+        let h: &mut dyn tehas_ports::CodeHost = match &mut fresh {
+            Some(h) => h.code_host.as_mut(),
+            None => self.code_host.as_deref_mut()?,
+        };
         for t in 1..=self.gh.tries {
             match h.changes(&filter, tehas_ports::ALL_MAX) {
                 Ok(w) => {
@@ -177,7 +191,11 @@ impl Ask for Tried<'_> {
     /// time is no answer.
     fn attention(&mut self) -> Option<bool> {
         let key = TicketKey::Number(std::num::NonZeroU64::new(self.issue)?);
-        let h = self.tickets.as_deref_mut()?;
+        let mut fresh = self.gh.fresh();
+        let h: &mut dyn tehas_ports::Tickets = match &mut fresh {
+            Some(h) => h.tickets.as_mut(),
+            None => self.tickets.as_deref_mut()?,
+        };
         for t in 1..=self.gh.tries {
             match h.ticket(&key, Depth::Cut { notes: 0 }, None) {
                 Ok(ticket) => {
@@ -194,7 +212,11 @@ impl Ask for Tried<'_> {
     /// The issue's body as the site holds it, one read.
     fn issue(&mut self) -> Option<last_attempt::IssueBody> {
         let no = tehas_ports::BlueprintNo::new(self.issue)?;
-        let b = self.blueprints.as_deref_mut()?;
+        let mut fresh = self.gh.fresh();
+        let b: &mut dyn tehas_ports::Blueprints = match &mut fresh {
+            Some(h) => h.blueprints.as_mut(),
+            None => self.blueprints.as_deref_mut()?,
+        };
         let read = b.blueprint(no, Depth::Cut { notes: 0 }).ok()?;
         Some(last_attempt::IssueBody {
             body: read.raw.map_or(Field::Null, Field::Str),
@@ -204,10 +226,15 @@ impl Ask for Tried<'_> {
 
 pub use tehas_core::journal::Handles;
 
-/// The wiring's handles of repository `repo` for the factory of `home`, each
-/// call bounded by `bound` with `grace` after TERM.
-pub type HandlesOf =
-    fn(home: &Path, repo: &str, bound: Duration, grace: Duration) -> tehas_ports::Got<Handles>;
+/// The wiring's handles of repository `repo` for the factory of `home`, whose
+/// calls end `bound` after this, where the site itself gives them longer.
+pub type HandlesOf = fn(home: &Path, repo: &str, bound: Duration) -> tehas_ports::Got<Handles>;
+
+/// What one call through handles given `bound` may take: the adapter host
+/// ends each call at its own bound. The time a message names.
+pub fn call_bound(bound: Duration) -> Duration {
+    bound.min(tehas_adapter_api::caller::SERVED_CALL_CAP)
+}
 
 /// The site's time of a merged change, asked of the code-host port. The
 /// wiring builds it from the site; the raise of `change.merged` asks it once
@@ -278,7 +305,7 @@ struct Writer<'a> {
     repo: String,
     issue: u64,
     attempt: u64,
-    gh: Gh,
+    gh: Gh<'a>,
     before: i64,
     poll_at: i64,
     no_row: bool,
@@ -299,7 +326,31 @@ struct Writer<'a> {
     handoff_maybe: bool,
 }
 
+/// The report's writes, each with the whole of its bound: the journal's own
+/// calls before one are not counted into it.
+struct Afresh<'a>(Gh<'a>, &'a mut Handles);
+
+impl Writes for Afresh<'_> {
+    fn send(&mut self, w: &Write, files: &dyn Blobs) -> tehas_ports::Got<Receipt> {
+        if let Some(h) = self.0.fresh() {
+            *self.1 = h;
+        }
+        self.1.writes.send(w, files)
+    }
+    fn read_only(&self) -> bool {
+        self.1.writes.read_only()
+    }
+}
+
 impl Writer<'_> {
+    /// The handles of the next read, with the whole of its bound.
+    fn ports(&mut self) -> &mut Handles {
+        if let Some(h) = self.gh.fresh() {
+            self.ports = h;
+        }
+        &mut self.ports
+    }
+
     /// One write of the ports through the journal, or with no row once the
     /// journal failed: a hung store must not spend the time a stop leaves.
     fn send(&mut self, write: &Write) -> Sent {
@@ -314,7 +365,8 @@ impl Writer<'_> {
                 row_not_begun: &mut self.no_row,
                 cycle: Some((self.issue, self.attempt)),
             };
-            match journal.send(&mut store, write, &mut *self.ports.writes, &NoBlobs) {
+            let mut writes = Afresh(self.gh, &mut self.ports);
+            match journal.send(&mut store, write, &mut writes, &NoBlobs) {
                 Journaled::Answered(Ok(r)) => return Sent::Done(r),
                 // The site answered; the store did not take the settle. The
                 // cycle raises nothing from a row, so the answer stands as
@@ -335,7 +387,7 @@ impl Writer<'_> {
                 self.issue
             ));
         }
-        match self.ports.writes.send(write, &NoBlobs) {
+        match Afresh(self.gh, &mut self.ports).send(write, &NoBlobs) {
             Ok(r) => Sent::Done(r),
             Err(Outcome::Refused(Refusal::ReadOnly)) => Sent::Done(Receipt::Done),
             Err(e) if maybe(&e) => Sent::Unknown(e, None),
@@ -349,7 +401,7 @@ impl Writer<'_> {
     fn found(&mut self, write: &Write, since: i64) -> Option<Found> {
         std::thread::sleep(self.gh.retry_wait);
         let bound = Bound::new(100).expect("100 is a bound");
-        rules::read(write, &mut self.ports, At::new(since), bound)
+        rules::read(write, self.ports(), At::new(since), bound)
     }
 
     /// A write of the ports tried as the bash tried it, `warn` logged when
@@ -532,7 +584,7 @@ impl Writer<'_> {
             // Its whole text: a cut one would give the note a wrong base.
             let one = std::num::NonZeroU32::new(1).expect("1 is no zero");
             let Ok(t) = self
-                .ports
+                .ports()
                 .tickets
                 .ticket(&key, Depth::Last { notes: one }, None)
             else {
@@ -657,7 +709,7 @@ impl Writer<'_> {
         let bound = Bound::new(100).expect("100 is a bound");
         Some(match ticket.same_item() {
             Some(no) => self
-                .ports
+                .ports()
                 .blueprints
                 .comments(no, bound)
                 .ok()?
@@ -665,7 +717,7 @@ impl Writer<'_> {
                 .to_vec(),
             None => {
                 let last = std::num::NonZeroU32::new(100).expect("100 is no zero");
-                self.ports
+                self.ports()
                     .tickets
                     .notes(ticket, Window::Last(last))
                     .ok()?
@@ -948,8 +1000,8 @@ fn keep_end_fault(
 /// Report the cycle `s`. The exit status of the cycle: 0, or 70 when its end
 /// or the record of its failed end is not on record.
 /// How a report's writes go: to which issue and attempt, with what tries
-/// and bounds, and the gh of the writes that do not go through the ports yet.
-pub struct How {
+/// and bounds.
+pub struct How<'a> {
     pub repo: String,
     pub issue: u64,
     pub attempt: u64,
@@ -958,7 +1010,7 @@ pub struct How {
     pub tries: u32,
     pub retry_wait: Duration,
     pub bound: Duration,
-    pub grace: Duration,
+    pub again: Again<'a>,
     /// The workspace a tidy removes.
     pub workdir: String,
 }
@@ -987,7 +1039,7 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
             tries: how.tries,
             retry_wait: how.retry_wait,
             bound: how.bound,
-            grace: how.grace,
+            again: how.again,
         },
         before: how.now,
         poll_at: 0,
@@ -1087,11 +1139,16 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
             };
         }
     };
-    let gh = Gh::of(s.signalled);
+    let mut gh = Gh::of(s.signalled);
+    let bound = gh.bound;
+    let make = || handles(home, &facts.repo, bound);
+    if s.signalled {
+        gh.again = Some(&make);
+    }
     // The handles are made before the report reads: it reads the branch's
     // changes through the code host's. With none, the list is unread, and
     // nothing is written below.
-    let mut ports = handles(home, &facts.repo, gh.bound, gh.grace);
+    let mut ports = make();
     let (code_host, tickets, blueprints) = match ports.as_mut() {
         Ok(p) => (
             Some(p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
@@ -1120,7 +1177,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         tries: gh.tries,
         retry_wait: gh.retry_wait,
         bound: gh.bound,
-        grace: gh.grace,
+        again: gh.again,
         workdir: workdir.clone(),
     };
     let ports = match ports {
@@ -1207,7 +1264,7 @@ mod tests {
             tries: 3,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(5),
-            grace: Duration::ZERO,
+            again: None,
         };
         let by = Actor::Ours(Scope::Full);
         let tried = |h| Tried {
@@ -1266,9 +1323,9 @@ mod tests {
             tries: 3,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(5),
-            grace: Duration::ZERO,
+            again: None,
         };
-        fn of(site: &impl Site, gh: Gh) -> (Option<bool>, Option<IssueBody>) {
+        fn of(site: &impl Site, gh: Gh<'_>) -> (Option<bool>, Option<IssueBody>) {
             let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
             let mut t = site.tickets(&by, c).unwrap();
             let mut b = site.blueprints(&by, c).unwrap();
@@ -1328,7 +1385,7 @@ pub(crate) mod world {
         WORLD.with(|c| *c.borrow_mut() = Some((w.clone(), Some((op, fault)))));
     }
 
-    pub fn handles(_: &Path, _: &str, _: Duration, _: Duration) -> tehas_ports::Got<Handles> {
+    pub fn handles(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
         use tehas_ports::{Actor, Caller, Scope, Site};
         let (w, fault) = WORLD
             .with(|w| w.borrow().clone())
@@ -1547,7 +1604,7 @@ esac
                     tries: 3,
                     retry_wait: Duration::ZERO,
                     bound: Duration::from_secs(10),
-                    grace: Duration::ZERO,
+                    again: None,
                 },
                 before: 5,
                 poll_at: 0,
@@ -1827,7 +1884,7 @@ esac
             tries,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(10),
-            grace: Duration::ZERO,
+            again: None,
             workdir: h.dir.join("work").to_string_lossy().into_owned(),
         };
         let w = write(

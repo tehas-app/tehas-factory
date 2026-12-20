@@ -90,12 +90,7 @@ fn check(answered: &Incoming, own: Option<&str>) -> Reply {
     let Some(own) = own else {
         return Reply::Unread;
     };
-    let word = answered
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
-        .map(|(_, v)| v.trim().to_ascii_lowercase());
-    if let Some(word) = word {
+    if let Some(word) = super::mint::refusal_word(&answered.headers) {
         if word == p::APP_REFUSAL_SIGNED_OUT {
             return Reply::SignedOut;
         }

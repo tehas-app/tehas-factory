@@ -72,6 +72,9 @@ tehas-mcp = { path = "mcp" }
 # bind in the tests so the attachment checker reads an issue through a fake
 # site handle (adapter-api/src/serve.rs).
 tehas-adapter-api = { path = "adapter-api" }
+# The database of an older version, made in the update tests
+# (tests/update_from_2_1.rs).
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # Line tables only, and no incremental data: a build of the workspace in the
 # dev and test profiles is about a third the size. Backtraces keep file and

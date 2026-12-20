@@ -169,6 +169,29 @@ pub struct WorkIssue {
     /// Every text of the answer but `body`, in the order its keys sort, for
     /// text::promise_of: the text as the site holds it in its place.
     pub strings: Vec<String>,
+    /// The site's answer at the queue read on the files its text links:
+    /// Some(links) when the site answered, None when it was not asked or the
+    /// answer could not be read. An unread list is never some and empty.
+    pub attachments: Option<Vec<String>>,
+}
+
+impl WorkIssue {
+    /// Whether the site lists files of the text: Some(true) for a listed
+    /// file, Some(false) for a list the site answered as empty, and None
+    /// when the site's answer was not read. The judge waits on None: an
+    /// unread list is never taken for an empty one.
+    pub fn linked(&self) -> Option<bool> {
+        self.attachments.as_ref().map(|a| !a.is_empty())
+    }
+
+    /// The word the text promises when the site lists none of its files as
+    /// its own: None when the site listed files, or the promise cannot be
+    /// read.
+    pub fn promised(&self) -> Option<String> {
+        (self.linked() == Some(false))
+            .then(|| crate::text::promise_of(&self.strings))
+            .flatten()
+    }
 }
 
 pub use tehas_core::events::{Raw, Text};
@@ -1586,7 +1609,7 @@ fn issue(v: &Value) -> Issue {
             };
             let mut strings = Vec::new();
             for (key, v) in o {
-                if key != "body" {
+                if key != "body" && key != "attachments" {
                     crate::text::strings(v, &mut strings);
                 }
             }
@@ -1621,6 +1644,13 @@ fn issue(v: &Value) -> Issue {
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 strings: strings.into_iter().map(str::to_string).collect(),
+                attachments: match o.get("attachments") {
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|v| v.as_str().map(str::to_string))
+                        .collect::<Option<Vec<String>>>(),
+                    _ => None,
+                },
             }))
         }),
         prs: v

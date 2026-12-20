@@ -1070,7 +1070,18 @@ fn no_token_to_be_had_starts_no_container() {
     let words = p.first_words();
     let r = p.plan(&words);
     assert_eq!(r.rc, 1, "rc: {}", r.rc);
-    has("the why", &r.out, "tehas plan: no GitHub token for the app");
+    // The token command says its own refusal, and the plan road says
+    // its own in its own words.
+    has(
+        "the command's line",
+        &r.out,
+        "the GitHub App's key is not readable",
+    );
+    has(
+        "the road's own words",
+        &r.out,
+        "tehas plan: no session token from the app, not starting",
+    );
     assert_eq!(p.containers(), 0, "{}", r.out);
     p.w.app_world("tehas-bot");
 }

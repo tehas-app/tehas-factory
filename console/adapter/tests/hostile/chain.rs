@@ -145,6 +145,10 @@ impl Keys for KitKeys {
             .is_some_and(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
     }
 
+    fn longest_secret(&self) -> usize {
+        self.secret.as_ref().map_or(0, |s| s.len())
+    }
+
     fn stamp(&self) -> Stamp {
         self.stamp.clone()
     }

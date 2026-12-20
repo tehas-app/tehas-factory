@@ -222,7 +222,7 @@ the dispatcher did that before it started the unit. It does check the number:
 once it holds its lock it starts its record in the state store, then asks
 GitHub what the number is before a label is changed, a comment is posted or a
 container starts, tried three times like its other calls, each try cut after
-60 seconds, and refuses a closed
+29 seconds, and refuses a closed
 issue and a pull request (exit 65) with one line in the log, ending its record
 as refused. A number GitHub could not answer for at all is refused the same
 way, with a line that says that. Because the start was on record first, the
@@ -292,7 +292,8 @@ cycle past its check of the label. The cycle takes the label off on the host
 before the runner starts, since the container cannot change a label: left on,
 the end would park a pull request that waits only for a merge. A 404 says the
 label is off already. A removal that fails after three tries is a `WARN` line
-in the log, and the cycle runs all the same.
+in the log, and the cycle runs all the same. One that a stop cut short says
+`a stop ended it` there.
 
 The pull request is looked up in every state. One that a person merged while
 the cycle ran ends the cycle as merged, whatever the result says: the

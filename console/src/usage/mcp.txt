@@ -20,6 +20,13 @@ With TEHAS_MCP_CHECKOUT, the server also reads that shared clone of the
 product, and a client's handshake asks tehas-mcp-fetch.socket for a fetch of
 it: at most one a minute, a fast-forward to its upstream, no hook run.
 
+With the instance's adapter host installed, the container is given its one
+socket folder /var/lib/tehas/<id>/mcp read-only at /run/tehas/adapter, and
+--adapter-dir names the mount: answers to the full keys carry their links
+over the one socket inside it, no token and no home. With no folder, or one
+that answers nothing, the mount is left out and the server says so once;
+the answers then carry no links, as they do with no adapter host.
+
 Usage: tehasbot mcp serve    run the server in the foreground (the service)
        tehasbot mcp fetch    fetch the shared checkout (tehas-mcp-fetch@.service)
        tehas mcp key         print a new key; writes nothing

@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::home::{Home, State};
+use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
 use tehas_ports::{
     Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, ALL_MAX,
@@ -341,6 +342,55 @@ fn instance_dir() -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
+/// Whether the sandbox image of `version` cannot run what a follow value of
+/// this reach names. Before 2.1 no image runs `work-classic`, so nothing is
+/// too old. Before 2.2 nothing is too new: that is the way back, and an older
+/// version's own settings check judges what its image is built on. A version
+/// this cannot read refuses nothing.
+fn refuses(version: &str, reach: Reach) -> bool {
+    let since = match reach {
+        Reach::Taken => return false,
+        Reach::Below => (2, 1),
+        Reach::Past => (2, 2),
+    };
+    let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let (Ok(major), Ok(minor)) = (
+        parts.next().unwrap_or_default().parse::<u32>(),
+        parts.next().unwrap_or_default().parse::<u32>(),
+    ) else {
+        return false;
+    };
+    (major, minor) >= since
+}
+
+/// The refusal of a `follow` that `target`'s sandbox image cannot run.
+fn follow_refusal(follow: &str, target: &str) -> Option<String> {
+    let reach = reach(follow);
+    if !refuses(target, reach) {
+        return None;
+    }
+    let dir = instance_dir();
+    let (major, minor) = FOLLOW_FLOOR;
+    Some(match reach {
+        Reach::Taken => return None,
+        Reach::Below => format!(
+            "rukas: {dir}/instance.env sets PI_RUKAS_FOLLOW={follow}, whose newest release is older than the v{major}.{minor} a sandbox image of {target} needs; set PI_RUKAS_FOLLOW=release:{major}.{minor} in {dir}/instance.env, or drop the line to follow the pin {target} carries; nothing was switched"
+        ),
+        Reach::Past => format!(
+            "rukas: {dir}/instance.env sets PI_RUKAS_FOLLOW={follow}, which follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW={FOLLOW_LINE}, or drop the line to follow the pin {target} carries; nothing was switched"
+        ),
+    })
+}
+
+/// The instance's own `PI_RUKAS_FOLLOW` line, when `instance.env` sets one:
+/// the instance is authoritative over the line of versions.env and over the
+/// pin a release carries (src/settings/load.rs).
+fn instance_follow() -> Option<String> {
+    let file = PathBuf::from(instance_dir()).join("instance.env");
+    let text = fs::read_to_string(file).ok()?;
+    tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")
+}
+
 /// TEHAS_RELEASE_REPO, else the repository built into tehas. A versions.env on
 /// the host is never read for it: a release writes that file.
 fn repo() -> Result<String, u8> {
@@ -385,15 +435,10 @@ struct Stopped {
 }
 
 impl Stopped {
-    /// The outcome as a person reads it. The anonymous handle refuses a
-    /// project that is private or not there.
-    fn line(&self) -> String {
-        let line = self.why.line();
-        if self.anonymous && matches!(self.why, Outcome::Refused(_) | Outcome::NotFound) {
-            format!("{line} (a private repository needs gh signed in)")
-        } else {
-            line.to_string()
-        }
+    /// Whether the project cannot be read as a public one: the anonymous
+    /// handle refuses a private project and one that is not there alike.
+    fn not_public(&self) -> bool {
+        self.anonymous && matches!(self.why, Outcome::Refused(_) | Outcome::NotFound)
     }
 }
 
@@ -436,8 +481,13 @@ pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
         Err(stopped) => {
             fault(&format!(
                 "could not list the releases of {repo}: {}",
-                stopped.line()
+                stopped.why.line()
             ));
+            if stopped.not_public() {
+                tell(&format!(
+                    "release: there is no public repository {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both; tehas 2.2 cannot read releases from a private repository yet; without TEHAS_RELEASE_REPO in instance.env the update takes tehas's own releases; the version installed and the settings stand as they were; nothing was changed"
+                ));
+            }
             Err(1)
         }
     }
@@ -530,7 +580,7 @@ fn download(site: Releases, repo: &str, tag: &str, dir: &Path, names: &[String])
         Err(stopped) => {
             fault(&format!(
                 "could not download {name} of {repo}: {}",
-                stopped.line()
+                stopped.why.line()
             ));
             return false;
         }
@@ -1153,6 +1203,18 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
         plan.tree = current.display().to_string();
         return 0;
     }
+    // An instance that follows a pi-rukas line of its own outranks the pin
+    // the release carries: when that line's newest release is older or newer
+    // than the target's sandbox image can run, the host would take the target's
+    // programs with no image that can run them, and every issue started
+    // would be parked. Refused before the target is fetched: nothing of this
+    // host has been touched. A console before 2.1 has no such check, so the
+    // target's settings check below refuses the same line again: that is the
+    // one an older console asks before it switches.
+    if let Some(words) = instance_follow().and_then(|f| follow_refusal(&f, &target)) {
+        tell(&words);
+        return 78;
+    }
     let tree = host.home.join("versions").join(&target);
     if first_line(&tree.join("VERSION")) == target {
         say(&format!(
@@ -1193,6 +1255,13 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
             tree.display(),
             unread.join(", ")
         ));
+    }
+    match super::judge::judge(host, &tree, &target) {
+        Ok(moves) => moves.iter().for_each(|line| say(line)),
+        Err((rc, words)) => {
+            tell(&words);
+            return rc;
+        }
     }
     if !switch(host, &target) {
         tell(&format!(
@@ -1932,6 +2001,39 @@ mod tests {
     }
 
     #[test]
+    fn a_version_refuses_what_its_own_image_cannot_run() {
+        for (version, below, past) in [
+            ("v1.2.0", false, false),
+            ("v2.0.9", false, false),
+            ("v2.1.0-beta.3", true, false),
+            ("v2.1.0", true, false),
+            ("v2.1.3", true, false),
+            ("v2.2.0-beta.1", true, true),
+            ("v2.2.0", true, true),
+            ("v3.0.0", true, true),
+            ("nonsense", false, false),
+        ] {
+            assert_eq!(refuses(version, Reach::Below), below, "{version}");
+            assert_eq!(refuses(version, Reach::Past), past, "{version}");
+            assert!(!refuses(version, Reach::Taken), "{version}");
+        }
+    }
+
+    #[test]
+    fn the_instance_line_is_read_from_its_file_and_nothing_else_takes_part() {
+        let d = dir("instance-follow");
+        env::set_var("TEHAS_INSTANCE_DIR", d.0.join("nope"));
+        assert_eq!(instance_follow(), None);
+        d.file("instance.env", "PI_RUKAS_FOLLOW=release:0.16\nTEHAS_X=1\n");
+        env::set_var("TEHAS_INSTANCE_DIR", d.0.as_ref());
+        assert_eq!(instance_follow().as_deref(), Some("release:0.16"));
+        // A key set to nothing is a key the file did not name.
+        d.file("instance.env", "PI_RUKAS_FOLLOW=\n");
+        assert_eq!(instance_follow(), None);
+        env::remove_var("TEHAS_INSTANCE_DIR");
+    }
+
+    #[test]
     fn a_settings_check_that_never_stops_talking_is_no_answer() {
         let d = dir("settings-loud");
         config(&d, "yes 'tehas: TEHAS_A is not set'");
@@ -2263,19 +2365,31 @@ mod tests {
         }
 
         #[test]
-        fn the_anonymous_refusal_of_a_private_project_says_gh_is_needed() {
-            let stopped = Stopped {
-                anonymous: true,
-                why: Outcome::Refused(tehas_ports::Refusal::Unsupported),
+        fn only_an_anonymous_refusal_is_read_as_a_project_that_is_not_public() {
+            let private = World::new().release("v1.2.0", &[]).private();
+            let asked = |by: &Actor, _: &str, _: Duration| match by {
+                &READS => Err(Outcome::SignedOut),
+                by => FakeSite::new(&private).code_host(by, Caller::new("update")),
             };
-            assert!(stopped
-                .line()
-                .ends_with("(a private repository needs gh signed in)"));
-            let signed = Stopped {
-                anonymous: false,
-                why: Outcome::Refused(tehas_ports::Refusal::Unsupported),
+            let Err(stopped) = first(&asked, "o/r", Duration::ZERO, |h| h.releases(ALL_MAX)) else {
+                panic!("a private project answered nobody");
             };
-            assert!(!signed.line().contains("gh signed in"));
+            assert_eq!(stopped.why, Outcome::NotFound);
+            assert!(stopped.not_public());
+            let refused = Outcome::Refused(tehas_ports::Refusal::Unsupported);
+            let late = Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            };
+            for (anonymous, why, want) in [
+                (true, refused.clone(), true),
+                (false, refused, false),
+                (false, Outcome::NotFound, false),
+                (true, late, false),
+            ] {
+                let stopped = Stopped { anonymous, why };
+                assert_eq!(stopped.not_public(), want, "{:?}", stopped.why);
+            }
         }
     }
 

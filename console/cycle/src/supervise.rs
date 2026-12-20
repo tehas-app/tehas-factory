@@ -39,7 +39,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tehas_core::call::{run_full, GRACE};
+use tehas_core::call::run_full;
 use tehas_core::home::Home;
 use tehas_core::raise::{EndAnswer, StartRow, Writer};
 use tehas_core::verb::{End, Verb};
@@ -344,9 +344,9 @@ fn end_refused(home: &Path, issue: u64, attempt: &str, rc: u8, events: &Dispatch
     }
 }
 
-/// One try at the issue's answer, then TERM and a kill after GRACE: a gh that
-/// never answers ends the try. Three tries and two waits end within minutes,
-/// not at the unit's RuntimeMaxSec with the issue's lock held.
+/// The most one try at the issue's answer takes; the adapter host's own bound
+/// of a call is shorter and ends it first. Three tries and two waits end
+/// within minutes, not at the unit's RuntimeMaxSec with the issue's lock held.
 const ASK_BOUND: Duration = Duration::from_secs(60);
 
 /// The wait between two tries of a call to GitHub, TEHAS_CYCLE_RETRY_WAIT.
@@ -360,13 +360,17 @@ fn retry_wait() -> Duration {
 
 /// `read`'s answer, tried three times while the fault is the site's, `wait`
 /// between: a read that only failed is tried again rather than refusing a
-/// cycle that was already authorized. Err is the words of the last fault.
+/// cycle that was already authorized. A stop ends the tries. Err is the words
+/// of the last fault.
 fn tried<T>(wait: Duration, read: &mut dyn FnMut() -> Got<T>) -> Result<Got<T>, String> {
     let mut why = String::new();
     for attempt in 1..=3 {
         match read() {
             Err(e) if e.sites_fault() => why = said(&e),
             got => return Ok(got),
+        }
+        if tehas_adapter_api::caller::stopped() {
+            break;
         }
         if attempt < 3 {
             std::thread::sleep(wait);
@@ -375,13 +379,16 @@ fn tried<T>(wait: Duration, read: &mut dyn FnMut() -> Got<T>) -> Result<Got<T>, 
     Err(why)
 }
 
-/// A fault in the ports' words, a time-out as the bound of a try.
+/// A fault in the ports' words, a time-out as the time a try had.
 fn said(e: &Outcome) -> String {
     match e {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => format!("no answer within {}s", ASK_BOUND.as_secs()),
+        } => format!(
+            "no answer within {}s",
+            apply::call_bound(ASK_BOUND).as_secs()
+        ),
         _ => e.line().to_string(),
     }
 }
@@ -389,9 +396,14 @@ fn said(e: &Outcome) -> String {
 /// The attention label taken off before a restart: through the tickets
 /// port's write handle in `writes`. Three tries while the fault is the
 /// site's. Not found says the label is off already, which is what this wants.
-/// Err says how many tries and why.
+/// Err says how many tries and why, or that a stop ended them.
 fn attention_off(writes: &mut dyn Writes, key: NonZeroU64, wait: Duration) -> Result<(), String> {
-    let tries = |why| format!("3 tries, the last: {why}");
+    let tries = |why| {
+        if tehas_adapter_api::caller::stopped() {
+            return "a stop ended it".to_string();
+        }
+        format!("3 tries, the last: {why}")
+    };
     let off = Write::Unmark {
         ticket: TicketKey::Number(key),
         mark: Mark::State(State::NeedsPerson),
@@ -412,7 +424,7 @@ fn ask(
     wait: Duration,
     done_if: Option<fn(&str) -> bool>,
 ) -> Result<String, String> {
-    use tehas_core::call::gh_why;
+    use tehas_core::call::{gh_why, GRACE};
     let mut why = String::new();
     for attempt in 1..=3 {
         let r = run_full(program, args, None, bound, GRACE, &[]);
@@ -548,9 +560,10 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
             "refuse #{n}: GitHub could not be asked what the number is ({why})"
         ))
     };
-    let mut h = match (g.handles)(home, &repo, ASK_BOUND, GRACE) {
+    let mut h = match (g.handles)(home, &repo, ASK_BOUND) {
         Ok(h) => h,
-        Err(e) => return unasked(said(&e)),
+        // The opening of a port has a shorter bound than a call.
+        Err(e) => return unasked(e.line().to_string()),
     };
     let read = match tried(retry_wait(), &mut || h.blueprints.blueprint(no, CUT0)) {
         Ok(read) => read,
@@ -635,7 +648,11 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     // change. Left on, the report would park a pull request that waits only
     // for a merge.
     if restart {
+        // The report's own calls go on after a stop, so the flag is theirs to
+        // ignore: it is taken away again.
+        tehas_adapter_api::caller::stop_on(Some(Arc::clone(&stop)));
         let off = attention_off(&mut *h.writes, key, retry_wait());
+        tehas_adapter_api::caller::stop_on(None);
         if let Err(why) = off {
             log(&format!(
                 "WARN: #{n}: needs-human-attention could not be taken off before its restart ({why})"
@@ -681,6 +698,31 @@ mod tests {
     /// The words real gh writes when a label is not there; the tests below
     /// answer with them, kept in one place.
     const GH_NOT_FOUND_WORDS: &str = "gh: Not Found (HTTP 404)";
+
+    /// A stop that comes while the label is taken off leaves no wait and no
+    /// further try.
+    #[test]
+    fn a_stop_ends_the_tries_of_a_restart() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Fix it."));
+        let site =
+            Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let mut writes = tehas_ports::Writer {
+            tickets: site.ticket_writes(&by, c).unwrap(),
+            blueprints: site.blueprint_writes(&by, c).unwrap(),
+            code_host: site.code_host_writes(&by, c).unwrap(),
+        };
+        tehas_adapter_api::caller::stop_on(Some(Arc::new(AtomicBool::new(true))));
+        let began = Instant::now();
+        let key = NonZeroU64::new(7).unwrap();
+        let off = attention_off(&mut writes, key, Duration::from_secs(5));
+        tehas_adapter_api::caller::stop_on(None);
+        assert_eq!(off, Err("a stop ended it".to_string()));
+        assert_eq!(site.requests(), 1, "a try after the stop");
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
 
     /// A restart takes needs-human-attention off through the tickets port:
     /// a ticket whose mark is gone, or that the site no longer finds, is
@@ -931,7 +973,7 @@ mod tests {
             asked += 1;
             Err::<u8, _>(fault(Passing::Timeout))
         });
-        assert_eq!((got, asked), (Err("no answer within 60s".to_string()), 3));
+        assert_eq!((got, asked), (Err("no answer within 29s".to_string()), 3));
         let got = tried(Duration::ZERO, &mut || Err::<u8, _>(fault(Passing::Server)));
         assert_eq!(got, Err(fault(Passing::Server).line().to_string()));
         let mut asked = 0;

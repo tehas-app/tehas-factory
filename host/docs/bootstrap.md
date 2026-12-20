@@ -61,19 +61,56 @@ credentials section first; create that key by hand and come back.
 ### Root runs its own copy
 
 Root runs `bootstrap.sh` only from a copy of the platform that root owns and
-no other account can write, such as `/opt/tehas` above. Never run it as root
-from the tehas user's checkout or from `~/tehas/current`: the tehas user, and so
-anything that runs as that user, can change those files, and root would run
-what they hold. A command tehas prints for root, such as
-`sudo <root-owned copy>/bootstrap.sh dev boss`, means that copy.
+no other account can write: `/opt/tehas`, the one place tehas looks for it.
+Never run it as root from the tehas user's checkout, from `~/tehas/versions` or
+from `~/tehas/current`: the tehas user, and so anything that runs as that user,
+can change those files, and root would run what they hold.
 
-Before each later run, bring root's copy to the version the host runs, from the
-platform repository and not from the tehas user's files:
+`tehas update`, `tehas setup` and `install.sh` print the commands of a step root
+owes, in order and with the names of this host filled in. On a host with no
+copy of root's, for the account `boss`:
 
 ```
-sudo git -C /opt/tehas fetch --tags origin
-sudo git -C /opt/tehas checkout --detach vX.Y.Z   # the host's version; on a checkout host, origin/main
+  sudo git clone https://github.com/tehas-app/tehas-factory /opt/tehas
+  sudo git -C /opt/tehas checkout --detach v2.2.0 && sudo /opt/tehas/bootstrap.sh plugins boss --repo acme/widget
+  then reboot, or run sudo loginctl terminate-user boss and log in again, either of which ends the cycles that run: what runs as boss now does not have the group this puts it in
 ```
+
+Where root's copy stands already, the first line is this one, and the rest is
+the same:
+
+```
+  sudo git -C /opt/tehas fetch --tags origin
+```
+
+- The address is the repository this host takes its releases from:
+  `TEHAS_RELEASE_REPO` where `instance.env` names one, else the one built in.
+- The version is the one just installed: the release's tag, or the commit of a
+  checkout. It stands on one line with the part, so the part runs only once that
+  version is reached. Do not leave it out: the `plugins` part of an older version
+  ends well and takes away files that this version needs.
+- An upstream in `instance.env` adds its options to the `plugins` line. The
+  `dev` and `slice` parts are printed the same way, without the last line.
+- A name that has not got its shape is printed as a word in capitals, such as
+  `TEHAS_REPO`, for you to fill in. The command refuses the word itself.
+
+A copy that root's own umask closed to the tehas user, as one of `077` or `027`
+does, cannot be looked at. The one command printed then is
+`sudo chmod -R go+rX /opt/tehas`: run it, and the same tehas command again for
+the rest.
+
+Clone without a token in the address. `.git/config` keeps the address as it was
+given, and every account on the host can read a copy that stands open.
+
+A copy in `/opt/tehas` that is not root's, that another account or a group can
+write in any file or in a folder above it, or that was cloned from somewhere
+else than the releases come from, gets no command: the line says what is wrong
+with it. Put that right as root, or move the copy away and start with the clone,
+and ask again.
+
+On a fresh host run `tehas setup` first and this step after it. Setup runs
+`install.sh`, which puts the adapter host's program in place, and a unit of a
+program that is not there stays down until `install.sh` restarts it.
 
 ### 1. `root <user>`
 
@@ -153,7 +190,10 @@ From then on the record counts, not the hash. For each instance it makes:
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
   there. Each sees an empty home but for the programs, read-only, with
   `~/.config/tehas`, `~/tehas/state` and the instance directory hidden.
-  The operator has no network;
+  The operator has no network. The timer is enabled only where the
+  instance names an upstream: the fetch it starts has a job only there,
+  a run that names none takes out a timer an earlier run enabled, and
+  the run that names an upstream enables it again;
 - `/etc/sudoers.d/tehas-<id>`: `<user>` may start, stop and restart the
   adapter host and the operator, and start the fetch-only run, as one full
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts

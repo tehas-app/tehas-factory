@@ -6,9 +6,13 @@
 //! `tests/child_laws.rs`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use tehas_ports::Credentials as _;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -100,6 +104,119 @@ fn a_child_of_no_component_says_nothing_and_stops_78() {
         .collect();
     assert!(left.is_empty(), "the held child left {left:?}");
     let _ = fs::remove_dir_all(&ran.base);
+}
+
+/// The lender of the law's credential client: the child's desk lends
+/// nothing, the caller signs.
+struct NoKeys;
+
+impl tehas_adapter_api::site::Lender for NoKeys {
+    fn lend(&self) -> Option<tehas_ports::Token> {
+        None
+    }
+}
+
+/// The whole tree of the staged release goes beside the copied program:
+/// the component at its root and the table and the operations in the
+/// dist, as the release carries them and as the unit installs them.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("the target stands");
+    for entry in fs::read_dir(from).expect("the staged release reads") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("the file copies");
+        }
+    }
+}
+
+/// The staged release beside a copied program, and the child started for
+/// `repo` over it, with the base the law takes away: both staged laws ride it.
+fn staged_child(repo: &tehas_ports::RepoName) -> (tehas_adapter_api::child::Child, PathBuf) {
+    let stage = std::env::var("TEHAS_PINWORLD_DIR")
+        .expect("the staged release folder: this law runs beside the rig laws");
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let base = std::env::temp_dir().join(format!("ccl-{}-{}", std::process::id(), n));
+    let bin = base.join("bin");
+    fs::create_dir_all(&bin).expect("a base");
+    let program = bin.join("tehas-adapter");
+    fs::copy(env!("CARGO_BIN_EXE_tehas-adapter"), &program).expect("the program copies");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the program runs");
+    copy_tree(Path::new(&stage), &bin.join("adapter"));
+    let socket = tehas_adapter_api::sockets::Socket::Console;
+    let child = tehas_adapter_api::child::Child::start(&program, socket, repo, None)
+        .expect("the staged child says ready");
+    (child, base)
+}
+
+/// The child's desk asked by the law's own frame over the child's socket:
+/// a client that lends no token and names no address must be answered the
+/// Unavailable with sent no, which is the child's own desk letting nothing out.
+fn desk_let_nothing_out(child: &tehas_adapter_api::child::Child) -> bool {
+    let mut creds = tehas_adapter_api::credential::AdapterCredentials::new(
+        &child.dir().join(child.folder()),
+        tehas_adapter_api::sockets::Socket::Console,
+        Arc::new(NoKeys),
+        None,
+    );
+    matches!(
+        creds.is_group(&tehas_ports::Login::new("acme")),
+        Err(tehas_ports::Outcome::Unavailable {
+            sent: tehas_ports::Sent::No,
+            ..
+        })
+    )
+}
+
+/// The real program answers the credential port: with a staged release
+/// standing (the rig laws' step, tehas-app/tehas-factory#5533), the
+/// program is exec'd as a child beside its own component, and the frame
+/// that asks the port closes with an answer of the child's own desk:
+/// the component read the site and gave its verdict, where a host that
+/// holds no answer there ends with its unread instead. The
+/// frame rides the api's own client over the child's socket. Without
+/// the staged release no component stands beside the program and the
+/// child cannot rise, so the law stands ignored and says its word: it
+/// runs with `TEHAS_PINWORLD_DIR` naming the staged release, as the rig
+/// laws of scripts/pinworld-laws.sh do. The answer it takes is the
+/// Unavailable with sent no: the law's client lends no token and names
+/// no address, so the child's host lets nothing out and says so, which
+/// is an answer of the child's own desk. A child with no desk at all
+/// would answer Forbidden instead, and the laws of the host hold that
+/// end where it belongs.
+#[test]
+#[ignore] // needs TEHAS_PINWORLD_DIR naming the staged release, as the rig laws do
+fn a_staged_child_answers_the_credential_port_from_its_own_desk() {
+    let repo = tehas_ports::RepoName::new("acme/widget").expect("a repository name");
+    let (child, base) = staged_child(&repo);
+    assert!(desk_let_nothing_out(&child), "the desk must answer its own");
+    drop(child);
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// A staged child of the longest names GitHub allows says ready at all, at
+/// one hashed step, and its desk answers over it: the longest names served
+/// whole where the readable two steps could never bind
+/// (tehas-app/tehas-factory#5615). Rides `TEHAS_PINWORLD_DIR` as its sister.
+#[test]
+#[ignore] // needs TEHAS_PINWORLD_DIR naming the staged release, as the rig laws do
+fn a_staged_child_serves_the_longest_names_whole() {
+    let repo = tehas_ports::RepoName::new(format!("{}/{}a", "o".repeat(39), "n".repeat(99)))
+        .expect("a name as GitHub allows");
+    let (child, base) = staged_child(&repo);
+    assert_eq!(
+        child.folder().components().count(),
+        1,
+        "one hashed step serves it"
+    );
+    assert!(
+        desk_let_nothing_out(&child),
+        "the desk answers over the hashed step"
+    );
+    drop(child);
+    let _ = fs::remove_dir_all(&base);
 }
 
 /// An argument the child knows is refused with 64, as the service's

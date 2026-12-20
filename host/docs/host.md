@@ -391,7 +391,9 @@ root-installed copy:
 ```
 Instance:     /home/boss/tehas/platform/instances/tehas-tehas OK
 Dependencies: OK
-Slice:        MISSING (sudo ./bootstrap.sh slice)
+Slice:        MISSING. Root's step:
+  sudo git clone https://github.com/tehas-app/tehas-factory /opt/tehas
+  sudo git -C /opt/tehas checkout --detach v2.2.0 && sudo /opt/tehas/bootstrap.sh slice
 Installed:    DRIFT (1 files)
   differs: /home/boss/tehas/libexec/update
 Follow-ups:   NOT DONE (2 from an earlier run, see /home/boss/tehas/state/update-pending)
@@ -595,12 +597,14 @@ A real run builds each with `cargo` in the checkout and installs them as
 and `~/tehas/libexec/tehas-cycle`. The attachment checker fetches the files of an issue
 and of a planning reply, judges who may attach them and how much is given,
 reads their bytes, unpacks their zips, and composes what a cycle is told it was
-given (see [Tools](/tools)). It holds `GH_TOKEN` only to pass it to `gh` and to
-`curl`, on `curl`'s standard input; what was fetched is read by the same program
-run as a child with no environment but `PATH`. Without it a start or a planning
-reply that links a file stops, with a reason that names no host path, one that
-links nothing goes on with a manifest that gives nothing, a cycle given none says
-it could not read the record. A host installed from a release tarball has neither
+given (see [Tools](/tools)). It holds no token: what an issue is given is
+what the site's own attachments answer lists, brought down through the
+adapter host's socket as the program's own caller with read scope alone;
+what was fetched is read by the same program run as a child with no
+environment but `PATH`. Where the site's list of the files cannot be read,
+a start or a planning reply that may link a file stops, with a reason that
+names no host path; one the site lists no file for goes on with a manifest
+that gives nothing; a cycle given none says it could not read the record. A host installed from a release tarball has neither
 `cargo` nor `console/`: its programs are the ones the release packed
 ([Releases](/tools-releases#releases)), and a release without a store installs only on a
 host that has one. On a host with none, `--check` says so on a `Store: REFUSED`
@@ -678,7 +682,8 @@ A host on 0.30.x edits its renamed and removed settings and drains before it
 updates to 1.0: see
 [Updating from 0.30.x to 1.0](/operating#updating-from-030x-to-10).
 
-An update does not wait for the running cycles. Each cycle and planning turn
+An update does not wait for the running cycles; the one from 2.1 to 2.2 is
+refused while one runs, and asks for a drain first. Each cycle and planning turn
 runs from its own copy of the code in `~/tehas/run`, made when it started, and
 `install.sh` replaces each file by renaming a new one over it, so what runs
 ends on the version it began on while the next cycle starts on the new one. An
@@ -1332,15 +1337,18 @@ hold a slot for ever:
 
 | Step | Bound | After it |
 | --- | --- | --- |
-| GitHub's answer for the issue before a cycle starts | 60 s a try, then a kill 10 s later; three tries | The cycle refuses its number and exits 65, with `GitHub could not be asked what the number is (3 tries, the last: no answer within 60s)` |
-| The answer for the issue's labels before a cycle starts | 60 s a try, then a kill 10 s later; three tries | The cycle refuses the start and exits 65, with `GitHub could not be asked for its labels (3 tries, the last: no answer within 60s)` |
+| GitHub's answer for the issue before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses its number and exits 65, with `GitHub could not be asked what the number is (3 tries, the last: no answer within 29s)` |
+| The answer for the issue's labels before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses the start and exits 65, with `GitHub could not be asked for its labels (3 tries, the last: no answer within 29s)` |
 | The image's `--capabilities` answer before a cycle | 120 s | `tehas work` exits 78, with `gave no --capabilities answer` |
 | The push check before a cycle | 300 s | `tehas work` exits 3, with `the push check did not end within 300s` |
 | The product's install before a cycle | 1800 s | `tehas work` exits 78, with `the install did not end within 1800s` in the `.preflight` file |
 | The clone of the cycle's workspace, and each fetch that deepens a refresh's | 300 s | `tehas work` exits 78 |
 | `docker stop` at the end of a cycle, and on a signal | 60 s | `docker kill`, bounded the same way, and the line `docker stop of tehas-work-N did not end within 60s, killing it` |
 | The console at the end of a cycle | 3 s, then 30 s after it is asked to stop (`TEHAS_CONSOLE_WAIT`) | The console is killed, with `the console did not stop within 30s, killing it` |
+| A question the adapter host answers by itself: its realms, and the opening of a port | 5 s | The host counts as down, and a command that asks at its start exits 78 |
+| Any other call to the adapter host | 29 s, which the host keeps itself; the caller waits 2 s more for its word. A file that is streamed has 30 s between two pieces and 10 minutes for the whole | The call counts as timed out. A write that was out may have been made, so nothing sends it again before it has read the issue: the report looks after the wait between two tries, the dispatcher at its next poll |
 | A call to GitHub in the report of a cycle that was stopped | 20 s, tried once | The call counts as refused. A label change that never happened leaves the issue `tehas:running` for the next poll |
+| A stop while a cycle's start waits for the adapter host | None: the wait ends with it | `tehas work` says `stopped, not going on with the start` and exits 143. A write that was out may have been made. A poll of the dispatcher ends where it stands |
 | A call of `~/tehas/libexec/analytics` from a cycle or a poll | 5 s, then a kill 1 s later | `WARN analytics <subcommand>: exit N`, and the cycle or the poll goes on as without it |
 | The stop of a cycle, its container and its report | 300 s (`TimeoutStopSec` of `tehas-cycle@.service`) | systemd kills the unit. The worst stop within the bounds above is about 277 s |
 | The dispatcher's fetch of the product checkout | 120 s | `WARN: could not fast-forward`, and the poll goes on |
@@ -1354,7 +1362,7 @@ A start asks GitHub two questions before it clones: what the number is, and
 what the issue's labels are. The labels answer the marks the start decides on,
 the `needs-human-attention` hold among them: an issue a handoff left with that
 label starts again only on a person's answer. The labels read gets the same
-three tries of 60 s as the number read. A read that no answer came to refuses
+three tries of 29 s as the number read. A read that no answer came to refuses
 the start as the row says; an answer that came but could not be read is refused
 the same way, with `GitHub's answer for its labels could not be read
 (<the fault>)`.
@@ -1911,8 +1919,8 @@ tehas takes pi-rukas from [upstream](https://github.com/trail-openers/pi-rukas).
 commit a host follows:
 
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
-  line, by version. `release:0` takes the newest `v0.Y.Z`, `release:2` the
-  newest `v2.Y.Z`, `release:1.0` the newest `v1.0.Z`. `versions.env` names the
+  line, by version. `release:0` takes the newest `v0.Y.Z`, `release:1` the
+  newest `v1.Y.Z`, `release:1.0` the newest `v1.0.Z`. `versions.env` names the
   line this tehas works with, `release:1.0`, so a new 1.0.Z reaches a host
   installed from a checkout at its next `tehas update`. A 1.1 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
@@ -1920,7 +1928,7 @@ commit a host follows:
   release was packed, so a host installed from releases gets a new pi-rukas
   with the next release of tehas
   ([the pins](/tools-releases#releases)).
-- `release`: the newest `vX.Y.Z` tag of any line.
+- `release`: the newest `vX.Y.Z` tag of any line, which 2.2 does not take (below).
   A tag with a suffix, such as `v1.0.0-rc1`, does not count.
   Upstream marks its releases as pre-releases; tehas reads the tags, not that mark.
 - `branch:<name>`: the head of that branch, for example `branch:main`.
@@ -1932,6 +1940,20 @@ line in `versions.env` for the sandbox build and for the host's clone, which
 `bootstrap.sh user` moves.
 An instance that sets none follows the line its tehas was shipped with. A load checks `PI_RUKAS_FOLLOW` when the
 settings load and stops the command with 78 naming it.
+
+2.2 builds its sandbox image on the lines from 0.17 up to 1.0. From v1.1.0 on
+the installer of pi-rukas wants a git clone, which the image's build does not
+give it. 2.2 takes `release:0`, `release:1.0` and a `release:<major>.<minor>`
+from 0.17 on below 1.1. `release` and `release:1`, which follow pi-rukas past
+1.0, and `release:1.1` or later are refused with 78 and the line to set. So is
+a line before 0.17. `branch:` and `commit:` pass: the sandbox build asks their
+base what it supports. One from v1.1.0 on passes too and does not build, since
+its base never gets as far as being asked. `tehas
+update` refuses before it downloads, and the updater of an older version when
+it asks the release for its settings check, before it switches. `install.sh`,
+`tehas setup` and `sandbox/build.sh` refuse too. A poll or a cycle does not
+ask: a running factory goes on with the image it has. Going back to a version
+before 2.2 is not stopped for a line that is too new.
 
 One reading of these values serves the sandbox build, `bootstrap.sh`,
 `tehasbot clean` and the release script: the console's, `console rukas target
@@ -2268,10 +2290,10 @@ What a member of the group gets, and does not:
 `/usr/local/bin/tehas` is a copy of `host/login/tehas`, so an update of the
 platform can leave the accounts typing an older command. No tehas command runs as
 root, so none replaces it: `install.sh --check` reports it as `Login: NOT CURRENT`
-and a real install prints `later: sudo <root-owned copy>/bootstrap.sh dev boss`.
-Run that command again after an update that changed `host/login/tehas`, from
-root's own copy at the new version: see
-[Root runs its own copy](/bootstrap#root-runs-its-own-copy).
+and a real install prints a `later:` line with the commands that replace it, the
+last of them `sudo /opt/tehas/bootstrap.sh dev boss`. Run them after an update
+that changed `host/login/tehas`: they bring root's own copy to the new version
+first, see [Root runs its own copy](/bootstrap#root-runs-its-own-copy).
 
 A host that ran cycles before the workspace existed gave its containers the
 product checkout itself. Replace that checkout once with a fresh clone, so

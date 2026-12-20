@@ -1,5 +1,5 @@
 //! The cycle mint out through the upstream (tehas-factory #4421 G2a):
-//! the one request the host makes of its own, `POST /v2/mint/<scope>`
+//! a request the host makes of its own, `POST /v2/mint/<scope>`
 //! with no body, the asked scope riding the path (tehas-industry #1773
 //! part c). It carries no credential and no idempotency key, dials only
 //! the addresses core resolved, follows nothing, and hands back a token
@@ -181,12 +181,7 @@ impl Upstream {
 /// other cause on any status; past it, anything but a 200, and any body
 /// that is not the contract's exact answer, is `MintFailed`.
 fn read_answer(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Answer {
-    let word = answered
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
-        .map(|(_, v)| v.trim().to_ascii_lowercase());
-    match word.as_deref() {
+    match refusal_word(&answered.headers).as_deref() {
         Some(APP_REFUSAL_SIGNED_OUT) => return Answer::SignedOut,
         Some(APP_REFUSAL_SPENT) => {
             // The spent refusal is only a spent refusal with its time:
@@ -214,18 +209,7 @@ fn read_answer(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Answer {
         return Answer::Bad(Cause::MintFailed);
     }
     let got = |name: &str| top.iter().find(|(k, _)| k == name).map(|(_, v)| v);
-    let secret = match got("token") {
-        Some(Word::Text(secret)) if is_token(secret) => secret.clone(),
-        _ => return Answer::Bad(Cause::MintFailed),
-    };
-    let Ok(since) = (inner.clock)().duration_since(UNIX_EPOCH) else {
-        return Answer::Bad(Cause::MintFailed);
-    };
-    let now = since.as_secs() as i64;
-    let Some(until) = (match got("expires_at") {
-        Some(Word::Text(text)) => expiry(text).filter(|secs| *secs > now),
-        _ => None,
-    }) else {
+    let Some(token) = token_of(inner, got("token"), got("expires_at")) else {
         return Answer::Bad(Cause::MintFailed);
     };
     // The scope is the one the asked bound stands for in the fixed
@@ -246,7 +230,7 @@ fn read_answer(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Answer {
         return Answer::Bad(Cause::MintFailed);
     };
     Answer::Given(Given {
-        token: Token::new(Secret::new(secret), At::new(until)),
+        token,
         project_id,
         project_name,
     })
@@ -255,39 +239,52 @@ fn read_answer(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Answer {
 /// The cause the answer's error header names, on this route alone read
 /// in the contract's own words beside the shared table: `mint` is the
 /// word for an answer the supplier did not give, so it names the
-/// mint's own cause here. The refusals of this route ride the host's
-/// one word for a refusal that stands: `absent` for a project the App
-/// is not installed under, and `permissions`, `scope` and `code` for
-/// an ask the route will not carry; each is the upstream refusing
-/// this destination, not a mint that failed, and each is kept whole in
-/// the cause's own words. Everything else, `signin` and `own-app`
-/// among them, folds through the shared table as any word it knows or
-/// does not, and a call that mints nothing is never told of a mint.
-/// The header is the wire's, read here as the gate's edge reads it;
-/// these words are the mint contract's, and are owned here.
+/// mint's own cause here. The refusals of this route are the site's
+/// refusals, not a mint that failed: `absent` names the App's absence
+/// from the project, and `permissions`, `scope` and `code` name an ask
+/// the site will not carry, each kept whole in its own sentence. The
+/// shared table says what these four words mean, and this route reads
+/// them through it. Everything else, `signin` and `own-app` among
+/// them, folds through the same table as any word it knows or does
+/// not, and a call that mints nothing is never told of a mint. The
+/// header is the wire's, read here as the gate's edge reads it.
 fn answer_cause(headers: &[(String, String)]) -> Option<Cause> {
-    let word = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
-        .map(|(_, v)| v.trim().to_ascii_lowercase());
-    match word.as_deref() {
+    match refusal_word(headers).as_deref() {
         Some("mint") => Some(Cause::MintFailed),
-        Some("absent") | Some("permissions") | Some("scope") | Some("code") => {
-            Some(Cause::Destination)
-        }
         _ => Cause::named(headers),
     }
 }
 
+/// The word of an answer's error header, trimmed and in lower case, as
+/// every road of the host's own reads it before its body.
+pub(super) fn refusal_word(headers: &[(String, String)]) -> Option<String> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
+        .map(|(_, v)| v.trim().to_ascii_lowercase())
+}
+
+/// The token an answer gives under its two keys, or none: a text of
+/// visible ASCII, and an end of the contract's form ahead of the
+/// client's clock.
+pub(super) fn token_of(inner: &Inner, token: Option<&Word>, end: Option<&Word>) -> Option<Token> {
+    let (Some(Word::Text(secret)), Some(Word::Text(end))) = (token, end) else {
+        return None;
+    };
+    let now = (inner.clock)().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let until = expiry(end).filter(|secs| *secs > now)?;
+    is_token(secret).then(|| Token::new(Secret::new(secret.clone()), At::new(until)))
+}
+
 /// The keys of an object, as they came: the checks beside [`keys_of`]
 /// are what a duplicate does not survive.
-fn keys_of(object: &[(String, Word)]) -> Vec<&str> {
+pub(super) fn keys_of(object: &[(String, Word)]) -> Vec<&str> {
     object.iter().map(|(k, _)| k.as_str()).collect()
 }
 
 /// Whether `keys` are exactly `wanted`, each once: a fifth key, a
 /// missing one or a name that came twice answers false.
-fn named_as(keys: &[&str], wanted: &[&str]) -> bool {
+pub(super) fn named_as(keys: &[&str], wanted: &[&str]) -> bool {
     keys.len() == wanted.len() && wanted.iter().all(|w| keys.iter().any(|k| k == w))
 }
 

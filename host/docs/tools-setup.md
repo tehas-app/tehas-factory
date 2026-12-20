@@ -52,11 +52,13 @@ none. A key in `~/.config/tehas/adapter-app.pem` with no
 names `--app-id` and `--app-key-file`.
 
 With an upstream given, or kept in an `instance.env` of an earlier run,
-setup prints before its steps the command that takes the four onto the
-adapter host's unit, as `install.sh` prints its later line:
-`sudo <root-owned copy>/bootstrap.sh plugins <user> --repo <owner/name>
+setup prints the commands that take the four onto the adapter host's
+unit after its steps, as the last thing the run says, in the words
+`install.sh` has for its later line (see
+[Root runs its own copy](/bootstrap#root-runs-its-own-copy)). The last
+command ends `plugins <user> --repo <owner/name>
 --upstream <url> --upstream-spki "<pins>" --upstream-cert <path>
---upstream-cert-key <path>`, and `--upstream direct` alone for none
+--upstream-cert-key <path>`, and with `--upstream direct` alone for none
 ([bootstrap.sh](/tools-releases#bootstrapsh)). A differing upstream line in
 `instance.env` is replaced only with `--force`, as for every other setting.
 
@@ -81,9 +83,10 @@ after the endpoint check:
   page with `?code=...&state=...`. Paste that address, or the code alone, at
   setup's prompt. An address must carry the state this run made (random, 48
   hex digits); one with another state or none is refused with 78.
-- It sends the code to `POST /app-manifests/<code>/conversions` (no
-  authentication; the code goes to curl on standard input). A code lasts an
-  hour and works once. The answer's key is written to
+- It hands the code to the adapter host's credential port, and the component
+  sends it to `POST /app-manifests/<code>/conversions` (no authentication).
+  A code lasts an hour and works once. The waiting listing of the
+  installations after the making still goes to GitHub with curl. The answer's key is written to
   `~/.config/tehas/adapter-app.pem` (a new file, mode 600) and the app's ID to
   `instance.env` as `TEHAS_ADAPTER_APP_ID` in the same step, and the page is
   removed. The answer's client id and client secret go to
@@ -128,12 +131,14 @@ In order, stopping at the first step that fails:
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
    unless git already has a name or an email, which it keeps. The factory's
    own git calls (the clone of step 4 and its fast-forward fetch) start from
-   one host function: it asks the token road first and only then starts git,
-   with the helper `~/tehas/sandbox/tehas-git-credential <origin>` on the
-   call's own line and `TEHAS_CREDENTIAL_DIR` naming the token directory the
-   road just vouched for: `state/git-read` for a read and
-   `state/git-push` for a push, the cycle's directory with an upstream
-   named. A call the road cannot answer stops in the road's own line before
+   one host function: it asks the token command for the read row first and
+   only then starts git, with the helper
+   `~/tehas/sandbox/tehas-git-credential <origin>` on the
+   call's own line and `TEHAS_CREDENTIAL_DIR` naming the directory the
+   command just kept its answer in: `state/adapter-read` for the clone, the
+   fetch and the read of origin, and `state/adapter-cycle` for the push;
+   with an upstream named every ask is the bare one and rides the cycle's
+   directory. A call the command cannot answer stops in its own line before
    anything is made, and no token stands on a command line. Nothing is
    written to git's files. The run's children keep the app's `gh` helper as
    environment-level configuration from `lib/adapter-app.sh`, which
@@ -144,8 +149,8 @@ In order, stopping at the first step that fails:
    under the instance's state directory), so no file of the person's can
    answer for git or gh there either.
 4. It clones the product to `~/tehas/repos/<name>` with the factory's own
-   git, on a token the road mints for the clone's read, when there is no
-   checkout. A checkout it finds, such as one `tehas state unpack` brought
+   git, on the token the token command answers when asked for it, when
+   there is no checkout. A checkout it finds, such as one `tehas state unpack` brought
    from another host, it fetches from origin and fast-forwards on the
    branch it is on, with `--no-build` too, so the gates run on origin's
    code. A checkout with local
@@ -323,10 +328,12 @@ should check it. With no guess, `.pi/verify-cmd` holds only a comment, and
 
 The work is done in a fresh clone under `~/tehas/tmp`. The files are committed
 to the branch `tehas/init-product` and pushed by the factory's own git: the
-push asks the token road first and starts with the helper
+push asks the token command for the cycle's row first and starts with the
+helper
 `~/tehas/sandbox/tehas-git-credential` on the line of the call, on the
-contents-write token the road keeps in `~/tehas/state/git-push` (the read
-token of a clone or a peek never rides it). The bot then opens the pull
+token the command keeps in `~/tehas/state/adapter-cycle`, whose writes
+cover contents and pull requests (the read token of a clone, a fetch or a
+peek never rides it). The bot then opens the pull
 request against the default branch. Where the adapter host is
 installed and on, that open goes through the operator's code host port and no
 `gh` runs for it. It

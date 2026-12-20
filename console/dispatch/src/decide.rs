@@ -2771,15 +2771,17 @@ impl<'a> Poll<'a> {
         Ok(false)
     }
 
-    /// image_ok: with TEHAS_WORK_IMAGES=1, an issue that links an attachment
-    /// waits while the sandbox's pi-rukas or the model cannot read one. The
-    /// image and the model are asked once a poll.
+    /// image_ok: with TEHAS_WORK_IMAGES=1, an issue whose files the site
+    /// lists waits while the sandbox's pi-rukas or the model cannot read
+    /// one. The image and the model are asked once a poll. The site's list
+    /// decides, read at the queue; a list it could not answer holds the
+    /// start for the next poll and says so: an unread list is never taken
+    /// for an empty one.
     fn image_ok(&mut self, n: u64) -> Step<bool> {
         if !self.c.work_images {
             return Ok(true);
         }
-        let linked = match self.work_raw(n) {
-            Raw::Text(b) => text::links(&b) > 0,
+        match self.work_raw(n) {
             Raw::Missing => {
                 self.text_waits(n, None);
                 return Ok(false);
@@ -2790,6 +2792,16 @@ impl<'a> Poll<'a> {
                     1,
                 ))
             }
+            Raw::Text(_) => {}
+        }
+        let linked = match self.work(n).and_then(|w| w.linked()) {
+            None => {
+                self.log(format!(
+                    "hold #{n}: the site's list of its files could not be read; the start waits for the next poll"
+                ));
+                return Ok(false);
+            }
+            Some(linked) => linked,
         };
         if !linked {
             return Ok(true);
@@ -2827,18 +2839,34 @@ impl<'a> Poll<'a> {
         Ok(false)
     }
 
-    /// image_missing_ok: a text that promises a file and links none waits for
-    /// its owner, with nothing on the issue changed.
+    /// image_missing_ok: a text that promises a file while the site lists
+    /// none of its files waits for its owner, with nothing on the issue
+    /// changed. A list the site could not answer holds the start too: it is
+    /// never taken for an empty one.
     fn image_missing_ok(&mut self, n: u64) -> bool {
         if self.work_raw(n).text().is_none() {
             self.text_waits(n, None);
             return false;
         }
-        let Some(word) = self.work(n).and_then(|w| text::promise_of(&w.strings)) else {
+        let Some(w) = self.work(n) else {
             return true;
         };
-        self.log(format!("hold #{n}: its text says {word} and links no attachment, so the cycle would be given none; attach the file or write out what it shows, before applying `tehas:ready`"));
-        false
+        match w.linked() {
+            None => {
+                self.log(format!(
+                    "hold #{n}: the site's list of its files could not be read; the start waits for the next poll"
+                ));
+                false
+            }
+            Some(true) => true,
+            Some(false) => {
+                let Some(word) = w.promised() else {
+                    return true;
+                };
+                self.log(format!("hold #{n}: its text says {word} and links no attachment, so the cycle would be given none; attach the file or write out what it shows, before applying `tehas:ready`"));
+                false
+            }
+        }
     }
 
     /// park_holds: a fresh label on the very body the last cycle parked on

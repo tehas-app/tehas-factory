@@ -535,10 +535,19 @@ fn no_schema(held: i64) -> Fail {
 }
 
 pub fn schema(conn: &Connection) -> Result<(), Fail> {
+    at_least(conn, db::SCHEMA_VERSION)
+}
+
+/// The schema this binary writes, or one `migrate` brings forward.
+fn migrable(conn: &Connection) -> Result<(), Fail> {
+    at_least(conn, db::OLDEST)
+}
+
+fn at_least(conn: &Connection, oldest: i64) -> Result<(), Fail> {
     let v: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .q()?;
-    if v == db::SCHEMA_VERSION {
+    if (oldest..=db::SCHEMA_VERSION).contains(&v) {
         Ok(())
     } else {
         Err(no_schema(v))
@@ -594,11 +603,29 @@ fn write_with<T>(
 /// A read with a bounded wait and no write, in one transaction so that every
 /// query of the verb sees the same snapshot.
 pub fn look<T>(home: &Path, f: impl FnOnce(&Connection) -> Result<T, Fail>) -> Result<T, Fail> {
+    look_with(home, schema, f)
+}
+
+/// `look`, for a row every schema `migrate` brings forward holds alike: an
+/// update that was cut before the migration reads it too. A newer store is
+/// refused by the open.
+pub fn look_before_migrate<T>(
+    home: &Path,
+    f: impl FnOnce(&Connection) -> Result<T, Fail>,
+) -> Result<T, Fail> {
+    look_with(home, migrable, f)
+}
+
+fn look_with<T>(
+    home: &Path,
+    judge: fn(&Connection) -> Result<(), Fail>,
+    f: impl FnOnce(&Connection) -> Result<T, Fail>,
+) -> Result<T, Fail> {
     let file = db::path(home);
     not_empty(&file)?;
     let conn = db::open_look(&file).map_err(crate::line)?;
     conn.execute_batch("BEGIN").q()?;
-    let done = schema(&conn).and_then(|()| f(&conn));
+    let done = judge(&conn).and_then(|()| f(&conn));
     match done {
         Ok(v) => {
             conn.execute_batch("COMMIT").q()?;

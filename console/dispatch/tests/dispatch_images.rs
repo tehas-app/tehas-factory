@@ -186,6 +186,43 @@ fn worded_body() -> String {
         .to_string()
 }
 
+/// A list of the issue's files that the site could not answer is never
+/// taken for an empty one: the poll runs and says which list it could not
+/// read, the start waits, and nothing is said on the issue.
+#[test]
+fn an_unread_list_of_its_files_holds_the_start_and_says_so() {
+    let site = tehas_ports::fake::World::new();
+    let (ready, asked) = ready_credit(&site);
+    let body = pictured_body();
+    let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+    list_pictured(&world);
+    let (w, served) = served_world_ask_faults(&world, "images-ask-unread", 1, Fault::Timeout);
+    bot_by_login(&w);
+    w.mesh_curl();
+    pin_ready(&w);
+    imaging(&w, &world, 1, json!(["text", "image"]));
+    let r = w.poll();
+    assert_eq!(r.rc, 0);
+    assert_eq!(started(&w), "");
+    has(
+        &r.out,
+        "hold #7: the site's list of its files could not be read; the start waits for the next poll",
+    );
+    lacks(&r.out, "its text links an attachment");
+    assert!(patched_of(&world, 7).is_empty(), "{:?}", world.wrote());
+    drop(served);
+}
+
+/// The site holds the pictured file of the laws' body as its own store's:
+/// the queue's ask answers with it, and the judge decides on the site's
+/// word, not on the text's shape.
+fn list_pictured(world: &tehas_ports::fake::World) {
+    assert!(world.list_file(
+        &tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+        &format!("{A}/0f3e-41")
+    ));
+}
+
 /// The site of a stopped #7: its park question with `boxes`, the word of
 /// `reply` an allowed account answered with, and its text. `pr` gives the
 /// issue the bot's pull request with one comment of alice's after the park.
@@ -253,6 +290,7 @@ fn an_issue_that_links_an_image_waits_while_the_model_does_not_answer_an_image()
     let (ready, asked) = ready_credit(&site);
     let body = pictured_body();
     let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+    list_pictured(&world);
     let (w, served) = served_world(&world, "images-unanswered", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -296,6 +334,7 @@ fn with_images_for_a_cycle_an_issue_that_links_one_starts_when_the_model_declare
     let (ready, asked) = ready_credit(&site);
     let body = pictured_body();
     let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+    list_pictured(&world);
     let (w, served) = served_world(&world, "images-on", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -365,6 +404,7 @@ fn an_issue_that_links_an_image_waits_while_the_model_does_not_declare_image_inp
         let (ready, asked) = ready_credit(&site);
         let body = pictured_body();
         let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+        list_pictured(&world);
         let (w, served) = served_world(&world, &format!("images-undeclared-{i}"), 1);
         bot_by_login(&w);
         w.mesh_curl();
@@ -393,6 +433,7 @@ fn the_model_is_asked_to_read_an_image_once_a_poll() {
         .ticket(7, |t| ready_ticket(7, &pic, &ready, &asked, t))
         .ticket(8, |t| ready_ticket(8, &pic, &ready, &asked, t))
         .ticket(9, |t| ready_ticket(9, "Words.", &ready, &asked, t));
+    list_pictured(&world);
     let (w, served) = served_world(&world, "images-once", 3);
     bot_by_login(&w);
     w.mesh_curl();
@@ -431,6 +472,7 @@ fn with_every_slot_taken_no_image_request_is_sent() {
 fn a_retry_of_an_issue_that_links_an_image_waits_for_a_model_that_reads_one_and_the_tick_stays() {
     let body = pictured_body();
     let world = parked_site(&body, &[" ", " "], "retry", false);
+    list_pictured(&world);
     let (w, served) = served_world(&world, "images-retry", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -507,6 +549,7 @@ fn a_retry_held_on_its_image_holds_that_issue_not_the_poll_the_next_ready_issue_
     // #7 stopped, held on its image; #8 ready beside it.
     let world = parked_on(site, &pic, &[" ", " "], "retry", false)
         .ticket(8, |t| ready_ticket(8, "Words.", &ready, &asked, t));
+    list_pictured(&world);
     let (w, served) = served_world(&world, "images-retry-next", 3);
     bot_by_login(&w);
     w.mesh_curl();
@@ -690,6 +733,7 @@ fn an_issue_that_links_an_attachment_waits_for_a_model_that_reads_one_under_eith
             "retry-text"
         };
         let world = parked_site(&body, &[" ", " ", " "], reply, false);
+        list_pictured(&world);
         let (w, served) = served_world(&world, &format!("images-either-{i}"), 1);
         bot_by_login(&w);
         w.mesh_curl();
@@ -736,6 +780,7 @@ fn an_issue_that_links_an_image_waits_while_the_sandbox_image_says_its_pi_rukas_
     let (ready, asked) = ready_credit(&site);
     let body = pictured_body();
     let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+    list_pictured(&world);
     let (w, served) = served_world(&world, "images-rukas-0", 1);
     bot_by_login(&w);
     w.mesh_curl();
@@ -759,6 +804,7 @@ fn an_image_that_reads_them_is_held_for_nothing_and_the_model_is_still_asked() {
     let (ready, asked) = ready_credit(&site);
     let body = pictured_body();
     let world = site.ticket(7, |t| ready_ticket(7, &body, &ready, &asked, t));
+    list_pictured(&world);
     let (w, served) = served_world(&world, "images-rukas-1", 1);
     bot_by_login(&w);
     w.mesh_curl();

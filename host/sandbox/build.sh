@@ -142,9 +142,11 @@ fi
 instance_file=$(tehas_instance_dir)/sandbox.Dockerfile
 # A host with an instance may follow another pi-rukas than its release names
 # (PI_RUKAS_FOLLOW in instance.env). Its settings are loaded and checked as
-# every command loads them, and a broken instance builds nothing.
+# every command loads them, and a broken instance builds nothing. Nor does one
+# that follows a pi-rukas this release has no image for.
 if [ -f "$(tehas_instance_dir)/instance.env" ]; then
   tehas_load || exit 78
+  tehas_require_instance_settings
 fi
 
 # The tracked recipe, the copy of it docker is handed (the only file this

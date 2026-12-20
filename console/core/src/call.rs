@@ -6,7 +6,9 @@
 use crate::exit;
 use regex::Regex;
 use serde_json::{json, Value};
+use std::ffi::OsStr;
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -68,7 +70,7 @@ pub fn run_input_closed(
     bound: Duration,
 ) -> Ran {
     run_capped(
-        program,
+        Path::new(program),
         args,
         input,
         Caps {
@@ -77,6 +79,60 @@ pub fn run_input_closed(
             ceiling: None,
         },
         &[],
+        true,
+    )
+}
+
+/// The pairs of text become the pairs of the child's environment.
+fn pairs<'a>(extra: &'a [(&str, &str)]) -> Vec<(&'a OsStr, &'a OsStr)> {
+    extra
+        .iter()
+        .map(|(k, v)| (k.as_ref(), v.as_ref()))
+        .collect()
+}
+
+/// The asker's start: a bounded call of a named program with its standard
+/// input closed, its answer and its cause piped for the reading, and the
+/// environment as it stands plus the caller's `extra`.
+pub fn run_bound(
+    program: &Path,
+    args: &[String],
+    bound: Duration,
+    extra: &[(&OsStr, &OsStr)],
+) -> Ran {
+    run_capped(
+        program,
+        args,
+        None,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: None,
+        },
+        extra,
+        false,
+    )
+}
+
+/// run_bound with the child's environment cleared and held to exactly
+/// `extra`: the ask of a caller that hands in its own environment, as the
+/// setup road hands its vars to the token command.
+pub fn run_bound_closed(
+    program: &Path,
+    args: &[String],
+    bound: Duration,
+    extra: &[(&OsStr, &OsStr)],
+) -> Ran {
+    run_capped(
+        program,
+        args,
+        None,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: None,
+        },
+        extra,
         true,
     )
 }
@@ -104,7 +160,7 @@ pub fn run_full(
     extra: &[(&str, &str)],
 ) -> Ran {
     run_capped(
-        program,
+        Path::new(program),
         args,
         input,
         Caps {
@@ -112,7 +168,7 @@ pub fn run_full(
             grace,
             ceiling: None,
         },
-        extra,
+        &pairs(extra),
         false,
     )
 }
@@ -130,11 +186,11 @@ struct Caps {
 /// is one. What comes past it is read and dropped, so the program is not
 /// held up.
 fn run_capped(
-    program: &str,
+    program: &Path,
     args: &[String],
     input: Option<&str>,
     caps: Caps,
-    extra: &[(&str, &str)],
+    extra: &[(&OsStr, &OsStr)],
     closed: bool,
 ) -> Ran {
     let ceiling = caps.ceiling;
@@ -144,7 +200,7 @@ fn run_capped(
     if closed {
         crate::attach_env::close(&mut cmd);
     }
-    if crate::forge::is_gh(program) {
+    if crate::forge::is_gh(&program.to_string_lossy()) {
         cmd.env(crate::forge::GH_NO_RETRY.0, crate::forge::GH_NO_RETRY.1);
     }
     for (k, v) in extra {
@@ -167,7 +223,7 @@ fn run_capped(
         return Ran {
             status: None,
             out: String::new(),
-            err: format!("{program} could not be run"),
+            err: format!("{} could not be run", program.display()),
             truncated: false,
             unread: false,
         };
@@ -289,7 +345,7 @@ pub fn run_input_bounded(
     ceiling: u64,
 ) -> Ran {
     run_capped(
-        program,
+        Path::new(program),
         args,
         input,
         Caps {
@@ -297,7 +353,7 @@ pub fn run_input_bounded(
             grace: GRACE,
             ceiling: Some(ceiling),
         },
-        extra,
+        &pairs(extra),
         false,
     )
 }

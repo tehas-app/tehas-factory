@@ -306,11 +306,27 @@ fn dispatch_lender(
         || {
             tehas_adapter_api::direct::lender(
                 tehas_core::features::release_entry_hosts(),
-                None,
+                dispatch_token(lookup),
                 &|why| eprintln!("tehas-dispatch: {why}, so the poll dials no host"),
             )
         },
     )
+}
+
+/// The poll's token half of the direct arm: the host's own row asked of
+/// the console of this host, through the one lender of the holder.
+fn dispatch_token(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    let program = tehas_core::token_ask::Program::of_this_host(lookup);
+    let ask = move || {
+        tehas_core::token_ask::whole_token(&program, tehas_core::token_ask::Row::Host, None)
+    };
+    Some(tehas_adapter_api::holder::lender(
+        Box::new(ask),
+        Box::new(|why| eprintln!("tehas-dispatch: {why}, so this call carries no token")),
+        Box::new(std::time::Instant::now),
+    ))
 }
 
 /// The operator's site the preflight kept, or the one refused outcome when
@@ -549,6 +565,145 @@ mod tests {
         let keys = dispatch_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
         assert!(keys.lend().is_none(), "the poll lends no token");
         assert_eq!(keys.scope(), None, "and stamps no scope");
+    }
+
+    /// A token of the laws: about 520 characters of a real shape,
+    /// holding dots, as the longest answers of the host are.
+    fn law_token() -> String {
+        let head = "eyJhbGci0iJzdGEi0IJyczI10iIsInR5cCI6IkpXVCJ9";
+        let body = "eyJpYXQiOjE3NjAwMDAwMDAsImV4cCI6MTc2MDAwMzYwMH0";
+        format!(
+            "{head}.{body}.{}",
+            "Z".repeat(520 - head.len() - body.len() - 2)
+        )
+    }
+
+    /// The console of the laws: it records each ask and answers with a
+    /// token of the laws. It stands under `libexec`, as install.sh puts
+    /// it, so the home whose kept folder holds the pair is this directory.
+    fn law_console(dir: &std::path::Path, body: &str) -> PathBuf {
+        let bin = dir.join("libexec/console");
+        std::fs::create_dir_all(bin.parent().expect("the folder of the console"))
+            .expect("the libexec folder is made");
+        tehas_core::testing::write_exe(&bin, format!("#!/bin/sh\n{body}\n"))
+            .expect("the law's console stands");
+        bin
+    }
+
+    /// A console body that records each ask, keeps the token and its true
+    /// end in the row's folder as the host's console does, and answers
+    /// with a token.
+    fn answer(record: &std::path::Path, kept: &std::path::Path) -> String {
+        let until = tehas_core::time::now() + 86400;
+        format!(
+            "mkdir -p '{}'\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' '{}' > '{}/token'\nprintf '%s\\n' '{}' > '{}/token.expires'\nprintf '%s\\n' '{}'",
+            kept.display(),
+            record.display(),
+            law_token(),
+            kept.display(),
+            until,
+            kept.display(),
+            law_token()
+        )
+    }
+
+    /// The direct arm lends the host's own row of the token command: the
+    /// record of the command shows the bare ask, adapter token with no
+    /// row word, and the entry's lender stands beside the token.
+    #[test]
+    fn the_direct_lender_lends_the_bare_row_of_the_token_command() {
+        let dir = tehas_core::testdir::TestDir::new("token-row");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let keys = dispatch_lender(&lookup(&[("TEHAS_CONSOLE_CMD", bin.to_str().unwrap())]))
+            .expect("the direct path lends the entry's hosts and the token");
+        let token = keys
+            .lend()
+            .expect("the token had under the host row is lent");
+        assert_eq!(
+            token.secret.expose(),
+            law_token(),
+            "the very token of the law"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&record)
+                .expect("the command said what it was asked")
+                .trim(),
+            format!("{} tehasbot adapter-token", bin.display()),
+            "the bare ask, no row word"
+        );
+        assert_eq!(
+            keys.scope(),
+            None,
+            "the entry's lender still stamps no scope"
+        );
+        assert_eq!(
+            keys.resolved(Some(std::time::Duration::ZERO)),
+            Vec::new(),
+            "and answers past its time"
+        );
+    }
+
+    /// A refused token stops no poll that needs none: with the command
+    /// refusing, the lender is simply none of token, the entry's lender
+    /// still composes, and the path that needs no credential stands
+    /// unheld.
+    #[test]
+    fn a_refused_token_stops_no_poll_that_needs_none() {
+        let dir = tehas_core::testdir::TestDir::new("token-refused");
+        let bin = law_console(&dir, "echo 'the key is gone' >&2\nexit 78");
+        let keys = dispatch_lender(&lookup(&[("TEHAS_CONSOLE_CMD", bin.to_str().unwrap())]))
+            .expect("a refused token still gives the entry's lender");
+        assert!(
+            keys.lend().is_none(),
+            "the host sends what needs no credential as it does today"
+        );
+        assert_eq!(
+            keys.scope(),
+            None,
+            "and the poll is not stopped at the open"
+        );
+    }
+
+    /// The whole law of the direct arm: a copy of this law binary beside
+    /// its own console, both test names unset, lends the token of that console.
+    #[test]
+    fn the_direct_lender_lends_the_console_beside_the_running_program() {
+        let dir = tehas_core::testdir::TestDir::new("token-beside");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let child = dir.join("libexec/law-child");
+        tehas_core::testing::copy_exe(std::env::current_exe().unwrap(), &child).expect("a copy");
+        let out = dir.join("found");
+        let ran = std::process::Command::new(&child)
+            .args(["--exact", "tests::the_child_lends_beside_it"])
+            .env("TEHAS_DISPATCH_LAW_CHILD", &out)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        assert!(ran.status.success(), "the child law ran to its end");
+        let spoke = std::fs::read_to_string(&out).expect("the child spoke");
+        let kept = std::fs::read_to_string(&record).expect("the ask was kept");
+        let tok = law_token();
+        let cmd = bin.display().to_string();
+        let want = format!("{tok}|{cmd} tehasbot adapter-token");
+        assert_eq!(format!("{}|{}", spoke.trim(), kept.trim()), want, "one ask");
+    }
+
+    /// The child's half, run by the law above: lends from the console beside it.
+    #[test]
+    fn the_child_lends_beside_it() {
+        let out = match std::env::var("TEHAS_DISPATCH_LAW_CHILD") {
+            Ok(o) if !o.is_empty() => o,
+            _ => return,
+        };
+        let keys = dispatch_lender(&lookup(&[])).expect("the direct path lends");
+        let token = keys.lend().expect("the console beside the program answers");
+        let _ = std::fs::write(&out, token.secret.expose());
     }
 
     /// The argv table of the command: `poll --once` is the one pass, the

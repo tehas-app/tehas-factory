@@ -22,7 +22,7 @@ mkdir -p "$T/etc/systemd/system"
 T_ENV=(T_IN_TEST=1 T_SLICE=1 BOOTSTRAP_ETC="$T/etc")
 t_run "$install --check"
 t_eq "$t_rc" 1
-t_contains "$t_out" "Slice:        MISSING (sudo ./bootstrap.sh slice)"
+t_contains "$t_out" "Slice:        MISSING. Root's step:"
 t_contains "$t_out" "Installed:    OK"
 
 t_case "--check says OK for the slice file this checkout ships, and exits 0"
@@ -48,17 +48,17 @@ t_case "--check names a slice file that differs, and exits 1"
 echo "MemoryMax=10%" >>"$T/etc/systemd/system/tehas.slice"
 t_run "$install --check"
 t_eq "$t_rc" 1
-t_contains "$t_out" "Slice:        DIFFERS (sudo ./bootstrap.sh slice)"
+t_contains "$t_out" "Slice:        DIFFERS. Root's step:"
 t_contains "$t_out" "Installed:    OK"
 
 t_case "a real run notes a slice that differs or is missing, and installs no slice"
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "note: $T/etc/systemd/system/tehas.slice differs from host/slice/tehas.slice in this checkout (sudo ./bootstrap.sh slice)"
+t_contains "$(grep -A3 "^note: $T/etc/systemd/system/tehas.slice differs from host/slice/tehas.slice in this checkout. Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh slice"
 rm "$T/etc/systemd/system/tehas.slice"
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "note: $T/etc/systemd/system/tehas.slice is missing (sudo ./bootstrap.sh slice)"
+t_contains "$t_out" "note: $T/etc/systemd/system/tehas.slice is missing. Root's step:"
 t_eq "$(find "$T/etc" -type f | wc -l)" 0
 t_eq "$(installed_files | grep -c tehas.slice)" 0
 

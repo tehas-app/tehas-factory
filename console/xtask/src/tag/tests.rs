@@ -558,6 +558,7 @@ impl Remote {
         // that wants a refusal takes one away or spoils one.
         r.write("up/.tehas/riphub-neutral.proof", PROOF_OK);
         r.write("up/.tehas/riphub-live-ledger.tsv", LEDGER_OK);
+        r.write("up/.tehas/riphub-live-ledger-industry.tsv", INDUSTRY_OK);
         r.write("up/.tehas/riphub-count.max", "0\n");
         r.write("up/.tehas/riphub-red.list", "# nothing red\n");
         r.write("up/console/Cargo.toml", WORKSPACE_OK);
@@ -2422,12 +2423,14 @@ use super::riphub::{built_in_held, ledger_gap, proof_fault, red_list_refusal, wo
 /// the day sits far in the past.
 const PROOF_OK: &str = "fixture=plain-component\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nhost=gate-host\nday=2026-01-01\n";
 const LEDGER_OK: &str = "method\tfirst_served_day\nsite.open\t2026-01-02\n";
+const INDUSTRY_OK: &str = "method\tfirst_served_day\nsite.configure-instance\t2026-01-02\n";
 const WORKSPACE_OK: &str = "[workspace]\nmembers = [\"core\", \"xtask\"]\n";
 /// The same workspace while measure 1 is unmet.
 const WORKSPACE_HELD: &str = "[workspace]\nmembers = [\"core\", \"github\", \"xtask\"]\n";
-const GATE_FILES: [&str; 5] = [
+const GATE_FILES: [&str; 6] = [
     ".tehas/riphub-neutral.proof",
     ".tehas/riphub-live-ledger.tsv",
+    ".tehas/riphub-live-ledger-industry.tsv",
     ".tehas/riphub-count.max",
     ".tehas/riphub-red.list",
     "console/Cargo.toml",
@@ -2480,6 +2483,36 @@ fn a_beta_is_tagged_with_the_proof_and_the_ledger_held() {
     let (status, heard) = r.tag(&["--major", "--pre", "beta"]);
     assert_eq!(status, 0, "{heard}");
     assert!(r.tags().contains("v1.0.0-beta.1"), "{heard}");
+}
+
+#[test]
+fn a_beta_is_tagged_while_the_industry_rows_stand_undated() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-live-ledger-industry.tsv",
+        "method\tfirst_served_day\nsite.configure-instance\t\nsite.realms\t\n",
+    );
+    r.commit("the industry rows wait for their beta");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v1.0.0-beta.1"), "{heard}");
+}
+
+#[test]
+fn an_rc_is_refused_while_an_industry_row_lacks_its_day() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-live-ledger-industry.tsv",
+        "method\tfirst_served_day\nsite.undated\t\n",
+    );
+    r.commit("one industry row waits");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, ".tehas/riphub-live-ledger-industry.tsv");
+    says(&heard, "site.undated");
+    assert_eq!(r.tags(), "v0.1.0");
 }
 
 #[test]
@@ -2566,19 +2599,53 @@ fn the_fixture_proof_is_refused_with_the_reason_of_its_shape() {
 
 #[test]
 fn the_live_ledger_is_refused_while_a_row_lacks_its_day() {
-    assert!(ledger_gap(Some(LEDGER_OK.to_string())).is_none());
+    let gap = |t: &str| ledger_gap(LEDGER_PATH, Some(t.to_string())).unwrap();
+    assert!(ledger_gap(LEDGER_PATH, Some(LEDGER_OK.to_string())).is_none());
     says(
-        &ledger_gap(None).unwrap(),
+        &ledger_gap(LEDGER_PATH, None).unwrap(),
         "no .tehas/riphub-live-ledger.tsv",
     );
     says(
-        &ledger_gap(Some("method\tfirst_served\n".to_string())).unwrap(),
+        &gap("method\tfirst_served\n"),
         "does not start with its header line",
     );
     says(
-        &ledger_gap(Some("method\tfirst_served_day\na.one\t\n".to_string())).unwrap(),
+        &gap("method\tfirst_served_day\na.one\t\n"),
         "1 row without a first served day, starting with a.one",
     );
+}
+
+const LEDGER_PATH: &str = ".tehas/riphub-live-ledger.tsv";
+const LEDGER_INDUSTRY_PATH: &str = ".tehas/riphub-live-ledger-industry.tsv";
+/// The 120 methods the live ledger holds today, sorted: the two ledger
+/// files together are exactly these, by name, none twice.
+const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.archive code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports site.configure-instance site.mark-name site.meter site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.stop-waiting ticket-writes.take-reports ticket-writes.unmark ticket-writes.wait-on tickets.closed-since tickets.count tickets.delta tickets.filed-by tickets.find-marked tickets.history tickets.kinds tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
+
+/// The method names of one live ledger file of the repository, after its header.
+fn ledger_rows(path: &str) -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = fs::read_to_string(root.join(path)).unwrap();
+    text.lines()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split('\t').next().unwrap_or(l).to_string())
+        .collect()
+}
+
+#[test]
+fn no_ledger_row_stands_in_both_ledger_files() {
+    let factory = ledger_rows(LEDGER_PATH);
+    let industry = ledger_rows(LEDGER_INDUSTRY_PATH);
+    assert_eq!((factory.len(), industry.len()), (79, 41));
+    assert!(factory.iter().all(|m| !industry.contains(m)));
+}
+
+#[test]
+fn the_two_ledger_files_together_hold_the_120_methods_of_today() {
+    let mut all = ledger_rows(LEDGER_PATH);
+    all.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
+    all.sort();
+    assert_eq!(all.join(" "), LEDGER_NAMES);
 }
 
 #[test]

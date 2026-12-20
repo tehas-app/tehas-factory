@@ -25,7 +25,7 @@ use crate::ids::opaque;
 /// What a handle met.
 pub trait Reports {
     /// The reports since the last take.
-    fn take_reports(&mut self) -> Vec<Report>;
+    fn take_reports(&mut self) -> Got<Vec<Report>>;
 }
 
 /// People, of one realm.

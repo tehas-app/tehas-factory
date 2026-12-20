@@ -5,7 +5,8 @@
 # each step prints one status line, so the ledger can be read from the
 # run's record afterwards.
 #
-#   scripts/riphub-live-run.sh [--ledger <file>] [--rehearse-withdrawal]
+#   scripts/riphub-live-run.sh [--ledger <file>] [--record <child-file>]
+#       [--record <unit-file>] [--rehearse-withdrawal]
 #       <release-tarball> <host-user> <working-root>
 #
 # The steps, in order: a clean install of the release under test (the
@@ -37,24 +38,38 @@
 # The run's record is tehas-live-run/status.tsv in the working root, one
 # line per step: day, number, name, status, reason.
 #
-# The ledger (.tehas/riphub-live-ledger.tsv) is one row per port method a
-# core calls, the methods of the site interface as the adapter host
-# (api/adapter/adapter.wit) stands on this branch: a method name and the
-# day it was first served live, empty until it has been. A step that
-# served marks the day on its methods; a method the ledger does not hold
-# yet gets its row appended.
+# The ledger (.tehas/riphub-live-ledger.tsv) is one row per port method a core calls, the
+# methods of the site interface as the adapter host (api/adapter/adapter.wit) stands on this
+# branch: a method name and the day it was first served live, empty until it has been. A step
+# that served marks the day on its methods; a method the ledger does not hold is left out,
+# never appended: the rows are the gate's own, not the run's. The rows of the calls that only
+# the industry makes live in .tehas/riphub-live-ledger-industry.tsv, dated by the industry's
+# own proof run, never by this script.
+#
+# With --record the steps hold TEHAS_LIVE_CALLS with the record's path,
+# the record off without it, and after each step the run reads that file
+# and its turn .1, dating a method only from a good line. A named record
+# may stand missing while the run goes; after the last step both named
+# files must be there and readable, else the run refuses by name. --record may
+# stand twice, the second the unit record of the adapter host's system
+# unit, readable here by the person's care: the run LOOKS at its word
+# and stops, exit 64 with the person's BEFORE and AFTER blocks apart; the
+# unit must stand before the run, which sudo ./bootstrap.sh plugins does.
+# The run is started by the host user: a start by any other stops at 64
+# and names who must start it.
 #
 # Usage: scripts/riphub-live-run.sh <release-tarball> <host-user> <working-root>
-# Exit: 0 when every step served, 1 when a step refused, 64 bad usage or a
-# bad argument.
+# Exit: 0 when every step served, 1 when a step refused or a named record
+# stands missing at the end, 64 bad usage, a bad argument or a foreign starter.
 set -uo pipefail
 
 usage() {
-  echo "usage: scripts/riphub-live-run.sh [--ledger <file>] [--rehearse-withdrawal] <release-tarball> <host-user> <working-root>" >&2
+  echo "usage: scripts/riphub-live-run.sh [--ledger <file>] [--record <child-file>] [--record <unit-file>] [--rehearse-withdrawal] <release-tarball> <host-user> <working-root>" >&2
   exit 64
 }
 
 ledger=""
+record="" ad_record=""
 rehearse=0
 pos=()
 while [ "$#" -gt 0 ]; do
@@ -62,6 +77,11 @@ while [ "$#" -gt 0 ]; do
     --ledger)
       [ "$#" -ge 2 ] || usage
       ledger=$2
+      shift 2
+      ;;
+    --record)
+      [ "$#" -ge 2 ] || usage
+      if [ -z "$record" ]; then record=$2; elif [ -z "$ad_record" ]; then ad_record=$2; else usage; fi
       shift 2
       ;;
     --rehearse-withdrawal)
@@ -93,6 +113,10 @@ id -u "$host_user" >/dev/null 2>&1 || {
   echo "riphub-live-run: no such host user: $host_user" >&2
   exit 64
 }
+[ "$(id -un)" = "$host_user" ] || {
+  echo "riphub-live-run: the run must be started by the host user $host_user: start it as $host_user, not as $(id -un)" >&2
+  exit 64
+}
 [ -d "$root" ] || {
   echo "riphub-live-run: no working root at $root" >&2
   exit 64
@@ -105,7 +129,8 @@ root=$(cd "$root" && pwd)
 # Anything already in the root must be this script's own: a second run
 # redoes its steps, a foreign tree in the root is refused rather than used.
 while IFS= read -r entry; do
-  [ "$entry" = tehas-live-run ] || {
+  [ "$entry" = tehas-live-run ] || [ "$entry" = instance ] ||
+    [ "$entry" = upgrade-21 ] || {
     echo "riphub-live-run: the working root $root is not empty (it holds $entry)" >&2
     exit 64
   }
@@ -140,6 +165,7 @@ overall=0
 report() {
   local n=$1 name=$2 status=$3 reason=$4 marker=0 line m day=
   shift 4
+  read_record
   [ "$status" = refused ] && marker=1
   line="live-run: step $n $name status=$status marker=$marker"
   if [ "$status" = served ]; then
@@ -162,27 +188,61 @@ report() {
   done
 }
 
-# mark_ledger <method> <day>: fill the day on the method's row, or append
-# the row. A day already in stays: the ledger keeps the first day served.
-# The rewrite works on a temporary file inside the working root; a failed
-# rewrite leaves nothing behind and the method keeps its empty day, which
-# fails the run rather than pretending.
+# mark_ledger <method> <day>: fill the day on the method's row. A method
+# the ledger does not hold is left out: the script stamps rows the ledger
+# holds and nothing else. A day already in stays: the ledger keeps the
+# first day served. The rewrite works on a temporary file inside the
+# working root; a failed rewrite leaves nothing behind and the method
+# keeps its empty day, which fails the run rather than pretending.
 mark_ledger() {
   local m=$1 day=$2
   [ -n "$ledger" ] || return 0
+  grep -qF "$(printf '%s\t' "$m")" "$ledger" 2>/dev/null || return 0
   local tmp=$work/ledger.tmp.$$
-  if grep -qF "$(printf '%s\t' "$m")" "$ledger" 2>/dev/null; then
-    if awk -v m="$m" -v d="$day" -F'\t' -v OFS='\t' '$1 == m && $2 == "" { $2 = d } { print }' \
-      "$ledger" >"$tmp"; then
-      mv "$tmp" "$ledger"
-    else
-      rm -f "$tmp"
-      echo "riphub-live-run: the ledger $ledger could not be rewritten: $m keeps its empty day" >&2
-      overall=1
-    fi
+  if awk -v m="$m" -v d="$day" -F'\t' -v OFS='\t' '$1 == m && $2 == "" { $2 = d } { print }' \
+    "$ledger" >"$tmp"; then
+    mv "$tmp" "$ledger"
   else
-    printf '%s\t%s\n' "$m" "$day" >>"$ledger"
+    rm -f "$tmp"
+    echo "riphub-live-run: the ledger $ledger could not be rewritten: $m keeps its empty day" >&2
+    overall=1
   fi
+}
+
+# read_record: the file and its turn. A good line dates its method's row
+# with its own day; the rest mark nothing.
+read_record() {
+  [ -n "$record" ] || return 0
+  local f time port method _caller outcome rest day
+  for f in "$record" "$record.1" "$ad_record" "$ad_record.1"; do
+    [ -r "$f" ] || continue
+    while IFS=$'\t' read -r time port method _caller outcome rest; do
+      day=
+      if [ "$outcome" = ok ]; then
+        day=$(date -u -d "@$time" +%F 2>/dev/null) || continue
+      fi
+      mark_ledger "$port.$method" "$day"
+    done <"$f"
+  done
+}
+
+# unit_record_watch: the adapter host is a system unit of its own user,
+# changeable only by the person who holds the host, so the run only
+# LOOKS, without sudo; without the word it prints the person's commands.
+unit_record_watch() {
+  local unit env conf unit_user
+  unit=$(systemctl list-units --type=service --all --plain --no-legend 'tehas-ad-*.service' 2>/dev/null | head -n1 | awk '{print $1}')
+  [ -n "$unit" ] || { echo "riphub-live-run: the host holds no adapter host unit to ask" >&2; return 1; }
+  env=$(systemctl show "$unit" -p Environment --value 2>/dev/null)
+  case $env in *TEHAS_LIVE_CALLS=*) return 0 ;; esac
+  unit_user=$(systemctl show "$unit" -p User --value 2>/dev/null)
+  [ -n "$unit_user" ] || { echo "riphub-live-run: the unit $unit answers no User to ask: nothing printed" >&2; return 1; }
+  conf=/etc/systemd/system/$unit.d/tehas-live-run-record.conf
+  echo "riphub-live-run: the unit $unit carries no TEHAS_LIVE_CALLS: the person who holds the host runs these lines BEFORE this script, the record file made ready for the unit to write and this run to read:" >&2
+  printf 'mkdir -p %s\ninstall -d -m 0750 -o %s -g %s %s\ninstall -m 0640 -o %s -g %s /dev/null %s\ncat > %s <<EOF\n[Service]\nEnvironment=TEHAS_LIVE_CALLS=%s\nReadWritePaths=%s\nEOF\nsystemctl daemon-reload\nsystemctl restart %s\n' "${conf%/*}" "$unit_user" "$(id -gn "$host_user" 2>/dev/null)" "${ad_record%/*}" "$unit_user" "$(id -gn "$host_user" 2>/dev/null)" "$ad_record" "$conf" "$ad_record" "${ad_record%/*}" "$unit" >&2
+  echo "riphub-live-run: and these lines AFTER the run, which take the drop-in away alone and leave the record in place:" >&2
+  printf 'rm -f %s\nsystemctl daemon-reload\nsystemctl restart %s\n' "$conf" "$unit" >&2
+  return 1
 }
 
 # run_as <dir-as-home> <command...>: run one installed program as the host
@@ -190,9 +250,11 @@ mark_ledger() {
 run_as() {
   local as_home=$1
   shift
-  sudo -n -u "$host_user" env -i HOME="$as_home" \
+  local -a word=()
+  [ -z "$record" ] || word=("TEHAS_LIVE_CALLS=$record")
+  env -i HOME="$as_home" \
     PATH="$tehas_home/bin:/usr/local/bin:/usr/bin:/bin" \
-    TEHAS_HOME="$tehas_home" "$@"
+    TEHAS_HOME="$tehas_home" "${word[@]}" "$@"
 }
 
 step1_clean_install() {
@@ -223,10 +285,6 @@ step1_clean_install() {
     report 1 clean_install refused "no instance prepared at $instance: the proof seat puts one there first"
     return
   }
-  if ! sudo -n -u "$host_user" true 2>/dev/null; then
-    report 1 clean_install refused "cannot run as $host_user without a password: the live host must let this run reach the host user"
-    return
-  fi
   if ! {
     mkdir -p "$home/.config/tehas" &&
       printf '%s\n' "$instance" >"$home/.config/tehas/instance-dir"
@@ -240,6 +298,8 @@ step1_clean_install() {
     report 1 clean_install refused "the release's install.sh failed as $host_user"
   fi
 }
+
+if [ -n "$ad_record" ]; then unit_record_watch || exit 64; fi
 
 served1=0
 step1_clean_install && [ "$(awk -F'\t' '$2 == 1 && $4 == "served"' "$work/status.tsv" | wc -l)" != 0 ] && served1=1
@@ -256,7 +316,7 @@ step2_setup_wizard() {
   # The wizard reads its prompts from the operator's tty; the proof seat
   # sits at it while this runs.
   if run_as "$home" "$tehas_home/bin/tehas" setup; then
-    report 2 setup-wizard served "" site.configure-instance identity.sign-in-link
+    report 2 setup-wizard served "" site.configure-instance
   else
     report 2 setup-wizard refused "tehas setup did not finish"
   fi
@@ -273,7 +333,7 @@ step3_sign_in() {
   # The installed program's own signed-in read of the product: this is the
   # script's only way to the code host, and it goes through the console.
   if run_as "$home" "$tehas_home/bin/tehas" check-product; then
-    report 3 sign-in served "" identity.me identity.account-by-login identity.standing identity.is-organisation
+    report 3 sign-in served "" identity.me identity.account-by-login identity.standing
   else
     report 3 sign-in refused "the installed program could not read the product signed in (the credential port is not in yet at the alpha stage)"
   fi
@@ -302,7 +362,7 @@ step4_full_chain() {
   report 4 full-chain served "" \
     tickets.list tickets.ticket tickets.notes tickets.history tickets.delta \
     board.open-work board.open-changes board.work-item \
-    code-host.facts code-host.changes code-host.change code-host.branch-checks code-host.checks code-host.remote
+    code-host.facts code-host.changes code-host.change code-host.branch-checks code-host.remote
 }
 
 step4_full_chain
@@ -344,7 +404,7 @@ step7_upgrade_21() {
   }
   if run_as "$home" "$upgrade_dir/bin/tehas" update; then
     # The same public reads bring a 2.1 host up to the release under test.
-    report 7 upgrade-from-2.1 served "" code-host.tags code-host.release code-host.download
+    report 7 upgrade-from-2.1 served "" code-host.download
   else
     report 7 upgrade-from-2.1 refused "the 2.1 install could not update to the release under test"
   fi
@@ -376,6 +436,12 @@ step8_withdrawal_rehearsal() {
 }
 
 step8_withdrawal_rehearsal
+
+read_record
+for f in "$record" "$ad_record"; do
+  [ -n "$f" ] || continue
+  [ -r "$f" ] || { echo "riphub-live-run: the run refuses: the named record $f is not there to be read" >&2; overall=1; }
+done
 
 refused=$(awk -F'\t' '$4 == "refused"' "$work/status.tsv" | wc -l)
 echo "live-run: $refused step(s) refused of 8, record at $work/status.tsv"

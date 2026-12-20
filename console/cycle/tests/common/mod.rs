@@ -813,7 +813,7 @@ impl World {
             tries: 3,
             retry_wait: std::time::Duration::ZERO,
             bound: std::time::Duration::from_secs(10),
-            grace: std::time::Duration::ZERO,
+            again: None,
             workdir: tehas_cycle::host::workdir_with(&start, &env),
         };
         let (written, logged) = tehas_cycle::after::holding(|| {
@@ -1095,6 +1095,117 @@ impl World {
             .unwrap_or_default();
         v.sort();
         v
+    }
+
+    /// A cycle of #7 as the binary makes it, `world` served to it on sockets
+    /// of its own, and the writes the site took, as [`said`] says them. A
+    /// later cycle of the case is given a world of its own.
+    pub fn run_on(&mut self, world: &tehas_ports::fake::World) -> (Run, String) {
+        let site = Arc::new(tehas_ports::fake::FakeSite::new(world));
+        let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+        let (name, dir) = served.env();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        let before = self.env.len();
+        self.env(name, &dir.to_string_lossy());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        self.env(tehas_core::features::TEST_VAR, "adapter");
+        let r = self.run7();
+        self.env.truncate(before);
+        let wrote: Vec<_> = world.wrote().into_iter().map(|x| x.what).collect();
+        (r, said(&wrote))
+    }
+
+    /// The mark tehas work leaves on the directory of its workspaces.
+    pub fn mark_workspaces(&self) {
+        let work = self.home.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(".tehas-workspaces"), "").unwrap();
+    }
+
+    /// The later runs of this world answered by `world` in place of the
+    /// harness's own: the sockets, which stay bound while they are held, and
+    /// the site behind them, whose asked log holds every call.
+    pub fn serves(
+        &mut self,
+        world: &tehas_ports::fake::World,
+    ) -> (
+        tehas_adapter_api::serve::Served,
+        Arc<tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>>,
+    ) {
+        let site = Arc::new(tehas_ports::fake::Faulty::new(
+            tehas_ports::fake::FakeSite::new(world),
+        ));
+        let served =
+            tehas_adapter_api::serve::Served::temp(site.clone()).expect("the sockets bind");
+        let (name, dir) = served.env();
+        self.env(name, &dir.to_string_lossy());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        self.env(tehas_core::features::TEST_VAR, "adapter");
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        (served, site)
+    }
+
+    /// Every later run answered by `world` served on the sockets, its calls
+    /// faulted as `wrap` arms them: the launched cycle's own asks and writes
+    /// stand in the log of what comes back.
+    pub fn stand_on(
+        &mut self,
+        world: &tehas_ports::fake::World,
+        wrap: impl FnOnce(Faulted) -> Faulted,
+    ) -> SiteStand {
+        let site = Arc::new(wrap(Faulted::new(tehas_ports::fake::FakeSite::new(world))));
+        let served =
+            tehas_adapter_api::serve::Served::temp(site.clone()).expect("the sockets bind");
+        let (name, dir) = served.env();
+        self.env(name, &dir.to_string_lossy());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        self.env(tehas_core::features::TEST_VAR, "adapter");
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        SiteStand {
+            world: world.clone(),
+            site,
+            _served: served,
+        }
+    }
+}
+
+/// The fake with faults armed over it.
+pub type Faulted = tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>;
+
+/// The site a launched cycle runs on, served while this stands.
+pub struct SiteStand {
+    pub world: tehas_ports::fake::World,
+    pub site: Arc<Faulted>,
+    _served: tehas_adapter_api::serve::Served,
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+impl SiteStand {
+    /// The method of every call the site was asked, in order.
+    pub fn ops(&self) -> Vec<tehas_ports::fake::Op> {
+        self.site.asked().into_iter().map(|c| c.op).collect()
+    }
+
+    /// How many calls of `op` the site was asked.
+    pub fn count(&self, op: tehas_ports::fake::Op) -> usize {
+        self.ops().into_iter().filter(|o| *o == op).count()
+    }
+
+    /// The writes the site was sent, taken or not, as `said` says them.
+    pub fn sent(&self) -> String {
+        let writes: Vec<_> = self
+            .site
+            .asked()
+            .into_iter()
+            .filter_map(|c| c.write)
+            .collect();
+        said(&writes)
+    }
+
+    /// The writes the site took, as `said` says them.
+    pub fn wrote(&self) -> String {
+        let writes: Vec<_> = self.world.wrote().into_iter().map(|w| w.what).collect();
+        said(&writes)
     }
 }
 
@@ -1416,15 +1527,19 @@ pub fn fixture_site() -> tehas_cycle::facts::ReportSite {
     ))))
 }
 
+/// The host's clock for a site, read anew at each write: a journal row's
+/// time is the host's, and a note is looked for since its send.
+fn host_clock() -> tehas_ports::fake::Clock {
+    tehas_ports::fake::Clock::following(|| tehas_ports::At::new(tehas_core::time::now()))
+}
+
 /// The site the report writes to in process: issue 7, running, and the bot's
 /// pull requests #9 and #347 of the cases.
 #[allow(dead_code)] // each test file uses a part of this module
 pub fn site() -> tehas_ports::fake::World {
     use tehas_ports::{Mark, State};
-    // The site's clock reads the host's, as a journal row's time is the host's.
-    let now = tehas_ports::At::new(tehas_core::time::now());
     tehas_ports::fake::World::new()
-        .on_clock(tehas_ports::fake::Clock::new(now))
+        .on_clock(host_clock())
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))
@@ -1444,9 +1559,8 @@ pub fn site_of(w: &World) -> tehas_ports::fake::World {
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v["body"].as_str().map(str::to_string));
     let markers = w.ticket_markers.borrow().clone();
-    let now = tehas_ports::At::new(tehas_core::time::now());
     tehas_ports::fake::World::new()
-        .on_clock(tehas_ports::fake::Clock::new(now))
+        .on_clock(host_clock())
         .ticket(7, |t| {
             let mut t = t
                 .title("Install.sh checks the instance env")

@@ -161,10 +161,12 @@ pub enum Rule {
     /// address literal and a port that is not the dashboard's or the
     /// router's.
     GateAddress,
-    /// A selector (`features::Shape::Selector`): unset or empty runs the
-    /// default the release names, and the one name of that default, read
-    /// from the release's default entries, is the only value it takes.
-    /// Values are only added within 2.x, and one taken never changes meaning.
+    /// A selector (`features::Shape::Selector`): a value that names
+    /// nothing runs the default the release names, and the one name of
+    /// that default, read from the release's default entries, is the only
+    /// other value it takes. [`selector_names_nothing`] holds what names
+    /// nothing. Values are only added within 2.x, and one taken never
+    /// changes meaning.
     Selector,
     /// The adapter's upstream: `https://`, a host name in lower case and an
     /// optional port, nothing after them and no IP address. The word it
@@ -985,13 +987,24 @@ fn clean_dirs(v: &str) -> Result<(), String> {
 const SELECTED_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
 const SELECTED_PIN: &str = include_str!("../../../../api/adapter/component.pin");
 
+/// Whether a selector's value names nothing: unset and empty select the
+/// default the release names, and `off` and `0` are the words the 2.0
+/// manual wrote for that default. 2.1.0 refused them and stopped every
+/// command of an instance that had copied the documented line, so they
+/// load as unset (tehas-app/tehas-factory#5110). The one decision every
+/// reader of a selector takes: the load, the feature registry and the
+/// row's wiring beside the rule answer here.
+pub fn selector_names_nothing(v: &str) -> bool {
+    v.is_empty() || switch(v) == Some(false)
+}
+
 /// What a selector says to each value it refuses: the one plugin name of
 /// the default it runs is taken, any other text refuses with a line naming
-/// it. The name is the entry's own, not its label for the screen. Empty is
-/// taken before the entries are read, so a load of an empty setting never
-/// reaches them.
+/// it. The name is the entry's own, not its label for the screen. A value
+/// that names nothing is taken before the entries are read, so a load of
+/// such a setting never reaches them.
 fn selector(v: &str) -> Result<(), String> {
-    if v.is_empty() {
+    if selector_names_nothing(v) {
         return Ok(());
     }
     let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)?;
@@ -1049,7 +1062,7 @@ mod tests {
 
     #[test]
     fn a_login_is_letters_digits_and_dashes_not_led_by_one() {
-        for good in ["janit", "a", "tehas-app", "a-", "A1-b2"] {
+        for good in ["acme-dev", "a", "tehas-app", "a-", "A1-b2"] {
             assert!(is_login(good), "{good}");
         }
         for bad in ["", "-a", "a_b", "a.b", "a b", "a[bot]", "ä"] {
@@ -1120,7 +1133,7 @@ mod tests {
 
     #[test]
     fn the_owner_is_one_person_and_never_a_bot() {
-        takes("TEHAS_ASSIGNEE", "janit");
+        takes("TEHAS_ASSIGNEE", "acme-dev");
         for bad in ["acme-app[bot]", "a b", "-a", "alice bob", "a;b"] {
             refuses("TEHAS_ASSIGNEE", bad, LOGIN_OWNER);
         }
@@ -1363,11 +1376,18 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_selector_takes_empty_and_the_default_name_alone() {
+    fn the_adapter_selector_takes_the_words_that_name_nothing_and_the_default_name_alone() {
         let row = TABLE.iter().find(|s| s.name == "TEHAS_ADAPTER").unwrap();
         assert!(row.when == When::Given && row.default.is_none());
         assert_eq!(words("TEHAS_ADAPTER"), None);
         takes("TEHAS_ADAPTER", "");
+        // The words the 2.0 manual wrote for the default are no value: an
+        // instance that copied the documented line keeps running
+        // (tehas-app/tehas-factory#5110).
+        for value in ["off", "0"] {
+            takes("TEHAS_ADAPTER", value);
+            assert!(selector_names_nothing(value), "{value}");
+        }
         // The one value is the plugin name the release's default entries
         // carry, the entry's own word, never the label it shows a screen.
         let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)
@@ -1382,9 +1402,7 @@ mod tests {
         // setting takes. Choosing the default is empty: both run it.
         for value in [
             "on",
-            "off",
             "1",
-            "0",
             "builtin",
             "built-in",
             "default",

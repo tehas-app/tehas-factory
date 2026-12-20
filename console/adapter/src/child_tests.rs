@@ -17,12 +17,67 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::AdapterSite;
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{self as p, RepoName};
+use tehas_ports::{self as p, Credentials, RepoName};
 
 use super::*;
+
+/// The child's desk for the laws that ask nothing of the credential
+/// port: the answer the child gave before it held a desk of its own,
+/// so these laws keep their ends.
+struct NoDesk;
+
+impl CredentialHost for NoDesk {
+    fn credential(
+        &self,
+        _socket: Socket,
+        _method: tehas_adapter_api::credential::Method,
+        _args: &tehas_adapter_api::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<p::At>,
+        _desk: &Desk,
+    ) -> Result<tehas_adapter_api::frame::Item, p::Outcome> {
+        Err(p::Outcome::Forbidden)
+    }
+}
+
+/// The child's desk for the law that asks the port: it answers the
+/// owner question as the child's own desk answers it, so the law holds
+/// the routing of the frame to the desk and not the desk's own road to
+/// the code host, which the staged law and the host's own laws hold.
+struct AskingDesk;
+
+impl CredentialHost for AskingDesk {
+    fn credential(
+        &self,
+        _socket: Socket,
+        method: tehas_adapter_api::credential::Method,
+        _args: &tehas_adapter_api::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<p::At>,
+        _desk: &Desk,
+    ) -> Result<tehas_adapter_api::frame::Item, p::Outcome> {
+        match method {
+            tehas_adapter_api::credential::Method::IsGroup => {
+                Ok(tehas_adapter_api::frame::Item::Bool(true))
+            }
+            _ => Err(p::Outcome::Forbidden),
+        }
+    }
+}
+
+/// The lender of the credential laws: the child's desk lends nothing,
+/// the caller signs.
+struct NoKeys;
+
+impl tehas_adapter_api::site::Lender for NoKeys {
+    fn lend(&self) -> Option<p::Token> {
+        None
+    }
+}
 
 /// The uid this process runs as: the child's own in every law here.
 fn own() -> u32 {
@@ -168,8 +223,11 @@ fn the_child_answers_its_peer_as_the_contract_says() {
     let world = World::new();
     let site = Arc::new(FakeSite::new(&world));
     let make: Arc<Make> = Arc::new(move |_desk: &Desk| site.clone() as Arc<dyn p::Site>);
-    let mint = Arc::new(host::CycleMint::new(None, None));
-    let _threads = child_threads(&cfg, bound, make, mint);
+    let servers = Arc::new(ChildServers {
+        mint: Arc::new(host::CycleMint::new(None, None)),
+        cred: Arc::new(NoDesk),
+    });
+    let _threads = child_threads(&cfg, bound, make, servers);
     let served = AdapterSite::connect(&dir.join("a").join("b"), Socket::Console, Ok(None))
         .expect("the child answers its own account as the contract says");
     assert!(
@@ -201,8 +259,11 @@ fn an_ask_that_is_not_the_peers_is_refused() {
     let world = World::new();
     let site = Arc::new(FakeSite::new(&world));
     let make: Arc<Make> = Arc::new(move |_desk: &Desk| site.clone() as Arc<dyn p::Site>);
-    let mint = Arc::new(host::CycleMint::new(None, None));
-    let _threads = child_threads(&cfg, bound, make, mint);
+    let servers = Arc::new(ChildServers {
+        mint: Arc::new(host::CycleMint::new(None, None)),
+        cred: Arc::new(NoDesk),
+    });
+    let _threads = child_threads(&cfg, bound, make, servers);
     let mut stream = UnixStream::connect(dir.join("a").join("b").join("console.sock"))
         .expect("the socket is there");
     stream
@@ -211,6 +272,89 @@ fn an_ask_that_is_not_the_peers_is_refused() {
     let mut byte = [0u8; 1];
     let read = stream.read(&mut byte).expect("the read answers");
     assert_eq!(read, 0, "the child closed the connection unread");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The child answers the credential port from a desk of its own: the
+/// frame that asks the port is closed with an answer of the desk, never
+/// with the refusal a host with no desk gives (DS4 3.2, tehas-app/
+/// tehas-factory#5240). The frame rides the real child's accept path
+/// and the api's own client; the desk answers the owner question as the
+/// child's own desk answers it. A child whose host answers none of the
+/// port ends the same frame with Forbidden, so the law proves the desk
+/// and not the socket. The child's desk type over the real component is
+/// the staged law's, where the real program answers the same question.
+#[test]
+fn the_child_answers_the_credential_port_from_its_own_desk() {
+    let dir = temp();
+    let projects = vec![repo("a/b")];
+    let cfg = config::child(
+        &config::ChildArgs {
+            socket: Socket::Console,
+            projects: projects.clone(),
+            dir: dir.clone(),
+        },
+        own(),
+    )
+    .expect("the child stands");
+    let cred: Arc<dyn CredentialHost> = Arc::new(AskingDesk);
+    let bound = bind_folders(&dir, &projects, Socket::Console).expect("the child binds");
+    let world = World::new();
+    let site = Arc::new(FakeSite::new(&world));
+    let plain_site = Arc::clone(&site);
+    let make: Arc<Make> = Arc::new(move |_desk: &Desk| site.clone() as Arc<dyn p::Site>);
+    let servers = Arc::new(ChildServers {
+        mint: Arc::new(host::CycleMint::new(None, None)),
+        cred,
+    });
+    let _threads = child_threads(&cfg, bound, make, servers);
+    let mut creds = AdapterCredentials::new(
+        &dir.join("a").join("b"),
+        Socket::Console,
+        Arc::new(NoKeys),
+        None,
+    );
+    let got = creds.is_group(&p::Login::new("acme"));
+    assert_eq!(
+        got,
+        Ok(true),
+        "the child closed the credential frame with its desk's answer"
+    );
+    // The folder of the first child is done with: the law clears it as
+    // its siblings do, so no ch-N stands in the temporary directory
+    // after the run (tehas-app/tehas-factory#5240).
+    let _ = fs::remove_dir_all(&dir);
+    // The same frame, at a child whose host answers none of the port:
+    // the refusal is the socket's own end with no desk behind it, so
+    // the law above is about the desk.
+    let dir = temp();
+    let cfg = config::child(
+        &config::ChildArgs {
+            socket: Socket::Console,
+            projects: vec![repo("a/b")],
+            dir: dir.clone(),
+        },
+        own(),
+    )
+    .expect("the child stands");
+    let bound = bind_folders(&dir, &[repo("a/b")], Socket::Console).expect("the child binds");
+    let make: Arc<Make> = Arc::new(move |_desk: &Desk| plain_site.clone() as Arc<dyn p::Site>);
+    let servers = Arc::new(ChildServers {
+        mint: Arc::new(host::CycleMint::new(None, None)),
+        cred: Arc::new(NoDesk),
+    });
+    let _threads = child_threads(&cfg, bound, make, servers);
+    let mut creds = AdapterCredentials::new(
+        &dir.join("a").join("b"),
+        Socket::Console,
+        Arc::new(NoKeys),
+        None,
+    );
+    let got = creds.is_group(&p::Login::new("acme"));
+    assert!(
+        matches!(got, Err(p::Outcome::Forbidden)),
+        "a child with no answer to the port refuses the call: {got:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

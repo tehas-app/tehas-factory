@@ -15,8 +15,8 @@
 //! gate keeps a session's last check in its memory, which a restart
 //! empties.
 
+#[cfg(feature = "mask")]
 use std::path::Path;
-use std::process::{Command, Stdio};
 pub use tehas_ports::AccountId;
 use tehas_ports::{Got, Outcome, Secret, Standing};
 
@@ -76,20 +76,18 @@ pub trait GitHub: Send + Sync {
     fn public(&self) -> Got<bool>;
 }
 
-/// The installation token, as `tehasbot adapter-token` of `console` prints
-/// it. `SignedOut` when there is none.
+#[cfg(feature = "mask")]
+/// The installation token, had from the command through the one asker of
+/// the token command: `console tehasbot adapter-token` asked bare, the
+/// host's own row, its standard input closed and the ask bounded.
+/// `SignedOut` when the command gives no line of a token.
 pub fn installation_token(console: &Path) -> Got<Secret> {
-    let out = Command::new(console)
-        .args(["tehasbot", "adapter-token"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|_| Outcome::SignedOut)?;
-    let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || token.is_empty() {
-        return Err(Outcome::SignedOut);
-    }
-    Ok(Secret::new(token))
+    crate::token_ask::token_of_the_command(
+        &crate::token_ask::Program::Console(console.to_path_buf()),
+        crate::token_ask::Row::Host,
+        None,
+    )
+    .map_err(|_| Outcome::SignedOut)
 }
 
 /// What [`check`] found: the account it lets in, if any, and a line for a

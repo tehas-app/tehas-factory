@@ -1,8 +1,15 @@
 //! The store of an item's files: the links an issue's allowed accounts wrote
 //! ([`tehas_core::issue_feed::refs`]), fetched into a directory of the work
-//! area by `attach::fetch`, with a zip unpacked by libexec/attach. The
-//! directory holds `files/`, `.meta.json`, `index.html` and `.stamp`; the
-//! caller puts it in its place.
+//! area through a blueprints handle the caller lends, with a zip unpacked by
+//! libexec/attach. The directory holds `files/`, `.meta.json`, `index.html`
+//! and `.stamp`; the caller puts it in its place.
+//!
+//! The store holds no token, no host and no redirect rule. What is attached
+//! is what the site's answer to the handle says is attached: a link the site
+//! does not list is never fetched, and an answer that could not be read is
+//! never taken for an empty one. A file comes with the site's own name when
+//! it has one; a file the site names not is an image or nothing, known by
+//! the bytes at its head.
 //!
 //!   which types     png jpg gif webp svg avif, mp4 webm mov, html htm, and
 //!                   css js mjs json txt. A zip is unpacked into a folder of
@@ -11,8 +18,10 @@
 //!   how much        10 megabytes an item, counted in the order the files were
 //!                   attached, and at most 40 files. What does not fit is left
 //!                   out and the page says so.
-//!   a zip by address  A file attached on GitHub, or an https address on a
-//!                   host of the store's `zip_hosts`, followed only to
+//!   a zip by address  A file the site lists as attached, taken through the
+//!                   handle, or an https address on a host of the store's
+//!                   `zip_hosts`, taken by the zip road of [`crate::ziproad`]
+//!                   with no credential of any kind and followed only to
 //!                   addresses on those hosts. Bytes of another sha256 are
 //!                   refused.
 //!
@@ -20,39 +29,39 @@
 //! says can leave the item's directory.
 
 use crate::page::{File, Meta, Skipped, Ticket};
-use attach::fetch::{self, Fetched, Full, Pin, Unpinned};
-use attach::link::{is_external, is_link};
+use crate::ziproad::{self, Pin, Unpinned};
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::issue_feed::{Refs, Zip};
 use tehas_core::jq::{obj, J};
+use tehas_ports::{Attachment, BlueprintNo, Blueprints, Outcome, Unread};
 
 pub const LIMIT: i64 = 10 * 1024 * 1024;
 const MAX_FILES: i64 = 40;
 const OVER: &str = "Over the 10 MB limit of a ticket.";
 const NOT_HOSTED: &str = "Not a type the host serves.";
 const RETRY: &str = "Could not be fetched. It is tried again.";
-const REFUSED: &str = "GitHub did not hand it out.";
-const REFUSED_NO_TOKEN: &str =
-    "GitHub did not hand it out. The host holds no GitHub credential, so it asked as nobody.";
+const UNREAD: &str = "The site's list of its files could not be read. It is tried again.";
+const NOT_HANDED: &str = "The site did not hand it out.";
 const NOT_A_MARK: &str =
     "Not a zip and its sha256: the line is Zip:, the address and sha256: with 64 lower-case hex digits.";
 const NOT_ALLOWED: &str = "Not from a host the instance allows.";
 
-/// Where and how the files of an item are taken.
+/// Where and how the files of an item are taken. The store asks nothing of
+/// a credential: the handle its caller lends to [`build`] carries the read
+/// scope, and the zip road of [`crate::ziproad`] runs with none.
 pub struct Store {
     /// The home, whose libexec/attach unpacks a zip.
     pub home: PathBuf,
     /// Where an item is made before it takes its place.
     pub work: PathBuf,
-    /// The credential a link to GitHub's storage is fetched with, or empty.
-    pub token: String,
     /// The hosts a zip named by address may come from, one space apart.
     pub zip_hosts: String,
 }
@@ -92,11 +101,13 @@ impl Held {
 pub type Page<'a> = &'a dyn Fn(&Ticket, &[File], &[Skipped], i64) -> String;
 
 /// Make item `n`'s directory in the work area: its files, its meta, its page
-/// and, unless a file is to be tried again, its stamp. The directory and the
-/// line for the log, or None when it could not be made; what is in place is
-/// then kept.
+/// and, unless a file is to be tried again, its stamp. The caller lends the
+/// blueprints handle, with read scope alone; the store asks it which files
+/// the item has and fetches them. The directory and the line for the log, or
+/// None when it could not be made; what is in place is then kept.
 pub fn build(
     store: &Store,
+    blues: &mut dyn Blueprints,
     n: u64,
     item: &Value,
     found: &Refs,
@@ -106,13 +117,23 @@ pub fn build(
     let dir = store.work.join(n.to_string());
     fs::create_dir_all(dir.join("files")).ok()?;
 
+    // The site's answer, once: what it lists as attached decides every
+    // fetch. An answer that could not be read is never taken for an empty
+    // one: nothing is fetched, every link is said, and the item is built
+    // again next run.
+    let listed =
+        BlueprintNo::new(n).and_then(|no| blues.attachments(no).ok().map(|w| w.into_items()));
+
     let mut held = Held::default();
+    if listed.is_none() {
+        held.retry = true;
+    }
     for link in &found.fetch {
-        take(store, &dir, link, &mut held)?;
+        take(store, &listed, blues, &dir, link, &mut held)?;
     }
     for mark in &found.zips {
         match mark {
-            Ok(zip) => take_zip(store, &dir, zip, &mut held),
+            Ok(zip) => take_zip(store, &listed, blues, &dir, zip, &mut held),
             Err(word) => held.skip(
                 &(if word.is_empty() {
                     "Zip:".to_string()
@@ -185,27 +206,40 @@ fn stamp_of(hash: u64, len: usize, domain: &str, design: &str, zips: Option<&str
     stamp
 }
 
-/// One link of the item, fetched into the directory or said to be left out.
-/// None when the item cannot be built at all.
-fn take(store: &Store, dir: &Path, link: &str, held: &mut Held) -> Option<()> {
+/// One link of the item, fetched through the handle into the directory or
+/// said to be left out. None when the item cannot be built at all.
+fn take(
+    store: &Store,
+    listed: &Option<Vec<Attachment>>,
+    blues: &mut dyn Blueprints,
+    dir: &Path,
+    link: &str,
+    held: &mut Held,
+) -> Option<()> {
     let mut name = clean_name(link);
-    // As in take_zip: the link rule's word is final, whoever made the list.
-    if !is_link(link) {
+    let Some(list) = listed else {
+        held.skip(&name, UNREAD);
+        return Some(());
+    };
+    // The site's answer is final, whoever made the list: what it does not
+    // list as attached is never fetched.
+    let Some(attachment) = list.iter().find(|a| a.link.as_str() == link) else {
         held.skip(&name, NOT_ALLOWED);
         return Some(());
-    }
-    let named = is_named(link);
+    };
     let mut kind = "";
-    if named {
-        let ext = extension(&name);
+    let ext = attachment.name.as_deref().map(extension);
+    if let Some(ext) = &ext {
         kind = if ext == "zip" {
             "zip"
-        } else if let Some(kind) = kind_of(&ext) {
+        } else if let Some(kind) = kind_of(ext) {
             kind
         } else {
             held.skip(&name, NOT_HOSTED);
             return Some(());
         };
+        // The name the site gives, cut the same way as one from a link.
+        name = clean_name(attachment.name.as_deref().unwrap_or_default());
     }
     let Some(left) = room(&name, held) else {
         return Some(());
@@ -213,20 +247,28 @@ fn take(store: &Store, dir: &Path, link: &str, held: &mut Held) -> Option<()> {
 
     let part = dir.join(".part");
     let _ = fs::remove_file(&part);
-    let Fetched {
-        code, content_type, ..
-    } = fetch::fetch(link, &part, left, &store.token);
-    match code {
-        0 => {}
-        fetch::TOO_BIG => {
+    let mut file = match fs::File::create(&part) {
+        Ok(file) => file,
+        Err(_) => {
+            held.skip(&name, RETRY);
+            held.retry = true;
+            return Some(());
+        }
+    };
+    match blues.fetch(&attachment.id, left as u64, &mut file) {
+        Ok(()) => {}
+        Err(Outcome::Unread(Unread::TooLarge)) => {
+            let _ = fs::remove_file(&part);
             held.skip(&name, OVER);
             return Some(());
         }
-        fetch::REFUSED => {
-            held.skip(&name, refused(link, &store.token));
+        Err(Outcome::NotFound) => {
+            let _ = fs::remove_file(&part);
+            held.skip(&name, NOT_HANDED);
             return Some(());
         }
-        _ => {
+        Err(_) => {
+            let _ = fs::remove_file(&part);
             held.skip(&name, RETRY);
             held.retry = true;
             return Some(());
@@ -241,8 +283,10 @@ fn take(store: &Store, dir: &Path, link: &str, held: &mut Held) -> Option<()> {
         held.skip(&name, OVER);
         return Some(());
     }
-    if !named {
-        let Some(ext) = extension_of_type(&content_type) else {
+    if ext.is_none() {
+        // A file the site names not is a pasted image: known by the bytes
+        // at its head, and an image or nothing.
+        let Some(ext) = head_type(&part) else {
             held.skip(&name, NOT_HOSTED);
             return Some(());
         };
@@ -263,19 +307,9 @@ fn take(store: &Store, dir: &Path, link: &str, held: &mut Held) -> Option<()> {
     Some(())
 }
 
-/// Why GitHub refused a file: a link that would have carried the credential,
-/// fetched without one, says so, so it does not read as a file deleted.
-fn refused(link: &str, token: &str) -> &'static str {
-    if token.is_empty() && attach::link::sends_token(link, "-") {
-        REFUSED_NO_TOKEN
-    } else {
-        REFUSED
-    }
-}
-
 /// The bytes left for one more file, or None when it is left out, and said.
 fn room(name: &str, held: &mut Held) -> Option<i64> {
-    match fetch::room(held.count, MAX_FILES, held.used, LIMIT) {
+    match room_of(held.count, MAX_FILES, held.used, LIMIT) {
         Ok(left) => Some(left),
         Err(Full::Count) => {
             held.skip(name, &more_than());
@@ -288,37 +322,117 @@ fn room(name: &str, held: &mut Held) -> Option<i64> {
     }
 }
 
-/// A zip the item names by address and sha256: a file attached on GitHub,
-/// fetched as one, or an address on a host of the store's `zip_hosts`, which
+/// Why there is no room for one more file.
+#[derive(Debug, PartialEq)]
+enum Full {
+    /// As many files as the limit allows.
+    Count,
+    /// No bytes left.
+    Bytes,
+}
+
+/// The bytes left for one more file: `count` files of at most `most` are held,
+/// using `used` of `limit` bytes. The count is asked first.
+fn room_of(count: i64, most: i64, used: i64, limit: i64) -> Result<i64, Full> {
+    if count >= most {
+        return Err(Full::Count);
+    }
+    let left = limit - used;
+    if left <= 0 {
+        return Err(Full::Bytes);
+    }
+    Ok(left)
+}
+
+/// The type of a file the site names not, from the bytes at its head.
+fn head_type(part: &Path) -> Option<&'static str> {
+    let mut head = [0u8; 16];
+    let read = (|| -> std::io::Result<usize> {
+        let mut f = fs::File::open(part)?;
+        f.read(&mut head)
+    })();
+    match read {
+        Ok(n) => attach::sniff::image_type(&head[..n]),
+        Err(_) => None,
+    }
+}
+
+/// A zip the item names by address and sha256: a file the site lists as
+/// attached, taken through the handle as one, or an address on a host of the
+/// store's `zip_hosts`, taken by the zip road, which holds no credential and
 /// is followed only to addresses on those hosts. Bytes of another sha256 are
 /// refused. It is unpacked as an attached zip, under the same limits.
-fn take_zip(store: &Store, dir: &Path, zip: &Zip, held: &mut Held) {
+fn take_zip(
+    store: &Store,
+    listed: &Option<Vec<Attachment>>,
+    blues: &mut dyn Blueprints,
+    dir: &Path,
+    zip: &Zip,
+    held: &mut Held,
+) {
     let name = clean_name(&zip.link);
-    let within = |a: &str| is_external(a, &store.zip_hosts);
-    if !is_link(&zip.link) && !within(&zip.link) {
-        held.skip(&name, NOT_ALLOWED);
+    let attachment = listed
+        .as_deref()
+        .and_then(|list| list.iter().find(|a| a.link.as_str() == zip.link));
+    let via_port = attachment.is_some();
+    if !via_port && !ziproad::is_external(&zip.link, &store.zip_hosts) {
+        // Not the site's and not a listed host: an address the instance
+        // allows nothing of. A file the site might list stays unverifiable
+        // while its list could not be read, and is tried again.
+        if listed.is_none() {
+            held.skip(&name, UNREAD);
+            held.retry = true;
+        } else {
+            held.skip(&name, NOT_ALLOWED);
+        }
         return;
     }
     let Some(left) = room(&name, held) else {
         return;
     };
     let part = dir.join(".part");
-    let pin = Pin {
-        link: &zip.link,
-        sha256: &zip.sha256,
-        most: left,
-    };
-    let got = if is_link(&zip.link) {
-        fetch::fetch_pinned(&pin, &part, &store.token)
+    let got = if let Some(attachment) = attachment {
+        let _ = fs::remove_file(&part);
+        let mut file = match fs::File::create(&part) {
+            Ok(file) => file,
+            Err(_) => {
+                held.skip(&name, RETRY);
+                held.retry = true;
+                return;
+            }
+        };
+        match blues.fetch(&attachment.id, left as u64, &mut file) {
+            Ok(()) => ziproad::check_pin(&zip.sha256, &part),
+            Err(Outcome::Unread(Unread::TooLarge)) => Err(Unpinned::Fetch(ziproad::Fetched {
+                code: ziproad::TOO_BIG,
+                content_type: String::new(),
+                http: 0,
+            })),
+            Err(Outcome::NotFound) => Err(Unpinned::Fetch(ziproad::Fetched {
+                code: ziproad::REFUSED,
+                content_type: String::new(),
+                http: 0,
+            })),
+            Err(_) => {
+                let _ = fs::remove_file(&part);
+                Err(Unpinned::Unreadable("could not be read".to_string()))
+            }
+        }
     } else {
-        fetch::fetch_pinned_within(&pin, &part, &store.token, &within)
+        let pin = Pin {
+            link: &zip.link,
+            sha256: &zip.sha256,
+            most: left,
+        };
+        let within = |a: &str| ziproad::is_external(a, &store.zip_hosts);
+        ziproad::fetch_pinned_within(&pin, &part, &within).map(|_| ())
     };
     let failed = match got {
-        Ok(_) => None,
-        Err(Unpinned::Fetch(Fetched { code, .. })) => match code {
-            fetch::TOO_BIG => Some(OVER),
-            fetch::REFUSED => Some("The host did not hand it out."),
-            fetch::MOVED => Some("Sent on to an address the instance does not allow."),
+        Ok(()) => None,
+        Err(Unpinned::Fetch(got)) => match got.code {
+            ziproad::TOO_BIG => Some(OVER),
+            ziproad::REFUSED => Some("The host did not hand it out."),
+            ziproad::MOVED => Some("Sent on to an address the instance does not allow."),
             _ => {
                 held.retry = true;
                 Some(RETRY)
@@ -377,14 +491,6 @@ fn clean_name(link: &str) -> String {
     }
 }
 
-/// An image or a video pasted into an issue has no name of its own, and its
-/// type is the one GitHub's storage answers with.
-fn is_named(link: &str) -> bool {
-    !link
-        .strip_prefix("https://github.com/")
-        .is_some_and(|tail| tail.contains("/assets/"))
-}
-
 fn extension(name: &str) -> String {
     name.rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
@@ -398,23 +504,6 @@ fn kind_of(ext: &str) -> Option<&'static str> {
         "mp4" | "webm" | "mov" => Some("video"),
         "html" | "htm" => Some("app"),
         "css" | "js" | "mjs" | "json" | "txt" => Some("part"),
-        _ => None,
-    }
-}
-
-/// An image or video pasted into an issue has no name, so its type is the one
-/// GitHub's storage answers with.
-fn extension_of_type(content_type: &str) -> Option<&'static str> {
-    match content_type.split(';').next().unwrap_or("") {
-        "image/png" => Some("png"),
-        "image/jpeg" => Some("jpg"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/svg+xml" => Some("svg"),
-        "image/avif" => Some("avif"),
-        "video/mp4" => Some("mp4"),
-        "video/webm" => Some("webm"),
-        "video/quicktime" => Some("mov"),
         _ => None,
     }
 }
@@ -610,34 +699,10 @@ fn attach_line(code: i32, line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use attach::link::sends_token;
+    use std::io::Write;
 
     fn scratch(name: &str) -> tehas_core::testdir::TestDir {
         tehas_core::testdir::TestDir::new(&format!("items-{name}"))
-    }
-
-    #[test]
-    fn the_token_goes_only_to_a_whole_attachment_link() {
-        for link in [
-            "https://github.com/o/r/files/1/a.json",
-            "https://github.com/user-attachments/files/1/a.json",
-            "https://github.com/user-attachments/assets/1",
-        ] {
-            assert!(sends_token(link, "tok"), "{link}");
-            assert!(!sends_token(link, ""), "{link}");
-        }
-        for link in [
-            "https://github.com/o/r/files/1/../../raw/main/a.json",
-            "https://github.com/o/r/files/1/%2e%2e/%2E%2E/raw/main/a.json",
-            "https://github.com/o/r/files/1/.%2e/raw/a.json",
-            "https://github.com/user-attachments/files/../../o/r/raw/a.json",
-            "https://github.com/o/r/raw/main/a.json",
-            "https://github.com/o/r/files/1/a.json#x",
-            "https://user-images.githubusercontent.com/1/a.png",
-            "https://github.com.example/o/r/files/1/a.json",
-        ] {
-            assert!(!sends_token(link, "tok"), "{link}");
-        }
     }
 
     #[test]
@@ -658,18 +723,6 @@ mod tests {
             clean_name(&format!("https://x/{}", "a".repeat(90))).len(),
             80
         );
-    }
-
-    #[test]
-    fn a_link_under_assets_has_no_name_of_its_own() {
-        assert!(!is_named("https://github.com/user-attachments/assets/1-2"));
-        assert!(!is_named("https://github.com/acme/widget/assets/1/x.png"));
-        assert!(is_named(
-            "https://github.com/user-attachments/files/1/x.png"
-        ));
-        assert!(is_named(
-            "https://user-images.githubusercontent.com/1/x.png"
-        ));
     }
 
     #[test]
@@ -705,26 +758,27 @@ mod tests {
     }
 
     #[test]
-    fn a_content_type_gives_an_extension_for_an_image_or_a_video_only() {
-        for (content_type, ext) in [
-            ("image/png", "png"),
-            ("image/jpeg", "jpg"),
-            ("image/gif", "gif"),
-            ("image/webp", "webp"),
-            ("image/svg+xml", "svg"),
-            ("image/avif", "avif"),
-            ("video/mp4", "mp4"),
-            ("video/webm", "webm"),
-            ("video/quicktime", "mov"),
-        ] {
-            assert_eq!(extension_of_type(content_type), Some(ext));
-            assert_eq!(
-                extension_of_type(&format!("{content_type}; charset=x")),
-                Some(ext)
-            );
+    fn the_type_at_the_head_is_an_image_or_none() {
+        let dir = scratch("head");
+        let typed = |bytes: &[u8], ext: &str| {
+            let file = dir.path().join(ext);
+            fs::File::create(&file).unwrap().write_all(bytes).unwrap();
+            assert_eq!(head_type(&file), Some(ext));
+        };
+        typed(b"\x89PNG\r\n\x1a\nrest", "png");
+        typed(b"\xff\xd8\xffrest", "jpg");
+        typed(b"GIF89arest", "gif");
+        typed(b"RIFFxxxxWEBPrest", "webp");
+        for (i, bytes) in [&b"not an image"[..], &b""[..], &b"PK\x03\x04"[..]]
+            .into_iter()
+            .enumerate()
+        {
+            let file = dir.path().join(format!("n{i}"));
+            fs::File::create(&file).unwrap().write_all(bytes).unwrap();
+            assert_eq!(head_type(&file), None, "{bytes:?}");
         }
-        assert_eq!(kind_of("zip"), None);
-        assert_eq!(extension_of_type("text/html"), None);
+        // A file that cannot be opened is none, not a panic.
+        assert_eq!(head_type(&dir.path().join("absent")), None);
     }
 
     #[test]
@@ -736,6 +790,16 @@ mod tests {
         assert_eq!(free_name(&dir, "same.html".to_string()), "3-same.html");
         fs::write(dir.join("3-a"), "").unwrap();
         assert_eq!(free_name(&dir, "3-a".to_string()), "2-a");
+    }
+
+    #[test]
+    fn the_count_is_asked_before_the_bytes() {
+        assert_eq!(room_of(0, 8, 0, 10), Ok(10));
+        assert_eq!(room_of(7, 8, 4, 10), Ok(6));
+        assert_eq!(room_of(8, 8, 0, 10), Err(Full::Count));
+        assert_eq!(room_of(8, 8, 10, 10), Err(Full::Count));
+        assert_eq!(room_of(1, 8, 10, 10), Err(Full::Bytes));
+        assert_eq!(room_of(1, 8, 11, 10), Err(Full::Bytes));
     }
 
     #[test]
@@ -772,14 +836,6 @@ mod tests {
         assert!(!line.contains('\t'));
         let long = attach_line(2, &"x".repeat(400));
         assert_eq!(long.len(), "tehas: attach: unpack exited 2: ".len() + 300);
-    }
-
-    #[test]
-    fn a_refusal_without_a_credential_says_so() {
-        let link = "https://github.com/user-attachments/files/1/a.json";
-        assert_eq!(refused(link, ""), REFUSED_NO_TOKEN);
-        assert_eq!(refused(link, "tok"), REFUSED);
-        assert_eq!(refused("https://example.com/a.json", ""), REFUSED);
     }
 
     #[test]

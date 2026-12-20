@@ -345,6 +345,22 @@ pub const ADAPTER_LEFT_OUT: &str = "tehas-adapter is not installed: the adapter 
 /// is installed.
 pub const ADAPTER_TABLE_LEFT_OUT: &str = "tehas-adapter is not installed: the adapter is on, but this tree carries no route table beside the component, which only a release carries";
 
+/// Why the adapter host of `tree`, a release's or a home, has not all it
+/// reads beside its program, None when it has: the component, its route
+/// table and its operations go together, as a host given the component
+/// alone has no wire and refuses every request of it as off its routes
+/// (tehas-app/tehas-factory#5102).
+pub fn adapter_left_out(tree: &Path) -> Option<&'static str> {
+    [
+        (ADAPTER_COMPONENT, ADAPTER_LEFT_OUT),
+        (ADAPTER_ROUTES, ADAPTER_TABLE_LEFT_OUT),
+        (ADAPTER_OPERATIONS, ADAPTER_TABLE_LEFT_OUT),
+    ]
+    .into_iter()
+    .find(|(file, _)| !tree.join("libexec").join(file).is_file())
+    .map(|(_, why)| why)
+}
+
 pub const FEATURES: &[Feature] = &[
     Feature {
         name: "lean",
@@ -489,7 +505,8 @@ fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
 /// The variable the host's own units give a caller the adapter host's
 /// socket directory in. They give it where the plugin part is installed
 /// (`bootstrap.sh plugins <user>` writes each caller's drop in); elsewhere
-/// they give none and the callers read GitHub directly. The adapter API
+/// they give none and the callers are refused or told, asked no GitHub of
+/// their own. The adapter API
 /// reads the same name as its `operator::SOCK_DIR`; the dispatcher's tests
 /// hold the two equal.
 pub const ADAPTER_SOCK_VAR: &str = "TEHAS_ADAPTER_SOCK_DIR";
@@ -503,13 +520,12 @@ pub fn env_lookup(name: &str) -> Option<String> {
     std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
-/// Whether a caller takes the adapter host rather than reading GitHub
-/// directly: not under the gh stub, the adapter on so that install.sh
-/// installs its program, that program in `home`'s libexec, and
-/// [`ADAPTER_SOCK_VAR`] present in `lookup`. Present counts whatever its
-/// bytes: the callers look it up with [`env_lookup`], and only unset is
-/// direct. Present but empty counts too: the caller's preflight then stops
-/// with 78.
+/// Whether a caller takes the adapter host: not under the gh stub, the
+/// adapter on so that install.sh installs its program, that program in
+/// `home`'s libexec, and [`ADAPTER_SOCK_VAR`] present in `lookup`. Present
+/// counts whatever its bytes: the callers look it up with [`env_lookup`],
+/// and only unset is no host. Present but empty counts too: the caller's
+/// preflight then stops with 78.
 pub fn adapter_host_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     let get = |name: &str| lookup(name).unwrap_or_default();
     !gh_stub_in(&get) && adapter_installed_in(lookup, home) && lookup(ADAPTER_SOCK_VAR).is_some()
@@ -546,9 +562,9 @@ pub fn adapter_named(value: &str) -> Option<(String, String)> {
 /// Where the adapter host's socket directory for this instance is, the
 /// three answers a caller of the adapter host acts on: `Ok(Some(dir))`
 /// names the directory its operator is asked at, `Ok(None)` means this
-/// instance has no adapter host and the caller reads GitHub directly, as
-/// the poll's callers do, and `Err` is the line naming what stands in the
-/// way, so a person can act on it.
+/// instance has no adapter host and the caller stops without asking
+/// GitHub, as the poll's callers do, and `Err` is the line naming what
+/// stands in the way, so a person can act on it.
 ///
 /// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and naming a directory in `lookup`:
 ///     that directory, any spaces about the value trimmed away. A value
@@ -628,6 +644,75 @@ pub fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
         ADAPTER_SOCK_VAR,
         path.display(),
     )
+}
+
+/// Whether the direct path may answer from this environment, the law that
+/// keeps a factory behind an industry from being taken for a standalone
+/// one. The instance's own file is what tells the truth of an upstream to
+/// a plain shell that carries no environment of its own, as the drop in
+/// does for the socket directory: `instance.env` in the directory the
+/// settings library names (the environment's name of it, else the first
+/// line of the person's pointer file, else the default folder), the last
+/// line that sets the name read with the renamed reader and judged by the
+/// one decision that names an upstream. Ok when no file names one and
+/// when none stands to be read; Err with the line naming the file when it
+/// names an upstream the stamp could not be made from, so the command
+/// refuses and says what is missing rather than dial the entry direct.
+pub fn direct_allowed(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let var = |name: &str| lookup(name).unwrap_or_default().into_bytes();
+    let vars = crate::settings::load::Vars::new([
+        (b"HOME".to_vec(), var("HOME")),
+        (b"TEHAS_INSTANCE_DIR".to_vec(), var("TEHAS_INSTANCE_DIR")),
+    ]);
+    // A shell that names none itself, as the setting's own rule reads it,
+    // chose the direct path knowingly: the file is asked only where the
+    // shell knows nothing of an upstream.
+    let named = lookup("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+    if !named.trim().is_empty() && !crate::settings::load::names_upstream(&named) {
+        return Ok(());
+    }
+    let dir = crate::settings::load::instance_dir(&vars, &ReadFiles);
+    let file = std::path::Path::new(&dir).join("instance.env");
+    let read = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(format!(
+                "{}: the instance's own file cannot be read; fix it and run again",
+                file.display()
+            ))
+        }
+    };
+    let value =
+        crate::settings::renamed::value_in(&read, "TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+    if crate::settings::load::names_upstream(&value) {
+        return Err(format!(
+            "TEHAS_ADAPTER_UPSTREAM: {} names the upstream of this instance, which this shell carries nothing of; source the instance's env.sh, or run the command under tehas, so the stamp can be made",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The settings library's host as the direct-path rule asks it: only the
+/// read of a file, which is all `instance_dir` reaches for.
+struct ReadFiles;
+
+impl crate::settings::load::Host for ReadFiles {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+    fn source(
+        &mut self,
+        _file: &str,
+        _env: &crate::settings::load::Vars,
+    ) -> crate::settings::load::Sourced {
+        unreachable!("the direct-path rule sources no file")
+    }
+    fn cpus(&mut self) -> i64 {
+        1
+    }
+    fn warn(&mut self, _line: &str) {}
 }
 
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
@@ -713,19 +798,33 @@ fn asks(feature: &Feature, value: &str) -> bool {
     }
 }
 
-/// Whether a selector's `value` names nothing: the feature's setting
-/// holds the rule that names a word for none, and the load's one
-/// decision on the value, [`crate::settings::load::names_upstream`],
-/// says the value is empty or that word. The check of the row and the
-/// decision on the value together are the registry's half of the one
-/// decision: the load, the setup run and the update's list answer the
-/// same question at the same function, so no reader can part from
-/// another on what an upstream is.
+/// Whether a selector's `value` names nothing: unset and empty always
+/// do; the feature's setting may hold the rule that names a word for
+/// none, which the load's one decision on the value,
+/// [`crate::settings::load::names_upstream`], answers, or it may hold a
+/// plain selector, whose words [`crate::settings::rules::selector_names_nothing`]
+/// answers. The check of the row and the decision on the value together
+/// are the registry's half of the one decision: the load, the setup run
+/// and the update's list answer the same question at the same function,
+/// so no reader can part from another on what an upstream is or on what
+/// a selector names.
 fn names_nothing(feature: &Feature, value: &str) -> bool {
-    value.is_empty()
-        || (crate::settings::rules::TABLE.iter().any(|s| {
-            s.name == feature.setting && matches!(s.rule, crate::settings::rules::Rule::Upstream(_))
-        }) && !crate::settings::load::names_upstream(value))
+    if value.is_empty() {
+        return true;
+    }
+    match crate::settings::rules::TABLE
+        .iter()
+        .find(|s| s.name == feature.setting)
+        .map(|s| s.rule)
+    {
+        Some(crate::settings::rules::Rule::Upstream(_)) => {
+            !crate::settings::load::names_upstream(value)
+        }
+        Some(crate::settings::rules::Rule::Selector) => {
+            crate::settings::rules::selector_names_nothing(value)
+        }
+        _ => false,
+    }
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -1523,8 +1622,10 @@ mod tests {
             (&[named, ("TEHAS_ADAPTER", "")], true, true),
             (&[("TEHAS_ADAPTER", "on")], false, false),
             (&[named, ("TEHAS_ADAPTER", "1")], false, false),
-            (&[("TEHAS_ADAPTER", "off")], false, false),
-            (&[("TEHAS_ADAPTER", "0")], false, false),
+            // The words the 2.0 manual wrote for the default behave as
+            // unset in every reader (tehas-app/tehas-factory#5110).
+            (&[("TEHAS_ADAPTER", "off")], true, true),
+            (&[("TEHAS_ADAPTER", "0")], true, true),
             (&[("TEHAS_ADAPTER", "plugin:github@0123")], false, false),
             (&[(TEST_VAR, "plugins")], true, true),
             (&[(TEST_VAR, "adapter-upstream")], true, true),

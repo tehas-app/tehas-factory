@@ -54,7 +54,11 @@ pub fn check(derived: &Derived) -> Vec<String> {
 /// route at its place, the credential of the row equals the credential
 /// the route itself wears, and that credential is either the method's
 /// own or none: a row may give less than its method, never more or
-/// other than its method and its place.
+/// other than its method and its place. A row that wears the person is
+/// decided by one arm alone: the route at the place wears person, a
+/// method of the row lists the route's operation, and the method is one
+/// the host serves to a person's handle, its own list and never a
+/// second one.
 fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
     let table = adapter.routes();
     for row in &reach.exact {
@@ -73,6 +77,24 @@ fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
                     // read from the route's own word: the row stands
                     // where a route of its credential stands.
                     r.credential() == credential_of(row.credential)
+                } else if row.credential == tehas_ports::Class::Person {
+                    // The one arm of the person rows: the route at the
+                    // place wears person, a method of the row lists the
+                    // route's operation, and the host's own list serves
+                    // that method to a person's handle, never a second
+                    // list. The credential the method carries says how
+                    // the table answers it, never whether a person may
+                    // ask it: the host list says that alone.
+                    r.credential() == dist::routes::Credential::Person
+                        && row.methods.iter().any(|m| {
+                            let (port, method) = m.split_once('.').unwrap_or((m, ""));
+                            table
+                                .methods
+                                .as_ref()
+                                .and_then(|ms| ms.get(m))
+                                .is_some_and(|p| p.operations.iter().any(|o| o == &r.operation))
+                                && tehas_adapter_api::lend::serves_person(port, method)
+                        })
                 } else {
                     // The row, the route and a method between them:
                     // some name of the row lists the route's operation

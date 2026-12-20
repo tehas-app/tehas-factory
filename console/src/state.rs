@@ -321,7 +321,7 @@ fn person(v: &Value) -> Vec<String> {
 /// The seconds one `systemctl --user` of pack is given. A bus that does not
 /// answer is refused, so a hung bus fails the no-active-unit check closed
 /// rather than packing over a running factory.
-const SYSTEMCTL_SECS: u64 = 5;
+const SYSTEMCTL_SECS: u64 = 20;
 /// The seconds a `tar` of pack or unpack is given. Generous: an archive of the
 /// whole state is large, but a tar that never ends is still stopped.
 const TAR_SECS: u64 = 600;

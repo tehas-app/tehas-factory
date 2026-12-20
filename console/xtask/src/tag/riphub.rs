@@ -12,6 +12,10 @@ use tehas_core::version::Stage as Pre;
 /// The live ledger of measure 5: one row per site-interface method, the
 /// day it was first served live, empty until it has been.
 const LEDGER: &str = ".tehas/riphub-live-ledger.tsv";
+/// The rows of the calls that only the industry makes, proven at the
+/// industry's beta.1: a beta asks this file to stand, a release candidate
+/// and a final ask it whole.
+const LEDGER_INDUSTRY: &str = ".tehas/riphub-live-ledger-industry.tsv";
 const LEDGER_HEADER: &str = "method\tfirst_served_day";
 /// The fixture proof of measure 4a, one key=value line each: written by
 /// the neutral-host work when the fixture component that is not the
@@ -34,10 +38,11 @@ const NAMED_MAX: usize = 5;
 
 /// Why the head does not hold the release measures at this stage, one
 /// line per unmet reading. An alpha asks nothing; a beta asks the fixture
-/// proof of measure 4a and the complete live ledger of measure 5; the
-/// kinds the proofs bind ask further that the built-in code host crate has
-/// left the console workspace (measure 1), that the count ceiling file is
-/// there (measure 2), and that the red list holds nothing. `read` gives
+/// proof of measure 4a, the complete factory ledger of measure 5, and the
+/// industry ledger to stand; the kinds the proofs bind ask further that
+/// the built-in code host crate has left the console workspace (measure
+/// 1), that the count ceiling file is there (measure 2), that the red list
+/// holds nothing, and that the industry ledger is whole too. `read` gives
 /// the blob of one path at the head being tagged, and `today` is the UTC
 /// day, YYYY-MM-DD.
 pub fn measure_whys(
@@ -52,7 +57,8 @@ pub fn measure_whys(
     let text = |path: &str| read(path).map(|b| String::from_utf8_lossy(&b).into_owned());
     let mut whys = proof_fault(text(PROOF), today)
         .into_iter()
-        .chain(ledger_gap(text(LEDGER)))
+        .chain(ledger_gap(LEDGER, text(LEDGER)))
+        .chain(industry_gap(text(LEDGER_INDUSTRY), needs_proofs(pre)))
         .collect::<Vec<_>>();
     // A release candidate and a final read the rest of what the head shows.
     if !needs_proofs(pre) {
@@ -68,21 +74,21 @@ pub fn measure_whys(
     whys
 }
 
-/// Why the live ledger does not stand complete, or None: the file must be
-/// there, carry the header the live-run script writes, and hold a day on
-/// every row. A refusal names the first rows that lack their day and says
-/// how many there are.
-pub fn ledger_gap(ledger: Option<String>) -> Option<String> {
+/// Why the live ledger at `path` does not stand complete, or None: the
+/// file must be there, carry the header the live-run script writes, and
+/// hold a day on every row. A refusal names its file, the first rows that
+/// lack their day, and says how many there are.
+pub fn ledger_gap(path: &str, ledger: Option<String>) -> Option<String> {
     let Some(text) = ledger else {
         return Some(format!(
-            "the head has no {LEDGER}: the live ledger of measure 5 is complete only when every row holds the day its method was first served live"
+            "the head has no {path}: the live ledger of measure 5 is complete only when every row holds the day its method was first served live"
         ));
     };
     let mut lines = text.lines();
     if lines.next() != Some(LEDGER_HEADER) {
-        return Some(
-            "the live ledger at the head does not start with its header line, a method name, a tab and the day it was served".to_string(),
-        );
+        return Some(format!(
+            "the live ledger {path} at the head does not start with its header line, a method name, a tab and the day it was served"
+        ));
     }
     let lacking: Vec<&str> = lines
         .filter(|l| !l.trim().is_empty())
@@ -96,10 +102,32 @@ pub fn ledger_gap(ledger: Option<String>) -> Option<String> {
         return None;
     }
     Some(format!(
-        "the live ledger at the head has {} without a first served day, starting with {}",
+        "the live ledger {path} at the head has {} without a first served day, starting with {}",
         counted(lacking.len()),
         naming(&lacking)
     ))
+}
+
+/// Why the industry ledger does not stand, or None. Its rows are the calls
+/// that only the industry makes, proven at the industry's beta.1: a beta
+/// asks only that the file is there with its header, its rows may stand
+/// undated; `whole`, a release candidate and a final, asks it as the
+/// factory ledger is asked.
+fn industry_gap(file: Option<String>, whole: bool) -> Option<String> {
+    let Some(text) = file else {
+        return Some(format!(
+            "the head has no {LEDGER_INDUSTRY}: its rows are the calls that only the industry makes, proven at the industry's beta.1"
+        ));
+    };
+    if whole {
+        return ledger_gap(LEDGER_INDUSTRY, Some(text));
+    }
+    match text.lines().next() {
+        Some(LEDGER_HEADER) => None,
+        _ => Some(format!(
+            "the live ledger {LEDGER_INDUSTRY} at the head does not start with its header line, a method name, a tab and the day it was served"
+        )),
+    }
 }
 
 /// Why the fixture proof of measure 4a is unmet, or None. An absent proof

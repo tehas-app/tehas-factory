@@ -478,19 +478,17 @@ fn limits() -> Option<Vec<String>> {
     Some(words)
 }
 
-/// A token `tehasbot adapter-token` prints, with at least 10 minutes left.
-fn app_token(console: &str, words: &[&str]) -> Option<String> {
-    let out = Command::new(console)
-        .args(["tehasbot", "adapter-token"])
-        .args(words)
-        .stderr(Stdio::inherit())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let token = String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches('\n')
-        .to_string();
-    (!token.is_empty()).then_some(token)
+/// The cycle's token, had from the command through the one asker of the
+/// token command: the console's `tehasbot adapter-token` asked with the
+/// cycle's row, its standard input closed and the ask bounded. Err is the
+/// command's own line, which the caller says with the refusal.
+fn app_token(console: &str) -> Result<String, String> {
+    tehas_core::token_ask::token_of_the_command(
+        &tehas_core::token_ask::Program::Console(console.into()),
+        tehas_core::token_ask::Row::Cycle,
+        None,
+    )
+    .map(|secret| secret.expose().to_string())
 }
 
 /// The cycle's token: the app's narrowed one. The adapter's host makes the writes.
@@ -498,12 +496,16 @@ fn github_token(console: &str) -> i32 {
     // Before any thread: the process is still single-threaded.
     std::env::remove_var(sandbox::CYCLE_TOKEN);
     std::env::remove_var("GH_TOKEN");
-    let Some(token) = app_token(console, &["--cycle"]) else {
-        eprintln!("{}", no_cycle_token(mint_path()));
-        return 1;
-    };
-    std::env::set_var(sandbox::CYCLE_TOKEN, token);
-    0
+    match app_token(console) {
+        Ok(token) => {
+            std::env::set_var(sandbox::CYCLE_TOKEN, token);
+            0
+        }
+        Err(said) => {
+            eprintln!("{}\n{said}", no_cycle_token(mint_path()));
+            1
+        }
+    }
 }
 
 /// The line of a failed cycle mint: it names the path the token was
@@ -723,16 +725,22 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             };
             let mut read = || {
                 let no = tehas_ports::BlueprintNo::new(n).ok_or(tehas_ports::Outcome::NotFound)?;
-                let mut h = (f.handles)(
-                    f.home,
-                    &env("TEHAS_REPO"),
-                    tehas_core::call::GH_BOUND,
-                    tehas_core::call::GRACE,
-                )?;
+                let mut h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::GH_BOUND)?;
                 h.blueprints
                     .blueprint(no, tehas_ports::Depth::Cut { notes: 0 })
             };
-            gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut read)
+            // The site's word on which files the text links: the reader
+            // holds no link rule, and an answer it cannot get starts no
+            // checker and says so.
+            let mut ask = |text: &str| -> tehas_ports::Got<Vec<tehas_ports::Attachment>> {
+                let h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::GH_BOUND)?;
+                h.blueprints.attachments_in(text)
+            };
+            let mut reader = gives::Reader {
+                read: &mut read,
+                ask: &mut ask,
+            };
+            gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut reader)
                 .and_then(|()| gives::changed(f.home, f.kept, f.dir))
                 .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer, f.ids))
         }
@@ -863,6 +871,9 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             return 78;
         }
     }
+    // A call of the start that waits for the adapter host ends with the stop.
+    // The relay's writes run on a thread of their own, to the runner's end.
+    tehas_adapter_api::caller::stop_on(Some(stop.flag()));
     let n = g.issue;
     // Every start reads an approval from the store.
     if !store_ready(home) {
@@ -1022,6 +1033,8 @@ pub fn run(home: &Path, g: &Given) -> i32 {
                 .to_string()
         }
         Ok(None) => String::new(),
+        // The stop cut the read: no fault of the issue's.
+        Err(_) if stop.came() => return STOPPED,
         Err(rc) => return rc,
     };
     if stop.came() {
@@ -1072,6 +1085,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         };
         image_opts = match fetch(&f, &answer, &g.console) {
             Ok(o) => o,
+            Err(_) if stop.came() => return STOPPED,
             Err(rc) => return rc,
         };
         if stop.came() {

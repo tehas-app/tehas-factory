@@ -662,16 +662,21 @@ const KEY_ROAD_KEEPERS: [&str; 2] = ["ops/src/setup.rs", "ops/src/ids.rs"];
 /// the caller holds itself.
 const KEY_ROAD_WORDS: [&str; 4] = ["token_env", "App::loaded", "github::App", ".jwt("];
 
-/// The holder's three lending roads: a caller reaching the key through
-/// them reaches it. Only these roads' own callers stand named beside the
-/// keepers: the two session roads of the console and, through the
-/// keepers, setup itself (#5226).
-const KEY_LEND_WORDS: [&str; 3] = [
+/// The holder's four lending roads: a caller reaching the key through
+/// them reaches it. After the move onto the token command no program
+/// file calls them, and what had only tests for callers has gone out
+/// (#5237): the roads stand for the token command itself and the
+/// holder alone, so no keeper names a caller any more. The words stay
+/// barred, `lender_with(` among them: a road that hands out a token
+/// may not come back to a program file. The two former keepers of the
+/// program roads are held by the law below, file by file.
+const KEY_LEND_WORDS: [&str; 4] = [
     "token_for_the_child(",
     "give_gh_the_app(",
     "give_session_tokens(",
+    "lender_with(",
 ];
-const KEY_LEND_KEEPERS: [&str; 3] = ["src/dev.rs", "src/plan/start.rs", "ops/src/setup.rs"];
+const KEY_LEND_KEEPERS: [&str; 0] = [];
 
 fn walk_rs(dir: &std::path::Path, words: &[&str], keepers: &[&str], found: &mut Vec<String>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -705,14 +710,25 @@ fn walk_rs(dir: &std::path::Path, words: &[&str], keepers: &[&str], found: &mut 
 /// the ids record that asks through it, and setup as the exception until
 /// tehas-app/tehas-factory#5246 moves that mint into the holder. A new
 /// caller opening the key fails this law where it stands. The holder's
-/// lending roads are known to it too: the child's token and the two
-/// givings of session tokens reach the key as much as the mint words do,
-/// and only the roads' own callers stand named (#5226).
+/// lending roads are known to it too: the child's token, the giving of
+/// session tokens and the minted road's lender reach the key as much as
+/// the mint words do, and after the move onto the token command no
+/// program file calls them at all, the cycle's, the dispatcher's, the
+/// MCP server's and the gate's files among the scanned ones
+/// at all (#5226, tehas-app/tehas-factory#5237).
 #[test]
 fn the_key_is_opened_by_the_holder_alone() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
-    for dir in ["src", "ops/src"] {
+    for dir in [
+        "src",
+        "ops/src",
+        "cycle/src",
+        "dispatch/src",
+        "mcp/src",
+        "plugin-gate/src",
+        "plugin/src",
+    ] {
         walk_rs(
             &root.join(dir),
             &KEY_ROAD_WORDS,
@@ -732,4 +748,35 @@ fn the_key_is_opened_by_the_holder_alone() {
         found.is_empty(),
         "the key was reached outside the holder: {found:?}"
     );
+}
+
+/// The three program roads, named file by file, held off limits to the
+/// holder's in-process mint roads. Their asks go through the token
+/// command alone (tehas-app/tehas-factory#5237): a call that returns
+/// here fails this law where it stands, whatever the scan above allows.
+const OFF_LIMITS_FILES: [&str; 3] = ["src/dev.rs", "src/plan/start.rs", "ops/src/setup.rs"];
+
+/// The two in-process mint roads a program must never reach.
+const MINT_ROAD_WORDS: [&str; 2] = ["token_for_the_child(", "give_session_tokens("];
+
+/// The stone of the move held as a scan: the dev road, the plan road
+/// and the setup road each stand named here, and no call of the
+/// holder's in-process mint roads may return to any of them.
+#[test]
+fn the_program_roads_never_reach_the_in_process_mint_roads() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in OFF_LIMITS_FILES {
+        let text = fs::read_to_string(root.join(rel)).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let said = line.trim_start();
+            if said.starts_with("//") {
+                continue;
+            }
+            assert!(
+                !MINT_ROAD_WORDS.iter().any(|w| line.contains(w)),
+                "{rel}:{} calls an in-process mint road: the ask goes through the token command",
+                n + 1
+            );
+        }
+    }
 }

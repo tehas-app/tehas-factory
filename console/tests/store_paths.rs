@@ -317,8 +317,8 @@ fn carriers() -> Vec<Carrier> {
         carrier(
             r"\$\{?st\}?\.lock\b|\.json\.lock\b",
             r#"[ -f "$st.lock" ]"#,
-            &[],
-            "the lock a planning turn holds while it runs; nothing moves its .keep while it is held",
+            &["install.sh"],
+            "the lock a planning turn holds while it runs; nothing moves its .keep while it is held, and no update from 2.1 begins",
         ),
         carrier(
             r"\$\{?st\}?\.out\b|\.json\.out\b",
@@ -478,6 +478,9 @@ fn the_console_names_the_store_program_only_to_see_that_it_is_installed() {
         r#"console/ops/src/store.rs:    home.join("libexec").join("store")"#,
         r#"console/ops/src/clean.rs:        let bin = self.home.join("libexec").join("store");"#,
         r#"console/ops/src/operator.rs:    let program = home.join("libexec").join("store");"#,
+        // The one program run: the store of the version an update goes to, not
+        // this one's. Only it can say whether it reads the host's database.
+        r#"console/ops/src/update/judge.rs:const STORE: &str = "libexec/store";"#,
     ];
     // The tests of console/ops/src/update/programs.rs make the programs a home
     // holds, the store among them, so the lines of its #[cfg(test)] module are

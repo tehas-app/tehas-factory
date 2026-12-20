@@ -67,9 +67,9 @@ Then, in this order, stopping at the first step that fails:
      client of --app-client-id and --app-secret-file beside it and the
      model key in env, mode 600, and the app's login in
      ~/tehas/state/github/login. The later steps run gh through
-     ~/tehas/shim/gh. With an upstream given or kept it prints, before
-     the steps, the run of bootstrap.sh plugins that takes the four
-     values onto the adapter host's unit
+     ~/tehas/shim/gh. With an upstream given or kept it prints, after
+     the steps, the commands root types to take the four values onto the
+     adapter host's unit
   3. gives git the bot's name and noreply address, unless it has one. The
      factory's git carries its credential helper,
      ~/tehas/sandbox/tehas-git-credential, on the line of each call it
@@ -85,6 +85,10 @@ Then, in this order, stopping at the first step that fails:
      gates in it with tehas check-product --sandbox where that is installed
   7. enables the dispatch timer and path, starts the docs server, runs
      tehas adapter check and prints the dashboard's address
+
+The follow-ups install.sh recorded are run on the way, as tehas update
+runs them, and taken off the record, so install.sh --check owes none after
+the run. --no-build leaves the sandbox image's owed.
 
 A second run changes nothing that is right, and a second --new-app on an
 instance that names an app checks that app and makes none. A setting that

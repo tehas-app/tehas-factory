@@ -584,6 +584,19 @@ fn when_the_question_cannot_be_posted_the_old_comment_is_used_and_no_question_la
     assert_eq!(w.park()["reason"], "unknown");
 }
 
+/// A note is looked for among those made since the send: on a site whose
+/// clock stands still, a slow host would take its own question for lost.
+#[test]
+fn the_site_of_a_report_follows_the_hosts_clock() {
+    for site in [common::site(), site_of(&World::new("park-clock"))] {
+        let made = site.now();
+        while tehas_core::time::now() <= made.secs() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(site.now() > made);
+    }
+}
+
 #[test]
 fn a_question_github_answered_with_a_5xx_and_took_is_read_back_and_asked() {
     let (w, applied, sent) = through(
@@ -918,7 +931,7 @@ fn a_refused_lean_start_of_an_earlier_cycle_says_nothing_of_this_one() {
     fs::remove_file(w.fx.join("work.sh")).unwrap();
     fs::create_dir_all(w.state()).unwrap();
     fs::write(w.state().join("7.lean-refused"), "").unwrap();
-    let said = w.report_said();
+    let (_, said) = w.run_on(&plain_world("feature/issue-7-a"));
     has(&said, "stopped without a pull request");
     lacks(&said, "tehas:lean");
 }
