@@ -55,8 +55,9 @@ pub struct Sources<'a> {
     pub marker_text: crate::apply::MarkerText,
     /// Lines the reads leave for the poll to say once, each once: the code
     /// host's refusal of the branch's checks (`read::checks::refused`),
-    /// an ids file that cannot be read, so no answer counts, and a planning
-    /// session's history of marks that failed (`read::own::marks_unread`).
+    /// an ids file that cannot be read, so no answer counts, a planning
+    /// session's history of marks that failed (`read::own::marks_unread`),
+    /// and what the board met under the queue's open work (`board_met`).
     pub said: Vec<String>,
     /// What the snapshot read that credit takes, judged once the poll has
     /// settled the pins. None until a snapshot is read.
@@ -170,7 +171,9 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         let board = src.board.as_mut().ok_or_else(|| GhFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
-        again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?
+        let work = again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?;
+        board_met(board.as_mut(), &mut src.said);
+        work
     };
     let mark_name = src.mark_name;
     let (closed_running, labels, marks) = {
@@ -283,6 +286,31 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         work,
         marks: Ok(marks),
     })
+}
+
+/// What the board's handle met under an open work it answered, for the poll
+/// to say: each kind once, and a take that failed as that.
+fn board_met(board: &mut dyn Board, said: &mut Vec<String>) {
+    let lines = match board.take_reports() {
+        Ok(reports) => reports
+            .iter()
+            .map(|r| {
+                format!(
+                    "the read of the open work met a failure: {}",
+                    r.outcome.line()
+                )
+            })
+            .collect(),
+        Err(o) => vec![format!(
+            "the read of the open work gave no word on the failures it met: {}",
+            o.line()
+        )],
+    };
+    for l in lines {
+        if !said.contains(&l) {
+            said.push(l);
+        }
+    }
 }
 
 /// The queue in the page's shapes, the tickets that could not be given as
@@ -3964,5 +3992,110 @@ esac"#,
         };
         assert_eq!(snap["unread"], json!({}));
         assert_eq!(asks(&dir), 0);
+    }
+
+    /// A board that answers the open work and keeps `reports` of it, given
+    /// once, or the outcome of a take that failed.
+    struct Reporting {
+        inner: Board,
+        reports: tehas_ports::Got<Vec<tehas_ports::Report>>,
+    }
+
+    impl tehas_ports::Reports for Reporting {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            std::mem::replace(&mut self.reports, Ok(Vec::new()))
+        }
+    }
+
+    impl tehas_ports::Board for Reporting {
+        fn open_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::OpenWork> {
+            self.inner.open_work(ask, bound)
+        }
+        fn work_item(
+            &mut self,
+            key: &TicketKey,
+            ask: &tehas_ports::BoardAsk,
+        ) -> tehas_ports::Got<tehas_ports::WorkItem> {
+            self.inner.work_item(key, ask)
+        }
+        fn closed_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            since: tehas_ports::At,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<
+            tehas_ports::Whole<(TicketKey, tehas_ports::Got<tehas_ports::WorkItem>)>,
+        > {
+            self.inner.closed_work(ask, since, bound)
+        }
+        fn target_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            target: &tehas_ports::TargetId,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<
+            tehas_ports::Whole<(TicketKey, tehas_ports::Got<tehas_ports::WorkItem>)>,
+        > {
+            self.inner.target_work(ask, target, bound)
+        }
+        fn open_changes(
+            &mut self,
+            ask: &tehas_ports::ChangeAsk,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::ChangeItem>> {
+            self.inner.open_changes(ask, bound)
+        }
+        fn as_blockers(
+            &mut self,
+            numbers: &[NonZeroU64],
+        ) -> Vec<(NonZeroU64, tehas_ports::Got<tehas_ports::Blocker>)> {
+            self.inner.as_blockers(numbers)
+        }
+    }
+
+    /// What the board's handle met under an open work it answered is said,
+    /// each kind once, and so is a take that failed. The poll goes on.
+    #[test]
+    fn the_boards_reports_of_the_open_work_are_said_once_each() {
+        use tehas_ports::{Passing, PortName, Report, Sent};
+        let _clock = crate::read::run::no_case_clock();
+        let timeout = Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        };
+        let mut late = Report::new(PortName::Board, timeout.clone());
+        late.calls = 3;
+        let refused = Report::new(PortName::Board, Outcome::Forbidden);
+        for (reports, said) in [
+            (Ok(vec![]), vec![]),
+            (
+                Ok(vec![late.clone(), refused, late]),
+                vec![
+                    "the read of the open work met a failure: timed out; it may have been sent",
+                    "the read of the open work met a failure: this actor may not do this",
+                ],
+            ),
+            (
+                Err(timeout),
+                vec!["the read of the open work gave no word on the failures it met: timed out; it may have been sent"],
+            ),
+        ] {
+            let dir = host(&world());
+            let mut src = sources(&dir);
+            src.board = Some(Box::new(Reporting {
+                inner: test_board(&blocked(), &dir),
+                reports,
+            }));
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            assert_eq!(src.said, said);
+            assert_eq!(snap["blocked"].as_array().map(Vec::len), Some(3));
+        }
     }
 }
