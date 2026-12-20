@@ -11,10 +11,8 @@ use std::fs;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_cycle::end_failed::Failure;
-use tehas_ports::fake::{
-    BlueprintsOp, Clock, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld,
-};
-use tehas_ports::{At, LastAttemptMarker, Marker, Outcome, Refusal};
+use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld};
+use tehas_ports::{LastAttemptMarker, Marker, Outcome, Refusal};
 
 /// The cycles that ran: launched with the served fake answering their calls,
 /// the recorder of a denial standing where the gh on the PATH would be.
@@ -37,7 +35,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> (Served, Arc<Faulty<FakeSite>>) {
 /// and another of its own, as the cases' site holds them.
 fn plain_world(branch: &str) -> FakeWorld {
     FakeWorld::new()
-        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .on_clock(common::host_clock())
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(tehas_ports::Mark::State(tehas_ports::State::Running))
@@ -588,7 +586,11 @@ fn when_the_question_cannot_be_posted_the_old_comment_is_used_and_no_question_la
 /// clock stands still, a slow host would take its own question for lost.
 #[test]
 fn the_site_of_a_report_follows_the_hosts_clock() {
-    for site in [common::site(), site_of(&World::new("park-clock"))] {
+    for site in [
+        common::site(),
+        site_of(&World::new("park-clock")),
+        plain_world("feature/x"),
+    ] {
         let made = site.now();
         while tehas_core::time::now() <= made.secs() {
             std::thread::sleep(std::time::Duration::from_millis(20));

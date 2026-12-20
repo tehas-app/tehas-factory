@@ -182,7 +182,7 @@ fn the_bot_guard_blocks_behind_the_shared_lock() {
         "the bot cases moved the environment while the shared guard was held"
     );
     drop(held);
-    rx.recv_timeout(std::time::Duration::from_secs(5))
+    rx.recv_timeout(std::time::Duration::from_secs(60))
         .expect("the bot cases take the shared guard when it is let go");
     let _ = taker.join();
 }

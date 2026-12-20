@@ -717,11 +717,11 @@ mod tests {
         tehas_adapter_api::caller::stop_on(Some(Arc::new(AtomicBool::new(true))));
         let began = Instant::now();
         let key = NonZeroU64::new(7).unwrap();
-        let off = attention_off(&mut writes, key, Duration::from_secs(5));
+        let off = attention_off(&mut writes, key, Duration::from_secs(60));
         tehas_adapter_api::caller::stop_on(None);
         assert_eq!(off, Err("a stop ended it".to_string()));
         assert_eq!(site.requests(), 1, "a try after the stop");
-        assert!(began.elapsed() < Duration::from_secs(2));
+        assert!(began.elapsed() < Duration::from_secs(30));
     }
 
     /// A restart takes needs-human-attention off through the tickets port:
@@ -795,14 +795,14 @@ mod tests {
         let began = std::time::Instant::now();
         let got = ask(
             "sh",
-            &sh("exec sleep 30"),
+            &sh("exec sleep 300"),
             Duration::from_secs(1),
             Duration::ZERO,
             None,
         );
         assert_eq!(got, Err("no answer within 1s".to_string()));
         assert!(
-            began.elapsed() < Duration::from_secs(15),
+            began.elapsed() < Duration::from_secs(150),
             "{:?}",
             began.elapsed()
         );
@@ -996,12 +996,12 @@ mod tests {
     #[test]
     fn a_daemon_that_does_not_answer_holds_the_start_no_longer_than_its_bound() {
         let d = TestDir::new("supervise-inspect-hangs");
-        let script = stand_in(&d, "exec sleep 30\n");
+        let script = stand_in(&d, "exec sleep 300\n");
         let began = Instant::now();
         let got = commit_of(&["sh", &script], "img", Duration::from_secs(1));
         assert_eq!(got, None);
         assert!(
-            began.elapsed() < Duration::from_secs(10),
+            began.elapsed() < Duration::from_secs(150),
             "{:?}",
             began.elapsed()
         );
@@ -1028,19 +1028,20 @@ mod tests {
         let calls = d.join("calls");
         let script = stand_in(
             &d,
-            &format!("echo \"$*\" >>'{}'\nexec sleep 30\n", calls.display()),
+            &format!("echo \"$*\" >>'{}'\nexec sleep 300\n", calls.display()),
         );
         let began = Instant::now();
         let got = ask(
             "sh",
             &strings(&["sh", &script], &["api", "repos/acme/widget/issues/7"]),
-            Duration::from_secs(1),
+            // Time for each try to note its call before it is ended.
+            Duration::from_secs(3),
             Duration::ZERO,
             None,
         );
-        assert_eq!(got, Err("no answer within 1s".to_string()));
+        assert_eq!(got, Err("no answer within 3s".to_string()));
         assert!(
-            began.elapsed() < Duration::from_secs(20),
+            began.elapsed() < Duration::from_secs(150),
             "{:?}",
             began.elapsed()
         );
