@@ -33,8 +33,7 @@ t_run "$install"
 t_eq "$t_rc" 0
 t_eq "$(t_calls sudo)" "-n /usr/bin/systemctl restart tehas-ad-0a1b2c3d.service"
 t_lacks "$(t_calls systemctl)" "tehas-ad-"
-# The wait is the console's own here, and this host has no drop in to ask by,
-# which another restart does not change.
+# The wait is the console's own here, and no restart brings the missing drop ins.
 t_lacks "$t_out" "later: restart"
 
 t_case "a factory of 2.1 with the units and no drop ins is told root's step once, and no restart, on both ways out"
@@ -47,7 +46,7 @@ for out in "next: " "tehas is up to date"; do
   t_run "$install"
   t_eq "$t_rc:$(t_calls sudo | grep -c 'restart tehas-[ao][dp]-0a1b2c3d.service$')" "0:2"
   t_contains "$t_out" "$out"
-  t_contains "$(grep -A4 "^later: the adapter host's unit, .* starts nothing (nothing names the adapter host's socket directory to this account). Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
+  t_contains "$(grep -A4 "^later: the adapter host's unit, .* starts nothing (nothing names the adapter host's socket directory to this account; these are missing: tehas-dispatch, tehas-cycle@, tehas-mcp, tehas-plugin-gate, adapter-sock.env). Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
   t_eq "$(grep -c "Root's step:" <<<"$t_out")" 1
   t_lacks "$t_out" "later: restart"
 done
@@ -92,14 +91,19 @@ t_eq "$t_rc" 0
 t_eq "$(t_calls sudo)" ""
 t_contains "$(grep -A4 "^later: the adapter host's unit, .*Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget"$'\n  then reboot, or '
 
-t_case "a restart the rule refuses is a later line, not a failed install"
+t_case "a restart that fails is a later line, not a failed install, and what else is missing is said with it"
 fresh
 instance
-plugin_host tehas-operator yes
-t_stub sudo 'exit 1'
-t_run "$install"
-t_eq "$t_rc" 0
-t_contains "$t_out" "later: restart tehas-op-0a1b2c3d.service through the instance's sudo rule"
+plugin_host tehas-adapter yes
+t_stub sudo 'printf "sudo: unable to resolve host x\nA dependency job for x failed.\n" >&2; exit 1'
+t_run "$waiting WAIT_RC=78 '$install'"
+t_contains "$t_rc:$(grep "^later: restart" <<<"$t_out")" "0:later: restart tehas-ad-0a1b2c3d.service through the instance's sudo rule   (the restart failed: A dependency job for x failed.)"
+t_contains "$(t_calls waiting)" "update adapter wait $th 0"
+t_contains "$t_out" "starts nothing (the socket is silent). Root's step:"
+t_stub sudo 'printf "sudo: unable to resolve host x\nsudo: a password is required\n" >&2; exit 1'
+t_run "$waiting WAIT_RC=1 '$install'"
+t_contains "$t_rc:$(grep "Root's step:" <<<"$t_out")" "0:later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; sudo did not let this account restart tehas-ad-0a1b2c3d.service (sudo: a password is required): the rule for it comes with that run"
+t_lacks "$t_out" "later: restart"
 
 t_case "a TEHAS_HOME elsewhere restarts nothing and says the units run the programs in ~/tehas/libexec"
 fresh
