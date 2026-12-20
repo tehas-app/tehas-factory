@@ -1,7 +1,7 @@
 //! attach: the files attached to an issue, fetched and judged by a program and
 //! not by the shell, and what a cycle was given, said as text. tehas-cycle
 //! runs it as $TEHAS_HOME/libexec/attach for tehas work, and the console for
-//! tehas plan, tehas dev and the item store. It reads no setting save
+//! tehas plan and tehas dev. It reads no setting save
 //! the one every opener reads: the adapter host's rule (the socket
 //! directory of the environment or of the dispatcher's drop in) says who
 //! answers the issue read of `issue` and the fetches of `issue` and
