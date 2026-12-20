@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Faulty, Op, World as FakeWorld};
-use tehas_ports::{ChangeState, Mark, State, Write};
+use tehas_ports::{At, ChangeState, Mark, State, Write};
 
 /// The mark tehas work leaves on the directory of its workspaces.
 fn mark(w: &World) {
@@ -80,7 +80,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> Served {
 /// #7 as the site holds it: running, its branch carrying no change of the bot.
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
-        .on_clock(common::host_clock())
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))
@@ -95,7 +95,7 @@ fn open_world(branch: &str, body: &str) -> FakeWorld {
 /// #7 with a merged change of the bot on `branch`. The site's clock reads
 /// ahead of the host's, so the end counts as an end while the cycle ran.
 fn merged_world(branch: &str) -> FakeWorld {
-    let at = common::ahead();
+    let at = At::new(tehas_core::time::now() + 1200);
     plain_world()
         .on_clock(Clock::new(at))
         .change(9, branch, |c| {
@@ -522,7 +522,7 @@ fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes
     mark(&w);
     workspaces(&w);
     w.work("exit 2");
-    let at = common::ahead();
+    let at = At::new(tehas_core::time::now() + 1200);
     let world = plain_world()
         .named("acme/widget")
         .on_clock(Clock::new(at))

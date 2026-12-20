@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, Live};
 use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Fault, Faulty, Op, World as FakeWorld};
-use tehas_ports::{ChangeState, Refusal};
+use tehas_ports::{At, ChangeState, Refusal};
 
 const PR9: &str = "https://fake.test/acme/widget/c/9";
 
@@ -35,7 +35,7 @@ fn beside(w: &World, ext: &str) -> PathBuf {
 /// branch has ended as merged. The site's clock reads ahead of the host's,
 /// so the end of the change counts as an end while the cycle ran.
 fn merged_world(branch: &str) -> FakeWorld {
-    let at = common::ahead();
+    let at = At::new(tehas_core::time::now() + 1200);
     FakeWorld::new()
         .on_clock(Clock::new(at))
         .ticket(7, |t| t.title("Install.sh checks the instance env"))

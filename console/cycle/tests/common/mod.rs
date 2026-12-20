@@ -1529,16 +1529,8 @@ pub fn fixture_site() -> tehas_cycle::facts::ReportSite {
 
 /// The host's clock for a site, read anew at each write: a journal row's
 /// time is the host's, and a note is looked for since its send.
-#[allow(dead_code)] // each test file uses a part of this module
-pub fn host_clock() -> tehas_ports::fake::Clock {
+fn host_clock() -> tehas_ports::fake::Clock {
     tehas_ports::fake::Clock::following(|| tehas_ports::At::new(tehas_core::time::now()))
-}
-
-/// Twenty minutes ahead of the host: the end of a change at this time counts
-/// as an end while the cycle ran, however slow the host starts it.
-#[allow(dead_code)] // each test file uses a part of this module
-pub fn ahead() -> tehas_ports::At {
-    tehas_ports::At::new(tehas_core::time::now() + 1200)
 }
 
 /// The site the report writes to in process: issue 7, running, and the bot's

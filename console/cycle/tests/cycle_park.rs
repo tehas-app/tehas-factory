@@ -11,8 +11,10 @@ use std::fs;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_cycle::end_failed::Failure;
-use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld};
-use tehas_ports::{LastAttemptMarker, Marker, Outcome, Refusal};
+use tehas_ports::fake::{
+    BlueprintsOp, Clock, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld,
+};
+use tehas_ports::{At, LastAttemptMarker, Marker, Outcome, Refusal};
 
 /// The cycles that ran: launched with the served fake answering their calls,
 /// the recorder of a denial standing where the gh on the PATH would be.
@@ -35,7 +37,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> (Served, Arc<Faulty<FakeSite>>) {
 /// and another of its own, as the cases' site holds them.
 fn plain_world(branch: &str) -> FakeWorld {
     FakeWorld::new()
-        .on_clock(common::host_clock())
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(tehas_ports::Mark::State(tehas_ports::State::Running))

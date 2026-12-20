@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::path::Path;
 use tehas_core::home::{Home, State};
 use tehas_core::testing::write_exe;
-use tehas_ports::fake::{BlueprintsOp, Fault, Op, TicketsOp, World as FakeWorld};
+use tehas_ports::fake::{BlueprintsOp, Clock, Fault, Op, TicketsOp, World as FakeWorld};
 use tehas_ports::{At, ChangeState, CloseReason, Mark, State as Word, TicketKey};
 
 /// What tehas work was called with.
@@ -327,7 +327,7 @@ const ATTENTION_OFF: &str = "unmark State(NeedsPerson)";
 fn issue_7(marks: &[Word]) -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
-        .on_clock(common::host_clock())
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             marks.iter().fold(
                 t.title("Install.sh checks the instance env")

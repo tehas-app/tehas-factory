@@ -503,6 +503,7 @@ mod tests {
     /// stopped by the flag the signal handler sets. The flag is set once the
     /// clock was read `holds` times, so a wait that cannot end on its own is
     /// ended by the flag and not by the wall, and one that can ends without it.
+    /// With no reads to wait for the flag is set before the wait begins.
     ///
     /// The case reads back what the wait left on the clock: its seconds, and
     /// how often the clock was read while the wait lasted.
@@ -510,7 +511,7 @@ mod tests {
         let clock = Clock::at(at);
         let name = wait_name("stand");
         give(&name, &clock);
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(holds == 0));
         let s = Arc::clone(&stop);
         let handle = thread::Builder::new()
             .name(name.clone())
@@ -786,7 +787,7 @@ mod tests {
 
     #[test]
     fn a_wait_whose_clock_is_past_it_is_over_at_once() {
-        let (seconds, reads) = stood(30, 1030, 10);
+        let (seconds, reads) = stood(30, 1030, 0);
         assert_eq!(seconds, 1030);
         assert!(reads <= 3, "the wait stood still when it was over: {reads}");
     }

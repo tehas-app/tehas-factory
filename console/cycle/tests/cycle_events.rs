@@ -119,7 +119,7 @@ fn a_start_refused_before_its_runner_raises_its_start_and_its_end_once() {
 fn a_start_that_ended_an_open_record_as_lost_raises_that_end_first() {
     let mut w = common::World::new("events-replaced");
     w.store_locked(&["cycle-start", "7", "--by-hand"]);
-    let at = common::ahead();
+    let at = At::new(tehas_core::time::now() + 1200);
     let world = FakeWorld::new()
         .on_clock(Clock::new(at))
         .ticket(7, |t| {

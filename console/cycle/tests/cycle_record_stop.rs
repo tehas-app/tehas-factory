@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
-use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
-use tehas_ports::{Mark, State};
+use tehas_ports::fake::{Clock, FakeSite, Faulty, World as FakeWorld};
+use tehas_ports::{At, Mark, State};
 
 /// Whether a note of the cycle's state is gone.
 fn gone(w: &World, name: &str) -> bool {
@@ -42,7 +42,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> Served {
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
-        .on_clock(common::host_clock())
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))

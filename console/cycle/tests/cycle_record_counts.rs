@@ -9,8 +9,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
-use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
-use tehas_ports::{Mark, State};
+use tehas_ports::fake::{Clock, FakeSite, Faulty, World as FakeWorld};
+use tehas_ports::{At, Mark, State};
 
 fn gone(p: &Path) -> bool {
     fs::symlink_metadata(p).is_err()
@@ -36,7 +36,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> Served {
 /// #7 as the site holds it: running, its branch carrying no change of the bot.
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
-        .on_clock(common::host_clock())
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))

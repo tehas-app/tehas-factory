@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_ports::fake::{Clock, FakeSite, Faulty, World as FakeWorld};
-use tehas_ports::{ChangeState, Mark, State as PState};
+use tehas_ports::{At, ChangeState, Mark, State as PState};
 
 /// The cycles that ran: launched with the served fake answering their calls,
 /// the recorder of a denial standing where the gh on the PATH would be.
@@ -35,7 +35,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> Served {
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
-        .on_clock(common::host_clock())
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(PState::Running))
@@ -52,7 +52,7 @@ fn open_world() -> FakeWorld {
 /// The same change, merged while the cycle ran. The site's clock reads ahead
 /// of the host's, so this start is the one that opened it.
 fn merged_world() -> FakeWorld {
-    let at = common::ahead();
+    let at = At::new(tehas_core::time::now() + 1200);
     plain_world()
         .on_clock(Clock::new(at))
         .change(9, "feature/x", |c| {
