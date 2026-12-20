@@ -336,6 +336,15 @@ fn a_callers_site_works_over_the_agents_socket() {
     laws::scopes::an_agent_merges_and_tags_nothing(h.as_mut(), no, &head, &tag)
         .unwrap_or_else(|e| panic!("{}: {}", e.law, e.what));
     h.close_change(no).expect("the change is closed");
+    let new = NewChange {
+        head: Branch::new("work").expect("a branch"),
+        base: Branch::new("main").expect("a branch"),
+        title: "the work again".to_string(),
+        body: Body::Text("what it does".to_string()),
+        draft: false,
+        closes: Vec::new(),
+    };
+    h.open_change(&new).expect("a change is opened");
     assert!(matches!(site.mint_cycle(false), Err(Outcome::Forbidden)));
 }
 
