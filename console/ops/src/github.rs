@@ -1974,28 +1974,33 @@ fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
     }
 }
 
+/// The words that close the line the check says when the instance owes
+/// the adapter host's unit: setup's step of the check reads its 78 as the
+/// owed root step only where the check said them.
+pub(crate) const UNIT_OWED_WORDS: &str = "the unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; until that run goes, no call of the factory reaches GitHub and the factory starts nothing";
+
 /// The lines the check says beside its answers when the instance owes the
 /// adapter host's unit, in the words every later line of this kind has
 /// (install.sh's `plugin_units`, the update's own later line): None when
-/// nothing is owed. Where no program of the adapter host stands in the
-/// home's libexec no host of the adapter belongs to the instance (a
-/// checkout without the program, a lab build, `TEHAS_ADAPTER` as its
-/// rules have it) and nothing new is said, as install.sh decides by the
-/// same program. The command of root's step is the one
-/// src/update/root.rs words for every line of this kind.
+/// nothing is owed. Whether it is owed is decided by
+/// `tehas_core::plugin::unit::adapter_unit_owed` alone, from `HOME`,
+/// `TEHAS_HOME` (`~/tehas` where unset or empty, as setup reads it) and
+/// `BOOTSTRAP_ETC`, as install.sh decides it. The command of root's step
+/// is the one src/update/root.rs words for every line of this kind.
 fn owed_adapter_unit() -> Option<Vec<String>> {
     use tehas_core::plugin::unit;
-    let home = env::var_os("TEHAS_HOME")?;
-    let instance = env::var_os("TEHAS_INSTANCE_DIR")?;
-    if home.is_empty() || instance.is_empty() {
-        return None;
-    }
-    let home = Path::new(&home);
-    let program = home.join("libexec/tehas-adapter");
+    let home = env::var_os("HOME").filter(|v| !v.is_empty())?;
+    let instance = env::var_os("TEHAS_INSTANCE_DIR").filter(|v| !v.is_empty())?;
+    let home = PathBuf::from(home);
+    let tehas_home = match env::var_os("TEHAS_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => home.join("tehas"),
+    };
     let etc = unit::bootstrap_etc();
     let owed = unit::adapter_unit_owed(
         &unit::Bootstrap {
-            program: &program,
+            home: &home,
+            tehas_home: &tehas_home,
             etc: &etc,
         },
         Path::new(&instance),
@@ -2009,13 +2014,11 @@ fn owed_adapter_unit() -> Option<Vec<String>> {
             records.display()
         ),
     };
-    let step = crate::update::root::plugins(home, &crate::account::name(), &|name| {
+    let step = crate::update::root::plugins(&tehas_home, &crate::account::name(), &|name| {
         env::var(name).unwrap_or_default()
     });
     Some(vec![
-        format!(
-            "{missing}: the unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; until that run goes, no call of the factory reaches GitHub and the factory starts nothing"
-        ),
+        format!("{missing}: {UNIT_OWED_WORDS}"),
         format!("Root's step:\n{step}"),
     ])
 }
@@ -5141,11 +5144,11 @@ mod tests {
         };
         let _held = API.lock().unwrap_or_else(|e| e.into_inner());
         env::set_var(tehas_core::read_only::NAME, "1");
-        // No adapter host belongs to this law's home, so the unit line of
-        // the check is said nowhere: the law sees only the App's answer.
-        env::set_var("TEHAS_HOME", d.path());
-        env::remove_var("TEHAS_INSTANCE_DIR");
-        let got = check(&app, d.path(), "acme/widget");
+        // No instance is named, so the unit line of the check is said
+        // nowhere: the law sees only the App's answer.
+        let got = with_vars(&[("TEHAS_INSTANCE_DIR", None)], || {
+            check(&app, d.path(), "acme/widget")
+        });
         env::remove_var(tehas_core::read_only::NAME);
         assert_eq!(got, 0, "a host with reads alone passes the check");
     }
@@ -5167,13 +5170,12 @@ mod tests {
                 r#"{"id":5,"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#,
             ),
         ]);
-        // No adapter host belongs to this law's home: the check answers
-        // only what GitHub says.
+        // No instance is named: the check answers only what GitHub says.
         let got = against(&f, || {
             env::set_var(tehas_core::read_only::NAME, "1");
-            env::set_var("TEHAS_HOME", d.path());
-            env::remove_var("TEHAS_INSTANCE_DIR");
-            let got = check(&app, d.path(), "acme/widget");
+            let got = with_vars(&[("TEHAS_INSTANCE_DIR", None)], || {
+                check(&app, d.path(), "acme/widget")
+            });
             env::remove_var(tehas_core::read_only::NAME);
             got
         });
@@ -5201,9 +5203,9 @@ mod tests {
         let f = fake(&[]);
         let got = against(&f, || {
             env::set_var(tehas_core::read_only::NAME, "1");
-            env::set_var("TEHAS_HOME", d.path());
-            env::remove_var("TEHAS_INSTANCE_DIR");
-            let got = check(&app, d.path(), "acme/widget");
+            let got = with_vars(&[("TEHAS_INSTANCE_DIR", None)], || {
+                check(&app, d.path(), "acme/widget")
+            });
             env::remove_var(tehas_core::read_only::NAME);
             got
         });
@@ -5213,14 +5215,46 @@ mod tests {
         );
     }
 
+    /// Run `f` with each name set to its value, or taken away where the
+    /// value is None, and put every name back as it was after, as the
+    /// laws beside it put `TEHAS_HOME` back.
+    fn with_vars<T>(vars: &[(&str, Option<&Path>)], f: impl FnOnce() -> T) -> T {
+        let old: Vec<_> = vars
+            .iter()
+            .map(|(name, _)| (*name, env::var_os(name)))
+            .collect();
+        for (name, value) in vars {
+            match value {
+                Some(v) => env::set_var(name, v),
+                None => env::remove_var(name),
+            }
+        }
+        let got = f();
+        for (name, value) in old {
+            match value {
+                Some(v) => env::set_var(name, v),
+                None => env::remove_var(name),
+            }
+        }
+        got
+    }
+
+    /// Stand an executable adapter host's program in the folder `lib`.
+    fn plant_adapter(lib: &Path) {
+        let program = lib.join("tehas-adapter");
+        fs::create_dir_all(lib).unwrap();
+        fs::write(&program, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// The check of an instance whose adapter host's unit is missing
     /// names the unit and prints the command of root's step beside its
     /// answers, and a check that passed ends 78 while the step is owed:
     /// the same owed the setup says last, said here where a person
-    /// looks (#5605). Where no program of the adapter host stands in the
-    /// home's libexec, no host of the adapter belongs to the instance
-    /// and nothing new is said, as install.sh decides by the same
-    /// program.
+    /// looks (#5605). Whether an adapter host belongs to the instance is
+    /// decided from `HOME` and `TEHAS_HOME` as install.sh decides it: the
+    /// program in ~/tehas/libexec, unless `TEHAS_HOME`'s libexec is
+    /// another folder and holds the program, where nothing is owed.
     #[test]
     fn the_check_names_the_missing_unit_of_the_adapter_host() {
         let d = dir("check-missing-unit");
@@ -5233,12 +5267,11 @@ mod tests {
                 r#"{"id":5,"permissions":{"contents":"write","issues":"write","pull_requests":"write"}}"#,
             ),
         ]);
+        let home = d.join("home");
+        let lib = home.join("tehas/libexec");
         let instance = d.join("inst");
         fs::create_dir_all(&instance).unwrap();
-        let program = d.join("libexec/tehas-adapter");
-        fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::write(&program, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        plant_adapter(&lib);
         let etc = d.join("etc");
         let records = tehas_core::plugin::unit::records_dir(&etc);
         fs::create_dir_all(&records).unwrap();
@@ -5248,21 +5281,29 @@ mod tests {
         )
         .unwrap();
         let unit = tehas_core::plugin::unit::unit_file(&etc, "tehas-ad-0a1b2c3d.service");
-        let (got, lines) = against(&f, || {
-            env::set_var("TEHAS_HOME", d.path());
-            env::set_var("TEHAS_INSTANCE_DIR", &instance);
-            env::set_var("BOOTSTRAP_ETC", &etc);
-            let got = check(&app, d.path(), "acme/widget");
-            (got, owed_adapter_unit())
-        });
+        // The check of an instance whose TEHAS_HOME is `tehas_home`.
+        let run = |tehas_home: &Path| {
+            against(&f, || {
+                with_vars(
+                    &[
+                        ("HOME", Some(&home)),
+                        ("TEHAS_HOME", Some(tehas_home)),
+                        ("TEHAS_INSTANCE_DIR", Some(&instance)),
+                        ("BOOTSTRAP_ETC", Some(&etc)),
+                    ],
+                    || (check(&app, d.path(), "acme/widget"), owed_adapter_unit()),
+                )
+            })
+        };
+        let (got, lines) = run(&home.join("tehas"));
         assert_eq!(
             got, 78,
             "the answers are all in order, but the unit is missing: something is owed"
         );
         let lines = lines.expect("the check says the missing unit beside its answers");
         assert!(
-            lines[0].contains(&unit.display().to_string()),
-            "the line names the unit itself: {}",
+            lines[0].contains(&unit.display().to_string()) && lines[0].ends_with(UNIT_OWED_WORDS),
+            "the line names the unit itself, in the words setup reads: {}",
             lines[0]
         );
         assert!(
@@ -5270,29 +5311,78 @@ mod tests {
             "the words are the command of root's step: {}",
             lines[1]
         );
+        // The reverse of a second instance: TEHAS_HOME's libexec lacks
+        // the program, ~/tehas/libexec has it, and the unit is owed.
+        let elsewhere = d.join("srv/f2/tehas");
+        fs::create_dir_all(elsewhere.join("libexec")).unwrap();
+        let (got, lines) = run(&elsewhere);
+        assert_eq!(
+            got, 78,
+            "TEHAS_HOME's libexec lacks the program: ~/tehas/libexec decides, and the unit is owed"
+        );
+        assert!(lines.is_some());
         // With the unit standing the check passes again: what is said is
         // the missing unit, nothing else.
         fs::create_dir_all(unit.parent().unwrap()).unwrap();
         fs::write(&unit, "[Unit]\n").unwrap();
-        let got = against(&f, || {
-            env::set_var("TEHAS_HOME", d.path());
-            env::set_var("TEHAS_INSTANCE_DIR", &instance);
-            env::set_var("BOOTSTRAP_ETC", &etc);
-            check(&app, d.path(), "acme/widget")
-        });
-        assert_eq!(got, 0, "with the unit standing the check passes");
-        // Where no program of the adapter host stands, no host of the
-        // adapter belongs to the instance: nothing new is said, even
-        // with the unit gone again.
-        fs::remove_file(&program).unwrap();
+        assert_eq!(
+            run(&home.join("tehas")),
+            (0, None),
+            "with the unit standing the check passes"
+        );
+        // Where no program of the adapter host stands in ~/tehas/libexec,
+        // no host of the adapter belongs to the instance: nothing new is
+        // said, even with the unit gone again.
+        fs::remove_file(lib.join("tehas-adapter")).unwrap();
         fs::remove_file(&unit).unwrap();
+        assert_eq!(
+            run(&home.join("tehas")),
+            (0, None),
+            "a checkout without the program says nothing new"
+        );
+    }
+
+    /// A second instance installed with its TEHAS_HOME elsewhere, whose
+    /// libexec holds the adapter host's program, on an account whose
+    /// default instance had its plugins run: no record names it, and
+    /// install.sh owes nothing there, so the check says nothing new and
+    /// passes (#5605).
+    #[test]
+    fn the_check_of_a_second_instance_with_its_own_program_owes_nothing() {
+        let d = dir("check-second-instance");
+        let app = app_of(&d);
+        let f = fake(&[
+            SLUG,
+            (
+                "GET /repos/acme/widget/installation",
+                200,
+                r#"{"id":5,"permissions":{"contents":"write","issues":"write","pull_requests":"write"}}"#,
+            ),
+        ]);
+        let home = d.join("home");
+        plant_adapter(&home.join("tehas/libexec"));
+        let second = d.join("srv/f2/tehas");
+        plant_adapter(&second.join("libexec"));
+        let instance = d.join("inst2");
+        fs::create_dir_all(&instance).unwrap();
+        let etc = d.join("etc");
+        fs::create_dir_all(tehas_core::plugin::unit::records_dir(&etc)).unwrap();
         let got = against(&f, || {
-            env::set_var("TEHAS_HOME", d.path());
-            env::set_var("TEHAS_INSTANCE_DIR", &instance);
-            env::set_var("BOOTSTRAP_ETC", &etc);
-            check(&app, d.path(), "acme/widget")
+            with_vars(
+                &[
+                    ("HOME", Some(&home)),
+                    ("TEHAS_HOME", Some(&second)),
+                    ("TEHAS_INSTANCE_DIR", Some(&instance)),
+                    ("BOOTSTRAP_ETC", Some(&etc)),
+                ],
+                || (check(&app, d.path(), "acme/widget"), owed_adapter_unit()),
+            )
         });
-        assert_eq!(got, 0, "a checkout without the program says nothing new");
+        assert_eq!(
+            got,
+            (0, None),
+            "install.sh says its later line about the default TEHAS_HOME and owes nothing: no root step, no 78"
+        );
     }
 
     // The MCP server mints nothing until #3325: no token command, no

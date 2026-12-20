@@ -98,26 +98,44 @@ pub enum AdapterOwed {
     NoRecord(PathBuf),
 }
 
-/// The two places the decision about the adapter host's unit reads: the
-/// `tehas-adapter` the install left in libexec, and the `etc` under which
-/// the instance's bootstrap wrote its records and units. They come to a
-/// caller together, as one: the setup's file step carries them as one
-/// argument for this reason.
+/// The places the decision about the adapter host's unit reads, as
+/// install.sh's `plugin_units` reads them: the account's `HOME`, whose
+/// `tehas/libexec` is the one folder root binds into the plugin units;
+/// the instance's `TEHAS_HOME`, whose `libexec` the install filled; and
+/// the `etc` under which the instance's bootstrap wrote its records and
+/// units (`BOOTSTRAP_ETC`, see [`bootstrap_etc`]). They come to a caller
+/// together, as one.
 pub struct Bootstrap<'a> {
-    pub program: &'a Path,
+    pub home: &'a Path,
+    pub tehas_home: &'a Path,
     pub etc: &'a Path,
 }
 
-/// Whether the instance still owes the adapter host's unit, as
-/// install.sh's `plugin_units` asks for it: the program is the
-/// `tehas-adapter` of libexec, and where it does not stand no host of the
-/// adapter belongs to the instance (a checkout without the program, a
-/// lab build, `TEHAS_ADAPTER` as its rules have it) and nothing is owed
-/// of it. Where it stands, the unit the record names must stand under the
-/// `etc`; and where no record makes the id to name the unit by, that is
-/// owed too, as in install.sh.
+/// The adapter host's program, as install.sh names it in libexec.
+const ADAPTER: &str = "tehas-adapter";
+
+/// Whether the instance still owes the adapter host's unit, decided as
+/// install.sh's `plugin_units` decides it, and nowhere else: setup and
+/// `tehas adapter check` both ask here.
+///
+/// The plugin units run the programs in `~/tehas/libexec` (`HOME`'s).
+/// Where `TEHAS_HOME`'s libexec is another folder and holds the adapter
+/// host's program, the instance is not the one the units serve:
+/// install.sh says its later line about the default `TEHAS_HOME` and owes
+/// nothing, so nothing is owed here. Otherwise an adapter host belongs to
+/// the instance only where the program stands in `~/tehas/libexec`; where
+/// it does not (a checkout without the program, a lab build,
+/// `TEHAS_ADAPTER` as its rules have it) nothing is owed. Where it stands,
+/// the unit the record names must stand under the `etc`; and where no
+/// record makes the id to name the unit by, that is owed too, as in
+/// install.sh.
 pub fn adapter_unit_owed(boot: &Bootstrap<'_>, instance: &Path) -> Option<AdapterOwed> {
-    if !program_stands(boot.program) {
+    let lib = boot.home.join("tehas/libexec");
+    let own = boot.tehas_home.join("libexec");
+    if !same_folder(&own, &lib) && program_stands(&own.join(ADAPTER)) {
+        return None;
+    }
+    if !program_stands(&lib.join(ADAPTER)) {
         return None;
     }
     match ad_unit(&records_dir(boot.etc), instance) {
@@ -129,9 +147,18 @@ pub fn adapter_unit_owed(boot: &Bootstrap<'_>, instance: &Path) -> Option<Adapte
     }
 }
 
-/// Whether an adapter host belongs to the instance: its program of
-/// libexec stands as a file with a bit to run it, what install.sh asks
-/// with `[ -x ]` before it owes anything of the units.
+/// Whether two paths are one folder, as the shell's `-ef` asks: both
+/// stand, on the same device by the same inode.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Whether a program stands: a file with a bit to run it, what
+/// install.sh asks with `[ -x ]`.
 fn program_stands(program: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(program).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -146,28 +173,41 @@ mod tests {
 
     const ID: &str = "0a1b2c3d";
 
-    /// The world of these laws: an instance directory, and an `etc` with
-    /// its records and its place of units.
+    /// The world of these laws: an account's home whose `tehas/libexec`
+    /// holds the adapter host's program, the instance's `TEHAS_HOME`
+    /// (the default, `~/tehas`, until a law moves it), an instance
+    /// directory, and an `etc` with its records and its place of units.
     struct World {
         d: TestDir,
+        home: PathBuf,
+        tehas_home: PathBuf,
         instance: PathBuf,
         etc: PathBuf,
         program: PathBuf,
     }
 
+    /// Stand an executable program at `path`.
+    fn plant(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     fn world(name: &str) -> World {
         let d = TestDir::new(name);
+        let home = d.join("home");
+        let tehas_home = home.join("tehas");
         let instance = d.join("inst");
         fs::create_dir_all(&instance).unwrap();
         let etc = d.join("etc");
         fs::create_dir_all(records_dir(&etc)).unwrap();
         fs::create_dir_all(unit_file(&etc, "none").parent().unwrap()).unwrap();
-        let program = d.join("libexec/tehas-adapter");
-        fs::create_dir_all(program.parent().unwrap()).unwrap();
-        fs::write(&program, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let program = home.join("tehas/libexec/tehas-adapter");
+        plant(&program);
         World {
             d,
+            home,
+            tehas_home,
             instance,
             etc,
             program,
@@ -175,10 +215,11 @@ mod tests {
     }
 
     impl World {
-        /// The pair the decision reads: this world's program and `etc`.
+        /// The places the decision reads: this world's homes and `etc`.
         fn boot(&self) -> Bootstrap<'_> {
             Bootstrap {
-                program: &self.program,
+                home: &self.home,
+                tehas_home: &self.tehas_home,
                 etc: &self.etc,
             }
         }
@@ -258,26 +299,22 @@ mod tests {
     #[test]
     fn where_no_program_stands_nothing_of_the_unit_is_owed() {
         let w = world("unit-noprogram");
-        // No record and no unit either: without the program of libexec
-        // nothing of the adapter host belongs to the instance.
+        // No record and no unit either: without the program in
+        // ~/tehas/libexec nothing of the adapter host belongs to the
+        // instance.
+        fs::remove_file(&w.program).unwrap();
         assert_eq!(
-            adapter_unit_owed(
-                &Bootstrap {
-                    program: &w.d.join("libexec/no-tehas-adapter"),
-                    etc: &w.etc,
-                },
-                &w.instance,
-            ),
+            adapter_unit_owed(&w.boot(), &w.instance),
             None,
             "a checkout without the program, a lab build, TEHAS_ADAPTER as its rules have it"
         );
+        plant(&w.program);
         fs::set_permissions(&w.program, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(
             adapter_unit_owed(&w.boot(), &w.instance),
             None,
             "a file with no bit to run it is not the program standing"
         );
-        fs::write(&w.program, "").unwrap();
         fs::set_permissions(&w.program, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
             adapter_unit_owed(&w.boot(), &w.instance).is_some(),
@@ -285,9 +322,82 @@ mod tests {
         );
     }
 
+    /// install.sh's later line: where `TEHAS_HOME`'s libexec is another
+    /// folder than ~/tehas/libexec and holds the adapter host's program,
+    /// the plugin units do not run this instance's programs, and nothing
+    /// is owed: a second instance installed with its home elsewhere, on
+    /// an account whose default instance had its plugins run, owes no
+    /// root step for want of a record, nor for a missing unit.
+    #[test]
+    fn a_tehas_home_elsewhere_with_the_program_owes_nothing() {
+        let mut w = world("unit-second");
+        w.tehas_home = w.d.join("srv/f2/tehas");
+        plant(&w.tehas_home.join("libexec/tehas-adapter"));
+        assert_eq!(
+            adapter_unit_owed(&w.boot(), &w.instance),
+            None,
+            "no record names the second instance, and still nothing is owed: install.sh says its later line and returns"
+        );
+        record(&w, ID);
+        assert_eq!(
+            adapter_unit_owed(&w.boot(), &w.instance),
+            None,
+            "a record and no unit owe nothing either there"
+        );
+        fs::remove_file(&w.program).unwrap();
+        assert_eq!(
+            adapter_unit_owed(&w.boot(), &w.instance),
+            None,
+            "nor does it matter what ~/tehas/libexec holds"
+        );
+    }
+
+    /// The reverse: `TEHAS_HOME`'s libexec lacks the program, so the
+    /// program in ~/tehas/libexec decides, and the missing unit is owed,
+    /// as install.sh owes it.
+    #[test]
+    fn a_tehas_home_elsewhere_without_the_program_asks_the_default_one() {
+        let mut w = world("unit-reverse");
+        w.tehas_home = w.d.join("srv/f2/tehas");
+        fs::create_dir_all(w.tehas_home.join("libexec")).unwrap();
+        record(&w, ID);
+        let path = unit_file(&w.etc, &format!("tehas-ad-{ID}.service"));
+        assert_eq!(
+            adapter_unit_owed(&w.boot(), &w.instance),
+            Some(AdapterOwed::Unit(path.clone())),
+            "~/tehas/libexec holds the program and the unit is missing: owed"
+        );
+        fs::write(&path, "[Unit]\n").unwrap();
+        assert_eq!(adapter_unit_owed(&w.boot(), &w.instance), None);
+        fs::remove_file(&w.program).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            adapter_unit_owed(&w.boot(), &w.instance),
+            None,
+            "neither libexec holds the program: nothing is owed"
+        );
+    }
+
+    /// `TEHAS_HOME` named by another path to the same folder as ~/tehas
+    /// is the default home, as the shell's `-ef` finds it: its program is
+    /// the one in ~/tehas/libexec, and the missing unit is owed.
+    #[test]
+    fn the_same_folder_by_another_path_is_the_default_home() {
+        let mut w = world("unit-same");
+        let link = w.d.join("link-home");
+        std::os::unix::fs::symlink(w.home.join("tehas"), &link).unwrap();
+        w.tehas_home = link;
+        assert_eq!(
+            adapter_unit_owed(&w.boot(), &w.instance),
+            Some(AdapterOwed::NoRecord(records_dir(&w.etc))),
+            "the one folder by two names owes the step as the default home does"
+        );
+    }
+
     #[test]
     fn bootstrap_etc_names_the_places() {
         let d = TestDir::new("unit-etc");
+        let old_etc = std::env::var_os("BOOTSTRAP_ETC");
         std::env::set_var("BOOTSTRAP_ETC", d.path());
         assert_eq!(bootstrap_etc(), d.path(), "BOOTSTRAP_ETC is honoured");
         std::env::set_var("BOOTSTRAP_ETC", "");
@@ -298,6 +408,10 @@ mod tests {
         );
         std::env::remove_var("BOOTSTRAP_ETC");
         assert_eq!(bootstrap_etc(), PathBuf::from("/etc"));
+        match old_etc {
+            Some(v) => std::env::set_var("BOOTSTRAP_ETC", v),
+            None => std::env::remove_var("BOOTSTRAP_ETC"),
+        }
         assert_eq!(
             records_dir(Path::new("/e")),
             PathBuf::from("/e/tehas/instances")
