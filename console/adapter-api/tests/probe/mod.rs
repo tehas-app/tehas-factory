@@ -760,7 +760,12 @@ pub struct Host {
     /// The bot of the entry now entering, set by `owner` just before the
     /// same entry's `bounded`.
     pending_bot: Option<Option<std::num::NonZeroU64>>,
+    /// Where a slow host keeps the end each port call was given.
+    slow: Option<Ends>,
 }
+
+/// The end the shim gave each port call, oldest first.
+pub type Ends = Arc<Mutex<Vec<At>>>;
 
 /// What the shim entered, in order: each entry's port method (None for
 /// one that calls none) beside the factory's own account id it brought.
@@ -785,7 +790,12 @@ impl Given for Host {
 
     /// The entry entering the adapter now: kept beside the bot just
     /// given, so a law can say which entry named the factory's id.
-    fn bounded(&mut self, _end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+    fn bounded(&mut self, end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+        if let (Some(ends), Some(_)) = (&self.slow, &call) {
+            ends.lock().unwrap_or_else(|p| p.into_inner()).push(end);
+            // Past a whole second, the stride a deadline is counted in.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
         let bot = self.pending_bot.take().unwrap_or_default();
         self.entered
             .lock()
@@ -1361,6 +1371,8 @@ pub struct HostGives {
     /// Where the host keeps the entries the shim entered, for the laws
     /// that read them back.
     pub entered: Entered,
+    /// Where the ends of the port calls go; each then takes over a second.
+    pub slow: Option<Ends>,
 }
 
 impl HostGives {
@@ -1373,6 +1385,7 @@ impl HostGives {
             pin: None,
             bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
             entered: Arc::default(),
+            slow: None,
         }
     }
 }
@@ -1401,6 +1414,7 @@ pub fn made_linked(
             files: Files::default(),
             entered: gives.entered.clone(),
             pending_bot: None,
+            slow: gives.slow,
         },
     );
     Adapter::new(store, component, &linker, gives.links, gives.pin, gives.bot)
