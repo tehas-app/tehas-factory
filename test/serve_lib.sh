@@ -20,12 +20,11 @@ fi
 
 # The directory the sockets of the case stand in: exported, as the sourcing
 # tests read it to place the run's sockets and to read the served account.
-# The root stands where the whole socket path fits sun_path: the temp base
-# where it and the deepest socket path of a case hold within 107, else /tmp,
-# as the Rust laws of the child choose it (tehas-app/tehas-factory#5580).
-T_SOCK_ROOT=${TMPDIR:-/tmp}
-[ $(( ${#T_SOCK_ROOT} + 62 )) -lt 107 ] || T_SOCK_ROOT=/tmp
-T_SOCK=$(mktemp -d "$T_SOCK_ROOT/ts-XXXXXX")
+# A socket's path holds 107 bytes and the scratch of a run may take more than
+# half of them, so the directory stands under /tmp by itself, not in TMPDIR.
+# Every socket of a case goes below it, those of a planted child as well, and
+# mktemp gives each test file its own (tehas-app/tehas-factory#5580).
+T_SOCK=$(mktemp -d /tmp/ts-XXXXXX) || exit 1
 trap 'rm -rf "$T" "$T_SOCK"' EXIT
 export SERVE_DIR=$T_SOCK/site
 
