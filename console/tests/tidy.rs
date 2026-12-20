@@ -128,22 +128,6 @@ fn without_the_repository_nothing_is_called_exit_78() {
 }
 
 #[test]
-fn a_tehas_tidy_wait_that_is_no_number_of_seconds_stops_it_before_the_first_call_exit_78() {
-    for bad in ["0", "007", "soon", "100000"] {
-        let w = host(&format!("wait-{bad}"));
-        let _st = w.serve(FakeWorld::new());
-        w.set_env(&[&format!("TEHAS_TIDY_WAIT={bad}")]);
-        let r = tidy(&w, "");
-        rc(&r, 78);
-        has(
-            &r.out,
-            &format!("TEHAS_TIDY_WAIT is not a number of seconds: {bad}"),
-        );
-        assert_eq!(_st.asked().len(), 0, "the site was asked");
-    }
-}
-
-#[test]
 fn an_unknown_argument_is_refused_before_the_settings_are_read_exit_64() {
     let w = host("unknown");
     w.instance(&["TEHAS_ADAPTER_APP_ID=1"]);
@@ -898,12 +882,3 @@ fn an_edit_that_fails_is_logged_and_the_next_issue_is_still_tidied() {
     assert_eq!(taken_off(&st, 21), [Mark::Act(Act::Approve)]);
     assert!(got_shipped(&st, 21));
 }
-
-// Retired, not served, and named for the lane: the law that a hung search
-// was cut off at the tidy wait. TEHAS_TIDY_WAIT bounds the runner the
-// tickets maker is given, and the served maker asks nothing of it (the
-// header of console/ops/src/tidy.rs): the site bounds its own answers. The
-// fake can hold a call at a gate, but nothing of this console puts a wait
-// on a served read for the cut to prove, so the law has no arms left to
-// stand on here - it went with the gh the wait used to bound, in the words
-// of tehas-app/tehas-factory#5220.

@@ -655,14 +655,12 @@ fn ports_site() -> tehas_ports::Got<Arc<dyn tehas_ports::Site>> {
     }
 }
 
-/// The relay's blueprints write handle, from the operator's site. The
-/// operator's adapter answers the handle and the runner is never asked for:
-/// no token of the relay crosses the socket. Its calls end by `until`.
+/// The relay's blueprints write handle, from the operator's site: no token
+/// of the relay crosses the socket. Its calls end by `until`.
 fn writes(
     _home: &Path,
     _repo: &str,
     until: tehas_ports::At,
-    _gh: Box<dyn tehas_core::forge::GhRunner>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let site = ports_site()?.until(until);
@@ -1148,7 +1146,6 @@ mod tests {
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
-    use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
@@ -1370,15 +1367,6 @@ mod tests {
         dir
     }
 
-    /// A runner of gh that runs none: the wiring never asks for it.
-    struct NoRun;
-
-    impl GhRunner for NoRun {
-        fn run(&mut self, _: &[&str]) -> Result<String, String> {
-            Err("the test runs no gh".to_string())
-        }
-    }
-
     /// The accounts a test hands the finish: one listed login, no ids.
     fn accounts() -> tehas_core::accounts::Accounts {
         tehas_core::accounts::Accounts::new(vec!["millwright".to_string()], Default::default())
@@ -1514,7 +1502,7 @@ mod tests {
             repo: repo.clone(),
             inner: Arc::new(FakeSite::new(&World::new())),
         }));
-        writes(&home, &repo, soon(), Box::new(NoRun)).expect("the handle");
+        writes(&home, &repo, soon()).expect("the handle");
         assert!(opened(&repo).contains(&"until"));
         clear();
         let _ = std::fs::remove_dir_all(&home);
@@ -1673,7 +1661,7 @@ mod tests {
         clear();
         let home = temp("nosite");
         let got = [
-            writes(&home, REPO, soon(), Box::new(NoRun)).map(|_| ()),
+            writes(&home, REPO, soon()).map(|_| ()),
             handles(&home, REPO, std::time::Duration::from_secs(30)).map(|_| ()),
             finish_ports(&home, accounts()).map(|_| ()),
         ];
@@ -1728,15 +1716,13 @@ mod tests {
                 closes: Vec::new(),
             })
             .expect("the served host opens the change");
-        // The relay's handle, its gh never asked for: a runner that runs
-        // none answers nothing, and the read still crossed. The handle's
+        // The relay's handle: the read crosses. The handle's
         // own write method is named `open`, which the in process host
         // reads as a port open before it looks at the handle (serve.rs),
         // so a blueprint write cannot cross this host yet: the change
         // write above is the proof that a write crosses, and the ask to
         // route the method by its handle is in the run's report.
-        let mut relay =
-            writes(&home, REPO, soon(), Box::new(NoRun)).expect("the relay gets its handle");
+        let mut relay = writes(&home, REPO, soon()).expect("the relay gets its handle");
         let plan = relay
             .blueprint(
                 tehas_ports::BlueprintNo::new(1).unwrap(),
@@ -1804,20 +1790,6 @@ mod tests {
         drop(served);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// The host the finish built without the tool refuses a call that names
-    /// it, in the words the host has always used for a tool that is not
-    /// there. The test names the tool by the word core owns.
-    #[test]
-    fn a_served_host_built_without_the_tool_refuses_a_call_that_names_it() {
-        let dir = temp("served-no-tool-call");
-        let mut host = super::finish::Live::on_path(&toolless_path(&dir))
-            .expect("the tool's absence is no refusal");
-        let d = super::finish::Host::run(&mut host, tehas_core::forge::GH, &[], &dir);
-        assert!(!d.ok(), "{d:?}");
-        assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The verb's exit of a refused remote is the configuration error;
@@ -1927,8 +1899,7 @@ mod tests {
         }));
         let home = temp("home");
         let _ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
-        let _relay =
-            writes(&home, REPO, soon(), Box::new(NoRun)).expect("the relay gets its handle");
+        let _relay = writes(&home, REPO, soon()).expect("the relay gets its handle");
         let _report = handles(&home, REPO, std::time::Duration::from_secs(30))
             .expect("the report gets its handles");
         // The finish opens the code host's two handles, the relay the

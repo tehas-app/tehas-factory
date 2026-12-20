@@ -752,9 +752,8 @@ fn the_leaving_flags_answer_what_to_use_and_exit_64() {
 /// The files of the console that may hold the App's mint road at all:
 /// the road itself and its one holder program live in ops/src/github.rs
 /// (scanned away below), the ids record asks through that very road, and
-/// setup is the exception this law names: its old App mint stands until
-/// tehas-app/tehas-factory#5246 puts it in the holder. No other file may
-/// reach the key.
+/// setup is the exception this law names: it still makes the App's mint
+/// itself. No other file may reach the key.
 const KEY_ROAD_KEEPERS: [&str; 2] = ["ops/src/setup.rs", "ops/src/ids.rs"];
 
 /// The words that reach the App's key: the road's mint asks and the App
@@ -806,8 +805,7 @@ fn walk_rs(dir: &std::path::Path, words: &[&str], keepers: &[&str], found: &mut 
 
 /// The key is opened by the holder alone: after this head no program of
 /// the console reaches the App's mint road but the holder's own road,
-/// the ids record that asks through it, and setup as the exception until
-/// tehas-app/tehas-factory#5246 moves that mint into the holder. A new
+/// the ids record that asks through it, and setup as the exception. A new
 /// caller opening the key fails this law where it stands. The holder's
 /// lending roads are known to it too: the child's token, the giving of
 /// session tokens and the minted road's lender reach the key as much as

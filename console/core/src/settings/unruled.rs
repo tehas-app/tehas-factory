@@ -71,10 +71,6 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's view of the store's retries",
     ),
     (
-        "TEHAS_GH_RETRY",
-        "set by tehas's own gh calls: the host shim sends a write once",
-    ),
-    (
         "TEHAS_RELAY_DIR",
         "the ask client of a container: the relay, for tests",
     ),
@@ -163,7 +159,6 @@ pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_FINISH_CMD", "a test's finish"),
     ("TEHAS_DISPATCH_CMD", "a test's dispatcher"),
     ("TEHAS_HEALTH_CMD", "a test's health"),
-    ("TEHAS_TIDY_WAIT", "a test's bound on the tidy"),
     ("TEHAS_ANALYTICS_WAIT", "a test's bound on analytics"),
     ("TEHAS_FROM_POLL", "handed by the poll to tehasbot status"),
     (

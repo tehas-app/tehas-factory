@@ -492,16 +492,13 @@ fn events_that_cannot_be_read_are_2_not_a_refusal() {
 }
 
 #[test]
-fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
-    // With TEHAS_HOME set the shim is the only road to GitHub: a home whose
-    // shim of the program cannot be run stops the question naming the path,
-    // and never asks the PATH's program past the bot's token and the write
-    // log (#3694, hard rule 2).
+fn a_home_without_the_shim_is_answered_by_the_site() {
+    // Who applied a label is the site's answer alone: a home that holds no
+    // shim of gh is asked nothing for it.
     let w = events_host("no-shim");
     labelled(&w, &["bob"]);
-    fs::remove_file(w.home.join("shim/gh")).unwrap();
+    let _ = fs::remove_dir_all(w.home.join("shim"));
     let r = allowed(&w);
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "console label:");
-    has(&r.out, &w.home.join("shim/gh").display().to_string());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.gh(), "");
 }

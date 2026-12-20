@@ -18,8 +18,8 @@ with today's patterns are under "Fork values".
 
 | Knowledge | Check | Owner today | Known elsewhere (count) | Owner under v2 |
 | --- | --- | --- | --- | --- |
-| GitHub's REST paths, GraphQL, the API host | `github-rest` | the forge's GitHub adapter, for labels only (`console/github/`; its runner in `console/core/src/forge.rs` until T4.11) | 846, with GitHub's JSON fields and `--json`/`--jq`: the console 240, dispatch 225, ops 98; ops also writes GitHub's rate headers `x-ratelimit-remaining`, `x-ratelimit-reset` and `retry-after` (`console/ops/src/curl.rs`), which no check counts; cycle 93, the front pages 69, mcp 38, store 37, core 21, analytics 8, xtask 6 | the GitHub adapter of the three ports (T4) |
-| Running `gh` | `gh-argv` | the forge's `GhRunner` | 408: dispatch 207, cycle 67, the console 62, ops 34, core 13, store 11, mcp, xtask 4 each | the GitHub adapter; the security shims a written floor if they stay |
+| GitHub's REST paths, GraphQL, the API host | `github-rest` | the forge's GitHub adapter, for labels only (`console/github/`) | 846, with GitHub's JSON fields and `--json`/`--jq`: the console 240, dispatch 225, ops 98; ops also writes GitHub's rate headers `x-ratelimit-remaining`, `x-ratelimit-reset` and `retry-after` (`console/ops/src/curl.rs`), which no check counts; cycle 93, the front pages 69, mcp 38, store 37, core 21, analytics 8, xtask 6 | the GitHub adapter of the three ports (T4) |
+| Running `gh` | `gh-argv` | none: a host's program runs it through `tehas_core::call` | 408: dispatch 207, cycle 67, the console 62, ops 34, core 13, store 11, mcp, xtask 4 each | the GitHub adapter; the security shims a written floor if they stay |
 | State labels and markers (`tehas:...`) | `label-words` | none; `host/labels.tsv` is the list | 1878, with `needs-human-attention` and `epic`: dispatch 1010, cycle 228, core 189, the console 184, ops 137, store 70, the front pages 34, mcp 21 | one module in core, checked against `host/labels.tsv` (T2) |
 | The `$TEHAS_HOME` layout: `state/`, `live/`, `run/` | `home-layout` | none | 1356: dispatch 341, cycle 278, ops 238, store 145, the console 124, analytics 98, proxy 31, contractor, core 25 each, `install.sh` 21, mcp 16, the units 5 | `Home` (T5); the bash and the units at a written floor (T8) |
 | The store's verbs and answers | review | the store's grammar (`console/store/src/verbs.rs`); the calls made of it, `tehas_core::verb::Verb` (`console/core/src/verb.rs`), which the store's tests hold to that grammar (`console/store/src/verb_tests.rs`) | the closures of `tehas_core::journal` still call the store through its words, at `console/cycle/src/host.rs` `store_value()` and dispatch's `Calls::store_words()`; every caller reads `Value` | the journal's own seam typed (T5's last step); the answers typed in T7 |
@@ -46,8 +46,7 @@ The traits that stand between the code and an outside system today.
 
 | Trait | File | Abstracts | In our terms | Fake |
 | --- | --- | --- | --- | --- |
-| `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered in part by the GitHub adapter in `console/github/` (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake`; the adapter's own tests stub `GhRunner` |
-| `GhRunner` | `console/core/src/forge.rs` | running `gh` for the forge | no: argv | stubbed `gh` runner in tests |
+| `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered in part by the GitHub adapter in `console/github/` (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake` |
 | `GitHub` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
 | `Net` | `console/attach/src/take.rs` | fetching an issue's files | yes | in attach's tests |
 | `Hands` | `console/dispatch/src/finish.rs`, `auto_finish.rs` | the finish's effects | partly | in dispatch's tests |
@@ -629,8 +628,7 @@ The causes, per area:
   `dispatch/tests/`).
 - **ops.** The App's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 0 since #3654), the pinned tools' release reads
-  (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
-  the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
+  (`pins/tools.rs` 2), setup, tidy and ids. Two written floors,
   counted inside github-rest as written floors, not `allowed` in
   `.tehas/architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test

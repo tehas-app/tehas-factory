@@ -72,9 +72,8 @@ pub struct Writer {
     /// The comments this poll did not post for want of handles, said once
     /// at the end of `apply`.
     pub unposted: u32,
-    /// The gh calls the ports' handles made, for the poll's cost: the
-    /// wiring's runner counts them (`forge::Counted`), and on the adapter
-    /// branch the handles count their own calls (`counted`).
+    /// The calls the ports' handles made, for the poll's cost: the handles
+    /// count their own (`counted`).
     pub port_calls: Arc<AtomicU64>,
     /// The writes of this poll the site took, for the poll's cost.
     pub wrote: Writes,

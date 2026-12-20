@@ -1387,7 +1387,7 @@ pub(crate) mod tests {
             &dir,
             "acme/widget",
             3,
-            relay::Via::new(Box::new(|_, _| {
+            relay::Via::new(Box::new(|_| {
                 // A write that runs long: the end must not wait for it.
                 std::thread::sleep(Duration::from_secs(6));
                 Ok(fake_writes())

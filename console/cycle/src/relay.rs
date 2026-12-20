@@ -63,11 +63,9 @@
 //! account changed it in between. Its answer is then status 1 and one line
 //! asking the agent to read the issue again.
 //!
-//! The relay runs no gh on any branch: it asks no token of the host, and the
-//! runner it gives the write handle runs none. Where the operator's adapter
-//! serves the cycle's ports, its site answers the handle; a handle that would
-//! still ask the runner is refused, and the refusal names the operator's site
-//! as the cure.
+//! The relay runs no gh on any branch and asks no token of the host: the
+//! operator's adapter serves the cycle's ports, and its site answers the
+//! write handle.
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::collections::HashSet;
@@ -78,7 +76,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::approval::used_mark_of;
-use tehas_core::forge::GhRunner;
 use tehas_core::text::has_marker;
 use tehas_ports::{
     AccountKind, At, BlueprintNo, BlueprintWrites, Body, Depth, Got, Lost, MarkerEdit,
@@ -295,27 +292,24 @@ impl Scope {
     }
 }
 
-/// A blueprints write handle whose requests go through the gh runner given and
-/// end by the time given. The program's wiring makes it, so the relay never
-/// names the adapter.
-pub type Writes = Box<dyn Fn(At, Box<dyn GhRunner>) -> Got<Box<dyn BlueprintWrites>> + Send + Sync>;
+/// Makes a blueprints write handle whose requests end by the time given. The
+/// program's wiring gives it, so the relay never names the adapter.
+pub type Writes = Box<dyn Fn(At) -> Got<Box<dyn BlueprintWrites>> + Send + Sync>;
 
-/// The program's wiring of [`Writes`]: the handle of repository `repo` over
-/// the gh runner given, its calls ending by `until`.
-pub type WritesOf =
-    fn(home: &Path, repo: &str, until: At, gh: Box<dyn GhRunner>) -> Got<Box<dyn BlueprintWrites>>;
+/// The program's wiring of [`Writes`]: the handle of repository `repo`, its
+/// calls ending by `until`.
+pub type WritesOf = fn(home: &Path, repo: &str, until: At) -> Got<Box<dyn BlueprintWrites>>;
 
 /// The handles of `repo` that `of` makes, for the factory of `home`. A
 /// handle that cannot be made is a write with no handle: its request is
 /// answered with the reason.
 pub fn writes_of(home: &Path, repo: &str, of: WritesOf) -> Writes {
     let (home, repo) = (home.to_path_buf(), repo.to_string());
-    Box::new(move |until, gh| of(&home, &repo, until, gh))
+    Box::new(move |until| of(&home, &repo, until))
 }
 
 /// What the relay runs: the handle its writes go through. The relay has no
-/// other side: it asks no token of the host and runs no gh, and the runner it
-/// gives the handle runs none.
+/// other side: it asks no token of the host and runs no gh.
 pub struct Via {
     pub writes: Writes,
     /// Whether the run writes nothing to the forge: the answer to the
@@ -585,10 +579,7 @@ fn answer_request(
         ));
     }
     scope.run += 1;
-    // No branch asks the host for anything: the handle is given the runner
-    // that runs no gh, and a handle that would still ask it is refused with
-    // the operator's site named as the cure.
-    let (out, err, rc) = match (via.writes)(until, Box::new(NoGh)) {
+    let (out, err, rc) = match (via.writes)(until) {
         Ok(mut writes) => make(&mut *writes, &ask, scope),
         Err(e) => failed(&format!("could not {}: {}", ask.verb(), e.line())),
     };
@@ -772,18 +763,6 @@ fn regular(dir: &OwnedFd, name: &str, max: u64) -> Result<Option<Vec<u8>>, Strin
         return Err(no("takes fields of at most 1 MiB"));
     }
     Ok(Some(data))
-}
-
-/// The runner every handle is given: it runs no gh, and its refusal names the
-/// cure. The relay's writes go through the operator's site alone.
-struct NoGh;
-
-impl GhRunner for NoGh {
-    fn run(&mut self, _: &[&str]) -> Result<String, String> {
-        Err(no(
-            "runs no gh: the operator's adapter makes its writes; stand up the operator site of the adapter host for this instance",
-        ))
-    }
 }
 
 /// The answer to request `pid`: made in a directory made here, so the
@@ -1269,7 +1248,7 @@ mod tests {
     /// a cycle; each made asks `ran` once.
     fn writes_on(world: &World) -> Writes {
         let site = FakeSite::new(world);
-        Box::new(move |_, _| {
+        Box::new(move |_| {
             site.blueprint_writes(
                 &Actor::Ours(tehas_ports::Scope::Cycle),
                 Caller::new("relay"),
@@ -1334,21 +1313,6 @@ mod tests {
     /// What the world was asked to write, in order.
     fn wrote(world: &World) -> Vec<Write> {
         world.wrote().into_iter().map(|w| w.what).collect()
-    }
-
-    #[test]
-    fn the_relay_gives_the_handle_a_runner_that_runs_no_gh_and_names_the_cure() {
-        // No branch of the relay runs gh: the runner every handle is given
-        // refuses, and its line names the operator's site as the cure.
-        let mut gh = NoGh;
-        let why = gh
-            .run(&["issue", "comment", "3", "--body", "hi"])
-            .expect_err("the relay runs no gh");
-        assert!(why.contains("runs no gh"), "{why}");
-        assert!(
-            why.contains("stand up the operator site of the adapter host"),
-            "{why}"
-        );
     }
 
     #[test]
@@ -2033,22 +1997,14 @@ mod tests {
         assert_eq!(wrote(&w), vec![]);
     }
 
-    /// The relay asks no token and runs no gh: the runner it hands the handle
-    /// refuses with the operator's site named, and the write goes through the
+    /// The relay asks no token and runs no gh: the write goes through the
     /// port alone.
     #[test]
     fn the_relay_asks_no_token_and_writes_through_the_port() {
         let d = TestDir::new("relay-served");
         let w = world();
         let site = FakeSite::new(&w);
-        let via = Via::new(Box::new(move |_, mut gh| {
-            let why = gh
-                .run(&["probe"])
-                .expect_err("no branch of the relay runs gh");
-            assert!(
-                why.contains("stand up the operator site of the adapter host"),
-                "{why}"
-            );
+        let via = Via::new(Box::new(move |_| {
             site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
                 .map(|w| w as Box<dyn BlueprintWrites>)
         }));
@@ -2085,9 +2041,9 @@ mod tests {
         let (made, heard) = (writes_on(&w), Arc::clone(&asked));
         let via = via(
             &d,
-            Box::new(move |until, gh| {
+            Box::new(move |until| {
                 heard.lock().unwrap().push(until.secs());
-                made(until, gh)
+                made(until)
             }),
         );
         let now = tehas_core::time::now();

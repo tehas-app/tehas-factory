@@ -6,12 +6,10 @@
 //!   console tidy run [--dry-run]
 //!     tehas-dispatch runs this once a poll, after the rest of the poll, and
 //!     passes on --dry-run, which says what would change and changes nothing.
-//!     It reads TEHAS_REPO, TEHAS_HOME and TEHAS_TIDY_WAIT
-//!     from the environment tehas_load left. `--tally <file>`, first, is the
-//!     poll's alone: what tidy asked of the site, for the poll's cost
-//!     (tehas_core::poll_cost). TEHAS_TIDY_WAIT seconds [60]
-//!     bound the runner the tickets maker is given; the operator's site
-//!     bounds its own answers, and its maker asks nothing of the runner.
+//!     It reads TEHAS_REPO and TEHAS_HOME from the environment tehas_load
+//!     left. `--tally <file>`, first, is the poll's alone: what tidy asked of
+//!     the site, for the poll's cost (tehas_core::poll_cost). The operator's
+//!     site bounds its own answers.
 //!     Every read and every write of the poll goes through the operator's
 //!     site, as the poll's other answers do (tehas_core::retry's second try
 //!     on a bad minute is no longer the poll's own: the site's adapter
@@ -46,9 +44,7 @@ use std::env;
 use std::io::Write as _;
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::time::Duration;
 use tehas_core::cycle_notes::Note;
-use tehas_core::forge::{Bounded, GhRunner};
 use tehas_core::github_fails;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
@@ -118,11 +114,6 @@ const FIRST: NonZeroU32 = match NonZeroU32::new(PAGE as u32) {
     None => panic!("PAGE is above 0"),
 };
 
-/// The bound of the runner the maker is given when TEHAS_TIDY_WAIT is unset,
-/// and the grace between TERM and KILL.
-const WAIT: u64 = 60;
-const GRACE: Duration = Duration::from_secs(1);
-
 /// The help, with the label of a merge as the site spells it.
 fn usage(shipped: &str) -> String {
     format!(
@@ -136,23 +127,20 @@ Usage:
     )
 }
 
-/// The tickets handle on a repository, asking through the runner given:
-/// the console's main makes it, the one place that names the adapter.
-pub type MakeTickets = dyn Fn(&str, Box<dyn GhRunner>) -> Result<Box<dyn Tickets>, String>;
+/// Makes the poll's tickets read handle: the console's main gives it, the
+/// one place that names the adapter.
+pub type MakeTickets = dyn Fn() -> Result<Box<dyn Tickets>, String>;
 
 /// A mark's label as the site spells it: the console's main gives the
 /// adapter's. A refusal of the operator's site is a refusal of the run: the
-/// reason is said and no read and no write follow. `word` is the program the
-/// runner the maker is given names: the console's main gives the adapter's
-/// own word for it, and a served maker asks nothing of the runner.
+/// reason is said and no read and no write follow.
 pub fn main(
     given: &[String],
     tickets: &MakeTickets,
     name: &dyn Fn(&Mark) -> Result<String, String>,
-    word: &str,
 ) -> u8 {
     match given.split_first() {
-        Some((verb, rest)) if verb == "run" => run(rest, tickets, name, word),
+        Some((verb, rest)) if verb == "run" => run(rest, tickets, name),
         _ => {
             eprintln!("console tidy: usage: run [--dry-run]");
             2
@@ -164,7 +152,6 @@ fn run(
     given: &[String],
     tickets: &MakeTickets,
     name: &dyn Fn(&Mark) -> Result<String, String>,
-    word: &str,
 ) -> u8 {
     let labels = match Labels::of(name) {
         Ok(labels) => labels,
@@ -198,15 +185,7 @@ fn run(
             return 78;
         }
     };
-    // The runner is the one the maker was always given; a served maker asks
-    // nothing of it, and a run with no site to ask stands refused below.
-    let runner = Bounded {
-        program: word.to_string(),
-        bound: Duration::from_secs(settings.wait),
-        grace: GRACE,
-        token: None,
-    };
-    let mut closers = match tickets(&settings.repo, Box::new(runner)) {
+    let mut closers = match tickets() {
         Ok(closers) => closers,
         Err(why) => {
             eprintln!("console tidy: {why}");
@@ -284,12 +263,10 @@ fn arguments(given: &[String]) -> Result<Option<bool>, &str> {
 }
 
 struct Settings {
-    repo: String,
-    wait: u64,
     home: String,
 }
 
-/// The settings tidy reads, and the rule of the bound. `lib/config.sh`
+/// The settings tidy reads. `lib/config.sh`
 /// loaded them; a run without `TEHAS_REPO` stops here before it calls
 /// anything.
 fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
@@ -310,16 +287,10 @@ fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
             "TEHAS_REPO is not valid: expected owner/name (see {file})"
         ));
     }
-    let wait = match get("TEHAS_TIDY_WAIT").filter(|w| !w.is_empty()) {
-        None => WAIT,
-        Some(w) => tehas_core::grammar::digits(&w, 5, false)
-            .and_then(|n| u64::try_from(n).ok())
-            .ok_or(format!("TEHAS_TIDY_WAIT is not a number of seconds: {w}"))?,
-    };
     let home = get("TEHAS_HOME")
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| format!("{}/tehas", get("HOME").unwrap_or_default()));
-    Ok(Settings { repo, wait, home })
+    Ok(Settings { home })
 }
 
 /// What tidy asks of the site, each call on the poll's tally.
@@ -1043,15 +1014,15 @@ mod tests {
         assert_eq!(arguments(&given(&["--dryrun"])), Err("--dryrun"));
         assert_eq!(arguments(&given(&["--dry-run", "--help"])), Err("--help"));
         assert_eq!(arguments(&given(&["--help", "x"])), Err("x"));
-        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label, "prog"), 64);
+        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label), 64);
     }
 
     #[test]
     fn a_verb_that_is_not_run_is_usage() {
-        assert_eq!(main(&given(&[]), &no_tickets, &label, "prog"), 2);
+        assert_eq!(main(&given(&[]), &no_tickets, &label), 2);
         // The verbs of the bash that made these calls itself are gone.
         for verb in ["states", "plan", "issues"] {
-            assert_eq!(main(&given(&[verb]), &no_tickets, &label, "prog"), 2);
+            assert_eq!(main(&given(&[verb]), &no_tickets, &label), 2);
         }
     }
 
@@ -1073,24 +1044,15 @@ mod tests {
     #[test]
     fn the_settings_default_as_the_shell_defaulted_them() {
         let s = read(&[GOOD[0], ("HOME", "/h")]).unwrap();
-        assert_eq!(s.repo, "acme/widget");
-        assert_eq!(s.wait, 60);
         assert_eq!(s.home, "/h/tehas");
-        let s = read(&[GOOD[0], ("TEHAS_TIDY_WAIT", ""), ("TEHAS_HOME", "/t")]).unwrap();
-        assert_eq!(s.wait, 60);
+        let s = read(&[GOOD[0], ("TEHAS_HOME", "/t")]).unwrap();
         assert_eq!(s.home, "/t");
     }
 
     #[test]
     fn the_settings_ask_for_nothing_but_the_repository() {
-        let s = read(&[("TEHAS_REPO", "acme/widget")]).unwrap();
-        assert_eq!(s.repo, "acme/widget");
-        let s = read(&[
-            ("TEHAS_REPO", "acme/widget"),
-            ("TEHAS_CONTROL_ISSUE", "soon"),
-        ])
-        .unwrap();
-        assert_eq!(s.repo, "acme/widget");
+        assert!(read(&GOOD).is_ok());
+        assert!(read(&[GOOD[0], ("TEHAS_CONTROL_ISSUE", "soon")]).is_ok());
     }
 
     #[test]
@@ -1105,16 +1067,10 @@ mod tests {
             fails(&[dir, ("TEHAS_REPO", "widget")]),
             "TEHAS_REPO is not valid: expected owner/name (see /i/instance.env)"
         );
-        for bad in ["0", "007", "soon", "100000", "-1"] {
-            assert_eq!(
-                fails(&[GOOD[0], ("TEHAS_TIDY_WAIT", bad)]),
-                format!("TEHAS_TIDY_WAIT is not a number of seconds: {bad}")
-            );
-        }
     }
 
     /// A maker of tickets handles for a case that never reaches one.
-    fn no_tickets(_: &str, _: Box<dyn GhRunner>) -> Result<Box<dyn Tickets>, String> {
+    fn no_tickets() -> Result<Box<dyn Tickets>, String> {
         unreachable!("the case stops before any read")
     }
 
