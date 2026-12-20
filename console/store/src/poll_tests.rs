@@ -690,3 +690,22 @@ fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
     assert!(notice.contains("gh is deprecated in tehas 2.2"), "{notice}");
     assert!(notice.contains("renamed calls"), "{notice}");
 }
+
+/// The manual says where the poll's writes come from: the poll counts them, and
+/// the old write log of the gh shim is an older tehas's that nothing reads.
+#[test]
+fn the_manual_names_no_write_log_as_the_source_of_the_count() {
+    let app = include_str!("../../../host/docs/adapter-app.md");
+    let named: Vec<&str> = app
+        .split("\n\n")
+        .filter(|p| p.contains("state/adapter-writes.log"))
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    for words in ["(/operating#what-a-poll-costs)", "an older tehas's"] {
+        assert!(named[0].contains(words), "{words}: {}", named[0]);
+    }
+    let operating = include_str!("../../../host/docs/operating.md");
+    let (_, rest) = operating.split_once("\n## Read-only\n").unwrap();
+    let (section, _) = rest.split_once("\n## ").unwrap();
+    assert!(!section.contains("adapter-writes.log"), "{section}");
+}
