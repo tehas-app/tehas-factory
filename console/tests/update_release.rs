@@ -467,7 +467,10 @@ fn a_refused_token_ends_the_read_without_a_try_as_nobody() {
         eprintln!("SKIP: this machine has no tehas release to download");
         return;
     };
-    for (name, fault) in [("signed-out", Fault::SignedOut), ("forbidden", Fault::Forbidden)] {
+    for (name, fault) in [
+        ("signed-out", Fault::SignedOut),
+        ("forbidden", Fault::Forbidden),
+    ] {
         let mut h = host_at(&format!("refused-token-{name}"), "v2.2.0");
         h.stand_token_command(ReleaseToken::Sentinel);
         let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
