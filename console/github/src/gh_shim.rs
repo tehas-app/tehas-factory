@@ -25,7 +25,11 @@
 //!
 //! On a read-only instance (TEHAS_READ_ONLY=1, #608) only the calls [`reads`]
 //! knows run; every other one, a write or a command it does not know, is
-//! refused, says what it would have been, and exits 0.
+//! refused, says what it would have been, and exits 0. An `api` call that is
+//! not known to write, and that the guard cannot account for word by word, is
+//! not run either and ends 64 with a line that says why: a script must not
+//! take its empty output for GitHub's answer. So ends a graphql query that
+//! holds the word mutation in its text and is not seen to be one.
 //!
 //! A log that cannot be written changes nothing of gh's result: one word about
 //! it comes on the error stream after gh's own.
@@ -44,7 +48,8 @@
 //! with TEHAS_GH_RETRY=0 has every write sent once: tehas's own Rust runners
 //! set it, so their bound is never spent in this wait.
 //!
-//! Exit: gh's own; 64 no real gh or no log named; 127 gh cannot be run.
+//! Exit: gh's own; 64 no real gh or no log named, or an `api` call that a
+//! read-only instance cannot account for; 127 gh cannot be run.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -401,17 +406,13 @@ pub(crate) fn line(at: i64, w: &Write, rc: i32, marker: &str) -> String {
 
 /// Whether a call only reads, as a read-only instance (#608) lets it run: a
 /// short list, the same as host/sandbox/gh-shim, and anything else counts as
-/// a write, so a command gh adds later is refused too. `gh api` reads with
-/// `-X GET`, with no method, no field and no long flag this cannot read,
-/// whatever headers (`-H`, `--header`) or host (`--hostname`) it carries,
-/// or as a graphql query given plain that names no mutation: a document
-/// carried by an input flag or asked for from a file or standard input is
-/// no text the rule reads, so the ask is a write.
+/// a write, so a command gh adds later is refused too. `gh api` is told by
+/// [`guard`].
 pub(crate) fn reads(args: &[String]) -> bool {
     let a = |k: usize| args.get(k).map(String::as_str).unwrap_or("");
     match (a(0), a(1)) {
         ("search" | "--version" | "version", _) => true,
-        ("api", _) => classify(args).is_none_or(|w| w.kind == "api GET"),
+        ("api", _) => guard(args) == Guard::Reads,
         (cmd, v) => matches!(
             (cmd, v),
             ("issue", "view" | "list" | "status")
@@ -423,6 +424,328 @@ pub(crate) fn reads(args: &[String]) -> bool {
                 | ("auth", "status" | "token" | "git-credential" | "setup-git")
         ),
     }
+}
+
+/// What a read-only instance makes of a `gh api` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Guard {
+    Reads,
+    /// Known to write: told as any refused write.
+    Writes,
+    /// Not known to write, and not accounted for: the words say why.
+    Held(&'static str),
+}
+
+// What a flag of `gh api` does with the value it takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Method,
+    Header,
+    /// `--raw-field` and `-f`.
+    Field,
+    /// `--field`.
+    Filled,
+    /// `-F`: a variable, which is no document.
+    Typed,
+    Input,
+    /// What shapes the answer, or names its host: it says nothing of the call.
+    Shape,
+}
+
+const HEADER_UNREAD: &str = "it carries a header that cannot be read";
+
+/// The rule of host/sandbox/gh-shim for `gh api`, word for word. It reads with
+/// `-X GET`, with no method and no field, or as a graphql query given plain
+/// that names no mutation, with POST or no method. A plain header, a host and a
+/// preview leave a read a read; a header that carries a login does not pass.
+///
+/// The words are read as gh reads them. A flag that takes a value takes it
+/// joined, after an equals sign, or from the next word. A short word is a
+/// cluster: the i's take no value, and the first other letter takes what is
+/// left of the word, a leading `=` let go, or the next word.
+pub(crate) fn guard(args: &[String]) -> Guard {
+    let mut method = "";
+    let mut query = "";
+    let (mut fields, mut input, mut var_query) = (false, false, false);
+    let (mut graphql, mut mutation, mut unknown) = (false, false, false);
+    let (mut asks, mut named, mut path) = (false, false, false);
+    let mut bad = None;
+    // The flag whose value is the next word.
+    let mut want: Option<Takes> = None;
+    for a in args.iter().map(String::as_str) {
+        let mut value = "";
+        let mut kind = want.take();
+        if kind.is_some() {
+            value = a;
+        } else if a.starts_with("--") {
+            let (name, joined) = match a.split_once('=') {
+                Some((name, v)) => (name, Some(v)),
+                None => (a, None),
+            };
+            kind = match name {
+                "--method" => Some(Takes::Method),
+                "--header" => Some(Takes::Header),
+                "--raw-field" => Some(Takes::Field),
+                "--field" => Some(Takes::Filled),
+                "--input" => Some(Takes::Input),
+                "--jq" | "--template" | "--cache" | "--hostname" | "--preview" => {
+                    Some(Takes::Shape)
+                }
+                // A boolean takes no next word, and reads only bare or with a
+                // value a boolean parser takes.
+                "--paginate" | "--include" | "--silent" => {
+                    unknown |= joined.is_some_and(|v| !BOOL_WORDS.contains(&v));
+                    None
+                }
+                // A long word this rule does not know cannot be read.
+                _ => {
+                    unknown = true;
+                    None
+                }
+            };
+            match joined {
+                Some(v) => value = v,
+                None => want = kind,
+            }
+        } else if let Some(word) = a.strip_prefix('-').filter(|w| !w.is_empty()) {
+            let word = word.trim_start_matches('i');
+            let boolean = |w: &str| w.strip_prefix('=').is_some_and(|v| BOOL_WORDS.contains(&v));
+            kind = match word.chars().next() {
+                Some('X') => Some(Takes::Method),
+                Some('H') => Some(Takes::Header),
+                Some('f') => Some(Takes::Field),
+                Some('F') => Some(Takes::Typed),
+                Some('q' | 't' | 'p') => Some(Takes::Shape),
+                None => None,
+                // Nor can a letter it does not know.
+                Some(_) => {
+                    unknown |= !boolean(word);
+                    None
+                }
+            };
+            if kind.is_some() {
+                value = &word[1..];
+                if value.is_empty() {
+                    want = kind;
+                } else if value.len() > 1 {
+                    value = value.strip_prefix('=').unwrap_or(value);
+                }
+            }
+        } else if a == "graphql" {
+            // It speaks only as a word of its own.
+            graphql = true;
+        }
+        // A plain header says nothing more; any other holds the call, and the
+        // first reason stands.
+        if kind == Some(Takes::Header) && want.is_none() {
+            match header(value) {
+                None => continue,
+                why => bad = bad.or(why),
+            }
+        }
+        if kind == Some(Takes::Shape) {
+            continue;
+        }
+        // A mutation word speaks against a GET and a graphql ask wherever else
+        // it stands, but not in the value of a field with a plain name other
+        // than query: gh sends that as a variable or a parameter, or as the
+        // name of one operation of the query, which is read here itself.
+        let field = matches!(kind, Some(Takes::Field | Takes::Filled | Takes::Typed));
+        let said = if field {
+            plain_name(value).unwrap_or(value)
+        } else {
+            a
+        };
+        if said.to_ascii_lowercase().contains("mutation") {
+            let document = value.strip_prefix("query=").filter(|q| !q.starts_with('@'));
+            match document {
+                _ if kind.is_none() && is_path(a) => path = true,
+                _ if kind.is_none() => mutation = true,
+                Some(_) if field => named = true,
+                // In another field, or in the name of a file, it is a word
+                // this rule cannot account for.
+                _ => unknown = true,
+            }
+        }
+        if want.is_some() {
+            continue;
+        }
+        match kind {
+            // An empty method is no method this rule can read.
+            Some(Takes::Method) => method = if value.is_empty() { "none" } else { value },
+            Some(Takes::Input) => (input, fields) = (true, true),
+            // The query that stands last is the one gh sends. One that this
+            // rule does not read as it stands holds the ask.
+            Some(takes @ (Takes::Field | Takes::Filled | Takes::Typed)) => {
+                fields = true;
+                if let Some(q) = value.strip_prefix("query=") {
+                    query = q;
+                    asks = named && mutates(q);
+                    var_query |= takes == Takes::Typed || takes == Takes::Filled && filled_in(q);
+                }
+            }
+            _ => {}
+        }
+    }
+    // A flag at the end that still wants its value cannot be read.
+    match want {
+        None => {}
+        Some(Takes::Header) => bad = bad.or(Some(HEADER_UNREAD)),
+        Some(_) => unknown = true,
+    }
+    if let Some(why) = bad {
+        return Guard::Held(why);
+    }
+    // Beside a graphql ask a path is one word too many.
+    unknown |= graphql && path;
+    let mut method = method.to_ascii_uppercase();
+    // gh posts a graphql ask with no method given, so POST says nothing more.
+    if graphql && method == "POST" {
+        method.clear();
+    }
+    // With any other method only a document that begins with the word is told as
+    // a mutation.
+    let begins = query
+        .get(..8)
+        .is_some_and(|word| word.eq_ignore_ascii_case("mutation"));
+    mutation |= asks && (method.is_empty() || begins);
+    let reads = match method.as_str() {
+        "GET" => !graphql && !mutation && !named && !unknown,
+        "" if graphql => {
+            let plain = !query.is_empty() && !query.starts_with('@') && query != "-";
+            plain && !mutation && !named && !input && !var_query && !unknown
+        }
+        "" => !fields && !unknown,
+        _ => false,
+    };
+    // What is known to write: a method that writes, a field or a body with no
+    // method named, and an ask that names a mutation.
+    let writes = matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
+        || method.is_empty() && fields && !graphql
+        || graphql && mutation;
+    if reads {
+        Guard::Reads
+    } else if writes {
+        Guard::Writes
+    } else if graphql && named && method.is_empty() {
+        Guard::Held(
+            "the text of its query holds the word mutation: give such a name as a field, -F name=...",
+        )
+    } else {
+        Guard::Held("this guard cannot account for every word of it")
+    }
+}
+
+// Whether the word is a path, which names what a GET reads, as it does with no
+// method given. The word graphql, however its path is spelled, is no such path.
+fn is_path(word: &str) -> bool {
+    let p = word.split(['?', '#']).next().unwrap_or("");
+    let p = p.strip_suffix('/').unwrap_or(p);
+    let graphql = |p: &str| p == "graphql" || p.ends_with("/graphql");
+    let asks = matches!(p, "graphql" | "/graphql")
+        || p.split_once("//").is_some_and(|(_, rest)| graphql(rest));
+    word.contains('/') && !word.starts_with('-') && !asks
+}
+
+// Whether an operation of a graphql document is a mutation: the first word of
+// the document, or of what stands after the brace that ends an operation or a
+// fragment. Blanks, commas, comments and a byte order mark before it say
+// nothing. A document this cannot follow to its end is told as none.
+fn mutates(document: &str) -> bool {
+    let (mut t, mut open, mut first) = (document, 0, true);
+    loop {
+        if first {
+            t = t.trim_start_matches([' ', ',', '\t', '\r', '\n', '\u{feff}']);
+            let end = t
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(t.len());
+            if t[..end].eq_ignore_ascii_case("mutation") {
+                return true;
+            }
+            first = t.starts_with('#');
+        }
+        let Some(at) = t.find(['#', '"', '{', '}', '(', ')', '[', ']']) else {
+            return false;
+        };
+        let mark = t.as_bytes()[at];
+        t = &t[at + 1..];
+        match mark {
+            b'#' => match t.split_once(['\n', '\r']) {
+                Some((_, rest)) => t = rest,
+                None => return false,
+            },
+            b'"' => {
+                let block = t.strip_prefix("\"\"");
+                let end = if block.is_some() { "\"\"\"" } else { "\"" };
+                match block.unwrap_or(t).split_once(end) {
+                    Some((text, rest)) if !text.contains('\\') => t = rest,
+                    _ => return false,
+                }
+            }
+            b'{' | b'(' | b'[' => open += 1,
+            _ if open == 0 => return false,
+            _ => {
+                open -= 1;
+                first = open == 0 && mark == b'}';
+            }
+        }
+    }
+}
+
+// The name of a field that is plain, letters, digits, underscores and dashes,
+// and is not query; None for any other field.
+fn plain_name(field: &str) -> Option<&str> {
+    let (name, _) = field.split_once('=')?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    (!name.is_empty() && name != "query" && name.chars().all(plain)).then_some(name)
+}
+
+// Why a header does not pass; None for a plain one: a name of letters, digits
+// and dashes that begins with a letter, a colon, and a value on the same line.
+fn header(word: &str) -> Option<&'static str> {
+    let name = match word.split_once(':') {
+        Some((name, _)) if !word.contains('\n') => name,
+        _ => return Some(HEADER_UNREAD),
+    };
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Some(HEADER_UNREAD);
+    }
+    let name = name.to_ascii_lowercase();
+    let has = |words: [&str; 2]| words.iter().any(|w| name.contains(w));
+    if has(["method", "override"]) {
+        Some("it carries a header that does not pass here")
+    } else if has(["authorization", "cookie"]) {
+        Some("it carries a header with a login of its own")
+    } else {
+        None
+    }
+}
+
+// Whether the value holds a name that gh knows.
+fn filled_in(value: &str) -> bool {
+    ["owner", "repo", "branch"].iter().any(|name| {
+        value.contains(&format!("{{{name}}}"))
+            || value
+                .split(&format!(":{name}"))
+                .skip(1)
+                .any(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    })
+}
+
+// The line of a held call. The second word may be a flag with a value joined
+// to it: the line names the endpoint alone, never what a flag carries.
+fn held(args: &[String]) -> Option<String> {
+    let why = match (args.first().map(String::as_str), guard(args)) {
+        (Some("api"), Guard::Held(why)) => why,
+        _ => return None,
+    };
+    let named = match args.get(1).map_or("", String::as_str) {
+        flag if flag.starts_with('-') => "with flags",
+        endpoint => endpoint,
+    };
+    Some(format!("gh api {named}; not run, {why}"))
 }
 
 // A call no kind of write names, told by its first two words and the
@@ -558,10 +881,15 @@ pub fn main(given: &[OsString]) -> u8 {
     // A read-only instance (#608): a call that is not a known read is not run
     // and leaves no line in the write log, which counts what reached GitHub.
     // Its caller goes on as after a write that answered nothing.
+    // An api call the guard cannot account for is no write it can name, so it
+    // ends with a status that is no success.
     if !reads(&args) {
-        let what = w.as_ref().map_or_else(|| refused(&other(&args)), refused);
+        let held = held(&args);
+        let rc = if held.is_some() { 64 } else { 0 };
+        let what =
+            held.unwrap_or_else(|| w.as_ref().map_or_else(|| refused(&other(&args)), refused));
         if tehas_core::read_only::refuse(&what) {
-            return 0;
+            return rc;
         }
     }
     let Some(w) = w else {
@@ -683,6 +1011,265 @@ mod tests {
             &[],
         ] {
             assert!(!r(words), "{words:?}");
+        }
+    }
+
+    const NAMED: Guard = Guard::Held(
+        "the text of its query holds the word mutation: give such a name as a field, -F name=...",
+    );
+
+    // The api calls below are lines of words, split at each space.
+    fn told(call: &str) -> Guard {
+        guard(&call.split(' ').map(str::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_guard_reads_what_a_read_may_carry() {
+        for call in [
+            "api repos/o/r",
+            "api -X GET repos/o/r/pulls -f state=open",
+            "api repos/o/r/issues -iiX GET -f state=open",
+            "api repos/o/r/issues -X=GET -f state=open",
+            "api repos/o/r/pulls/7 -H Accept:application/vnd.github.diff",
+            "api repos/o/r/pulls/7 -HAccept:application/vnd.github.diff",
+            "api -iH Accept:x -H X-GitHub-Api-Version:2022-11-28 repos/o/r",
+            "api --header=Accept:x --hostname ghe.example.com repos/o/r",
+            "api repos/o/r --preview corsair,nebula",
+            "api repos/o/r -pcorsair --paginate --include=false",
+            "api repos/o/r -i=true",
+            "api repos/o/r -q.files",
+            "api repos/o/r -q=.full_name",
+            "api repos/o/r -tXf",
+            "api -X GET search/code -f q=x --jq .mutation",
+            "api graphql -f query=query{x} -q .data.__schema.mutationType",
+            "api graphql -F owner=o -F number=7 -f query=query{x}",
+            "api graphql --field query=query{a:repository(x:1){id}}",
+        ] {
+            assert_eq!(told(call), Guard::Reads, "{call}");
+        }
+    }
+
+    #[test]
+    fn the_guard_tells_a_call_known_to_write_whatever_else_it_carries() {
+        for call in [
+            "api repos/o/r/issues -f body=hi --verbose",
+            "api -X POST repos/o/r/issues --slurp",
+            "api -XPATCH -HAccept:x repos/o/r/issues/7",
+            "api --method=DELETE --hostname=ghe.example.com repos/o/r",
+            "api graphql --hostname ghe.example.com -f query=mutation{x}",
+            "api graphql --jq .mutation -f query=mutation{x}",
+        ] {
+            assert_eq!(told(call), Guard::Writes, "{call}");
+        }
+    }
+
+    #[test]
+    fn the_guard_holds_a_call_it_cannot_account_for() {
+        for call in [
+            "api repos/o/r --verbose",
+            "api repos/o/r --slurp",
+            "api repos/o/r -X GET -h",
+            "api repos/o/r -i=x",
+            "api repos/o/r --",
+            "api repos/o/r --jq",
+            "api repos/o/r --method",
+            "api -X HEAD repos/o/r",
+            "api graphql --input q.json",
+            "api graphql -f query=@q.graphql",
+            "api graphql -F query=query{x}",
+            "api repos/o/r -H",
+            "api repos/o/r -H Accept",
+            "api repos/o/r --header=",
+            "api repos/o/r -H :x",
+            "api repos/o/r -H @headers.txt",
+            "api repos/o/r -H Authorization:x",
+            "api repos/o/r -X GET --header cookie:a=b",
+        ] {
+            assert!(matches!(told(call), Guard::Held(_)), "{call}");
+        }
+        // The line never prints what a flag carries.
+        let a = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let line = held(&a(&["api", "-HAuthorization:not-a-secret", "repos/o/r"])).unwrap();
+        assert!(line.contains("login") && !line.contains("secret"), "{line}");
+        assert_eq!(held(&a(&["issue", "edit", "7"])), None);
+        assert_eq!(held(&[]), None);
+    }
+
+    #[test]
+    fn the_guard_reads_a_project_or_a_branch_of_any_name() {
+        for call in [
+            "api graphql -F owner=acme -F name=mutation-lab -F number=7 -f query=query{x}",
+            "api graphql --raw-field=name=Mutation --field head=fix-mutation -f query=query{x}",
+            "api graphql -iiFname=mutation-lab -f=head=mutation=x -f query=query{x}",
+            "api graphql -f name=mutation-lab -F name=mutation-lab -f query=query{x}",
+            "api graphql -F name=@mutation.txt -F head={branch}-mutation -f query=query{x}",
+            "api graphql -f operationName=mutationTypes -f query=query{x}",
+            "api -X GET repos/o/r/pulls -f head=acme:fix-mutation",
+            "api -X GET repos/o/r/commits/x/check-runs -f check_name=mutation-tests",
+            "api -X GET search/issues -f q=mutation",
+        ] {
+            assert_eq!(told(call), Guard::Reads, "{call}");
+        }
+        for call in [
+            "api graphql -F name=mutation-lab -f query=mutation{x}",
+            "api graphql -F name=mutation-lab -F query=mutation{x}",
+            "api repos/o/r/issues -f title=mutation-lab",
+            "api -X POST repos/o/r/issues -f title=mutation-lab",
+        ] {
+            assert_eq!(told(call), Guard::Writes, "{call}");
+        }
+        for call in [
+            "api graphql -f names[]=mutation-lab -f query=query{x}",
+            "api graphql -f a[query]=mutation-lab -f query=query{x}",
+            "api graphql -f query[]=mutation-lab -f query=query{x}",
+            "api graphql -f =name=mutation-lab -f query=query{x}",
+            "api graphql -f mutation-lab -f query=query{x}",
+            "api graphql -f mutation-lab=x -f query=query{x}",
+            "api graphql -f query=@mutation.graphql",
+            "api graphql --input mutation.json",
+            "api graphql -F name=mutation-lab -f query=@q.graphql",
+            "api graphql -F name=mutation-lab -f query=query{x} --verbose",
+            "api -X GET repos/o/r/pulls -f heads[]=mutation-lab",
+            "api -X GET repos/o/r/pulls -f query=mutation-lab",
+        ] {
+            assert!(matches!(told(call), Guard::Held(_)), "{call}");
+        }
+    }
+
+    #[test]
+    fn the_guard_reads_a_path_of_any_name_with_a_get() {
+        for call in [
+            "api -X GET repos/acme/mutation-lab/pulls",
+            "api repos/acme/widget/branches/fix-mutation -XGET",
+            "api --method=get search/issues?q=mutation",
+            "api -iX=GET /repos/{owner}/{repo}/branches/Mutation -f per_page=5",
+            "api -X POST -X GET repos/acme/mutation-lab/pulls",
+            "api -X GET https://api.github.com/repos/acme/mutation-lab",
+            "api -X GET repos/acme/graphql-mutation-lab/pulls",
+            "api repos/acme/mutation-lab/pulls",
+        ] {
+            assert_eq!(told(call), Guard::Reads, "{call}");
+        }
+        for call in [
+            "api -X GET -X POST repos/acme/mutation-lab/pulls",
+            "api -iXPATCH repos/acme/mutation-lab/pulls/7",
+            "api repos/acme/mutation-lab/issues -f title=x",
+            "api repos/acme/mutation-lab/issues --input body.json",
+            "api -fX=GET repos/acme/mutation-lab/issues",
+        ] {
+            assert_eq!(told(call), Guard::Writes, "{call}");
+        }
+        for call in [
+            "api -X GET mutation",
+            "api -X GET graphql?query=mutation{x}",
+            "api -X GET /graphql?query=mutation{x}",
+            "api -X GET /graphql/?query=mutation{x/y}",
+            "api -X GET https://api.github.com/graphql?query=mutation{x}",
+            "api -X GET graphql repos/acme/mutation-lab",
+            "api graphql repos/acme/mutation-lab -f query=query{x}",
+            "api -X GET /graphql -f query=mutation{x}",
+            "api -X GET repos/acme/mutation-lab -f query=query{mutation}",
+            "api -X GET repos/acme/mutation-lab --verbose",
+            "api -X GET repos/acme/mutation-lab -H X-HTTP-Method-Override:POST",
+            "api -X HEAD repos/acme/mutation-lab",
+            "api -X GET repos/acme/widget --input mutation/x.json",
+            "api -X GET repos/acme/widget --mutation/x",
+        ] {
+            assert!(matches!(told(call), Guard::Held(_)), "{call}");
+        }
+    }
+
+    #[test]
+    fn the_guard_holds_a_query_with_the_word_in_its_text_and_says_what_to_do() {
+        let ask = |q: &str| {
+            let words = ["api", "graphql", "-f", &format!("query={q}")];
+            guard(&words.map(str::to_string))
+        };
+        for q in [
+            "query{repository(name:\"mutation-lab\",owner:\"acme\"){id}}",
+            "{__schema{mutationType{name}}}",
+            "query{a(b:\"} mutation {\"){id}} query B{x}",
+            "query{a(b:\"\"\"} \" mutation {\"\"\"){id}}",
+            "query{x} # mutation{x}",
+            "# mutation{x}\nquery{x}",
+            "fragment F on Mutation{x} query{x}",
+            "mutationType{x}",
+            // Not followed to its end.
+            "query{a(b:\"\\\"\"){id}} mutation{x}",
+            "query{x}} mutation{x}",
+            "query{a(b:\"x){id}} mutation{x}",
+        ] {
+            assert_eq!(ask(q), NAMED, "{q}");
+        }
+        for q in [
+            "mutation{x}",
+            "Mutation",
+            "\u{feff} ,\t\r\n# a note\r#\n,mutation M{x}",
+            "query A{x} mutation B{y}",
+            "{a(b:[{c:\"}\"}]){id}}# }\n,mutation B{y}",
+            "fragment F on T{a{b}} query A($v:T={a:1}){x(y:\"\")} mutation{y}",
+            "query{a(b:\"\"\"{ \" {\"\"\"){id}} mutation{y}",
+        ] {
+            assert_eq!(ask(q), Guard::Writes, "{q}");
+        }
+        for call in [
+            "api graphql -F query=query{mutation}",
+            "api graphql --input q.json -f query=query{mutation}",
+            "api graphql -f query=query{mutation} -f query=query{x}",
+            "api graphql -f query=mutation{x} -f query=query{x}",
+            "api graphql -f query=mutation{x} -f query=@q.graphql",
+            "api -X GET graphql -f query=query{mutation}",
+            "api -X GET graphql -f query=query{x}mutation{y}",
+            "api graphql -f query=,mutation{x} -X GET",
+        ] {
+            assert!(matches!(told(call), Guard::Held(_)), "{call}");
+        }
+    }
+
+    #[test]
+    fn the_guard_takes_a_post_beside_graphql_for_no_method() {
+        for call in [
+            "api graphql -X POST -f query=query{x}",
+            "api graphql -f query=query{x} --method POST",
+            "api -XPOST graphql -F name=mutation-lab -f query=query{x}",
+            "api --method=post graphql -f query={x}",
+            "api -iX=POST graphql -f query=query{x}",
+            "api graphql -X PUT -X POST -f query=query{x}",
+            "api graphql -X GET -X POST -f query=query{x}",
+        ] {
+            assert_eq!(told(call), Guard::Reads, "{call}");
+        }
+        for call in [
+            "api graphql -X POST -f query=mutation{x}",
+            "api -XPOST graphql -F query=mutation{x}",
+            "api graphql -X POST -f query=query{x} -f query=mutation{x}",
+            "api graphql -X POST -X PUT -f query=query{x}",
+            "api graphql -X PUT -f query=query{x}",
+            "api graphql -X PATCH -f query=query{x}",
+            "api graphql -X DELETE -f query=query{x}",
+            "api -X POST /graphql -f query=query{x}",
+            "api -X POST repos/o/r/issues -f query=query{x}",
+            "api -X POST repos/o/r/issues -q graphql -f query=query{x}",
+        ] {
+            assert_eq!(told(call), Guard::Writes, "{call}");
+        }
+        assert_eq!(
+            told("api graphql -X POST -f query=query{mutationType}"),
+            NAMED
+        );
+        for call in [
+            "api graphql -X POST",
+            "api graphql -X POST -F query=query{x}",
+            "api graphql -X POST -f query=@q.graphql",
+            "api graphql -X POST --input q.json",
+            "api graphql -X POST --input q.json -f query=query{x}",
+            "api graphql -X POST -f query=query{x} --verbose",
+            "api graphql -X POSTS -f query=query{x}",
+            "api graphql --method= -f query=query{x}",
+            "api graphql -X POST -X GET -f query=query{x}",
+            "api graphql -X POST -H X-HTTP-Method-Override:PUT -f query=query{x}",
+        ] {
+            assert!(matches!(told(call), Guard::Held(_)), "{call}");
         }
     }
 

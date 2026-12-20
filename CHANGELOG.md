@@ -19,6 +19,19 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.1.4 (2026-12-20)
+
+A patch of tehas 2.1 with two changes: a fix for instances that run read-only, and an update of wasmtime, the component that runs plugins. It pairs with tehas-industry v2.1.3.
+
+### Changes
+
+- The guard of a read-only instance (`TEHAS_READ_ONLY=on`) reads the arguments of `gh api` more strictly, on the host and in a cycle's container. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run and ends with exit 64 and a line that says why: one with a flag the guard does not know, for example, or with a header that carries a login. A call known to write is refused as before, with exit 0, unless it carries a header that does not pass: then it ends with exit 64 too. The ordinary reads run as before. A graphql query that is no mutation and has the word `mutation` in its own text, as in `repository(name: "mutation-lab")`, is not run and ends with exit 64: give such a name as a field, `-F name=...`, and the query runs. Three more kinds of read end so: a graphql query sent with `-X GET`, where `-X POST` or no method runs; a word `mutation` that the guard cannot place, as in the name of an `--input` file, in the name of a field, in the value of a field with a name like `a[]`, in a field `query` of a call that is not graphql, or as the whole endpoint; and a path of `graphql` itself with that word behind it. A read that names a preview (`-p`, `--preview`) now runs too. An instance that is not read-only is unchanged.
+- wasmtime, the component that runs plugins, moves from 51.0.1 to 51.0.2, which fixes three published advisories: RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+
+### Adopter action
+
+None.
+
 ## v2.1.3 (2026-12-17)
 
 The last planned patch of tehas 2.1: the 2.1 line takes critical fixes only after it. It pairs with tehas-industry v2.1.3.
