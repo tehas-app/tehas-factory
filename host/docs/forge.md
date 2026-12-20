@@ -23,10 +23,13 @@ port names no endpoint, no field and no JSON shape, so an adapter is free to
 answer a call from a label or from a native field of its site. A caller never
 names the site's own fields.
 
-Every question tehas asks of GitHub is asked through a port, and the
-operator's adapter host answers it. Where the adapter has no answer for a
-method yet, the host refuses the call; no factory program reads GitHub
-another way. What each question rides on today is in
+The questions tehas asks about issues, labels, the board and pull requests go
+through a port, and the adapter host answers them. Where the adapter has no
+answer for a method yet, the host refuses the call, and the command does not
+ask GitHub another way. Some calls are no questions of a port and still go to
+GitHub themselves: the App's token and the lookups of its installation where
+no upstream is named, git's fetch and push, and the download of a release by
+the installer. What each question rides on is in
 [Outside the port today](#outside-the-port-today).
 
 ## The tickets port today
@@ -40,8 +43,8 @@ method no command asks yet answers `Refused(Unsupported)` before any call.
 | `several(keys)` | `tehas stop`, for the running mark | `GET repos/<owner>/<name>/issues/<n>` per key: the title, state and its reason, type, labels, milestone, author, times and link. An answer without one of the fields every issue has is `Unread(Malformed)`. Then one GraphQL question of the ticket each issue read is a part of, an alias an issue, a hundred issues a question: REST leaves the parent out of an issue that has none. So n keys cost n REST calls and one question for each hundred. A repeated key is read over REST each time it is given but asked of GraphQL once, and a key whose REST read failed is not asked. A question answered with a spent budget spends the keys of the questions after it, which are not asked. |
 | `several_with_closers(keys)` | `console tidy run`, for what closed the issues that may earn `tehas:shipped` | One GraphQL question fifty keys, each issue under an alias of its number: its digest, as `several` reads it, its newest close event's closer, and the pull requests GitHub lists as closing it, a merged one of this repository counted as merged, as `closed_since` counts them. A number that is no issue is `NotFound`, alone. |
 | `history(key, window, kinds)` | `console label allowed`, for who applied a label | The paginated events call below when the kinds asked are marks going on and off alone: one GraphQL question of the issue's timeline when more kinds are asked, the read whose events carry their ids. A login is folded to lower case by `accounts::folded`, the fold the user id check uses too, so it matches the allowed list in any case. |
-| `prepare()` | `tehas labels` | `gh label create <name> --repo=<owner>/<name> --color=<c> --description=<d> --force` for each row of `host/labels.tsv`, compiled into the adapter. A label that cannot be made stops none of the others; the first that failed is the answer, with its name (`Unprepared`). |
-| `ensure_mark(spec)` | nothing yet | The same call for one label, with the colour and text the spec gives. |
+| `prepare()` | nothing since 2.2: `tehas labels` makes each label with `ensure_mark` | `gh label create <name> --repo=<owner>/<name> --color=<c> --description=<d> --force` for each row of `host/labels.tsv`, compiled into the adapter. A label that cannot be made stops none of the others; the first that failed is the answer, with its name (`Unprepared`). |
+| `ensure_mark(spec)` | `tehas labels` | The same call for one label, with the colour and text the spec gives. |
 | `closed_since(filter, since, bound)` | `tehasbot status`, for the closed issues of the events' window and the shipped issues closed since its last read | No marks in the filter: one GraphQL question a page: the repository's closed issues filtered by `since`, each with its newest close event's closer and the pull requests GitHub lists as closing it, a merged one of this repository counted as merged. Marks in the filter: their closed issues through the search, `sort:created-asc`, a hundred at a time by the cursor, each hit held to the filter again. A filter asking open tickets is `Refused(Invalid)`, one naming a kind or a target `Refused(Unsupported)`. More than `bound` is `Unread(Cut)`; an answer with errors is `Unread(Inconsistent)`. |
 | `mark(key, mark)`, `unmark(key, mark)` | `mark`: `tehasbot status`, for `tehas:shipped` on each closed issue a merged pull request closed that does not carry it yet. `unmark`: `tehas stop`, the running mark | `add_label` and `remove_label` below, of the mark's label. |
 | `close(key, reason)` | nothing yet (T4.7) | The issue read, then `PATCH repos/<owner>/<name>/issues/<n>` of `state` and `state_reason` (`completed`, `not_planned`, `duplicate`). A closed issue is done with nothing sent. |
@@ -154,8 +157,7 @@ it from labels alone.
 
 ## Outside the port today
 
-Nothing reaches GitHub without the port. These are the questions that once
-stood outside it, and where each is asked now:
+These questions once stood outside the port. Each is asked through it now:
 
 - blockers: `tehas:blocked` is a mark of the tickets port, and the
   `<!-- tehas:blocked by=... -->` marker rides in a comment or the body,
@@ -171,8 +173,9 @@ stood outside it, and where each is asked now:
 - the pins of `tehas labels`: each granting label's node id and when it was
   made, read from the same tickets port read that lists the marks.
 
-The operator's adapter host answers them all, as it answers every other
-call: where it gives no site, the caller stops and names the cure.
+The operator's adapter host answers them. Where it gives no site, the caller
+does not ask GitHub another way. Most commands stop and say that no site
+serves the port; the poll's line also says what to do.
 
 ## The runner
 

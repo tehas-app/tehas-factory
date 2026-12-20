@@ -384,11 +384,14 @@ installed: the adapter is on, but this tree carries no adapter component,
 which only a release carries`. An install from a checkout leaves it out. It
 raises no warning and leaves the status as it was. A `checks.adapter` whose
 `installed` is true says the adapter host is installed and selected, not that
-the callers reach it: until the host's units give them its socket directory
-no factory program reads GitHub at all. A command stops with 78 and names
-the cure, and the poll starts nothing. The cure is the `bootstrap.sh plugins`
-run that stands up the adapter host and writes the callers' drop ins (see
-[the plugins part](/bootstrap)).
+the callers reach it: until the host's units give them its socket directory,
+none of them reads or writes an issue or a pull request, and none asks GitHub
+another way. The poll stops with 78, says what to do and starts nothing, and
+the plugins' gate stops with 78. `tehas start` ends 1, says that no site serves
+the port and records nothing. The cure is a run of `bootstrap.sh plugins` by root, which stands up the
+adapter host and writes the callers' drop ins; the first run names the
+repository with `--repo`, and a factory behind an upstream gives the options
+of the upstream too (see [the plugins part](/bootstrap)).
 
 `checks.backup` is the newest daily copy of the state store, `{time,
 ageSeconds}`, or `null` when there is none (see [Backups and

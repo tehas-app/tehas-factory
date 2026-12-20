@@ -527,9 +527,11 @@ steps:
 2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
    move together in one pull request, with the release law's constants in
    `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
-   are gate files, approved by the programme manager. The vetting tool,
-   `cargo xtask adapter-vet`, writes them where it exists; a patch never
-   waits for it.
+   are gate files, approved by a maintainer. Write the new `tag`, `commit`
+   and `asset-sha256` into `component.pin` by hand. Then
+   `cargo xtask adapter-vet --package <tgz> --write` checks the package
+   against them and writes the rest of the pin and the entry. The constants
+   in `lane.rs` are changed by hand. A patch never waits for the tool.
    - **By hand:** download the release. Check its provenance (the plugin's
      release workflow, the tag, the commit), that the commit is on the
      plugin's main, and every file against the package's index. Stop if the
@@ -541,7 +543,7 @@ steps:
      earlier plugin and every change made by hand also get a security read.
 3. **The checks.** The full release gate, then a green chain run on the
    signed candidate ([Prereleases](#prereleases)).
-4. **The tag.** The programme manager cuts the candidate. The owner tags the
+4. **The tag.** A maintainer cuts the candidate. The owner tags the
    final patch.
 5. **Industry.** It always needs a patch of its own, since its hosts run the
    same plugin. Its adapter pin and its vendored tehas move together, then
@@ -550,9 +552,12 @@ steps:
    factory's release through its own plugin, so it cannot fetch the fixed
    one while the bad plugin is still in it. Industry's own upgrade needs no
    plugin. A factory alone runs `tehas update`.
-7. **A factory alone whose plugin cannot read releases.** As root, run
-   `host/release/get --version <fixed> --no-bootstrap <user>`, then run that
-   version's installer as the user ([The installer](#the-installer)).
+7. **A factory alone whose plugin cannot read releases.** As root, run the
+   first install's script for that version, without its bootstrap:
+   `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- --version <fixed> --no-bootstrap <user>`.
+   It puts the release in `~<user>/tehas/versions/<fixed>` and points
+   `~<user>/tehas/current` at it. Then, as the user, run
+   `~/tehas/current/install.sh`: until it has run, the bad plugin stays in use.
 
 ### The installer
 

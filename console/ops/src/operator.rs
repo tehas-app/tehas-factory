@@ -22,9 +22,8 @@
 /// a drop in names; and the socket directory is the one `adapter_sock_dir`
 /// settles, from the environment or the plugin part's drop in, its
 /// refusals passing through in the drop in's own words. A caller refuses
-/// on an `Err` and asks GitHub no other way; on `Ok(None)` its own handle
-/// of the direct path answers, and on the adapter branch no runner of gh
-/// is made.
+/// on an `Err` and asks GitHub no other way, and so it does on `Ok(None)`:
+/// no runner of gh is made on either.
 pub fn operator_site_in(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
