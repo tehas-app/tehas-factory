@@ -10,6 +10,11 @@ Description=Tehas: the adapter host of the instance @ID@
 # Installed before the program is: until install.sh puts it in place, a start
 # is skipped, not failed.
 ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-adapter
+# Cycles run under the user manager of @LOGIN@ and report their end through
+# this host. Started before that manager, it is stopped after it. An order
+# only: neither starts, stops or needs the other. With Type=simple the manager
+# and a login wait for no more than the fork, whatever the host then does.
+Before=user@@UID@.service
 
 [Service]
 Type=simple

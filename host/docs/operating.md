@@ -1522,6 +1522,14 @@ Drained means no poll can still start a cycle: drain waits for the poll that is
 running before it says no cycle is, so a cycle a poll had already decided to start
 is counted rather than left behind.
 
+A shutdown without a drain stops the cycles that run. The adapter host stops
+after them, so a cycle can still report its end, but only within the time the
+system gives the user's manager: 5 seconds on Ubuntu (`systemctl show
+user@<uid>.service -p TimeoutStopUSec` says it). What has not ended by then is
+killed, and stopping the cycle's container alone may take 10 seconds. The next
+poll then finds the issue marked `tehas:running` with no cycle behind it and
+marks it `needs-human-attention`. So drain first.
+
 Most of the time you do not need it. The machine's CPUs and memory change while
 it runs, and a hypervisor restart saves the virtual machine with its cycles in
 it, so what runs goes on where it stopped: [Resize or restart the

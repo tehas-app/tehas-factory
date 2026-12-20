@@ -25,6 +25,7 @@ unit_keys() { # <file>
 # list is the fault this law hunts. LoadCredential stands here for the
 # upstream lines the renderer can add to the adapter host's unit.
 known_keys='AmbientCapabilities
+Before
 BindReadOnlyPaths
 LoadCredential
 CapabilityBoundingSet
@@ -97,8 +98,7 @@ for name in tehas-ad.service tehas-op.service tehas-af.service tehas-af.timer; d
   if command -v systemd-analyze >/dev/null 2>&1; then
     out=$(systemd-analyze verify "$T/$name" 2>&1)
     rc=$?
-    unknown=$(grep -c 'Unknown key' <<<"$out" || true)
-    t_eq "$name $rc $unknown" "$name 0 0"
+    t_eq "$name $rc $(grep -c 'Unknown key' <<<"$out")" "$name 0 0"
   fi
 done
 
