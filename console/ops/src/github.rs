@@ -421,19 +421,6 @@ impl App {
             .ok_or_else(|| "its answer held no list of installations".to_string())
     }
 
-    /// Whether the app is installed on `repo`, from GET
-    /// /repos/{repo}/installation; why not when it is not.
-    pub fn reaches(&self, repo: &str) -> Result<(), String> {
-        let jwt = self.jwt().ok_or("the app's token could not be signed")?;
-        let answer =
-            curl_why(&jwt, &[], &installation_place(repo)).map_err(|o| o.line().to_string())?;
-        serde_json::from_slice::<Value>(&answer)
-            .ok()
-            .and_then(|a| a["id"].as_u64())
-            .map(|_| ())
-            .ok_or_else(|| "its answer held no installation id".to_string())
-    }
-
     /// The id GitHub gives `repo` of its own, asked with a token the App
     /// just minted (#5226): GET /repos/{repo} under that very token, so
     /// the repository answers for itself before the mint's token is kept
@@ -3675,25 +3662,11 @@ mod tests {
     }
 
     #[test]
-    fn reach_and_installations_ask_with_the_apps_jwt() {
-        let d = dir("reach");
+    fn the_installations_are_asked_with_the_apps_jwt() {
+        let d = dir("installations");
         let app = app_of(&d);
         let f = fake(&[INSTALLED, ("GET /app/installations", 200, r#"[{"id":77}]"#)]);
-        let got = against(&f, || {
-            (
-                app.reaches("acme/widget"),
-                app.reaches("acme/other"),
-                app.installations(),
-            )
-        });
-        assert_eq!(
-            got,
-            (
-                Ok(()),
-                Err(Outcome::NotFound.line().to_string()),
-                Ok(Some(1))
-            )
-        );
+        assert_eq!(against(&f, || app.installations()), Ok(Some(1)));
     }
 
     // A new app may not be known everywhere at once: setup waits on it.
