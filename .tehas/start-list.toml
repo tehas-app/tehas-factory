@@ -38,7 +38,7 @@
 "console/cycle/src/sandbox.rs" = { count = 1, why = "timeout and sh run a cycle's steps confined" }
 "console/cycle/src/scratch.rs" = { count = 1, why = "df reads the free space on a run road" }
 "console/cycle/src/supervise.rs" = { count = 3, why = "the supervised work child, the kill when it falls, and docker says which pi-rukas commit the image holds, within its own bound" }
-"console/cycle/src/watch.rs" = { count = 8, why = "the watch's own programs, and the kill of a faller" }
+"console/cycle/src/watch.rs" = { count = 6, why = "the watch's own programs, and the kill of a faller" }
 "console/cycle/src/work.rs" = { count = 3, why = "the console for a turn, and the cycle's own program as its child" }
 "console/dispatch/src/poll.rs" = { count = 1, why = "the poll's gh on a run road, where no operator site answers: tehas-app/tehas-factory#5522" }
 "console/front/src/main.rs" = { count = 1, why = "the front execs the program it was given" }
