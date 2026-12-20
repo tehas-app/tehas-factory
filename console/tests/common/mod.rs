@@ -1797,28 +1797,6 @@ pub fn closed_page(nodes: &[String]) -> String {
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
-/// One closed issue's node of the closer read's answer, from
-/// `tests/fixtures/closer-node.json`: GitHub's answer to the adapter's
-/// question of what closed the issue. The closer is the only part a case
-/// chooses.
-pub fn closer_node(n: u64, closer: &str) -> String {
-    render(
-        include_str!("../fixtures/closer-node.json"),
-        &[("@N@", &n.to_string()), ("@CLOSER@", closer)],
-    )
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// A pull request of this project as a closer, from
-/// `tests/fixtures/closer-pull.json`, merged when `merged`.
-pub fn closer_pull(pr: u64, merged: bool) -> String {
-    render(
-        include_str!("../fixtures/closer-pull.json"),
-        &[("@PR@", &pr.to_string()), ("@MERGED@", &merged.to_string())],
-    )
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
 /// A closed issue as the adapter's read of the closed tickets returns it,
 /// from the templates in `tests/fixtures/`. `closer` says what closed it:
 /// `{"merged":true}` a pull request of this project, merged, which GitHub
@@ -1869,46 +1847,6 @@ pub fn closed(n: u64, closed_at: &str, closer: &str, label: &str) -> String {
             ("@AT@", closed_at),
         ],
     )
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// The site's answer of the label events of issue 7, from
-/// `tests/fixtures/timeline-answer.json`, of the `nodes` given.
-pub fn timeline_answer(nodes: &[String]) -> String {
-    include_str!("../fixtures/timeline-answer.json")
-        .trim_end()
-        .replace("@NODES@", &nodes.join(","))
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// One label event as the site names it, from
-/// `tests/fixtures/labelled-event.json`: the ready label applied by
-/// `login`, the actor carrying `id` as its user id, the label given by
-/// `label_id` and `label`, at the time `at`.
-pub fn labelled_event(login: &str, id: Value, label_id: &str, label: &str, at: &str) -> String {
-    include_str!("../fixtures/labelled-event.json")
-        .trim_end()
-        .replace("@ID@", &id.to_string())
-        .replace(
-            "@DIGITS@",
-            &at.chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect::<String>(),
-        )
-        .replace("@LOGIN@", login)
-        .replace("@LABEL_ID@", label_id)
-        .replace("@LABEL@", label)
-        .replace("@AT@", at)
-}
-
-#[allow(dead_code)] // each test file uses a part of this module
-/// The site's answer of the repository's labels, from
-/// `tests/fixtures/marks-answer.json`: the one label given.
-pub fn marks_answer(label_id: &str, label: &str) -> String {
-    include_str!("../fixtures/marks-answer.json")
-        .trim_end()
-        .replace("@LABEL_ID@", label_id)
-        .replace("@LABEL@", label)
 }
 
 #[allow(dead_code)] // each test file uses a part of this module

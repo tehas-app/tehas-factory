@@ -1,1 +1,0 @@
-{"__typename":"LabeledEvent","actor":{"__typename":"User","databaseId":@ID@,"login":"@LOGIN@"},"createdAt":"@AT@","id":"LE_@LOGIN@_@DIGITS@","label":{"id":"@LABEL_ID@","name":"@LABEL@"}}
