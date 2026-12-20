@@ -23,4 +23,14 @@ t_eq "$t_rc" 0
 t_contains "$t_out" "read-only: would gh issue edit"
 if [ -e "$T/shim-ran" ]; then t_bad "the stub gh ran although the call was refused"; fi
 
+# The guard, from the marker it asks to the line that answers a write. The
+# container's shim goes on there with what it keeps of a refused pull request.
+guard() { sed -n '/^if .*TEHAS_READ_ONLY:-0/,/^  if .*write" \]; then$/p' "$1"; }
+
+t_case "the gh of the host and the gh of the container hold the same guard, word for word"
+guard "$shim" >"$T/host.guard"
+guard "$T_ROOT/host/sandbox/gh-shim" >"$T/container.guard"
+t_contains "$(tail -n 1 "$T/host.guard")" 'write" ]; then'
+t_eq "$(diff "$T/host.guard" "$T/container.guard")" ""
+
 t_done
