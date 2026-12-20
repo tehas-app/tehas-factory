@@ -706,19 +706,18 @@ t_case "an_agent_with_new_privileges_fails_the_check"
 fresh
 t_run "$bootstrap plugins alice --repo acme/widget"
 t_eq "$t_rc" 0 # no main process at all: the proof waits for install.sh's program
-nnp "tehas-ad-$a.service" 4321 0
-rm -f "$T"/calls/*
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "1:"
-t_contains "$t_out" "tehas-ad-$a.service: its main process 4321 runs with NoNewPrivs 0"
-nnp "tehas-ad-$a.service" 4321 1
-rm -f "$T"/calls/*
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(changes)" "0:"
-rm -rf "$T/proc/4321"
-t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc" 1
-t_contains "$t_out" "cannot read the status of its main process 4321"
+# <what a wait between two looks does>|<changes, status and looks>|<words>: 4321 starts at 0, and 4322 is the next process.
+for how in ':|1:99|its main process 4321 runs with NoNewPrivs 0' 'sed -i "s/0$/1/" "$T/proc/4321/status"|0:1|plugin part done' \
+  'rm -rf "$T/proc/4321"|1:99|cannot read the status of its main process 4321' 'rm -rf "$T/proc/4321"; echo 4322 >"$T/db/pid/"*|0:1|plugin part done' \
+  'echo 0 >"$T/db/pid/"*|1:99|its main process ended before NoNewPrivs 1 was seen' 'sed -i /NoNew/d "$T/proc/4321/status"|1:99|its main process 4321 has no NoNewPrivs line'; do
+  nnp "tehas-ad-$a.service" 4322 1
+  nnp "tehas-ad-$a.service" 4321 0
+  t_stub sleep "${how%%|*}"
+  rm -f "$T"/calls/*
+  t_run "$bootstrap plugins alice --repo acme/widget"
+  t_eq "$(changes)$t_rc:$(t_calls sleep | wc -l)" "$(cut -d'|' -f2 <<<"$how")"
+  t_contains "$t_out" "${how##*|}"
+done
 
 t_case "the_first_run_on_a_host_upgraded_from_before_the_drop_in_stops_until_the_upstream_is_named_again"
 upfresh

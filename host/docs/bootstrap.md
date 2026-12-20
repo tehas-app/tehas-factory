@@ -317,8 +317,10 @@ never disagree. A unit or a drop in with some of the four lines, or a
 value out of its form, stops the run with no change, and the message
 names the `plugins` run with the instance's upstream settings, which
 names the upstream again and writes the drop in. Where the run proves the
-adapter host up it reads `NoNewPrivs` of the running process too, and
-stops when it is 0. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
+adapter host up it reads `NoNewPrivs` of the running process too. systemd sets
+it some moments after the process begins, so the run looks again for about 5
+seconds, at the process that is the main one then, and goes on at the first 1.
+It stops when the value stays 0 or cannot be read. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
 for good, with no
 restart, on 78 and on 243, systemd's exit when it cannot load a
 credential.

@@ -1294,22 +1294,39 @@ plugin_units_do() {
 # there and its status does not answer. No main process is no proof either
 # way: the unit is skipped until install.sh puts the program in place, and
 # starts at its next start.
+#
+# systemd sets NoNewPrivs in the new process some moments after it made it, and
+# a restart is over before that. So the proof looks again, each time at the
+# process that is the main one then, and only a 1 it read ends it well. A
+# process that ended between two looks proves nothing; the next one is asked.
+# 100 looks with 0.05 s between them are 5 s at the least: systemd took about
+# 0.1 s on an idle host, so a busy one has fifty times that, and only a run
+# that is going to fail waits for all of it.
 plugin_ad_prove() { # <id>
-  local unit pid line
+  local unit pid line look why=""
   unit="tehas-ad-$1.service"
-  pid=$(unit_show "$unit" -p MainPID) ||
-    die "could not ask the system manager for the main process of $unit"
-  pid=${pid#MainPID=}
-  [[ $pid =~ ^[0-9]+$ ]] || die "$unit: the system manager gives no MainPID: $(printf %q "$pid")"
-  [ "$pid" = 0 ] && return 0
-  [ -r "$plugin_proc/$pid/status" ] ||
-    die "$unit: cannot read the status of its main process $pid from $plugin_proc/$pid/status"
-  line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status")
-  case $line in
-    1) return 0 ;;
-    0) die "$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it, so the image's own drop in is beating it; check that $plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf is there with the unit's lines, and restart the unit" ;;
-    *) die "$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status" ;;
-  esac
+  for ((look = 0; look < 100; look++)); do
+    [ "$look" = 0 ] || sleep 0.05
+    pid=$(unit_show "$unit" -p MainPID) ||
+      die "could not ask the system manager for the main process of $unit"
+    pid=${pid#MainPID=}
+    [[ $pid =~ ^[0-9]+$ ]] || die "$unit: the system manager gives no MainPID: $(printf %q "$pid")"
+    if [ "$pid" = 0 ]; then
+      [ -n "$why" ] || return 0
+      why="$unit: its main process ended before NoNewPrivs 1 was seen on it, and no other runs; journalctl -u $unit says why it ended"
+      continue
+    fi
+    if ! line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status" 2>/dev/null); then
+      why="$unit: cannot read the status of its main process $pid from $plugin_proc/$pid/status"
+      continue
+    fi
+    case $line in
+      1) return 0 ;;
+      0) why="$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it, so the image's own drop in is beating it; check that $plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf is there with the unit's lines, and restart the unit" ;;
+      *) why="$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status" ;;
+    esac
+  done
+  die "$why"
 }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
