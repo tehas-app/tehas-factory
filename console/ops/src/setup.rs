@@ -1047,11 +1047,16 @@ fn keep_new_app(
 const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 const INSTALL_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The settings besides TEHAS_REPO that name a repository the factory works in.
-const OTHER_REPOS: [&str; 1] = ["TEHAS_RELEASE_REPO"];
+/// What is said of the repository instance.env takes its releases from: they
+/// are read without an account, so the app has no part in it.
+fn release_repo_words(named: &str) -> Option<String> {
+    is_repo(named).then(|| {
+        format!("TEHAS_RELEASE_REPO names {named}: releases are read without an account, so it has to be public; the app is not needed there")
+    })
+}
 
 /// The app is installed on the repository and may write what the factory
-/// writes; the other repositories the instance names are reached or named.
+/// writes; a repository the releases come from is named.
 /// Lookups are kept in `scratch`, not in the factory's state. The bot's login,
 /// its user's ID and a token of the installation, which is kept in no file,
 /// and the repository's own id as GitHub gives it of its own (#3437).
@@ -1094,17 +1099,8 @@ fn check_app(
     say(&format!(
         "the app {slug} is installed on {repo} and may write to it"
     ));
-    for name in OTHER_REPOS {
-        let other = value_in(inst, name);
-        if !is_repo(&other) || other.eq_ignore_ascii_case(repo) {
-            continue;
-        }
-        match app.reaches(&other) {
-            Ok(()) => say(&format!("the app reaches {other} ({name})")),
-            Err(why) => say(&format!(
-                "the app does not reach {other} ({name}: {why}); install it there at https://github.com/apps/{slug}/installations/new"
-            )),
-        }
+    if let Some(words) = release_repo_words(&value_in(inst, "TEHAS_RELEASE_REPO")) {
+        say(&words);
     }
     // The bot's own id rides the credential port with the App's facts:
     // the row of the App call takes the bot account, its login and its id

@@ -1304,9 +1304,15 @@ run it, and it is not recorded as owed. Run the command it names yourself:
   nothing and no call of it reaches GitHub until root has run the commands under
   the line, all of them and in order. It is printed too where the unit stands and
   nothing names its socket directory to this account, as on a factory without an
-  upstream where root ran the plugins part of 2.1; the reason is then in brackets.
+  upstream where root ran the plugins part of 2.1, and where only some of the
+  files are missing; the reason, with the missing files, is then in brackets.
+  Where it says that the sudo rule is missing, this account cannot restart the
+  unit it names: root's commands write the rule, and `./install.sh` after them
+  makes the restart.
 - `later: restart tehas-ad-<id>.service ...`: the restart failed, or the adapter
   host did not answer within 30 seconds of it. The reason is in brackets.
+  After a restart that failed the host is asked once, and what else is missing
+  is said in the line above.
 - `later: reboot, or run sudo loginctl terminate-user <user> and log in again, ...`:
   the session that ran the update began before root's step, so it does not have
   the group the adapter host's sockets open to. Either way ends the cycles that

@@ -222,7 +222,9 @@ credential helpers (`gh auth git-credential`, and `tehas-git-credential`
 for the entry's origin) read the files each time. It is given no
 `GH_TOKEN`: the token is in no environment and on no command line. Nothing
 else changes: the same mounts, limits and variables, and the commits carry
-`--author` or the bot's name.
+`--author` or the bot's name. On a [read-only](/operating#read-only) instance
+the container's `gh` and git are held, and a request made by other means with
+the person's token is not.
 
 One session acts as a login at a time: it holds
 `~/tehas/state/adapter-logins/<login>.lock` for its life, and a second stops

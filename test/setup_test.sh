@@ -620,18 +620,14 @@ t_eq "$(ls -A "$T/home/tehas/state" 2>/dev/null)" "$before"
 t_eq "$(TEHAS_HOME="$T/home/tehas" "$T/home/tehas/libexec/store" project-pin --show | jq -r .id)" "null" # the run recorded no id
 t_lacks "$(t_calls gh)" "issue create"
 
-t_case "another repository the instance names that the app does not reach is named with the link"
+t_case "a repository the releases come from has to be public, and setup asks for no app there"
 fresh
 mkdir -p "$cfg"
 printf 'TEHAS_RELEASE_REPO=acme/reviews\n' >"$cfg/instance.env"
 run_setup "${app_args[@]}" --no-build
 t_eq "$t_rc" 0
-t_contains "$t_out" "the app does not reach acme/reviews (TEHAS_RELEASE_REPO: not found, or not visible to this actor); install it there at https://github.com/apps/tehas-app/installations/new"
-fresh
-mkdir -p "$cfg"
-printf 'TEHAS_RELEASE_REPO=acme/other\n' >"$cfg/instance.env"
-run_setup "${app_args[@]}" --no-build
-t_contains "$t_out" "the app reaches acme/other (TEHAS_RELEASE_REPO)"
+t_contains "$t_out" "TEHAS_RELEASE_REPO names acme/reviews: releases are read without an account, so it has to be public; the app is not needed there"
+t_lacks "$t_out" "the app does not reach"
 
 t_case "an installation without write on contents, issues or pull requests stops with 1 and writes nothing"
 for p in contents issues pull_requests; do

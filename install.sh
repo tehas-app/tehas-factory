@@ -1542,10 +1542,13 @@ report_login() {
 # does it too, since the run before it may have been killed at the copies.
 # The wait ends 78 where no socket is named to this account: a plugins run of
 # 2.1 for an instance without an upstream wrote the unit and not the drop ins.
-# No restart changes that, so root's step is what is owed, as with no unit. It
-# ends 77 where this session is older than its group, and says the cure itself.
+# No restart changes that, so root's step is what is owed, as with no unit; so
+# it is where one of the account's five files is missing. It ends 77 where this
+# session is older than its group, and says the cure itself. After a restart that
+# failed it asks once, so what else is missing is said too. Where sudo refused the
+# restart, the rule is what is missing, and root's step writes it.
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog why rc owed=0 note="" lib=$HOME/tehas/libexec
+  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog why rc bound said owed=0 note="" refused="" lib=$HOME/tehas/libexec
   plugin_rid
   for unit in ad:tehas-adapter op:tehas-operator; do
     prog=${unit#*:}
@@ -1560,22 +1563,31 @@ plugin_units() {
       owed=1
       break
     fi
-    if ! sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1; then
-      echo "later: restart $unit through the instance's sudo rule   (the restart failed)"
-      continue
+    bound=30
+    if ! said=$(LC_ALL=C sudo -n /usr/bin/systemctl restart "$unit" 2>&1 >/dev/null); then
+      bound=0
+      # The words of the restart itself: the rule let it run.
+      case $said in
+        *"Job for "* | *"Failed to "*) ;;
+        *"Sorry, user "* | *sudo*) refused+=" $unit" ;;
+      esac
+      [[ $refused == *" $unit" ]] || echo "later: restart $unit through the instance's sudo rule   (the restart failed)"
     fi
     [ "$prog" = tehas-adapter ] || continue
     rc=0
-    why=$( (export "${!TEHAS_@}"; exec "$loaded_console" update adapter wait "$TEHAS_HOME" 30) 2>&1 >/dev/null) || rc=$?
+    why=$( (export "${!TEHAS_@}"; exec "$loaded_console" update adapter wait "$TEHAS_HOME" "$bound") 2>&1 >/dev/null) || rc=$?
     case $rc in
       0) ;;
       77) echo "later: $why" ;;
       78) owed=1 note=" ($why)" ;;
-      *) echo "later: restart $unit through the instance's sudo rule   (${why:-the adapter host was not asked})" ;;
+      *) [ "$bound" = 0 ] || echo "later: restart $unit through the instance's sudo rule   (${why:-the adapter host was not asked})" ;;
     esac
   done
-  [ "$owed" = 1 ] || return 0
-  echo "later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; until that run goes, no call of the factory reaches GitHub and the factory starts nothing$note. Root's step:"
+  [ "$owed$refused" != 0 ] || return 0
+  why="until that run goes, no call of the factory reaches GitHub and the factory starts nothing$note"
+  [ "$owed" = 1 ] || why=""
+  [ -z "$refused" ] || why+="${why:+; }the sudo rule that lets this account restart$refused is missing and comes with that run; run ./install.sh again after it, for the restart"
+  echo "later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; $why. Root's step:"
   root_step
 }
 
