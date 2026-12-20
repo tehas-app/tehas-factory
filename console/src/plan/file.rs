@@ -431,12 +431,12 @@ mod tests {
         );
     }
 
-    /// The next turn of the session settles a kept filing whose plan was
-    /// filed: it is found by its title before anything else runs, the turn
-    /// ends filed with the kept wish, and the record goes with the find.
-    /// The plan stands filed once.
+    /// The settle of a kept filing whose plan was filed: it is found by its
+    /// title, it says filed with the kept wish, and the record goes with the
+    /// find. The plan stands filed once. The turn that runs the settle is
+    /// console/tests/plan_turns.rs's law.
     #[test]
-    fn a_lost_answer_filed_and_closed_is_settled_once_by_the_next_turn() {
+    fn a_lost_answer_filed_and_closed_is_found_once_by_the_settle() {
         let (w, k) = (world(), keep("settle-filed"));
         let faulty = Faulty::new(FakeSite::new(&w))
             .on(
