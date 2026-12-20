@@ -5,6 +5,8 @@
 //! would let one release choose every later one. The instance may name another
 //! repository with TEHAS_RELEASE_REPO; the key stays the built-in one.
 
+use crate::version;
+
 const VERSIONS: &str = include_str!("../../../host/versions.env");
 
 /// The minisign public key every release is signed with.
@@ -30,6 +32,62 @@ pub fn repo_of(setting: &str) -> &str {
         pinned_repo()
     } else {
         setting
+    }
+}
+
+/// The first tag packed under both names. A tag at or past it gets the new
+/// `tehas-factory-<tag>-linux-<arch>.tar.gz` beside the older name; an older
+/// tag keeps the older file alone. The rule landed after this tag was cut, so
+/// its release was published with the older file alone: see [`FIRST_READ`].
+pub const FIRST_NEW: &str = "v2.2.0-alpha.7";
+
+/// The first tag whose published release holds the file under the new name.
+pub const FIRST_READ: &str = "v2.2.0-alpha.8";
+
+/// One package of a release: the names that the pack writes, the signature
+/// says and a reader asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    /// The tarball. Its sum is this with `.sha256`, its signature this with
+    /// `.minisig`.
+    pub file: String,
+    /// The one folder that everything in the tarball is under.
+    pub top: String,
+    /// The trusted comment of its signature, whole.
+    pub comment: String,
+}
+
+fn named(word: &str, tag: &str, arch: &str) -> Package {
+    let top = format!("{word}-{tag}");
+    let file = format!("{top}-linux-{arch}.tar.gz");
+    let comment = format!("{word} {tag} {file}");
+    Package { file, top, comment }
+}
+
+/// The package under the older name, which every release through 2.2 has.
+pub fn old_package(tag: &str, arch: &str) -> Package {
+    named("tehas", tag, arch)
+}
+
+/// The package under the new name.
+pub fn new_package(tag: &str, arch: &str) -> Package {
+    named("tehas-factory", tag, arch)
+}
+
+/// Whether a tag is packed under both names.
+pub fn packs_both(tag: &str) -> bool {
+    version::at_least(tag, FIRST_NEW)
+}
+
+/// The package an update reads of a release. The tag alone says which, so a
+/// file that is missing is never looked for under the other name.
+/// host/release/get goes by a rule of its own: it hands the files to the
+/// installer of the tag, and those published in 2.2 know the older name alone.
+pub fn package(tag: &str, arch: &str) -> Package {
+    if version::at_least(tag, FIRST_READ) {
+        new_package(tag, arch)
+    } else {
+        old_package(tag, arch)
     }
 }
 
@@ -163,6 +221,73 @@ mod tests {
         assert_eq!(
             said,
             "the repository tehas-app/tehas is now tehas-app/tehas-factory; TEHAS_RELEASE_REPO still names the old one: remove the line or name the new one"
+        );
+    }
+
+    #[test]
+    fn tags_compare_as_tags_for_the_first_release_under_the_new_name() {
+        assert_eq!(FIRST_NEW, "v2.2.0-alpha.7");
+        assert!(packs_both("v2.2.0-alpha.7"));
+        // The alpha cut before it stays on the old file alone.
+        assert!(!packs_both("v2.2.0-alpha.6"));
+        // The number is a number: ten follows nine, and is not sorted before
+        // six as text would put it.
+        assert!(packs_both("v2.2.0-alpha.9"));
+        assert!(packs_both("v2.2.0-alpha.10"));
+        assert!(!packs_both("v2.2.0-alpha.5"));
+        // alpha, beta, rc, final, in that order, and the parts of the base too.
+        assert!(packs_both("v2.2.0"));
+        assert!(packs_both("v2.2.0-beta.0"));
+        assert!(packs_both("v2.2.0-rc.1"));
+        assert!(!packs_both("v2.1.999"));
+        assert!(!packs_both("v2.1.999-rc.9"));
+        assert!(packs_both("v2.10.0-alpha.0"));
+        assert!(packs_both("v10.0.0-alpha.0"));
+        assert!(!packs_both("v0.0.1"));
+    }
+
+    #[test]
+    fn a_tag_whose_release_has_the_new_file_is_read_by_it_and_an_older_one_by_the_old() {
+        // v2.2.0-alpha.7 was published with the older file alone.
+        for tag in [
+            "v0.9.0",
+            "v1.4.1",
+            "v2.0.1",
+            "v2.1.4",
+            "v2.1.999",
+            "v2.2.0-alpha.1",
+            "v2.2.0-alpha.7",
+        ] {
+            assert_eq!(package(tag, "x86_64"), old_package(tag, "x86_64"), "{tag}");
+        }
+        for tag in [
+            "v2.2.0-alpha.8",
+            "v2.2.0-alpha.16",
+            "v2.2.0-beta.1",
+            "v2.2.0-rc.1",
+            "v2.2.0",
+            "v2.3.0-alpha.1",
+            "v2.10.0",
+            "v3.0.0",
+        ] {
+            assert_eq!(package(tag, "x86_64"), new_package(tag, "x86_64"), "{tag}");
+            assert!(packs_both(tag), "{tag}: a reader asks for what is packed");
+        }
+        assert_eq!(
+            package("v2.1.4", "x86_64"),
+            Package {
+                file: "tehas-v2.1.4-linux-x86_64.tar.gz".into(),
+                top: "tehas-v2.1.4".into(),
+                comment: "tehas v2.1.4 tehas-v2.1.4-linux-x86_64.tar.gz".into(),
+            }
+        );
+        assert_eq!(
+            package("v2.3.0", "x86_64"),
+            Package {
+                file: "tehas-factory-v2.3.0-linux-x86_64.tar.gz".into(),
+                top: "tehas-factory-v2.3.0".into(),
+                comment: "tehas-factory v2.3.0 tehas-factory-v2.3.0-linux-x86_64.tar.gz".into(),
+            }
         );
     }
 
