@@ -1,5 +1,6 @@
 //! Whether the way to a version is open, asked before anything of the host
-//! moves: a release that lacks a part of its adapter is not installed.
+//! moves: a release that lacks a part of its adapter is not installed, and a
+//! factory that names an upstream does not go below 2.2 by itself.
 //!
 //! A release is judged by its own console, the program that knows what it
 //! carries: install.sh asks it with `console update featured` before its first
@@ -14,7 +15,8 @@ use tehas_core::{features, sum, version};
 const LIMIT: u32 = 120;
 const SAID: usize = 64 * 1024;
 
-/// The first version whose releases carry the whole adapter.
+/// The first version whose releases carry the whole adapter, and which a
+/// factory that names an upstream can go to by itself.
 const WHOLE_SINCE: &str = "v2.2.0";
 
 /// What a person does about a release tree that is not whole.
@@ -96,10 +98,38 @@ pub(crate) fn whole(tree: &Path, target: &str) -> Result<(), (u8, String)> {
     ))
 }
 
+/// Why a factory that names an upstream does not go to `to` by itself, None
+/// for a version that it can.
+pub(super) fn back(to: &str) -> Option<String> {
+    below(to).then(|| format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\ntehas update: on the host of the industry: industry factory upgrade <project> --tag {to}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::{dir, Dir};
     use super::*;
+
+    #[test]
+    fn a_prerelease_of_2_2_is_no_way_back_and_every_version_before_it_is() {
+        for to in ["v2.1.4", "v2.1.0-rc.1", "v2.0.0", "v1.4.1", "v0.32.0"] {
+            let said = back(to).unwrap_or_else(|| panic!("{to} was let through"));
+            assert!(
+                said.contains(&format!("industry factory upgrade <project> --tag {to}")),
+                "{said}"
+            );
+        }
+        for to in [
+            "v2.2.0-alpha.1",
+            "v2.2.0-rc.2",
+            "v2.2.0",
+            "v2.10.0",
+            "v3.0.0",
+        ] {
+            assert_eq!(back(to), None, "{to}");
+        }
+        // A number no machine word holds is compared all the same.
+        assert_eq!(back("v99999999999999999999.0.0"), None);
+    }
 
     /// A target whose own console answers `featured` with `body`.
     fn target(name: &str, body: &str) -> Dir {

@@ -1968,6 +1968,53 @@ fn a_follow_line_the_targets_image_cannot_run_stops_the_update_before_anything_c
     has(&h.calls("install"), "install v2.1.0");
 }
 
+/// The lines of an instance that names an upstream.
+const UPSTREAM: &[&str] = &[
+    "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+    "TEHAS_ADAPTER_UPSTREAM_SPKI=\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100\"",
+    "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
+    "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+];
+
+#[test]
+fn a_factory_behind_an_upstream_is_not_taken_below_2_2_and_is_told_who_does_it() {
+    let mut h = Host::new("back-upstream");
+    instance_from_release(&mut h, UPSTREAM);
+    host_at_release(&h, "v2.2.0");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    let site = h.serve_site(&release_world("v2.2.0", "v2.1.4", "t", b"t"));
+    let before = file_tree(&h.home);
+    let stands = |r: &Run| {
+        assert!(file_tree(&h.home) == before, "{}", r.out);
+        assert_eq!(current_of(&h), "versions/v2.2.0");
+        assert_eq!(h.calls("install"), "");
+        assert_eq!(downloads(&site), 0);
+    };
+    for to in ["v2.1.4", "v2.1.0-rc.1", "v1.4.1"] {
+        for args in [&["--to", to][..], &["--check", "--to", to]] {
+            let r = h.update(args);
+            assert_eq!(r.rc, 78, "{args:?}: {}", r.out);
+            has(&r.out, "nothing was changed");
+            has(
+                &r.out,
+                &format!("industry factory upgrade <project> --tag {to}"),
+            );
+            stands(&r);
+        }
+    }
+    // No version at all is the usage error it always was.
+    for to in ["v2.1", "2.1.4", "v2.1.4-gamma.1", "v2.2.0-rc"] {
+        let r = h.update(&["--to", to]);
+        assert_eq!(r.rc, 64, "{to}: {}", r.out);
+        has(&r.out, "--to takes a version vX.Y.Z");
+        stands(&r);
+    }
+    // A prerelease of 2.2 is 2.2: whatever stops it here, it is not this.
+    let r = h.update(&["--to", "v2.2.0-rc.1"]);
+    lacks(&r.out, "industry factory upgrade");
+}
+
 #[test]
 fn a_release_not_whole_is_refused_before_the_switch_and_a_2_1_is_gone_back_to_as_before() {
     if release_arch().is_none() {

@@ -5,3 +5,7 @@
   `install.sh` before its first copy, and both name the missing part and what
   to do. An install from a checkout goes on without the adapter as before, and
   so does the way back to a version before 2.2 (tehas-app/tehas-factory#5088).
+- `tehas update --to` a version before 2.2 stops with 78 and changes nothing on
+  a factory whose `instance.env` names an upstream. It names the command that
+  takes such a factory back, `industry factory upgrade`. A factory that stands
+  alone goes back as before (tehas-app/tehas-factory#5088).

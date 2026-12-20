@@ -507,6 +507,16 @@ fn pass(host: &Host, asked: &Asked) -> u8 {
         tell("tehas update: --to installs a release, and this host updates from its platform checkout (TEHAS_UPDATE_FROM=git); nothing was changed");
         return 64;
     }
+    // Here and not beside the target's other checks: the ids are recorded
+    // before those.
+    let named = asked.to.as_deref();
+    if let Some(words) = named
+        .filter(|_| crate::github::names_upstream())
+        .and_then(way::back)
+    {
+        tell(&words);
+        return tehas_core::exit::SETTINGS;
+    }
     let hold = Home::new(&host.home).state(State::UpdateHold);
     if asked.to.is_none() {
         match read_hold(&hold) {
