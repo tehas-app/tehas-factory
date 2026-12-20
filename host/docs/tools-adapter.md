@@ -94,7 +94,9 @@ the owed step, not as a settings fault, and says the same command last.
 Whether an adapter host belongs to the instance is decided as install.sh
 decides it: where `TEHAS_HOME`'s `libexec` is not `~/tehas/libexec` and holds
 `tehas-adapter`, none does and nothing of the unit is said; otherwise one does
-where `tehas-adapter` stands in `~/tehas/libexec`. It is
+where `tehas-adapter` stands in `~/tehas/libexec`. None of this is said with
+an upstream named: there the check ends 78 before it, as it has no route
+through an upstream, and names no unit. It is
 `tehasbot github-token --check` under its public name; the old form stays
 through 1.x. Exit 0 the check passed; 1 no answer, an app not installed here,
 or a permission the cycle needs that the installation lacks; 64 an argument it
