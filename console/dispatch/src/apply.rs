@@ -541,6 +541,12 @@ impl Writer {
             match due {
                 Some(true) => {
                     if self.plan_close(n, log) {
+                        if a.pointer("/reason/kind").and_then(Value::as_str) == Some("question-off")
+                        {
+                            log.push(format!(
+                                "planning #{n} ended: its question label was taken off by hand"
+                            ));
+                        }
                         self.plans_ended.push(n);
                     }
                 }

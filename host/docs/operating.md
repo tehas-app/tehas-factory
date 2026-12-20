@@ -1274,7 +1274,8 @@ run, or when the issue is closed or loses `tehas:question`. The first two
 remove the factory's labels from the issue, `needs-human-attention` included,
 and say so in one comment. To plan again, apply `tehas:plan` again. A session
 ends on a lost label only when the issue's own history says `tehas:question`
-came off. A session whose issue never carried `tehas:question` is not ended by
+came off, and the poll's log says so:
+`planning #N ended: its question label was taken off by hand`. A session whose issue never carried `tehas:question` is not ended by
 tehas: a person ends it by closing the issue. One whose issue the poll could
 not read stays open until a later poll reads it.
 
