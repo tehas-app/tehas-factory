@@ -35,7 +35,6 @@ pub const TARGET_DIR: &str = "/home/vscode/.tehas-target";
 // tehas setup asks the host's git for it too, and lib/adapter-app.sh gives a
 // login shell's git the same key.
 pub const HELPER_KEY: &str = "credential.https://github.com.helper";
-pub const HELPER: &str = "!gh auth git-credential";
 
 // A cycle's own: `tehas work` gives these itself, or not at all, whatever the
 // instance says. An instance's image directory would name a path no one mounted.
@@ -174,9 +173,10 @@ const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../api/plugins-default");
 /// the entry through [`crate::plugin::vetted::default_adapter`]. A pin
 /// that does not read, entries that do not take, and an entry that names
 /// no git root each hold the start of the cycle with the cause named:
-/// git never runs with no origin. Private to the package: the helper line
-/// it feeds is what every other crate reads, through [`GitConfig::of`].
-pub(crate) fn adapter_origin() -> Result<String, String> {
+/// git never runs with no origin. The helper line of a container reads it
+/// through [`GitConfig::of`], and the helper of the host's own git
+/// (`tehasbot git-credential`) answers for it alone.
+pub fn adapter_origin() -> Result<String, String> {
     origin_of(ADAPTER_PIN, DEFAULT_ENTRIES)
 }
 

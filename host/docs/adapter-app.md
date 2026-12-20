@@ -229,8 +229,9 @@ named stops every command with exit 78; take them out too.
   project-made-again words, and nothing is kept; with nothing on record a
   mint is held by no refusal.
 - `env.sh` puts `~/tehas/shim` first on `PATH`. Its `gh` asks for the token at
-  every call, so a command that runs for hours never holds an expired one;
-  git's github.com credential helper asks the same `gh`. The dispatcher's poll is the one caller
+  every call, so a command that runs for hours never holds an expired one.
+  git's github.com credential helper is `tehasbot git-credential`, which
+  answers with the same token and runs no `gh`. The dispatcher's poll is the one caller
   that asks once: it takes the token at its start, gives it to every `gh` of
   the poll as `TEHAS_GH_TOKEN`, and gives it to `tidy`, `status` and `health`
   when the poll runs them, so the `gh` of none of them asks again (#938, #965).

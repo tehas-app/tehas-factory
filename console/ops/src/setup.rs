@@ -1970,9 +1970,9 @@ fn git_global(vars: &Vars, key: &str) -> String {
     )
 }
 
-/// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: gh and git
-/// act as the app, through the shim the install puts in place. Only what it
-/// changes comes back.
+/// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: gh acts as
+/// the app through the shim the install puts in place, and git through
+/// `tehasbot git-credential`. Only what it changes comes back.
 fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     const SCRIPT: &str = r#". "$0" && tehas_github_app_env && env -0"#;
     let done = program(vars, bash)
@@ -3724,7 +3724,7 @@ mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr};
     use tehas_core::home::State;
-    use tehas_core::sandbox::{HELPER, HELPER_KEY};
+    use tehas_core::sandbox::HELPER_KEY;
 
     fn scratch(name: &str) -> tehas_core::testdir::TestDir {
         tehas_core::testdir::TestDir::new(&format!("setup-{name}"))
@@ -4180,7 +4180,7 @@ mod tests {
         assert_eq!(vars.text("GIT_CONFIG_KEY_1"), HELPER_KEY);
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
-            "!/h/shim/gh auth git-credential"
+            "!/h/bin/tehasbot git-credential"
         );
         assert!(act_as_the_app(&mut vars, "bash", &lib).is_ok());
         assert_eq!(vars.text("PATH"), "/h/shim:/usr/bin:/bin", "once on PATH");
@@ -5923,11 +5923,11 @@ mod tests {
             "",
             "the ambient helper is dropped by the empty value first"
         );
-        let want = format!("!{home}/shim/{}", HELPER.trim_start_matches('!'));
+        let want = format!("!{home}/bin/tehasbot git-credential");
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
             want,
-            "git asks only the factory's shim"
+            "git asks only the factory's helper"
         );
         // A child of the run, as the clone and the install see it: none
         // of the person's names, the shim's own config standing.

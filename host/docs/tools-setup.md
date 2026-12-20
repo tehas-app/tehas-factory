@@ -141,9 +141,9 @@ In order, stopping at the first step that fails:
    with an upstream named every ask is the bare one and rides the cycle's
    directory. A call the command cannot answer stops in its own line before
    anything is made, and no token stands on a command line. Nothing is
-   written to git's files. The run's children keep the app's `gh` helper as
-   environment-level configuration from `lib/adapter-app.sh`, which
-   outranks git's files. With an upstream named the run's git and gh
+   written to git's files. The run's children keep the helper
+   `tehasbot git-credential` as environment-level configuration from
+   `lib/adapter-app.sh`, which outranks git's files. With an upstream named the run's git and gh
    children read no git config file and no netrc of the person's at all
    (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
    `NETRC=/dev/null`, and their HOME is a directory of the run's own, empty,

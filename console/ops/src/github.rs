@@ -2,6 +2,7 @@
 //! and kept fresh in one file (docs/specs/2026-10-24-github-app.md).
 //!
 //!   console tehasbot adapter-token [--cycle | --session | --read] [--check]
+//!   console tehasbot git-credential get|store|erase
 //!
 //! Prints a token with at least 10 minutes left, making one when the kept one
 //! has less. --check says when the token runs out and whether it reaches its
@@ -48,6 +49,12 @@
 //! this path stays in place until a good mint replaces it; and a
 //! refused mint is not asked again inside its minute.
 //!
+//! `git-credential` is the credential helper of the host's own git
+//! (lib/adapter-app.sh): the bare ask's token, with the name git sends
+//! with it, for the one origin of the release's adapter entry and for
+//! nothing else. It follows the rules of the container's helper,
+//! host/sandbox/tehas-git-credential.
+//!
 //! The installation of the app
 //! on TEHAS_REPO and the login are looked up at GitHub with the app's JWT and
 //! kept in state/github/installation (`<owner> <id>`, looked up again for
@@ -70,7 +77,8 @@
 //! A JWT or a token goes to curl on standard input, never on a command line.
 //! A token is only ever printed to standard output, never logged.
 //!
-//! Exit: 0 a token, or a check that passed; 1 no token could be had, or the
+//! Exit: 0 a token, a check that passed, or a question of git's that is not
+//! this helper's to answer; 1 no token could be had, or the
 //! token does not reach TEHAS_REPO; 64 an argument it does not know; 78 the
 //! settings name no GitHub App, or an App-only ask with an upstream named.
 
@@ -100,6 +108,7 @@ use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Sent, Unread};
 
 const USAGE: &str = "usage: tehasbot adapter-token [--cycle | --session | --read] [--check]";
+const CREDENTIAL_USAGE: &str = "usage: tehasbot git-credential get|store|erase";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
 /// The seconds a token 2.1 kept has left for the record of the ids.
@@ -2589,6 +2598,97 @@ pub fn main(given: &[String]) -> u8 {
     0
 }
 
+/// Whether git asks for a credential: false for store and erase, which keep
+/// and drop nothing here. Said before the settings are loaded.
+pub fn credential_words(given: &[String]) -> Result<bool, u8> {
+    match given {
+        [op] if op == "get" => Ok(true),
+        [op] if op == "store" || op == "erase" => Ok(false),
+        _ => {
+            eprintln!("{CREDENTIAL_USAGE}");
+            Err(64)
+        }
+    }
+}
+
+/// Whether git's question is for `origin` and nothing else: https, that
+/// host with its port, and no path. `asked` is what git wrote, one
+/// key=value line each; a key that is not read here passes in silence. A
+/// second protocol or host with another value, and a line with no equals
+/// sign, hold the answer.
+fn asks_for(asked: &str, origin: &str) -> bool {
+    let (mut protocol, mut host) = (None, None);
+    for line in asked.split('\n').filter(|l| !l.is_empty()) {
+        let Some((key, value)) = line.split_once('=') else {
+            eprintln!("tehasbot git-credential: git asked with a line this helper cannot read");
+            return false;
+        };
+        let held = match key {
+            "protocol" => &mut protocol,
+            "host" => &mut host,
+            "path" if !value.is_empty() => return false,
+            _ => continue,
+        };
+        if *held.get_or_insert(value) != value {
+            return false;
+        }
+    }
+    match (protocol, host) {
+        (Some("https"), Some(host)) => origin.strip_prefix("https://") == Some(host),
+        _ => false,
+    }
+}
+
+/// What the helper prints for git's question: the name and the token for
+/// `origin`, None for any other, whose ask makes no token. Err is the exit
+/// status, the reason already said by `token`: a host that was not reached
+/// is no token, as it is to the bare ask.
+fn credential(
+    asked: &str,
+    origin: &str,
+    token: impl FnOnce() -> Result<String, u8>,
+) -> Result<Option<String>, u8> {
+    if !asks_for(asked, origin) {
+        return Ok(None);
+    }
+    let token = token().map_err(|rc| if rc == MINT_NO_HOST { 1 } else { rc })?;
+    if !is_token(&token) {
+        eprintln!("tehasbot git-credential: the token kept for git cannot be read");
+        return Err(1);
+    }
+    Ok(Some(format!("username={}\npassword={token}", mint_user())))
+}
+
+/// `tehasbot git-credential`: the credential helper of the host's own git.
+/// The token leaves on standard output alone, to the git that asked.
+pub fn git_credential(given: &[String]) -> u8 {
+    match credential_words(given) {
+        Ok(true) => {}
+        Ok(false) => return 0,
+        Err(rc) => return rc,
+    }
+    let mut asked = Vec::new();
+    if io::stdin().read_to_end(&mut asked).is_err() {
+        eprintln!("tehasbot git-credential: git's question could not be read");
+        return 1;
+    }
+    let origin = match tehas_core::sandbox::adapter_origin() {
+        Ok(origin) => origin,
+        Err(why) => {
+            eprintln!("tehasbot git-credential: {why}");
+            return 1;
+        }
+    };
+    match credential(&String::from_utf8_lossy(&asked), &origin, token_env) {
+        Ok(Some(lines)) => {
+            say(&lines);
+            0
+        }
+        Ok(None) => 0,
+        Err(rc) => rc,
+    }
+}
+
 #[cfg(test)]
 mod lend_tests;
 
@@ -3286,6 +3386,70 @@ mod tests {
             None
         );
         assert_eq!(listed((0..MAX_PAGES).map(|_| Some(Answer::NextPage))), None);
+    }
+
+    const ORIGIN: &str = "https://git.example.org:8443";
+
+    #[test]
+    fn git_is_answered_for_the_one_origin_and_nothing_else() {
+        let token = || Ok("ghs_for_git".to_string());
+        let want = format!("username={GIT_ACCESS_TOKEN}\npassword=ghs_for_git");
+        for asked in [
+            "protocol=https\nhost=git.example.org:8443\n\n",
+            "protocol=https\nhost=git.example.org:8443",
+            "capability[]=authtype\nprotocol=https\nhost=git.example.org:8443\npath=\nwwwauth[]=Basic realm=\"x\"\n",
+            "host=git.example.org:8443\nprotocol=https\nhost=git.example.org:8443\n",
+        ] {
+            assert_eq!(
+                credential(asked, ORIGIN, token),
+                Ok(Some(want.clone())),
+                "{asked:?}"
+            );
+        }
+        for asked in [
+            "",
+            "protocol=https\n",
+            "host=git.example.org:8443\n",
+            "protocol=http\nhost=git.example.org:8443\n",
+            "protocol=https\nhost=git.example.org\n",
+            "protocol=https\nhost=git.example.org:8443.evil.example\n",
+            "protocol=https\nhost=x@git.example.org:8443\n",
+            "protocol=https\nhost=GIT.example.org:8443\n",
+            "protocol=https\nhost=git.example.org:8443\npath=acme/widget.git\n",
+            "protocol=https\nhost=git.example.org:8443\nhost=evil.example\n",
+            "protocol=https\nprotocol=http\nhost=git.example.org:8443\n",
+            "protocol=https\nhost=git.example.org:8443\nno equals sign\n",
+        ] {
+            let never = || -> Result<String, u8> { panic!("a token was made for {asked:?}") };
+            assert_eq!(credential(asked, ORIGIN, never), Ok(None), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn git_gets_no_answer_when_there_is_no_token_or_it_would_break_a_line() {
+        let asked = "protocol=https\nhost=git.example.org:8443\n";
+        assert_eq!(credential(asked, ORIGIN, || Err(1)), Err(1));
+        assert_eq!(credential(asked, ORIGIN, || Err(78)), Err(78));
+        assert_eq!(credential(asked, ORIGIN, || Err(MINT_NO_HOST)), Err(1));
+        for bad in ["", "ghs_a\nhost=evil.example", "ghs a"] {
+            assert_eq!(
+                credential(asked, ORIGIN, || Ok(bad.to_string())),
+                Err(1),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_asks_and_store_and_erase_do_not() {
+        let said =
+            |w: &[&str]| credential_words(&w.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert_eq!(said(&["get"]), Ok(true));
+        assert_eq!(said(&["store"]), Ok(false));
+        assert_eq!(said(&["erase"]), Ok(false));
+        for bad in [&[][..], &["approve"], &["get", "get"], &[""]] {
+            assert_eq!(said(bad), Err(64), "{bad:?}");
+        }
     }
 
     #[test]

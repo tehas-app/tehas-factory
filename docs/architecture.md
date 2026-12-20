@@ -282,7 +282,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | gh-argv, tests-stub-gh | 1 each | `console/tests/top_snapshot.rs` | the short name "gh" of a process in a fixture of /proc (`"name":"gh"`, #2859), which tehas top shows. Nothing runs gh. A pattern that skipped it would be fragile and allowing the file would hide a later gh call there, so it stays counted as a floor |
 | gh-argv, tests-stub-gh | 3 and 2 | gh-argv: `console/ops/src/pins/tools.rs` 1 and `console/ops/src/pins/tests.rs` 2; tests-stub-gh: `console/ops/src/pins/tests.rs` 2 | the pinned tool named "gh" in the release's list of pinned tools (`host/versions.env`) and its tests (ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
-| gh-argv | 3, in the bash | `lib/adapter-app.sh` 1, `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
+| gh-argv | 2, in the bash | `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
 | github-rest | 4, in the bash | `host/sandbox/gh-shim` 4 | T8's freeze, below |
 | tests-stub-gh | 69, in the shell tests that stay shell (83 at the freeze) | 17 files of `test/` | T8's freeze, below |
 | untyped-signatures, untyped-fields | 131 and 2 | four causes, file by file | T7's floors, below |
@@ -335,11 +335,11 @@ The checks that read bash, and what each still counts there:
 | --- | --- | --- | --- |
 | label-words | 0 | 1878 | none in bash or the units |
 | home-layout | 16 | 1356 | `install.sh` 12: ten paths under the home it writes once each (the state directory, `state/tehas.db`, `state/backup`, `state/dispatch.lock`, `state/update.lock`, `state/sandbox.Dockerfile.sha256`, `state/first-install`, `state/cycles` in a note, `state/index.json`, and `live` on the line that makes the home's directories) and two comments (lines 97 and 140). The units 4: `tehas-dispatch.path` and `tehas-dispatch.service` name `state/dispatch.again`, `tehas-mcp-fetch.socket` names `run/mcp-fetch/fetch.sock`, and `tehas-cycle@.service` line 9 is a comment |
-| gh-argv | 3 | 408 | `lib/adapter-app.sh` line 19, the credential helper string git is given, which names the console's shim. Two comments: `host/sandbox/gh-shim` line 33 and `scripts/tag-release.sh` line 68 |
+| gh-argv | 2 | 408 | Two comments: `host/sandbox/gh-shim` line 33 and `scripts/tag-release.sh` line 68 |
 | github-rest | 4 | 857 | `host/sandbox/gh-shim`: lines 43, 50 and 57 read whether a `gh api graphql` call is a mutation, to refuse a write on a read-only host. Line 33 is a comment |
 | tests-stub-gh | 69 | 405 | the shell tests that ports spec T4.12 and the tests-stub-gh row of its Done keep as written floors: `github_app_test.sh` 21 (22 at the freeze, 1 fewer with #3580), `gh_fail_test.sh` 21 (the test of `t_gh_fail` in `test/lib.sh`), the six `shim_writes_*` files 16, `tag_release_test.sh` 2 (6 at the freeze), `install_first_test.sh` 2, and 1 each in `sandbox_argv_test.sh` (rule 4), `gh_shim_test.sh`, `bootstrap_lib.sh`, `bootstrap_test.sh`, `install_lib.sh`, `setup_test.sh` and `config_defaults_test.sh`. The spec names `install_fresh_test.sh` and `config_test.sh`; their cases are in `install_first_test.sh` and `config_defaults_test.sh` now, and `bootstrap_test.sh`'s 2 are split with `bootstrap_lib.sh`. `init_product_test.sh`'s 7 left with #3762, which made it a Rust test. 83 at the freeze, 79 at alpha.1, 69 now |
 
-Six of the 23 matches outside the tests are comments, on five lines
+Six of the 22 matches outside the tests are comments, on five lines
 (`host/sandbox/gh-shim` line 33 counts in two checks). They count
 because those checks skip lines that start `//`, the Rust comment, and
 not `#`. They are left as they are: rewording a comment to miss a pattern
@@ -350,8 +350,7 @@ the home, and could ask `Home` for these ten paths if a console verb
 printed them. None does. Adding one is new Rust and a new command in the
 contract (`api/commands.txt`), not a small change to the bash, and the
 owner's freeze leaves it out of 2.0. The units need real paths: systemd
-cannot ask. The credential helper is a string git reads from the environment of a
-login shell. The gh shim of the sandbox must read `gh`'s arguments to
+cannot ask. The gh shim of the sandbox must read `gh`'s arguments to
 decide whether a call writes. The 71 matches in shell tests are those whose point
 is the bash, as the ports spec keeps them: the shims, the container's
 argument lists (rule 4), the App's shell side, the harness's own gh

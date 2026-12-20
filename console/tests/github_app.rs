@@ -1,4 +1,4 @@
-//! `tehasbot adapter-token`, `tehas adapter check` and `console ids record` end
+//! `tehasbot adapter-token`, `tehasbot git-credential`, `tehas adapter check` and `console ids record` end
 //! to end: the GitHub App's installation token, made from a signed JWT and
 //! kept until 10 minutes are left (console/ops/src/github.rs). openssl and
 //! curl are stubs: no key is read, no network is asked. The rules of the
@@ -441,6 +441,75 @@ fn an_argument_it_does_not_know_is_exit_64() {
     let w = host("usage");
     assert_eq!(token(&w, "--print").rc, 64);
     assert_eq!(token(&w, "--check extra").rc, 64);
+}
+
+/// An installed home: a shell that sources its env.sh gives git the helper
+/// of lib/adapter-app.sh. `git credential <verb>` there, as a push asks it.
+fn git_credential(w: &World, verb: &str, asked: &str) -> Run {
+    let home = w.at().root().to_path_buf();
+    for (from, to) in [
+        ("lib/config.sh", "lib/config.sh"),
+        ("lib/paths.sh", "lib/paths.sh"),
+        ("lib/adapter-app.sh", "lib/adapter-app.sh"),
+        ("host/env.sh", "env.sh"),
+        ("bin/tehasbot", "bin/tehasbot"),
+    ] {
+        fs::create_dir_all(home.join(to).parent().unwrap()).unwrap();
+        fs::copy(root().join(from), home.join(to)).unwrap();
+    }
+    w.sh(&format!(
+        ". \"$TEHAS_HOME/env.sh\"; printf '{asked}' | GIT_TERMINAL_PROMPT=0 git credential {verb} 2>\"$T/git-said\""
+    ))
+}
+
+fn git_said(w: &World) -> String {
+    fs::read_to_string(w.t().join("git-said")).unwrap()
+}
+
+#[test]
+fn the_hosts_git_gets_the_kept_token_from_tehasbot_and_runs_no_gh() {
+    let w = host("git-kept");
+    keep(&w, 3000, "ghs_kept");
+    let r = git_credential(&w, "fill", r"protocol=https\nhost=github.com\n\n");
+    assert_eq!(r.rc, 0, "{}{}", r.out, git_said(&w));
+    has(&r.out, "username=x-access-token");
+    has(&r.out, "password=ghs_kept");
+    lacks(&git_said(&w), "ghs_");
+    assert_eq!(w.calls("curl"), "");
+    // Another site gets no token, and none is made for it.
+    let r = git_credential(&w, "fill", r"protocol=https\nhost=evil.example\n\n");
+    assert_ne!(r.rc, 0);
+    lacks(&r.out, "ghs_");
+    assert_eq!(w.calls("curl"), "");
+    // git tells the helper to drop a login it was refused: nothing changes.
+    let asked = r"protocol=https\nhost=github.com\nusername=x\npassword=y\n\n";
+    for verb in ["approve", "reject"] {
+        let r = git_credential(&w, verb, asked);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(git_said(&w), "", "{verb}");
+        assert_eq!(kept(&w), "ghs_kept", "{verb}");
+    }
+    assert!(!w.t().join("denied").exists(), "a denied program ran");
+    assert_eq!(w.gh(), "");
+}
+
+#[test]
+fn the_hosts_git_gets_no_answer_when_no_token_can_be_had() {
+    let w = host("git-none");
+    keep(&w, 300, "ghs_old");
+    w.set_env(&["CURL_FAILS=1"]);
+    let r = git_credential(&w, "fill", r"protocol=https\nhost=github.com\n\n");
+    assert_ne!(r.rc, 0);
+    lacks(&r.out, "password=");
+    has(&git_said(&w), "did not give the app a token");
+    lacks(&git_said(&w), "ghs_");
+    let bot = root().join("bin/tehasbot");
+    let ask = format!(
+        "printf 'protocol=https\\nhost=github.com\\n' | {} git-credential get 2>/dev/null",
+        bot.display()
+    );
+    let r = w.sh(&ask);
+    assert_eq!((r.rc, r.out.as_str()), (1, ""));
 }
 
 #[test]
