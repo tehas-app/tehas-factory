@@ -524,6 +524,28 @@ mod tests {
         assert!(!refused);
     }
 
+    /// A write the site answered and the store's settle did not reach it:
+    /// `send` gives the caller the answer as `AnsweredUnrecorded`, with the
+    /// receipt and no row id, so the row stays open for the settle's read
+    /// and nothing settles it from here.
+    #[test]
+    fn an_answer_the_store_did_not_take_is_answered_unrecorded() {
+        let (mut at, mut no_row, mut asked) = (9, false, vec![]);
+        let mut j = journal(&mut at, &mut no_row, None);
+        let mut w = script(vec![Ok(Receipt::Done)]);
+        let mut store = |a: &[&str]| -> Result<Value, Value> {
+            if a[0] == "journal-settle" {
+                asked.push(a.iter().map(|s| s.to_string()).collect());
+                return Err(json!({"failed": true}));
+            }
+            taken(&mut asked, a)
+        };
+        let got = j.send(&mut store, &note(), &mut w, &NoBlobs);
+        assert_eq!(got, Journaled::AnsweredUnrecorded(Receipt::Done));
+        let settles: Vec<_> = asked.iter().filter(|a| a[0] == "journal-settle").collect();
+        assert_eq!(settles.len(), 1, "the settle was asked once and failed");
+    }
+
     #[test]
     fn a_write_the_journal_cannot_record_is_not_sent() {
         let (mut at, mut no_row) = (9, false);
