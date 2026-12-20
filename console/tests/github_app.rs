@@ -267,7 +267,13 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "ghs_fresh");
-    assert_eq!(kept(&w), r.out);
+    // With no adapter host asked, the App mints in this process and a
+    // line on standard error says so before the token (#5226).
+    has(
+        &r.out,
+        "no adapter host is asked, so the App mints the token in this process over every repository it is installed on",
+    );
+    assert_eq!(kept(&w), r.out.lines().last().unwrap_or_default());
     let mode = fs::metadata(kept_file(&w)).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let curl = w.calls("curl");
@@ -730,8 +736,15 @@ fn the_gates_token_is_kept_apart_from_the_hosts() {
     w.store_home();
     let r = token(&w, "--read");
     assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "no adapter host is asked, so the App mints the token in this process for acme/widget alone",
+    );
     let kept = w.at().token_dir(TokenDir::Access).join("token");
-    assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    assert_eq!(
+        fs::read_to_string(kept).unwrap().trim_end(),
+        r.out.lines().last().unwrap_or_default()
+    );
     assert!(!kept_file(&w).exists());
 }
 
