@@ -584,9 +584,17 @@ struct Written {
     /// Whether the root step is printed last: the account still owes it, or
     /// this run named an upstream to take onto its unit.
     plugins: bool,
-    /// Whether one of the five files of the account is missing: while one
-    /// is, the steps start no dispatcher.
+    /// Whether the account still owes the plugins run: one of its five
+    /// files is missing, or the adapter host's unit of the instance does
+    /// not stand. While one is owed, the steps start no dispatcher.
     plugins_owed: bool,
+    /// Whether the adapter host's unit of the instance is what is owed:
+    /// its program stands and the unit its record names it by does not,
+    /// or the id cannot be made. The adapter check ends 78 saying just
+    /// that (#5605): where this run owes the unit, that 78 is the answer
+    /// of the step, not a fault of the settings, and the check step
+    /// passes so the run can end with root's command.
+    unit_owed: bool,
 }
 
 /// The words of a refused way to give the factory an account, as the
@@ -1161,7 +1169,9 @@ fn check_app(
 /// what the value must be. That covers the relative name, a name that
 /// holds `..` or a space, and a `tehas` resolved under a `HOME` that is
 /// unset, empty or relative: none of them is a home the run loads by,
-/// so none of them is swept.
+/// so none of them is swept. The `etc` the instance's bootstrap wrote
+/// under comes from the same edge (`BOOTSTRAP_ETC`, `/etc` where unset),
+/// and a law gives an `etc` of its own for the same reason.
 fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let tehas_home = match std::env::var_os("TEHAS_HOME") {
@@ -1188,7 +1198,10 @@ fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
         &home,
         &tehas_home,
         io::stdin().is_terminal(),
-        adapter,
+        &tehas_core::plugin::unit::Bootstrap {
+            program: adapter,
+            etc: &tehas_core::plugin::unit::bootstrap_etc(),
+        },
         &|adapter, repo, keys, holder| {
             open_credential_child(
                 adapter,
@@ -1201,19 +1214,23 @@ fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
     )
 }
 
-/// The settings, the checks and the files, with the two homes and the
-/// terminal given: production takes them through `files` from the process,
-/// a law gives homes of its own and false, so no law changes the process's
-/// environment and none waits on a question. `tehas_home` is the home the
-/// run owns: where the token caches, the shim and the store live, the one
-/// the cycle's supervisor is later given as `TEHAS_HOME`.
+/// The settings, the checks and the files, with the two homes, the
+/// terminal and the host's `etc` given: production takes them through
+/// `files` from the process, a law gives homes of its own and false, so
+/// no law changes the process's environment and none waits on a
+/// question. `tehas_home` is the home the run owns: where the token
+/// caches, the shim and the store live, the one the cycle's supervisor is
+/// later given as `TEHAS_HOME`. `boot` is the pair the decision about
+/// the adapter host's unit reads: its program of libexec and the `etc`
+/// the instance's bootstrap wrote its records and units under, as
+/// install.sh reads it.
 fn files_in(
     dir: &Path,
     args: &[String],
     home: &Path,
     tehas_home: &Path,
     is_tty: bool,
-    adapter: &Path,
+    boot: &tehas_core::plugin::unit::Bootstrap<'_>,
     open: &ChildCredentials<'_>,
 ) -> Result<Written, Fail> {
     let tehas_home = tehas_home.to_path_buf();
@@ -1596,10 +1613,10 @@ fn files_in(
     // Where no program stands the run ends here, with the advice that
     // names what to install, before anything is written, cloned or asked
     // of GitHub (tehas-app/tehas-factory#5240).
-    if way.is_some() && !adapter.is_file() {
+    if way.is_some() && !boot.program.is_file() {
         return Err(Bad(format!(
             "no adapter host stands for this instance: the adapter program is not installed at {}; install tehas from a release package, then run tehas setup again",
-            adapter.display()
+            boot.program.display()
         )));
     }
     // GitHub. A given key is checked where it is: nothing is installed yet.
@@ -1638,7 +1655,7 @@ fn files_in(
                         &g.repo,
                         sign_in.as_deref(),
                         (dir, &config, &app_key),
-                        adapter,
+                        boot.program,
                         open,
                     )?,
                     "the app's ID and key are written; fix that and run tehas setup again"
@@ -1646,7 +1663,7 @@ fn files_in(
                 ),
             };
             let (login, bot_id, _, repo_id) =
-                check_app(&app, &g.repo, &inst, &scratch.0, &after, adapter, open)?;
+                check_app(&app, &g.repo, &inst, &scratch.0, &after, boot.program, open)?;
             drop(scratch);
             (app, login, bot_id, repo_id)
         }
@@ -1693,10 +1710,15 @@ fn files_in(
     let _ = fs::set_permissions(&inst, fs::Permissions::from_mode(0o600));
     // The adapter host's unit and the files that lead the programs to it
     // are root's to write, as install.sh prints its later line. While one
-    // of the account's five files is missing the steps start no
-    // dispatcher and main says the command last, once they are done; a
-    // run that named an upstream says it too, to take it onto the unit.
-    let plugins_owed = !plugins_written(home);
+    // of the account's five files is missing, or the unit of the
+    // instance's adapter host does not stand where its record names it
+    // (install.sh's `plugin_units` asks the same places, honouring
+    // `BOOTSTRAP_ETC`; where no adapter host belongs to the instance no
+    // unit is asked, as there), the steps start no dispatcher and main
+    // says the command last, once they are done; a run that named an
+    // upstream says it too, to take it onto the unit.
+    let unit_owed = tehas_core::plugin::unit::adapter_unit_owed(boot, dir).is_some();
+    let plugins_owed = !plugins_written(home) || unit_owed;
     let plugins = plugins_owed || !g.upstream.is_empty();
     let lookups = Home::new(&tehas_home).token_dir(TokenDir::App);
     if let Some(way) = &way {
@@ -1853,6 +1875,7 @@ fn files_in(
         repo_id,
         plugins,
         plugins_owed,
+        unit_owed,
     })
 }
 
@@ -1934,8 +1957,20 @@ fn status_of(done: io::Result<ExitStatus>) -> u8 {
 /// A step's settings stop setup with 78; any other failure of a step is a
 /// failed setup, whatever the step's own status means to that step.
 fn step(name: &str, command: &mut Command) -> Result<(), Fail> {
+    step_owed(name, command, false)
+}
+
+/// `step`, with one grace: where `owed` is true, an exit 78 is the
+/// command's own answer that the instance owes the root step of the
+/// plugins (the adapter check ends so while the adapter host's unit of
+/// the instance is missing, tehas-app/tehas-factory#5605), and this run
+/// has said it owes that step. The step then passes: the road leads to
+/// the command of the step, which the end of the run says. Every other
+/// status fails as it does in `step`.
+fn step_owed(name: &str, command: &mut Command, owed: bool) -> Result<(), Fail> {
     match status_of(command.status()) {
         0 => Ok(()),
+        exit::SETTINGS if owed => Ok(()),
         rc => {
             say(&failed(name, rc));
             Err(Stop(if rc == exit::SETTINGS {
@@ -3149,9 +3184,15 @@ fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(
         return Ok(());
     }
     if runnable(tehasbot) {
-        step(
+        // The check ends 78 while this instance's adapter host unit is
+        // missing (#5605): where this very run owes that unit, that 78
+        // says the root step rather than faulting the settings, and the
+        // step passes so the run can end with the command. A 78 the run
+        // does not owe stays the settings fault it is.
+        step_owed(
             "tehas adapter check",
             program(vars, tehasbot).args(["adapter-token", "--check"]),
+            done.unit_owed,
         )?;
     } else {
         tell("bin/tehasbot is not installed, so the app's token was not checked");
@@ -4295,6 +4336,7 @@ mod tests {
             repo_id: "123456".into(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         let home_path = home.path().to_str().unwrap().to_string();
         assert!(
@@ -4455,7 +4497,10 @@ mod tests {
             home,
             &home.join("tehas"),
             false,
-            Path::new("/nonexistent/libexec/tehas-adapter"),
+            &tehas_core::plugin::unit::Bootstrap {
+                program: Path::new("/nonexistent/libexec/tehas-adapter"),
+                etc: Path::new("/nonexistent/etc"),
+            },
             &|_, _, _, _| panic!("no App ask opens a child in this law"),
         )
     }
@@ -4889,6 +4934,110 @@ mod tests {
         );
     }
 
+    /// Stand the five files a plugins run of bootstrap.sh writes for the
+    /// account: the four callers' drop ins and the person's socket file.
+    fn stand_the_five_files(home: &Path) {
+        for caller in PLUGIN_CALLERS {
+            let drop_in = home
+                .join(".config/systemd/user")
+                .join(format!("{caller}.d/tehas-adapter.conf"));
+            fs::create_dir_all(drop_in.parent().unwrap()).unwrap();
+            fs::write(&drop_in, "[Service]\n").unwrap();
+        }
+        let sock = home.join(crate::github::ADAPTER_SOCK_FILE);
+        fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        fs::write(&sock, "TEHAS_ADAPTER_SOCK_DIR=/run/tehas-ad/sock\n").unwrap();
+    }
+
+    /// The adapter host's unit of the instance stands with the five
+    /// files, not beside them: the same run of root writes both, under
+    /// the `etc` its records name the id by, and install.sh's
+    /// `plugin_units` asks for it the same way. While it is missing the
+    /// run is owed the root step and the steps start no dispatcher; with
+    /// it standing nothing new is asked. Where no adapter host belongs to
+    /// the instance, because its program of libexec does not stand,
+    /// nothing new is said at all (tehas-app/tehas-factory#5605).
+    #[test]
+    fn the_adapter_host_unit_is_owed_with_the_five_files_standing() {
+        let run_world = |name: &str, program: bool, record: bool, unit: bool| {
+            let d = scratch(name);
+            stand_the_five_files(d.path());
+            let libexec = d.join("libexec");
+            fs::create_dir_all(&libexec).unwrap();
+            let adapter = libexec.join("tehas-adapter");
+            if program {
+                fs::write(&adapter, "#!/bin/sh\n").unwrap();
+                fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let etc = d.join("etc");
+            let records = tehas_core::plugin::unit::records_dir(&etc);
+            fs::create_dir_all(&records).unwrap();
+            if record {
+                fs::write(
+                    records.join("0a1b2c3d"),
+                    format!("{}\n", d.path().display()),
+                )
+                .unwrap();
+            }
+            if unit {
+                let path = tehas_core::plugin::unit::unit_file(&etc, "tehas-ad-0a1b2c3d.service");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, "[Unit]\n").unwrap();
+            }
+            let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let pins = format!("{PIN_A} {PIN_B}");
+            let endpoint = models_endpoint();
+            let mut args: Vec<&str> = vec![
+                "--repo",
+                "a/b",
+                "--labelers",
+                "alice",
+                "--endpoint",
+                &endpoint,
+                "--model",
+                "m1",
+            ];
+            args.extend_from_slice(&upstream_args(UP_URL, &pins, UP_CERT, UP_KEY));
+            said_reset();
+            match files_in(
+                d.path(),
+                &a(&args),
+                d.path(),
+                &d.join("tehas"),
+                false,
+                &tehas_core::plugin::unit::Bootstrap {
+                    program: &adapter,
+                    etc: &etc,
+                },
+                &|_, _, _, _| panic!("no App ask opens a child in this law"),
+            ) {
+                Ok(done) => (done.plugins_owed, done.plugins),
+                Err(Fail::Usage) => panic!("the upstream run is not usage"),
+                Err(Bad(m)) => panic!("the run must not stop with 78: {m}"),
+                Err(Die(m)) => panic!("the run must not stop with 1: {m}"),
+                Err(Stop(s)) => panic!("the run must not stop at {s}"),
+            }
+        };
+        let (owed, root) = run_world("unit-gone", true, true, false);
+        assert!(
+            owed,
+            "the five files stand and the unit is gone: the run owes the plugins run, and with it the root step said last and no dispatcher started"
+        );
+        assert!(root, "the command of root's step is said last");
+        assert!(
+            run_world("unit-noid", true, false, false).0,
+            "an instance id that cannot be made is owed too, as install.sh's plugin_rid finds none"
+        );
+        assert!(
+            !run_world("unit-standing", true, true, true).0,
+            "with the unit standing the five files ask nothing new between them"
+        );
+        assert!(
+            !run_world("unit-noprogram", false, true, false).0,
+            "a checkout without the program, a lab build, TEHAS_ADAPTER as its rules have it: no host of the adapter belongs to the instance, and nothing new is said"
+        );
+    }
+
     #[test]
     fn a_differing_upstream_line_stops_without_force_and_is_replaced_with_it() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -5096,6 +5245,7 @@ mod tests {
             repo_id: String::new(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         assert!(
             matches!(
@@ -5139,6 +5289,7 @@ mod tests {
             repo_id: "123456".to_string(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         assert!(
             matches!(
@@ -5162,6 +5313,47 @@ mod tests {
         assert!(
             d.join("asked").exists(),
             "the App token check runs with a bot"
+        );
+    }
+
+    /// The adapter check step of a run that owes the adapter host's unit:
+    /// the check ends 78 naming the missing unit
+    /// (tehas-app/tehas-factory#5605), which says the root step rather
+    /// than faulting the settings. The step passes and the road leads to
+    /// the command the end of the run says. The same 78 of a run that
+    /// owes no unit stays a failed setup, and its stop carries the 78.
+    #[test]
+    fn the_check_step_passes_where_the_run_owes_the_adapter_host_unit() {
+        let d = scratch("check-step-owed");
+        let mut vars = Vars::new([]);
+        vars.set("HOME", d.path().to_str().unwrap());
+        vars.set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let mut done = Written {
+            build: false,
+            bot: ("acme-factory[bot]".to_string(), "42".to_string()),
+            repo_id: "123456".to_string(),
+            plugins: true,
+            plugins_owed: true,
+            unit_owed: true,
+        };
+        let tehasbot = d.join("tehasbot");
+        tehas_core::testing::write_exe(
+            &tehasbot,
+            format!("#!/bin/sh\n: > {}\nexit 78\n", d.join("asked").display()),
+        )
+        .unwrap();
+        assert!(
+            matches!(check_the_app_token(&vars, &done, &tehasbot), Ok(())),
+            "the owed unit makes the check's 78 the step, not a fault"
+        );
+        assert!(d.join("asked").exists(), "the check still ran");
+        done.unit_owed = false;
+        assert!(
+            matches!(
+                check_the_app_token(&vars, &done, &tehasbot),
+                Err(Stop(rc)) if rc == exit::SETTINGS
+            ),
+            "a 78 the run does not owe stays the settings fault"
         );
     }
 
@@ -5279,6 +5471,7 @@ mod tests {
             repo_id: String::new(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         said_reset();
         let mut asks = 0;
@@ -5339,6 +5532,7 @@ mod tests {
             repo_id: String::new(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         let words = match the_finish(
             &fvars,
@@ -5380,6 +5574,7 @@ mod tests {
             repo_id: String::new(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         // The mint itself fails: the line names the upstream, and the
         // App is no fallback.
@@ -5458,6 +5653,7 @@ mod tests {
             repo_id: String::new(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         the_finish(
             &fvars,
@@ -5783,6 +5979,7 @@ mod tests {
             repo_id: "123456".to_string(),
             plugins: false,
             plugins_owed: false,
+            unit_owed: false,
         };
         said_reset();
         assert!(

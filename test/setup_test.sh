@@ -211,23 +211,23 @@ EOF
 world_write
 plant_child "$plat/libexec"
 
-# The five files of the account that a plugins run of bootstrap.sh writes
-# for it: the four callers' drop ins and the person's own socket file.
-# While one of them is missing the setup says the root step and starts no
+# The files of the account and of the instance that a plugins run of
+# bootstrap.sh writes: the four callers' drop ins, the person's own socket
+# file, the record of the instance's id and the adapter host's unit. While
+# one of them is missing the setup says the root step and starts no
 # dispatcher, so the rig plants them as standing, as the host whose root
 # step has gone has them; the case of the fresh install takes them away
-# (tehas-app/tehas-factory#5605).
+# (tehas-app/tehas-factory#5605). The unit and its record stand under the made-up /etc named in T_ENV_ALWAYS.
 plug_home=$T/home/.config/systemd/user
+T_ENV_ALWAYS+=(BOOTSTRAP_ETC="$T/etc")
 plugins_files() {
   local u
   for u in tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service; do
-    mkdir -p "$plug_home/$u.d"
-    printf '# Written by bootstrap.sh for the instance aaaaaaaa (%s). Run it again to change this file: an edit here is lost.\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s\n' \
-      "$T/inst" "$T/sock" >"$plug_home/$u.d/tehas-adapter.conf"
+    mkdir -p "$plug_home/$u.d" && printf '# Written by bootstrap.sh for the instance aaaaaaaa (%s). Run it again to change this file: an edit here is lost.\n[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=%s\n' "$T/inst" "$T/sock" >"$plug_home/$u.d/tehas-adapter.conf"
   done
-  mkdir -p "$cfg" "$T/sock"
-  printf '# Written by bootstrap.sh for the instance aaaaaaaa (%s). Run bootstrap.sh again to change this file: an edit here is lost.\nTEHAS_ADAPTER_SOCK_DIR=%s\n' \
-    "$T/inst" "$T/sock" >"$cfg/adapter-sock.env"
+  mkdir -p "$cfg" "$T/sock" "$T/etc/tehas/instances" "$T/etc/systemd/system"
+  printf '# Written by bootstrap.sh for the instance aaaaaaaa (%s). Run bootstrap.sh again to change this file: an edit here is lost.\nTEHAS_ADAPTER_SOCK_DIR=%s\n' "$T/inst" "$T/sock" >"$cfg/adapter-sock.env"
+  printf '%s\n' "$cfg" >"$T/etc/tehas/instances/aaaaaaaa" && : >"$T/etc/systemd/system/tehas-ad-aaaaaaaa.service"
 }
 
 t_case "a first run with an app writes the settings, the model list and the app's key, and starts the factory"
