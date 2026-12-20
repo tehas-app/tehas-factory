@@ -729,9 +729,12 @@ fn a_tick_on_file_and_close_files_on_the_host_and_says_the_close() {
 fn the_next_turn_after_a_lost_filing_answer_ends_filed_and_closing() {
     use tehas_ports::fake::{BlueprintsOp, Fault, Op};
     use tehas_ports::{Actor, Caller, Scope, Site, Within};
-    for (n, next) in ["alice chose: Update this issue", "alice: Make it faster still."]
-        .iter()
-        .enumerate()
+    for (n, next) in [
+        "alice chose: Update this issue",
+        "alice: Make it faster still.",
+    ]
+    .iter()
+    .enumerate()
     {
         let p = Plan::new(&format!("lost-close-{n}"));
         // The runner's spec names its session, the line the look finds the
