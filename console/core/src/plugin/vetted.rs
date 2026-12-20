@@ -566,6 +566,18 @@ pub enum TokenRest {
     Base64Url,
 }
 
+impl TokenRest {
+    /// Whether `b` may stand after the prefix.
+    pub fn holds(self, b: u8) -> bool {
+        match self {
+            TokenRest::Alnum => b.is_ascii_alphanumeric(),
+            TokenRest::Word | TokenRest::Base64Url => {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+            }
+        }
+    }
+}
+
 /// One row of the list: a plugin and its entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
