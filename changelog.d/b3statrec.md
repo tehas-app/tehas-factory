@@ -1,0 +1,4 @@
+### Changes
+
+- A child host of the plugin, such as the one that serves the release read of `tehasbot status`, now writes its served calls to the record the live run names in `TEHAS_LIVE_CALLS`, as the adapter host does. Two things kept its lines out: the starter cleared the child's environment, so the word never reached it, and the child's fence lets it open nothing by path once it stands. The starter now passes the word on, and the child opens the record before its fence and writes every line to that open file. A child's record does not turn over; the next writer that is not fenced turns it over.
+- The starter passes the word to every child host it starts: the release reads of `tehas update` and the children of `tehas setup` and `tehas ids` write their served calls too, as step 6 of `scripts/riphub-live-run.sh` expects. A child given no `TEHAS_LIVE_CALLS` opens nothing and changes nothing.
