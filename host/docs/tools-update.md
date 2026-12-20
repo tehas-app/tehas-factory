@@ -298,8 +298,8 @@ with their image tags.
 
 A release from 2.2 on that does not carry the adapter component it pins, its
 tables or its kit is refused with 78 before `current` moves, and by its
-`install.sh` before the first copy (the first update from 2.1 moves `current`
-and puts it back), with the missing part and what to do named;
+`install.sh` before the first copy (the first update from 2.1, and a release
+whose own console cannot say what it carries, move `current` and put it back), with the missing part and what to do named;
 a checkout, and a version before 2.2 that `--to` goes back to, are not held to
 this. `--to` a version before 2.2 is refused with 78, with nothing changed,
 where `instance.env` names an upstream: the industry of that factory takes it
@@ -312,7 +312,7 @@ back, in three steps:
 2. On the factory's machine, as root, run
    `sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct`: the older
    version installs nothing while root's unit names an upstream that
-   `instance.env` does not. And put back the copy of the state store that the
+   `instance.env` does not, and without `--upstream direct` the unit keeps it. And put back the copy of the state store that the
    stop named (see [Backups and restore](/operating#backups-and-restore)).
 3. Run the industry's command again.
 

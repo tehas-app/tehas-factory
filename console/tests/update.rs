@@ -2029,7 +2029,7 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
     release_tree(&h.home.join("versions/v2.1.4"), "v2.1.4");
     // What upstream_check of v2.1.4's own install.sh does: root's unit and
     // instance.env name one upstream, or nothing is installed.
-    let (unit, env) = (h.join("root-unit"), h.instance.join("instance.env"));
+    let (unit, env) = (h.join("root-unit"), h.instance_dir().join("instance.env"));
     let names_upstream = "Environment=TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n";
     fs::write(&unit, names_upstream).unwrap();
     let held = format!(

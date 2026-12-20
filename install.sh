@@ -149,9 +149,10 @@
 # then) or another update is running, 78 the instance settings are invalid,
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
 # provably tehas's, --lab-build was given a release tree or the adapter
-# host's unit and instance.env differ on the upstream, or a release whose
-# kit its vetted entry names is not held to it before the first write
-# (nothing was changed), 69 the pause of the old control issue could not be carried to
+# host's unit and instance.env differ on the upstream, or a release
+# lacks its adapter's component, route table or operations, or carries a
+# component, table or kit that its pin and vetted entry do not name, all
+# before the first write (nothing was changed), 69 the pause of the old control issue could not be carried to
 # the host flag: a failed read wrote the host pause flag (fail closed), or
 # the flag or its marker could not be written (nothing was installed, no
 # unit was started, and the next run reads again),

@@ -20,7 +20,7 @@ const SAID: usize = 64 * 1024;
 const WHOLE_SINCE: &str = "v2.2.0";
 
 /// What a person does about a release tree that is not whole.
-pub(super) const CURE: &str = "; remove this unpacked tree, then unpack the release anew from its tarball or let tehas update --to its version download it again, or install another release";
+pub(super) const CURE: &str = "; remove this unpacked tree (the running programs are copies and go on), then unpack the release anew from its tarball or let tehas update --to its version download it again, or install another release";
 
 /// Whether `tag` is of a line before 2.2. A prerelease is of its release's line.
 fn below(tag: &str) -> bool {
@@ -35,8 +35,9 @@ pub(super) fn is_release(tree: &Path) -> bool {
 }
 
 /// What the release at `tree` lacks of the adapter it pins, None when the
-/// component, its table and its operations stand and are the ones its own pin
-/// and entry name. The kit is judged beside it (src/update/host.rs).
+/// component, its table and its operations stand, and the first two are the
+/// ones its own pin and entry name; the adapter host holds each operation to
+/// the entry when it loads them. The kit is judged beside it (src/update/host.rs).
 pub(super) fn lacks(tree: &Path) -> Option<String> {
     let parts = [
         (features::ADAPTER_COMPONENT, "adapter component"),
@@ -116,7 +117,7 @@ pub(super) fn back(to: &str) -> Option<String> {
     }
     Some(format!(
         "{head}tehas update: 1. on the host of the industry: take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml and commit that, then run: industry factory upgrade <project> --tag {to}\n\
-         tehas update: 2. that run gives the factory its App key and stops. On the factory's machine, as root: sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct; and put the copy of the state store back that the stop names\n\
+         tehas update: 2. that run gives the factory its App key and stops. On the factory's machine, as root: sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct (without the last two words the unit keeps its upstream); and put the copy of the state store back that the stop names\n\
          tehas update: 3. run the command of the industry again. While the two settings are still there it ends here too, and leaves the factory drained"
     ))
 }
@@ -124,7 +125,68 @@ pub(super) fn back(to: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::super::testing::{dir, Dir};
+    use super::super::{Host, Plan};
     use super::*;
+    use std::process::Command;
+    use tehas_ports::{fake, Actor, Caller, Site};
+
+    /// A plain update of the child's host, ended with its status.
+    #[test]
+    fn the_plain_child() {
+        let Some(home) = std::env::var_os("TEHAS_WAY_LAW") else {
+            return;
+        };
+        let world = fake::World::new()
+            .release("v2.1.0", &[])
+            .release("v2.1.4", &[]);
+        let site = |by: &Actor, _: &str, _| {
+            fake::FakeSite::new(&world).code_host(by, Caller::new("update"))
+        };
+        let host = Host {
+            home: home.into(),
+            image: "tehas/pi-rukas:uid1000".to_string(),
+            from: "release".to_string(),
+        };
+        let rc = release::go(&site, &host, None, &mut Plan::default());
+        std::process::exit(rc.into());
+    }
+
+    #[test]
+    fn a_plain_update_takes_no_checkout_behind_an_upstream_below_2_2() {
+        let run = |upstream: &str| {
+            let d = dir("way-plain");
+            let r = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "update::way::tests::the_plain_child",
+                    "--nocapture",
+                ])
+                .env("TEHAS_WAY_LAW", d.0.path())
+                .env("TEHAS_HOME", d.0.path())
+                .env("TEHAS_RELEASE_REPO", "acme/widget")
+                .env("TEHAS_ADAPTER_UPSTREAM", upstream)
+                .env(
+                    "TEHAS_ADAPTER_UPSTREAM_CERT",
+                    "/etc/tehas/upstream/adapter.crt",
+                )
+                .env(
+                    "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+                    "/etc/tehas/upstream/adapter.key",
+                )
+                .output()
+                .unwrap();
+            let said = [r.stdout, r.stderr].map(|b| String::from_utf8_lossy(&b).into_owned());
+            (r.status.code(), said.concat(), d)
+        };
+        let (rc, said, d) = run("https://adapter.example.org");
+        assert_eq!(rc, Some(78), "{said}");
+        assert!(said.contains("v2.1.4 is older than v2.2"), "{said}");
+        assert!(!d.0.join("versions").exists() && !d.0.join("current").exists());
+        // One that names none goes on to the download.
+        let (_, said, _d) = run("direct");
+        assert!(said.contains("newest v2.1.4"), "{said}");
+        assert!(!said.contains("is older than v2.2"), "{said}");
+    }
 
     #[test]
     fn a_prerelease_of_2_2_is_no_way_back_and_every_version_before_it_is() {
