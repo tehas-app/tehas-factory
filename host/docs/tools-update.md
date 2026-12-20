@@ -298,18 +298,27 @@ with their image tags.
 
 A release from 2.2 on that does not carry the adapter component it pins, its
 tables or its kit is refused with 78 before `current` moves, and by its
-`install.sh` before the first copy, with the missing part and what to do named;
+`install.sh` before the first copy (the first update from 2.1 moves `current`
+and puts it back), with the missing part and what to do named;
 a checkout, and a version before 2.2 that `--to` goes back to, are not held to
 this. `--to` a version before 2.2 is refused with 78, with nothing changed,
 where `instance.env` names an upstream: the industry of that factory takes it
-back. On the industry's host, first take `adapter_client_cert` and
-`adapter_client_key` out of `factories/<project>/factory.toml` and commit that,
-then run `industry factory upgrade <project> --tag <version>`. That command runs this
-same update on the factory. While the two settings are there it pushes the
-upstream's lines first, so it ends with the same 78 and leaves the factory
-drained; with the two out, run it again. The store comes next, as at every way
-back: a version that cannot read its schema is refused with 78, with the copy to
-restore named (see [Backups and restore](/operating#backups-and-restore)).
+back, in three steps:
+
+1. On the industry's host, take `adapter_client_cert` and `adapter_client_key`
+   out of `factories/<project>/factory.toml` and commit that, then run
+   `industry factory upgrade <project> --tag <version>`. It gives the factory
+   its App key, runs this same update on it and stops.
+2. On the factory's machine, as root, run
+   `sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct`: the older
+   version installs nothing while root's unit names an upstream that
+   `instance.env` does not. And put back the copy of the state store that the
+   stop named (see [Backups and restore](/operating#backups-and-restore)).
+3. Run the industry's command again.
+
+While the two settings are still there the command pushes the upstream's lines
+first, so it ends with the same 78 and leaves the factory drained. No industry
+takes a factory below v2.0.0.
 
 `~/tehas/state/update-hold` stops a plain `tehas update`. `--to` names its
 version and runs with the hold there.

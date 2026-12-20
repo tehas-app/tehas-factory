@@ -2027,6 +2027,22 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
     h.stub(SYSTEMCTL_BIN, "");
     h.stub(DOCKER_BIN, "exit 1");
     release_tree(&h.home.join("versions/v2.1.4"), "v2.1.4");
+    // What upstream_check of v2.1.4's own install.sh does: root's unit and
+    // instance.env name one upstream, or nothing is installed.
+    let (unit, env) = (h.join("root-unit"), h.instance.join("instance.env"));
+    let names_upstream = "Environment=TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org\n";
+    fs::write(&unit, names_upstream).unwrap();
+    let held = format!(
+        "of() {{ sed -n 's/^\\(Environment=\\)*TEHAS_ADAPTER_UPSTREAM=//p' \"$1\"; }}\n\
+         [ \"$(of '{}')\" = \"$(of '{}')\" ] || {{ echo 'tehas: TEHAS_ADAPTER_UPSTREAM is not the one of the unit: run sudo <root-owned copy>/bootstrap.sh plugins boss --upstream direct; nothing was installed' >&2; exit 78; }}\n",
+        unit.display(),
+        env.display()
+    );
+    let install = h.home.join("versions/v2.1.4/install.sh");
+    let stub = fs::read_to_string(&install)
+        .unwrap()
+        .replacen('\n', &format!("\n{held}"), 1);
+    write_exe(&install, stub).unwrap();
     let _site = h.serve_site(&release_world("v2.2.0", "v2.1.4", "t", b"t"));
     // The industry runs this very command, with the lines its settings give:
     // while they name the pair it is refused, so the pair comes first.
@@ -2038,9 +2054,21 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
     let command = r
         .out
         .find("industry factory upgrade <project> --tag v2.1.4");
+    let root = r
+        .out
+        .find("sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct");
+    let again = r.out.find("run the command of the industry again");
     assert!(pair.is_some() && pair < command, "{}", r.out);
-    // With the pair out, the industry pushes an instance without the lines.
+    assert!(command < root && root < again, "{}", r.out);
+    // With the pair out, the industry pushes an instance without the lines;
+    // root's unit names the upstream still, and the older version stops.
     instance_from_release(&mut h, &[]);
+    let r = h.update(&["--to", "v2.1.4"]);
+    assert_ne!(r.rc, 0, "{}", r.out);
+    has(&r.out, "nothing was installed");
+    assert_eq!(current_of(&h), "versions/v2.2.0");
+    // Root's step takes it out of the unit, and the same command goes on.
+    fs::write(&unit, "").unwrap();
     let r = h.update(&["--to", "v2.1.4"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.1.4");

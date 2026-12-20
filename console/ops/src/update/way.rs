@@ -20,8 +20,7 @@ const SAID: usize = 64 * 1024;
 const WHOLE_SINCE: &str = "v2.2.0";
 
 /// What a person does about a release tree that is not whole.
-pub(super) const CURE: &str =
-    "; remove this unpacked tree and unpack the release anew from its tarball, or install another release: tehas update does not download a version again that it finds in ~/tehas/versions";
+pub(super) const CURE: &str = "; remove this unpacked tree, then unpack the release anew from its tarball or let tehas update --to its version download it again, or install another release";
 
 /// Whether `tag` is of a line before 2.2. A prerelease is of its release's line.
 fn below(tag: &str) -> bool {
@@ -101,9 +100,25 @@ pub(crate) fn whole(tree: &Path, target: &str) -> Result<(), (u8, String)> {
 /// Why a factory that names an upstream does not go to `to`, None for a
 /// version that it can. Its industry runs this same update and pushes the
 /// upstream's lines before it for as long as its settings name the client
-/// pair, so the pair goes out first.
+/// pair, so the pair goes out first. The install.sh of a 2.1 holds
+/// instance.env to root's unit, which still names the upstream then, so root
+/// takes it out between two runs of the industry: the first gives the factory
+/// its App key, and the host has to find that before its upstream goes.
 pub(super) fn back(to: &str) -> Option<String> {
-    below(to).then(|| format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\ntehas update: on the host of the industry, first take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml and commit that, then run: industry factory upgrade <project> --tag {to}\ntehas update: with the two still there that command pushes the upstream again and ends here too, and leaves the factory drained; run it again once they are out. After this check the state store is asked, as at every way back"))
+    let head = format!("tehas update: {to} is older than v2.2, and instance.env names an upstream (TEHAS_ADAPTER_UPSTREAM): its industry takes such a factory back; nothing was changed\n");
+    if !below(to) {
+        return None;
+    }
+    if release::older(to, "v2.0.0-rc.1") {
+        return Some(format!(
+            "{head}tehas update: no industry takes a factory below v2.0.0; name a later version"
+        ));
+    }
+    Some(format!(
+        "{head}tehas update: 1. on the host of the industry: take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml and commit that, then run: industry factory upgrade <project> --tag {to}\n\
+         tehas update: 2. that run gives the factory its App key and stops. On the factory's machine, as root: sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct; and put the copy of the state store back that the stop names\n\
+         tehas update: 3. run the command of the industry again. While the two settings are still there it ends here too, and leaves the factory drained"
+    ))
 }
 
 #[cfg(test)]
@@ -113,7 +128,15 @@ mod tests {
 
     #[test]
     fn a_prerelease_of_2_2_is_no_way_back_and_every_version_before_it_is() {
-        for to in ["v2.1.4", "v2.1.0-rc.1", "v2.0.0", "v1.4.1", "v0.32.0"] {
+        for to in ["v1.4.1", "v0.32.0", "v2.0.0-beta.3"] {
+            let said = back(to).unwrap_or_else(|| panic!("{to} was let through"));
+            assert!(
+                said.contains("no industry takes a factory below v2.0.0"),
+                "{said}"
+            );
+            assert!(!said.contains("factory upgrade"), "{said}");
+        }
+        for to in ["v2.1.4", "v2.1.0-rc.1", "v2.0.0", "v2.0.0-rc.1"] {
             let said = back(to).unwrap_or_else(|| panic!("{to} was let through"));
             assert!(
                 said.contains(&format!("industry factory upgrade <project> --tag {to}")),
