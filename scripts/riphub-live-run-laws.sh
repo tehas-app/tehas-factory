@@ -39,10 +39,26 @@ law "$(printf 'tickets.law_seen\t2025-12-19')" 'the served method missed its lin
 if grep -qF -- 'code-host.law_ghost' "$ledger"; then
   echo 'LAW FAIL: the run wrote a row the ledger did not hold' >&2; fail=1
 fi
-printf '1766289600\ttickets\tlaw_seen\tmcp\tok\t1\n1766289600\ttickets\tlaw_late\tmcp\tok\t0\n' >"$ad_record.1"
+printf '1766289600\ttickets\tlaw_seen\tmcp\tok\t1\n1766289600\ttickets\tlaw_late\tmcp\tok\t1\n' >"$ad_record.1"
 run >/dev/null
 law "$(printf 'tickets.law_seen\t2025-12-19')" 'a day already in the ledger moved'
 law "$(printf 'tickets.law_late\t2025-12-21')" 'the turn missed its own method'
+
+# What a good line is: the earliest day wins over the order of the files, a line without a request and
+# a call that says ok when it failed date nothing and are named, a name of the socket finds its row.
+keep=$ledger; ledger=$tmp/ledger-good.tsv
+printf 'method\tfirst_served_day\ntickets.law_early\t\ntickets.law_unsent\t\ncode-host.link\t\nsite.names-in\t\n' >"$ledger"
+printf '1766376000\ttickets\tlaw_early\tad\tok\t1\n1766376000\ttickets\tlaw_unsent\tad\tok\t0\n1766376000\tcode-host\tlink\tad\tok\t0\n1766376000\tsite\tread-names\tad\tok\t0\n' >"$record"
+printf '1766116800\ttickets\tlaw_early\tad\tok\t1\n' >"$record.1"
+out=$(run)
+law "$(printf 'tickets.law_early\t2025-12-19')" 'a later day beat the first one'
+law "$(printf 'tickets.law_unsent\t')" 'a line that sent nothing dated its row'
+law "$(printf 'code-host.link\t')" 'a call that says ok when it failed dated its row'
+law "$(printf 'site.names-in\t2025-12-22')" 'a name of the socket did not find its row'
+if ! grep -qxF 'live-run: no day: tickets.law_unsent' <<<"$out" || ! grep -qxF 'live-run: no day: code-host.link (wants a proof of what was seen on the page)' <<<"$out"; then
+  echo 'LAW FAIL: a row without a day was not named' >&2; fail=1
+fi
+ledger=$keep; rm -f "$record" "$record.1"
 
 # The unit's side over a systemctl stub: no word, stop at 64 with the printed commands and nothing run; the word there, both files dated.
 args=(--ledger "$ledger" --record "$record" --record "$ad_record" "$tmp/tarball.tgz" "$(id -un)" "$tmp/root")

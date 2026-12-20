@@ -204,21 +204,38 @@ mark_ledger() {
   fi
 }
 
-# read_record: the file and its turn. A good line dates its method's row
-# with its own day; the rest mark nothing.
+# Calls whose record says ok even when they failed, since they answer an empty text then: only a
+# proof of what was seen on the page dates their rows, never a line of the record.
+seen_rows="code-host.cite code-host.link tickets.link site.mark-name site.page"
+
+# read_record: the files and their turns. The earliest good line of a method dates its row. A good
+# line ended ok and sent a request; the calls that send none by nature need no request. Two calls
+# have another name on the socket than in the ledger.
 read_record() {
   [ -n "$record" ] || return 0
-  local f time port method _caller outcome rest day
+  local f row time day files=()
   for f in "$record" "$record.1" "$ad_record" "$ad_record.1"; do
-    [ -r "$f" ] || continue
-    while IFS=$'\t' read -r time port method _caller outcome rest; do
-      day=
-      if [ "$outcome" = ok ]; then
-        day=$(date -u -d "@$time" +%F 2>/dev/null) || continue
-      fi
-      mark_ledger "$port.$method" "$day"
-    done <"$f"
+    [ -r "$f" ] && files+=("$f")
   done
+  [ "${#files[@]}" != 0 ] || return 0
+  while IFS=$'\t' read -r row time; do
+    day=$(date -u -d "@$time" +%F 2>/dev/null) || continue
+    mark_ledger "$row" "$day"
+  done < <(awk -F'\t' -v seen=" $seen_rows " '
+    BEGIN { wire["site.read-names"] = "site.names-in"; wire["site.read-page"] = "site.page" }
+    $5 != "ok" || $1 !~ /^[0-9]+$/ { next }
+    { row = $2 "." $3; if (row in wire) row = wire[row] }
+    index(seen, " " row " ") { next }
+    $6 + 0 < 1 && $3 != "open" && row !~ /^site\.(configure-instance|realms|names-in)$/ { next }
+    !(row in first) || $1 + 0 < first[row] { first[row] = $1 + 0 }
+    END { for (row in first) printf "%s\t%d\n", row, first[row] }' "${files[@]}")
+}
+
+# undated: the rows that still have no day, by name, so that none stays empty without a word.
+undated() {
+  [ -n "$ledger" ] || return 0
+  awk -F'\t' -v seen=" $seen_rows " 'NR > 1 && $1 != "" && $2 == "" {
+    print "live-run: no day: " $1 (index(seen, " " $1 " ") ? " (wants a proof of what was seen on the page)" : "") }' "$ledger"
 }
 
 # unit_record_watch: the adapter host is a system unit of its own user,
@@ -394,8 +411,7 @@ step7_upgrade_21() {
     return
   }
   if run_as "$home" "$upgrade_dir/bin/tehas" update; then
-    # The same public reads bring a 2.1 host up to the release under
-    # test, and date their rows from their own lines.
+    # The program of 2.1 keeps no record, so this step dates no row.
     report 7 upgrade-from-2.1 served ""
   else
     report 7 upgrade-from-2.1 refused "the 2.1 install could not update to the release under test"
@@ -435,6 +451,7 @@ for f in "$record" "$ad_record"; do
   [ -r "$f" ] || { echo "riphub-live-run: the run refuses: the named record $f is not there to be read" >&2; overall=1; }
 done
 
+undated
 refused=$(awk -F'\t' '$4 == "refused"' "$work/status.tsv" | wc -l)
 echo "live-run: $refused step(s) refused of 8, record at $work/status.tsv"
 exit "$overall"
