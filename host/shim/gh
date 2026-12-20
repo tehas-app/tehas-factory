@@ -22,12 +22,15 @@
 # as the gh of the plugin's kit keeps, and anything else counts as a write, so a
 # command gh adds later is refused too. `gh api` reads with -X GET, with no
 # method and no field, or as a graphql query given plain that names no
-# mutation: a query from an input flag or an at-file or bare-dash field value
+# mutation, with POST or no method: a query from an input flag or an at-file or bare-dash field value
 # the shim cannot read stays a write. A plain header, a host and a preview leave
 # a read a read; a header that carries a login does not pass. An api call that is
 # not known to write, and that this guard cannot account for word by word, is not
 # run either and ends 64 with a line that says why: a script must not take its
-# empty output for GitHub's answer.
+# empty output for GitHub's answer. So ends a graphql query that holds the word
+# mutation in its text and is not seen to be one: such a name goes in a field,
+# -F name=... So ends one over 16 KB with that word, unread, and one with a
+# mutation beside the query that operationName picks.
 #
 # Exit: gh's own; 0 for a call known to write that a read-only instance refused,
 # 64 for an api call it refused since the guard cannot account for it; 1 when no
@@ -69,13 +72,60 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     esac
     dark=''
   }
+  # Whether an operation of a graphql document is a mutation: the first word of
+  # the document, or of what stands after the brace that ends an operation or a
+  # fragment. Blanks, commas, comments and a byte order mark before it say
+  # nothing. A document this cannot follow to its end is told as none.
+  # The walk is slow in a long text: the caller gives it 16 KB at most.
+  mutates() { # <document>
+    t=$1 open='' first=1 blank=$(printf '\n\t\r ,') ends=$(printf '\n\r') mark=$(printf '\357\273\277')
+    while :; do
+      if [ -n "$first" ]; then
+        case $t in
+        [$blank]*) t=${t#?} && continue ;;
+        "$mark"*) t=${t#"$mark"} && continue ;;
+        [Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn] | [Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn][!A-Za-z0-9_]*) return 0 ;;
+        '#'*) ;;
+        *) first='' ;;
+        esac
+      fi
+      # On to the next mark that opens, closes or quotes.
+      g=${t%%[]\#\"\{\}\(\)\[]*}
+      t=${t#"$g"}
+      case $t in
+      '#'*[$ends]*) t=${t#*["$ends"]} ;;
+      \"\"\"*\"\"\"*)
+        t=${t#???}
+        g=${t%%\"\"\"*}
+        case $g in *\\*) return 1 ;; esac
+        t=${t#*\"\"\"}
+        ;;
+      \"\"\"*) return 1 ;;
+      \"*\"*)
+        t=${t#?}
+        g=${t%%\"*}
+        case $g in *\\*) return 1 ;; esac
+        t=${t#*\"}
+        ;;
+      [\{\(\[]*) open=x$open t=${t#?} ;;
+      []\}\)]*)
+        if [ -z "$open" ]; then return 1; fi
+        open=${open#x}
+        case $open$t in \}*) first=1 ;; esac
+        t=${t#?}
+        ;;
+      *) return 1 ;;
+      esac
+    done
+  }
   write=1 dark='' held='' sure=''
   case "$1 ${2:-}" in
   "issue view" | "issue list" | "issue status" | "pr view" | "pr list" | "pr status" | "pr checks" | "pr diff" | \
     "repo view" | "repo clone" | "label list" | "run view" | "run list" | "release view" | "release list" | "release download" | \
     "auth status" | "auth token" | "auth git-credential" | "auth setup-git" | "search "* | "--version "* | "version "*) write= ;;
   "api "*)
-    method='' fields='' graphql='' mutation='' speak='' input='' query='' varq='' unk='' g=''
+    method='' fields='' graphql='' mutation='' asks='' named='' path='' speak='' input='' query='' varq='' unk='' g=''
+    picks='' why=''
     want='' kind='' v='' z='' bad=''
     # The words are read as gh reads them. A flag that takes a value takes it
     # joined, after an equals sign, or from the next word. A short word is a
@@ -150,8 +200,41 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       # What shapes the answer, or names its host, says nothing of the call.
       if [ "$kind" = shape ]; then continue; fi
       # A mutation word speaks against a GET and a graphql ask wherever else it
-      # stands.
-      case $a in *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) mutation=1 speak=1 ;; esac
+      # stands, but not in the value of a field with a plain name other than
+      # query: gh sends that as a variable or a parameter, or as the name of one
+      # operation of the query, which is read here itself.
+      z=$a
+      case $kind in
+      field | filled | typed)
+        z=$v
+        case ${v%%=*} in
+        query | '' | *[!A-Za-z0-9_-]*) ;;
+        *) case $v in *=*) z=${v%%=*} ;; esac ;;
+        esac
+        ;;
+      esac
+      case $z in
+      *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*)
+        # In another field, or in the name of a file, it is a word this rule
+        # cannot account for.
+        case $kind:$v in
+        :*)
+          # A path names what a GET reads, as it does with no method given. The
+          # word graphql, however its path is spelled, is no such path.
+          g=${a%%[?#]*}
+          case $a in -*) g=graphql ;; */*) ;; *) g=graphql ;; esac
+          case ${g%/} in
+          graphql | /graphql | *//graphql | *//*/graphql) mutation=1 speak=1 ;;
+          *) path=1 ;;
+          esac
+          ;;
+        field:query=[!@]* | filled:query=[!@]* | typed:query=[!@]*)
+          named=1 speak=1
+          ;;
+        *) unk=1 ;;
+        esac
+        ;;
+      esac
       if [ -n "$want" ]; then continue; fi
       case $kind in
       # An empty method is no method this rule can read.
@@ -165,6 +248,13 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
         case $v in
         query=*)
           query=${v#query=}
+          asks='' why='the text of its query holds the word mutation: give such a name as a field, -F name=...'
+          if [ -n "$named" ]; then
+            # Counted in bytes by every shell.
+            if [ "$(LC_ALL=C && echo "${#query}")" -gt 16384 ]; then
+              why='its query is over 16 KB and holds the word mutation'
+            elif mutates "$query"; then asks=1; fi
+          fi
           case $kind in
           typed) varq=1 ;;
           filled)
@@ -175,6 +265,8 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
             ;;
           esac
           ;;
+        # It picks one operation of the document. Which one is never read.
+        operationName=*) picks=1 ;;
         esac
         ;;
       esac
@@ -186,6 +278,22 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     *) unk=1 ;;
     esac
     dark=$bad
+    # Beside a graphql ask a path is one word too many.
+    if [ -n "$graphql" ] && [ -n "$path" ]; then unk=1; fi
+    # gh posts a graphql ask with no method given, so POST says nothing more.
+    case $graphql:$method in 1:[Pp][Oo][Ss][Tt]) method='' ;; esac
+    # With any other method, or beside operationName, only a document that begins
+    # with the word is told as a mutation.
+    case $query in
+    [Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) ;;
+    *)
+      if [ -n "$asks" ] && [ -n "$picks" ]; then
+        why='its query holds a mutation, does not begin with it, and operationName picks the operation: send one operation alone, from its first word'
+      fi
+      if [ -n "$method$picks" ]; then asks=''; fi
+      ;;
+    esac
+    if [ -n "$asks" ]; then mutation=1; fi
     # What is known to write: a method that writes, a field or a body with no
     # method named, and a mutation asked of graphql.
     case $method in
@@ -194,6 +302,9 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     esac
     if [ -n "$graphql" ] && [ -n "$mutation" ]; then sure=1; fi
     if [ -z "$sure" ]; then held='this guard cannot account for every word of it'; fi
+    case $sure:$graphql:$named:$method in
+    :1:1:) held=$why ;;
+    esac
     if [ -n "$unk" ]; then fields=1; fi
     case $method in
     # A GET reads only while no other fact speaks and no word stands
@@ -208,7 +319,7 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       '' | @* | -) g='' ;;
       *) g=1 ;;
       esac
-      if [ -z "$mutation" ] && [ -z "$input" ] && [ -z "$varq" ] && [ -z "$unk" ] &&
+      if [ -z "$mutation$named" ] && [ -z "$input" ] && [ -z "$varq" ] && [ -z "$unk" ] &&
         [ -n "$g" ]; then write=; fi
     elif [ -z "$fields" ]; then write=; fi ;;
     esac

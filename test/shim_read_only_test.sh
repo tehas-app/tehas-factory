@@ -92,51 +92,6 @@ t_eq "$t_rc" 0
 t_eq "$(seen)" ""
 t_eq "$(cat "$T/shim.err")" "read-only: would gh issue comment"
 
-# A field or a method written joined to its flag is still a field or a method:
-# each case below runs the shim under the read-only environment against a fake
-# gh that records its calls, and a refused call must leave the record empty.
-t_case "read-only: an api ask with a field joined to --field= or --raw-field= is refused"
-refused "api --field=body=hi repos/acme/widget/issues" "api --raw-field=body=hi repos/acme/widget/issues"
-
-t_case "read-only: an api ask with an input joined to --input= is refused"
-printf 'body=hi\n' >"$T/parts.json"
-refused "api --input=@$T/parts.json repos/acme/widget/issues"
-
-t_case "read-only: an api ask with a field joined to -f or -F, alone or inside a short cluster, is refused"
-refused "api -fbody=hi repos/acme/widget/issues" "api -Fkey=value repos/acme/widget/issues" \
-  "api -ifbody=hi repos/acme/widget/issues" "api -iFkey=value repos/acme/widget/issues"
-
-t_case "read-only: an api ask with a method joined inside a short cluster is refused"
-refused "api -iXPOST repos/acme/widget/issues"
-
-# The method of a word stands at its flag position and nowhere else, and a GET
-# beside a graphql ask or a mutation word is held back as a write.
-
-t_case "read-only: an api ask with a cluster of a field flag and X gives no method to the next word"
-refused "api -fX GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask whose field value ends in X gives no method to the next word"
-refused "api -Fname=X GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask with a field first in a cluster ending in X gives no method to the next word"
-refused "api -fiX GET repos/acme/widget/issues"
-
-t_case "read-only: a graphql ask carries a mutation beside a plain GET"
-refused "api graphql -X GET -f a mutation query"
-
-t_case "read-only: an api ask with a method joined after a field flag is still a field"
-refused "api -fX=GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask whose field value holds an X, its flag short or long, is no method word"
-refused "api -Fbody=XGET repos/acme/widget/issues" "api --field=aX=GET repos/acme/widget/issues"
-
-t_case "read-only: an api ask whose input name holds an X is no method word"
-refused "api --input=bodyXGET repos/acme/widget/issues" "api --input=@bodyXGET repos/acme/widget/issues"
-
-t_case "read-only: a graphql ask carries a mutation beside a joined GET"
-refused "api graphql -XGET -f 'query=mutation{x}'" "api graphql -f 'query=mutation{x}'" \
-  "api graphql -X GET -f 'query=mutation{x}' --jq .x"
-
 # Told apart from a call known to write. An abbreviation of a listed word stays unknown.
 
 t_case "read-only: a long flag the rule cannot read is held back and says so"
@@ -219,22 +174,6 @@ t_lacks "$(cat "$T/shim.err")" "not-a-secret"
 t_case "read-only: a field cluster beside a new read flag is still a write"
 refused "api --paginate -f body=hi repos/acme/widget/issues"
 
-t_case "read-only: a graphql word a flag carries as its value says nothing of its own"
-# The word after a flag that takes its value from the next word is that
-# flag's value: a filter, a template or an age asked for the word graphql
-# is a shaped read, not a graphql ask. It wakes no graphql rule, and the
-# field and method words around it decide the call.
-refused "api --jq graphql -f body=x repos/acme/widget/issues" "api --template graphql -f body=x repos/acme/widget/issues" \
-  "api --cache graphql -f body=x repos/acme/widget/issues" "api -q graphql -f body=x repos/acme/widget/issues" \
-  "api -t graphql -f body=x repos/acme/widget/issues" "api -iq graphql -f body=x repos/acme/widget/issues" \
-  "api --jq graphql --method POST repos/acme/widget/issues"
-
-t_case "read-only: a graphql word that is a flag's value keeps the read a read"
-reads "api --jq graphql repos/acme/widget/issues" "api --template graphql repos/acme/widget/issues" \
-  "api --cache graphql repos/acme/widget/issues" "api -q graphql repos/acme/widget/issues" \
-  "api --jq graphql -X GET repos/acme/widget/issues" "api -q graphql -X GET repos/acme/widget/issues" \
-  "api -X GET repos/acme/widget/issues --header Accept:mutation/x" "api -X GET repos/acme/widget/issues --jq .mutation"
-
 t_case "read-only: a graphql query from a file or standard input is held back and says so"
 # The query text decides a graphql ask only where the check can read it. An
 # input flag, or a field carrying the at-file form or a bare dash, carries
@@ -269,5 +208,46 @@ reads "api graphql -f query=query { viewer { login } }" \
   "api graphql --raw-field=query=query { viewer { login } }" \
   "api graphql -f query=query { viewer { login } } --paginate" \
   "api graphql -f query=@evil.graphql -f query=query { viewer { login } }"
+
+# The calls that need nothing but their verdict stand in a table, whose head
+# says how a row reads.
+table="$T_ROOT/test/fixtures/gh-read-only.txt"
+[ -s "$table" ] || t_bad "no table of calls at $table"
+while IFS='|' read -r does call <&3; do
+  case $does in
+  '' | '## '*) ;;
+  '# '*) t_case "read-only: ${does#??}" ;;
+  said) t_contains "$(cat "$T/shim.err")" "$call" ;;
+  reads | refused | unread) "$does" "$call" ;;
+  *) t_bad "a row of the table with no verdict: $does" ;;
+  esac
+done 3<"$table"
+
+t_case "read-only: beside operationName a document is a known write only when it begins with the mutation"
+two='query A{x} mutation B{y}'
+for pick in "-f operationName=A" "-F operationName=B" "-foperationName=A" "-F=operationName=B" "--raw-field operationName=A" "--field=operationName=B"; do
+  unread "api graphql $pick -f 'query=$two'" "api graphql -f 'query=$two' $pick" "api graphql -X POST -F 'query=$two' $pick"
+  t_contains "$(cat "$T/shim.err")" "and operationName picks the operation: "
+  refused "api graphql $pick -f 'query=mutation B{y}'" "api graphql -f 'query=mutation B{y}' $pick"
+  reads "api graphql $pick -f 'query=query A{x} query C{z}'" "api graphql -f 'query=query A{x} query C{z}' $pick"
+done
+refused "api graphql -f 'query=$two'"
+
+t_case "read-only: a document over 16 KB with the word is held unread, one of 16 KB is read"
+pad=$(printf '%16371s' '') less=$(printf '%16364s' '')
+refused "api graphql -f 'query=mutation B{y}$pad'" "api graphql -f 'query=query{x} mutation{y}$less'"
+unread "api graphql -f 'query=mutation B{y}$pad '" "api graphql -f 'query=query{x} mutation{y}$less '"
+t_contains "$(cat "$T/shim.err")" "over 16 KB"
+reads "api graphql -f 'query=query A{x}$pad$pad'"
+
+# The guard, from the marker it asks to the line that answers a write.
+guard() { sed -n '/^if .*TEHAS_READ_ONLY:-0/,/^  if .*write" \]; then$/p' "$1"; }
+
+t_case "the gh of the host holds the guard the kit of the provider plugin holds, word for word"
+guard "$shim" >"$T/host.guard"
+t_contains "$(tail -n 1 "$T/host.guard")" 'write" ]; then'
+# kit/gh_test.sh of tehas-plugin-github names this sum for the gh of its kit: the
+# two change together.
+t_eq "$(sha256sum <"$T/host.guard")" "7888eb47f3e3b1671dc2d84fac34d93bb4a8c6d2dc0eadf22c69e379a78f343e  -"
 
 t_done
