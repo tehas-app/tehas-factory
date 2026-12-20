@@ -61,6 +61,13 @@ pub const LOGIN_UID: &str = "TEHAS_ADAPTER_LOGIN_UID";
 /// which the unit of the rows that have one renders in: the host admits
 /// that uid on the agent's socket alone, and binds the socket nowhere
 /// else and not at all when the setting is absent.
+///
+/// The host does not know `TEHAS_READ_ONLY`: the factory's own programs
+/// hold it, so an agent that writes its own frames to this socket can
+/// write from a read-only instance. The uid may be the login user's own
+/// only where `/etc/group` does not list that user in `tehas-<id>`, the
+/// group the other sockets ask for; `bootstrap.sh plugins` lists it, so an
+/// instance it made gives the agent a uid of its own.
 pub const AGENT_UID: &str = "TEHAS_ADAPTER_AGENT_UID";
 
 /// Where the instance records live on a host.
