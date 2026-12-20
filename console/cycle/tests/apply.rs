@@ -376,6 +376,9 @@ fn after_a_stop_a_call_the_host_hangs_on_ends_at_the_setting_and_the_report_goes
         // Long enough for a slow machine to send the call at all, and the
         // ceiling below stays under what the default of 20 would take.
         .env("TEHAS_CYCLE_STOP_GH_WAIT", "5")
+        // An upstream at an address in numbers: no true name is asked, and
+        // the wait for one would count into the time of the call.
+        .env("TEHAS_ADAPTER_UPSTREAM", "https://192.0.2.1")
         .output()
         .unwrap();
     let took = began.elapsed();
