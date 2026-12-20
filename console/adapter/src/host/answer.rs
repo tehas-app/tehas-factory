@@ -37,13 +37,16 @@
 // of another repository and nothing else of the answer reaches a line
 // or the adapter.
 //
-// A foreign node at the position the reach names as its cut is a closing
-// pull request of that repository, and content under it refuses the
-// whole page today. No reader of the factory shows a field of such a
-// closer beyond its coordinates, so the host cuts the node down to
-// them: its stub keys of scalars, its identity reduced to a number and
-// a name or kept as null, and nothing else of it. The rest of the
-// answer then passes, from the very bytes the origin answered.
+// A foreign node at a closing position, the one the reach names as its
+// cut or the second name documents give it (`CLOSERS`), comes with its
+// content. No reader of the factory shows a field of such a node beyond
+// its coordinates, so the host cuts the node down to them: its stub keys
+// of scalars, its identity reduced to a number and a name or kept as
+// null, and nothing else of it. The rest of the answer then passes, from
+// the very bytes the origin answered. Documents may ask a node for its
+// repository under two keys; where both name the same one it is one
+// owner's. A node that claims two owners, by two identities or by the
+// instance's name under another number than the root's, is never passed.
 //
 // A foreign node at any other reference position, an issue's part of
 // another repository with its title for one, is cut the same way under
@@ -78,6 +81,29 @@ impl Proof<'_> {
     /// carry.
     fn is_identity_key(&self, key: &str) -> bool {
         key == self.a.identity.number || key == self.a.identity.name
+    }
+
+    /// Whether `key` is a closing position: the one the reach names its
+    /// cut, or the second name documents give it.
+    fn closes(&self, key: &str) -> bool {
+        self.a
+            .cut
+            .as_deref()
+            .is_some_and(|cut| key == cut || key == CLOSERS)
+    }
+
+    /// Whether `name` is the instance's own, apart from ASCII case.
+    fn is_own_name(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(&format!("{}/{}", self.owner, self.name))
+    }
+
+    /// Whether `id` holds the two keys of an identity alone, neither of
+    /// them twice: a name that came twice may say two owners.
+    fn names_one(&self, id: &[(String, Word)]) -> bool {
+        id.iter().all(|(k, _)| self.is_identity_key(k))
+            && [&self.a.identity.number, &self.a.identity.name]
+                .iter()
+                .all(|key| id.iter().filter(|(k, _)| k == *key).count() < 2)
     }
 }
 
@@ -199,7 +225,7 @@ fn own(entries: &[(String, Word)], here: Option<u64>, p: &Proof) -> usize {
 /// The count within one key and value of a proven object.
 fn own_entry(key: &str, value: &Word, here: Option<u64>, p: &Proof) -> usize {
     if p.a.references.iter().any(|k| k == key) {
-        return reference(value, p.a.cut.as_deref() == Some(key), here, p);
+        return reference(value, p.closes(key), here, p);
     }
     if p.a.accounts.iter().any(|k| k == key) {
         return account(value, p);
@@ -213,7 +239,7 @@ fn own_entry(key: &str, value: &Word, here: Option<u64>, p: &Proof) -> usize {
     }
     if key == p.a.identity.name {
         return match value {
-            Word::Text(t) if t.eq_ignore_ascii_case(&format!("{}/{}", p.owner, p.name)) => 0,
+            Word::Text(t) if p.is_own_name(t) => 0,
             _ => 1,
         };
     }
@@ -232,8 +258,7 @@ fn held_value(value: &Word, here: Option<u64>, p: &Proof) -> usize {
 
 /// The count within a reference position: a connection of nodes, a count
 /// of them, or the one node the position names. `closer` says the
-/// position is the one the reach names its cut, where an identity may
-/// be null.
+/// position is a closing one, where an identity may be null.
 fn reference(value: &Word, closer: bool, here: Option<u64>, p: &Proof) -> usize {
     match value {
         Word::Null => 0,
@@ -263,10 +288,11 @@ fn reference(value: &Word, closer: bool, here: Option<u64>, p: &Proof) -> usize 
 /// is read under itself. A node of no identity at all is a bare thing,
 /// and no node. A foreign one passes as a stub of coordinates alone,
 /// each of them a scalar; a key beyond them, or one of them carrying an
-/// object or an array, is unproven. At the position the reach names its
-/// cut the identity of a repository the instance cannot see arrives as
-/// null: such a closer is a foreign one for the stub, its null kept as
-/// its coordinates give it, and it is the host's to cut.
+/// object or an array, is unproven, and so is a node of two owners.
+/// At a closing position the identity of a repository the instance
+/// cannot see arrives as null: such a closer is a foreign one for the
+/// stub, its null kept as its coordinates give it, and it is the host's
+/// to cut.
 fn reference_node(item: &Word, closer: bool, here: Option<u64>, p: &Proof) -> usize {
     let entries = match item {
         Word::Object(entries) => entries,
@@ -277,7 +303,8 @@ fn reference_node(item: &Word, closer: bool, here: Option<u64>, p: &Proof) -> us
     match id {
         Some((_, v)) if identity_owns(v, here, p) => own(entries, here, p),
         Some(_) => {
-            let stub = entries.iter().all(|(k, _)| p.a.stub_keys.iter().any(|s| s == k))
+            let stub = one_stranger(entries, here, p)
+                && entries.iter().all(|(k, _)| p.a.stub_keys.iter().any(|s| s == k))
                 && entries.iter().all(|(k, v)| {
                     if p.is_identity(k) {
                         stub_identity(v, p) || (closer && matches!(v, Word::Null))
@@ -372,17 +399,14 @@ fn held_ids(value: &Word) -> usize {
 /// Whether `value` is the identity of the instance's own repository: the
 /// number the reach names, equal to the root's, or, where the root
 /// carries none or the identity does not, the name the reach names as
-/// the instance's apart from ASCII case. An identity of any other key
-/// proves nothing.
+/// the instance's apart from ASCII case. An identity of any other key,
+/// or of a key that came twice, proves nothing.
 fn identity_owns(value: &Word, here: Option<u64>, p: &Proof) -> bool {
     let entries = match value {
         Word::Object(entries) => entries,
         _ => return false,
     };
-    if !entries
-        .iter()
-        .all(|(k, _)| *k == p.a.identity.number || *k == p.a.identity.name)
-    {
+    if !p.names_one(entries) {
         return false;
     }
     if let (Some(here), Some(id)) = (here, number_of(entries, &p.a.identity.number)) {
@@ -390,18 +414,48 @@ fn identity_owns(value: &Word, here: Option<u64>, p: &Proof) -> bool {
     }
     matches!(
         entries.iter().find(|(k, _)| *k == p.a.identity.name).map(|(_, v)| v),
-        Some(Word::Text(t)) if t.eq_ignore_ascii_case(&format!("{}/{}", p.owner, p.name))
+        Some(Word::Text(t)) if p.is_own_name(t)
     )
 }
 
-/// Whether `value` is an identity of the keys a stub's may carry, each
-/// of them a scalar: the number and the name of a repository, never a
-/// whole object in their place.
-fn stub_identity(value: &Word, p: &Proof) -> bool {
-    matches!(value, Word::Object(entries) if entries
+/// Whether the identities of a node name one repository and not the
+/// instance's: each key once and an object or null, and those that are
+/// not null of the same number and the same name where they are several.
+fn one_stranger(entries: &[(String, Word)], here: Option<u64>, p: &Proof) -> bool {
+    let ids: Vec<_> = entries.iter().filter(|(k, _)| p.is_identity(k)).collect();
+    let clean = ids.iter().enumerate().all(|(i, (key, v))| {
+        matches!(v, Word::Null | Word::Object(_))
+            && !identity_owns(v, here, p)
+            && ids[..i].iter().all(|(k, _)| k != key)
+    });
+    let mut named = ids
         .iter()
-        .all(|(k, _)| *k == p.a.identity.number || *k == p.a.identity.name)
-        && entries.iter().all(|(_, v)| scalar(v)))
+        .filter(|(_, v)| !matches!(v, Word::Null))
+        .map(|(_, v)| coordinates(v, p));
+    let first = named.next().flatten();
+    clean && named.all(|other| other.is_some() && other == first)
+}
+
+/// The number and the name of the identity `value`, where it has both.
+fn coordinates<'w>(value: &'w Word, p: &Proof) -> Option<(u64, &'w str)> {
+    let Word::Object(id) = value else {
+        return None;
+    };
+    let name = id.iter().find(|(k, _)| *k == p.a.identity.name);
+    match name {
+        Some((_, Word::Text(name))) => Some((number_of(id, &p.a.identity.number)?, name)),
+        _ => None,
+    }
+}
+
+/// Whether `value`, an identity that is not the instance's, is one a stub
+/// may carry: the number and the name of a repository, each once and a
+/// scalar, never a whole object in their place. The instance's own name
+/// under another number claims two owners and is no stub's.
+fn stub_identity(value: &Word, p: &Proof) -> bool {
+    matches!(value, Word::Object(entries) if p.names_one(entries)
+        && entries.iter().all(|(_, v)| scalar(v)
+            && !matches!(v, Word::Text(t) if p.is_own_name(t))))
 }
 
 /// Whether `value` is neither an object nor an array: a stub's
@@ -586,7 +640,7 @@ fn plan_entry(
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
     if p.a.references.iter().any(|k| k == key) {
-        return plan_reference(p.a.cut.as_deref() == Some(key), w, s, here, p, marks);
+        return plan_reference(p.closes(key), w, s, here, p, marks);
     }
     if p.a.accounts.iter().any(|k| k == key) {
         return Some(());
@@ -672,8 +726,8 @@ fn plan_reference(
 /// [`reference_node`] counts it as one the check refuses: a node the
 /// check passes, a clean stub of coordinates, keeps every byte it came
 /// with, whitespace and all, and one whose identity is none at all, or a
-/// scalar, marks nothing: the check refuses it whole. Outside the
-/// position the reach names its cut, only a [`plain_reference`] is cut.
+/// scalar, marks nothing: the check refuses it whole. Outside a closing
+/// position, only a [`plain_reference`] is cut.
 fn plan_reference_node(
     closer: bool,
     w: &Word,
@@ -697,7 +751,7 @@ fn plan_reference_node(
     } else {
         plain_reference(entries, iv, p)
     };
-    if !cuttable || reference_node(w, closer, here, p) != 1 {
+    if !cuttable || !one_stranger(entries, here, p) || reference_node(w, closer, here, p) != 1 {
         return Some(());
     }
     if let Some(kept) = kept_bytes(&z, s, p) {
@@ -713,10 +767,9 @@ fn plain_reference(entries: &[(String, Word)], id: &Word, p: &Proof) -> bool {
     let Word::Object(id) = id else {
         return false;
     };
-    let own = format!("{}/{}", p.owner, p.name);
-    let named = id.iter().any(|(k, v)| {
-        *k == p.a.identity.name && matches!(v, Word::Text(t) if !t.eq_ignore_ascii_case(&own))
-    });
+    let named = id
+        .iter()
+        .any(|(k, v)| *k == p.a.identity.name && matches!(v, Word::Text(t) if !p.is_own_name(t)));
     id.len() == 2
         && named
         && number_of(id, &p.a.identity.number).is_some()
@@ -745,17 +798,14 @@ fn plan_own<'s>(
 /// the identity of another repository keeps its number and name, each a
 /// scalar, and a null identity is kept as null. None where the node is
 /// no clean node to cut, and the whole answer is refused instead: a
-/// key that came twice, a stub key carrying an object or an array, or
-/// two identity keys are no coordinates.
+/// key that came twice and a stub key carrying an object or an array are
+/// no coordinates.
 fn kept_bytes(z: &[(&str, &Word, &SpanEntry)], s: &Spanned, p: &Proof) -> Option<Vec<u8>> {
     let mut names = std::collections::HashSet::with_capacity(z.len());
     for (k, _, _) in z {
         if !names.insert(*k) {
             return None;
         }
-    }
-    if z.iter().filter(|(k, _, _)| p.is_identity(k)).count() > 1 {
-        return None;
     }
     let mut kept: Vec<Vec<u8>> = Vec::new();
     for (k, w, e) in z {
