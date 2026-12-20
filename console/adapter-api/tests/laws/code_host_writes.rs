@@ -666,11 +666,7 @@ fn a_download_past_its_deadline_counts_no_request() {
     assert!(!into.is_empty(), "the bytes came through");
     // One whose deadline goes while its request is asked: the sink gives
     // the timeout, hands on nothing, and counts nothing.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let view = adapter.until(At::new(i64::try_from(now).unwrap() + 1));
+    let view = adapter.until(crate::blueprints::soon());
     let mut late = view.code_host_writes(&full(), C).unwrap();
     ends.lock().unwrap_or_else(|p| p.into_inner()).clear();
     let before = calls(&adapter);

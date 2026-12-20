@@ -1366,14 +1366,19 @@ fn the_parts_of_a_read_end_together() {
     assert!(got.iter().all(|e| *e == got[0]), "{got:?}");
 }
 
-/// A second from now, by the host's clock: the bound a slow call, which
-/// takes over one, will pass.
-fn soon() -> At {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    At::new(i64::try_from(now).unwrap() + 1)
+/// A second from now, by the host's clock, taken at the start of a fresh
+/// second: the bound a slow call, which takes over one, will pass, while
+/// what is asked at once begins before it, however late in its second the
+/// law began.
+pub(crate) fn soon() -> At {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    let late = now().subsec_nanos();
+    std::thread::sleep(std::time::Duration::from_nanos(u64::from(1_000_000_000 - late)));
+    At::new(i64::try_from(now().as_secs()).unwrap() + 1)
 }
 
 /// What a call at or past its deadline answers: never entered, so nothing
