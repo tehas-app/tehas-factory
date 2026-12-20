@@ -33,6 +33,7 @@ use tehas_core::plan::{
 use tehas_core::question;
 
 mod file;
+mod form;
 mod start;
 mod turn;
 
@@ -199,6 +200,7 @@ pub fn outcome(
                 t => text_of(t),
             };
             let (block, spec) = runner_block(&text_of(d.get("spec")));
+            let spec = form::without(&title, &spec);
             let mut draft = json!({"title": text_of(d.get("title")), "spec": spec});
             if let Some(block) = block {
                 draft["block"] = json!(block);

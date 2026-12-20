@@ -1165,6 +1165,14 @@ dispatcher's log says so.
    it, or in your own words to change the plan, and
    the next turn drafts it again. Every turn of a session works on the
    commit the session started on.
+
+   The planner opens each plan with a form of its own: the lines
+   `Descriptor:` and `Type:`, and a section `Prior context inventory` that
+   repeats the request and the briefs it was given. Tehas takes the form out
+   before it shows the plan. What the inventory holds from elsewhere stays,
+   and so does the rest of the plan. A plan whose form looks different, or
+   that has no criteria, is left as the planner wrote it, and the checks
+   below refuse it.
    - **Update this issue** makes the plan, exactly as shown, proposals
      included, the issue's title and text, and ends the session. No
      container runs for it. The bot's last comment says so and holds the

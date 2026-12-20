@@ -8,7 +8,9 @@
 //! factory wrote over a person's title (`EPIC: EPIC`); tehas #1015, #980 and
 //! #608 are the drafts offered on this repository's issues. The nessie draft
 //! keeps only the lines #1015 already quotes and tehas's own brief, as the rest
-//! of it is that repository's.
+//! of it is that repository's. The two of tehas-e2e-fixture#24 are whole: the
+//! console takes the planner's form out of them (`console/src/plan/form.rs`),
+//! and with the form in, the check refuses them like the others.
 
 use serde_json::json;
 use tehas_core::plan::checked;
@@ -75,6 +77,18 @@ fn every_real_draft_body_is_the_brief_echoed_back() {
     for (case, text, _) in DRAFTED {
         let refused = check_body(read(text).1).expect_err(case);
         assert_eq!(refused.reason, Reason::Briefed, "{case}");
+    }
+}
+
+#[test]
+fn a_whole_draft_is_refused_for_the_form_it_holds() {
+    for text in [
+        include_str!("drafts/e2e-fixture-24-1.drafted.md"),
+        include_str!("drafts/e2e-fixture-24-2.drafted.md"),
+    ] {
+        let (title, spec) = read(text);
+        let refused = checked(&json!({"title": title, "spec": spec})).expect_err(title);
+        assert_eq!(refused.reason, Reason::Briefed);
     }
 }
 

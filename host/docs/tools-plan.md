@@ -63,6 +63,13 @@ the dispatcher pre-checks the same function before it writes an `update` or
 credits a start, so a draft that says nothing of the issue asks instead: the
 console's `update` answer comes back with the question and no `update` key, and
 a draft the check refuses is never marked `clear`.
+Before that check the console takes the planner's own form out of a draft
+(`console/src/plan/form.rs`), so `draft.json`, the comment and the issue hold
+the plan without it: the lines `Descriptor:` and `Type:`, and in the `Prior
+context inventory` the lines that end in `[context param]`. A line from
+elsewhere stays there, and the descriptor stays as a sentence where the plan
+says it nowhere else. A draft that does not hold exactly that form, or holds
+no criteria, is checked as it came.
 What the dispatcher writes of a plan goes through the console's mask
 (`tehas_core::mask`) first: the issue's new title and body, the comment that
 ends the session and the comment on an issue a refine replaced. Tokens,
