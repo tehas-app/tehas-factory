@@ -2014,9 +2014,14 @@ fn owed_adapter_unit() -> Option<Vec<String>> {
             records.display()
         ),
     };
-    let step = crate::update::root::plugins(&tehas_home, &crate::account::name(), &|name| {
-        env::var(name).unwrap_or_default()
-    });
+    // The tree the step is worded for is the release the update installs
+    // and setup runs from, TEHAS_HOME's `current`: TEHAS_HOME itself holds
+    // no git, VERSION or COMMIT to name the version by.
+    let step = crate::update::root::plugins(
+        &tehas_home.join("current"),
+        &crate::account::name(),
+        &|name| env::var(name).unwrap_or_default(),
+    );
     Some(vec![
         format!("{missing}: {UNIT_OWED_WORDS}"),
         format!("Root's step:\n{step}"),
@@ -5310,6 +5315,18 @@ mod tests {
             lines[1].contains("bootstrap.sh plugins"),
             "the words are the command of root's step: {}",
             lines[1]
+        );
+        // The step is worded for the release TEHAS_HOME's `current`
+        // holds, as setup's own line words it: a printed placeholder of
+        // the version would fail as printed.
+        let current = home.join("tehas/current");
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("VERSION"), "v2.2.0\n").unwrap();
+        let (_, lines) = run(&home.join("tehas"));
+        let step = &lines.expect("the unit is still missing")[1];
+        assert!(
+            step.contains("--detach v2.2.0") && !step.contains("VERSION"),
+            "root's step checks out the installed release by its tag: {step}"
         );
         // The reverse of a second instance: TEHAS_HOME's libexec lacks
         // the program, ~/tehas/libexec has it, and the unit is owed.
