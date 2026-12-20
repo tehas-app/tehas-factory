@@ -24,6 +24,75 @@ pub struct Listed {
     pub state: String,
 }
 
+/// The end of a cycle that left its issue marked as running, from its line of
+/// history, with the park it put on record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    /// When it ended, in seconds.
+    pub at: i64,
+    /// Empty when the line names none, as the step and the cap are.
+    pub status: String,
+    pub step: String,
+    pub rc: Option<i64>,
+    pub cap: String,
+    /// A signal stopped it.
+    pub signalled: bool,
+    pub park: Option<Park>,
+    /// Its image gives a retry the comments.
+    pub comments: bool,
+}
+
+/// park-show's `.park`, or the store's failure.
+fn park_of(p: &Value) -> Result<Option<Park>, StoreErr> {
+    match p {
+        p if failed(p) => Err(StoreErr::parse(p)),
+        Value::Object(p) => Ok(Some(Park {
+            body_sha256: p
+                .get("body_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            reason: match p.get("reason") {
+                None => "null".to_string(),
+                Some(Value::String(r)) => r.clone(),
+                Some(r) => r.to_string(),
+            },
+            fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
+            question: match p.get("question") {
+                Some(Value::Number(x)) => Some(x.to_string()),
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            },
+            told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
+            raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
+        })),
+        _ => Ok(None),
+    }
+}
+
+/// The end of a cycle as the store holds it, for an issue that still carries
+/// the running mark. Err when the store could not say.
+fn ended_of(v: &Value) -> Result<Option<Ended>, ()> {
+    let end = v.get("end").unwrap_or(&Value::Null);
+    if failed(end) {
+        return Err(());
+    }
+    let Some(at) = end.get("at").and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let word = |k: &str| end.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Ok(Some(Ended {
+        at,
+        status: word("status"),
+        step: word("step"),
+        rc: end.get("rc").and_then(Value::as_i64),
+        cap: word("cap"),
+        signalled: end.get("signalled") == Some(&Value::Bool(true)),
+        park: park_of(v.get("park").unwrap_or(&Value::Null)).map_err(|_| ())?,
+        comments: v.get("comments") == Some(&Value::Bool(true)),
+    }))
+}
+
 /// What a poll reads of one issue when it decides about it.
 #[derive(Clone, Debug)]
 pub struct Issue {
@@ -49,6 +118,9 @@ pub struct Issue {
     /// word and exit status when it could not say. A park that is not an
     /// object is none.
     pub park: Option<Result<Option<Park>, StoreErr>>,
+    /// The end on record of the cycle that left it marked as running; None
+    /// when the poll did not ask.
+    pub ended: Option<Result<Option<Ended>, ()>>,
     /// The approval of its latest start (approval-view), Err when the
     /// store could not answer.
     pub approval: Option<Result<Option<Approval>, ()>>,
@@ -1683,30 +1755,8 @@ fn issue(v: &Value) -> Issue {
                     .collect()
             })
             .unwrap_or_default(),
-        park: v.get("park").map(|p| match p {
-            p if failed(p) => Err(StoreErr::parse(p)),
-            Value::Object(p) => Ok(Some(Park {
-                body_sha256: p
-                    .get("body_sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                reason: match p.get("reason") {
-                    None => "null".to_string(),
-                    Some(Value::String(r)) => r.clone(),
-                    Some(r) => r.to_string(),
-                },
-                fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
-                question: match p.get("question") {
-                    Some(Value::Number(x)) => Some(x.to_string()),
-                    Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                    _ => None,
-                },
-                told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
-                raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
-            })),
-            _ => Ok(None),
-        }),
+        park: v.get("park").map(park_of),
+        ended: v.get("ended").map(ended_of),
         approval: v.get("approval").map(|a| match a {
             Value::Null => Ok(None),
             a if failed(a) => Err(()),

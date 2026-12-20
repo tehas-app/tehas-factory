@@ -904,6 +904,15 @@ loses `tehas:running`. Once the cycle has not been heard from for two minutes,
 the poll also ends its record as `lost`, from when it was last heard from,
 and `tehas history` has its line.
 
+A cycle that ends while the adapter host is down, or does not answer in time,
+cannot reach its issue either, but its end goes on record: `tehas history` has
+its status, step and exit, and its log says that the issue was not told. The
+next poll that reads GitHub finds the issue still marked as running and tells it
+the end from that record: the status, the last step, the exit and the cap. When
+the cycle parked, the comment is the park's question, and an answer to it
+counts like any other. What the cycle's own report would have added, such as
+the handoff of pi-rukas, is in the run log that the comment names.
+
 An answer counts only from an allowed labeller, and only while the issue is
 parked and open: it carries `needs-human-attention` and neither
 `tehas:running` nor `tehas:awaiting-merge`. It is used once. The poll first

@@ -21,6 +21,7 @@ use tehas_core::kinds::Kind;
 
 mod action;
 mod clean;
+mod ended;
 mod epic;
 mod flow;
 pub mod known;

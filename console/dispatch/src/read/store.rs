@@ -563,6 +563,24 @@ pub fn history(calls: &mut Calls, n: u64) -> Value {
     }
 }
 
+/// The newest line of issue `n`'s cycles, when a cycle's report wrote it:
+/// null for none, the failure when the store could not say.
+pub fn last_end(calls: &mut Calls, n: u64) -> Value {
+    match calls.store(&Verb::HistoryCycles {
+        issue: Some(n),
+        how: None,
+    }) {
+        Ok(v) => v
+            .get("rows")
+            .and_then(Value::as_array)
+            .and_then(|a| a.last())
+            .filter(|r| r.get("reported") != Some(&json!(false)))
+            .cloned()
+            .unwrap_or(Value::Null),
+        Err(e) => e,
+    }
+}
+
 /// The issues with a refresh in their history.
 pub fn refreshed(calls: &mut Calls) -> Value {
     match calls.store(&Verb::HistoryCycles {

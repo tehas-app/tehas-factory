@@ -60,6 +60,16 @@ pub enum Action {
         body: Option<String>,
         offers: String,
     },
+    /// The question of a cycle that parked and could not ask it: `body`
+    /// posted and recorded with `offers`, and the marks of a park put on in
+    /// place of the running one, which comes off last. `first` is the line
+    /// logged once a read says the running mark is still there.
+    ParkAsk {
+        issue: u64,
+        first: String,
+        body: String,
+        offers: String,
+    },
     /// The question `id` on record of `issue`, whose sum is of before T4.7,
     /// takes `sum`, the sum of its visible text, when `posted`, the sum of
     /// its comment as read now, is the sum on record; else no sum
@@ -167,6 +177,7 @@ impl Action {
             | Action::Say { issue, .. }
             | Action::AnswerDrop { issue, .. }
             | Action::Reask { issue, .. }
+            | Action::ParkAsk { issue, .. }
             | Action::Adopt { issue, .. }
             | Action::PlanNote { issue, .. }
             | Action::Quiet { issue, .. }
@@ -518,6 +529,17 @@ impl From<&Action> for Value {
                 put("body", json!(body));
                 put("offers", json!(offers));
                 put("unlabel", json!(unlabel));
+            }
+            Action::ParkAsk {
+                issue,
+                first,
+                body,
+                offers,
+            } => {
+                put("park_ask", json!(issue));
+                put("first", json!(first));
+                put("body", json!(body));
+                put("offers", json!(offers));
             }
             Action::Adopt {
                 issue,

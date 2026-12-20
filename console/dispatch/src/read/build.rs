@@ -525,6 +525,17 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             .collect();
         s["lost"] = Value::Array(lost);
     }
+    // The open issues marked running with no cycle on this host and no open
+    // record: the cycle ended and the mark stayed. What the store holds of
+    // its end is read below. Records that could not be read name none.
+    let ended: Vec<u64> = records.as_ref().map_or(Vec::new(), |r| {
+        q.open
+            .iter()
+            .filter(|o| has(&o.labels, github::RUNNING) && !locks.contains(&o.number))
+            .filter(|o| !r.iter().any(|x| x["issue"].as_u64() == Some(o.number)))
+            .map(|o| o.number)
+            .collect()
+    });
     if !locks.is_empty() {
         // The earliest start of a running cycle: a change of one opened
         // since, so updated since then.
@@ -682,6 +693,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         &mut per_issue,
         lean.iter().copied().map(store::Read::Approval),
     );
+    want(&mut per_issue, ended.iter().copied().map(store::Read::Park));
     // One run of the store answers all of them, and the answers are read below
     // as the single calls were read. A poll that ends at the pause below pays
     // this batch for the refresh reads above the pause and nothing else: the
@@ -689,6 +701,13 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let mut asked = store::Asked::empty();
     store::gather(calls, &mut asked, &per_issue);
 
+    for n in ended {
+        entry(&mut issues, n)["ended"] = json!({
+            "end": store::last_end(calls, n),
+            "park": store::park(&asked, n),
+            "comments": host::gives_comments(home, n),
+        });
+    }
     for n in &from {
         let (_, current) = store::approval(&asked, *n);
         entry(&mut issues, *n)["current"] = current;

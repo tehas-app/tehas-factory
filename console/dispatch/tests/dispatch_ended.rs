@@ -1,0 +1,150 @@
+//! A cycle whose end is on record and whose issue was never told, as when the
+//! adapter host was down as it ended: the issue still carries the running
+//! mark. The poll tells it the end from the store's record, and asks the
+//! question of its park.
+
+mod common;
+
+use common::*;
+use serde_json::json;
+use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp, World as Site};
+use tehas_ports::{At, Happened, Mark, State};
+
+const RUNNING: Mark = Mark::State(State::Running);
+const ATTENTION: Mark = Mark::State(State::NeedsPerson);
+const QUESTION: Mark = Mark::State(State::Question);
+
+/// What the poll says where it knows no end.
+const UNKNOWN: &str = "or never started";
+
+/// #8 open and marked as running since `ago` seconds.
+fn site(ago: i64) -> Site {
+    let since = At::new(tehas_core::time::now() - ago);
+    default_world().ticket(8, |t| {
+        t.title("Eight").text("Words.").mark(RUNNING).event(
+            Happened::Marked(RUNNING),
+            Some("tehas-bot"),
+            Some(since),
+        )
+    })
+}
+
+/// #8's cycle on record as ended, parked on its cap with no question.
+fn parked_end(w: &World) {
+    w.t_ended(
+        8,
+        "alice",
+        "approved",
+        &[
+            "--step",
+            "develop",
+            "--rc",
+            "30",
+            "--cap",
+            "verify-failed:develop",
+            "--parked",
+        ],
+    );
+    w.t_park(8, "verify-failed:develop", "-", &["--step", "develop"]);
+}
+
+#[test]
+fn a_parked_end_the_issue_was_not_told_is_told_with_its_question() {
+    let w = World::new("ended-parked");
+    parked_end(&w);
+    let s = w.serve(site(600));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
+    let notes = s.notes_on(8);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    has(
+        &notes[0],
+        "Tehas cycle ended: status `failed`, last step `develop`, exit 30, cap `verify-failed:develop`.",
+    );
+    has(&notes[0], tehas_core::question::ASK_PARK);
+    lacks(&notes[0], UNKNOWN);
+    // The question is the one on record: an answer to it counts.
+    let id = w.park_q(8);
+    assert_ne!(id, "none");
+    let q = w.row(&["question-known", "8", "--id", &id]);
+    assert_eq!(json!([q["known"], q["answered"]]), json!([true, false]));
+    // Told once: the next poll has nothing to add.
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(s.notes_on(8).len(), 1, "{}", r.out);
+    assert_eq!(w.park_q(8), id);
+}
+
+#[test]
+fn a_question_the_site_did_not_take_is_asked_by_the_next_poll() {
+    let w = World::new("ended-again");
+    parked_end(&w);
+    let refused = Fault::Refused(tehas_ports::Refusal::Invalid);
+    let note = Op::Tickets(TicketsOp::Note);
+    let s = w.serve_with(site(600), |f: Faulty<_>| f.on(note, refused).times(1));
+    let r = w.poll();
+    has(&r.out, "the next poll tries again");
+    // A person sees the park, and the running mark keeps the question owed.
+    assert_eq!(s.marks_of(8), [RUNNING, ATTENTION], "{}", r.out);
+    assert_eq!(w.park_q(8), "none");
+    let r = w.poll();
+    assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
+    assert_eq!(s.notes_on(8).len(), 1, "{}", r.out);
+    assert_ne!(w.park_q(8), "none");
+}
+
+#[test]
+fn an_end_whose_question_stands_gets_its_marks_and_no_second_comment() {
+    let w = World::new("ended-asked");
+    parked_end(&w);
+    w.store_ok(&["question-asked", "8", "--id", "4001", "--kind", "park"]);
+    let s = w.serve(site(600));
+    let r = w.poll();
+    assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
+    assert_eq!(s.notes_on(8), Vec::<String>::new());
+    assert_eq!(w.park_q(8), "4001");
+}
+
+#[test]
+fn a_merged_end_with_no_park_is_told_as_merged() {
+    let w = World::new("ended-merged");
+    w.t_ended(8, "alice", "approved", &["--status", "merged", "--rc", "0"]);
+    let s = w.serve(site(600));
+    let r = w.poll();
+    assert_eq!(s.marks_of(8), [ATTENTION], "{}", r.out);
+    let notes = s.notes_on(8);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    has(&notes[0], "Tehas cycle ended: status `merged`");
+    lacks(&notes[0], UNKNOWN);
+}
+
+/// The end of an earlier cycle says nothing of a start that came after it.
+#[test]
+fn an_end_from_before_the_running_mark_is_not_told_as_its_own() {
+    let w = World::new("ended-earlier");
+    parked_end(&w);
+    let s = w.serve(site(-3600));
+    let r = w.poll();
+    assert_eq!(s.marks_of(8), [ATTENTION], "{}", r.out);
+    let notes = s.notes_on(8);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    has(&notes[0], UNKNOWN);
+    assert_eq!(w.park_q(8), "none");
+}
+
+#[test]
+fn an_end_the_store_cannot_say_waits_for_the_next_poll() {
+    let w = World::new("ended-unread");
+    parked_end(&w);
+    let s = w.serve(site(600));
+    w.store_answers(
+        "history-show 8",
+        1,
+        "busy history-show: database is locked",
+        0,
+    );
+    let r = w.poll();
+    has(&r.out, "skip #8: how its cycle ended could not be read");
+    assert_eq!(s.writes_on(8), [], "{}", r.out);
+}
