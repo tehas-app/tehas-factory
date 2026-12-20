@@ -157,14 +157,15 @@ fn look(read: &mut dyn Blueprints, title: &str, line: &str) -> Look {
 }
 
 /// The titles that hold the words of `title`, the caller comparing each whole.
-/// The site's search may refuse a word with a sign or an accented letter, and
-/// more words than it has room for: only the plain words are asked, and half
-/// of them again while it refuses. Fewer words find more, never less. A title
-/// with no plain word is asked as it stands.
+/// The whole title is asked first. The site's search may refuse a word with a
+/// sign or an accented letter, and more words than it has room for: only then
+/// are the plain words asked, and half of them again while it refuses. Fewer
+/// words find more, never less.
 fn search(read: &mut dyn Blueprints, title: &str, first: NonZeroU32) -> Got<Took<BlueprintHit>> {
+    let whole = read.search(title, Within::Titles, None, first);
     let mut words = plain_words(title);
-    if words.is_empty() {
-        return read.search(title, Within::Titles, None, first);
+    if !matches!(whole, Err(Outcome::Refused(Refusal::Invalid))) || words.is_empty() {
+        return whole;
     }
     loop {
         match read.search(&words.join(" "), Within::Titles, None, first) {
@@ -356,6 +357,28 @@ mod tests {
         assert!(link.as_str().ends_with("/9"), "{}", link.as_str());
         assert_eq!(site.calls(Op::Blueprints(BlueprintsOp::Search)), 2);
         assert_eq!(site.calls(Op::Blueprints(BlueprintsOp::Open)), 0);
+    }
+
+    /// A title the search takes whole is asked whole: its plain words alone
+    /// would find more titles than one look reads.
+    #[test]
+    fn a_title_the_search_takes_is_asked_whole() {
+        let title = "Add `--json` to status";
+        let k = keep("whole-title");
+        let draft = serde_json::json!({"shown": {"title": title, "body": spec()}});
+        fs::write(k.join("draft.json"), draft.to_string()).unwrap();
+        fs::write(k.join(FILING), SESSION).unwrap();
+        let w = (0..21).fold(world(), |w, n| {
+            w.blueprint(10 + n, |b| {
+                b.title(&format!("Add item {n} to status")).body(&spec())
+            })
+        });
+        let w = w.blueprint(40, |b| b.title(title).body(&spec()));
+        let site = FakeSite::new(&w);
+        let Filed::At { link, .. } = file_on(&site, k.path()) else {
+            panic!("not found");
+        };
+        assert!(link.as_str().ends_with("/40"), "{}", link.as_str());
     }
 
     /// A person's copy of the plan, its line in it, is not the factory's
