@@ -1,176 +1,15 @@
-//! The issue feed: the rules a reader of marked issues keeps, and which
-//! links of their texts an allowed account wrote. Authorisation is the
-//! account, not the mark (AGENTS.md rule 5).
+//! The issue feed: which links of an issue's texts an allowed account wrote.
+//! Authorisation is the account, not the mark (AGENTS.md rule 5).
 //!
-//!   which list     A list that names the bot is refused: an account in a
-//!                  cycle labels as the bot.
-//!   which label    The label that carries the name must be the one
-//!                  `tehas labels` pinned: a label renamed to it would bring
-//!                  its old applications along.
 //!   which links    Only links the site lists as its own files, in the issue
 //!                  text and its comments, written by an allowed account and
 //!                  last edited by none outside the list, on a line that is
 //!                  no quote. With zips on, a `Zip: <link> sha256:<hex>`
 //!                  line names a zip.
 //!
-//! Every call to GitHub goes through a [`GhRunner`]. Nothing here writes.
+//! Nothing here asks a site or writes.
 
-use crate::forge::GhRunner;
 use serde_json::Value;
-use std::path::Path;
-
-/// Whole logins, split by spaces, in any ASCII case. An empty name is nobody.
-pub fn allowed(who: &str, list: &str) -> bool {
-    crate::events::allowed_in(list, who)
-}
-
-/// The refusal of an allowed list that names the bot, by its login or its
-/// account. None when it does not.
-pub fn bot_refusal(bot: &str, list: &str) -> Option<String> {
-    (allowed(bot, list) || allowed(crate::accounts::account(bot), list)).then(|| {
-        format!(
-            "ERROR: the bot account {bot} is in TEHAS_ALLOWED_LABELERS; the bot never authorises work"
-        )
-    })
-}
-
-/// The line of a pass whose list of open tickets could not be read. `why` is
-/// gh's reason from the runner's fixed list, or empty for an answer that was
-/// not a list.
-pub fn unlisted(why: &str) -> String {
-    let what = if why.is_empty() {
-        "GitHub's answer was not a list of issues".to_string()
-    } else {
-        format!("gh: {}", why.trim_start_matches(": "))
-    };
-    format!("the open tickets could not be read ({what}), nothing built or removed")
-}
-
-pub fn unread(n: u64, typed: bool) -> String {
-    let what = if typed { "type" } else { "label" };
-    format!("#{n}: its {what} events could not be read, nothing built or removed")
-}
-
-/// The node id of GitHub's answer for one label. None when it names none.
-pub fn node_id(answer: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(answer).ok()?;
-    let id = v["node_id"].as_str()?;
-    (!id.is_empty()).then(|| id.to_string())
-}
-
-/// Why no application of `label` counts, or None when the label that carries
-/// the name is the pinned one. `stage` is what the mark puts an issue at.
-pub fn refusal(label: &str, stage: &str, pin: Option<&str>, id: &str) -> Option<String> {
-    let file = crate::label_pins::FILE;
-    match pin {
-        Some(p) if p == id => None,
-        Some(p) => Some(format!(
-            "refused: the label {label} is not the one pinned in {file} (pinned {p}, now {id}): no ticket is at {stage}"
-        )),
-        None => Some(format!(
-            "refused: the label {label} ({id}) has no pin in {file}: no ticket is at {stage} until a person pins it (see tehas labels)"
-        )),
-    }
-}
-
-/// The label's refusal as [`refusal`] says it, read from GitHub and the pins
-/// of `home`, and a refusal when the pins cannot be read. Err with the line
-/// when the label could not be read.
-pub fn pin_refusal(
-    gh: &mut dyn GhRunner,
-    home: &Path,
-    repo: &str,
-    label: &str,
-    stage: &str,
-) -> Result<Option<String>, String> {
-    let path = format!("repos/{repo}/labels/{label}");
-    let Some(id) = gh.run(&["api", &path]).ok().and_then(|a| node_id(&a)) else {
-        return Err(format!(
-            "the label {label} could not be read, nothing built or removed"
-        ));
-    };
-    let pins = match crate::label_pins::load(home) {
-        Ok(r) => r.pins(),
-        Err(u) => return Ok(Some(format!("refused: {u}"))),
-    };
-    Ok(refusal(
-        label,
-        stage,
-        pins.get(label).map(String::as_str),
-        &id,
-    ))
-}
-
-pub fn denied(label: &str, n: u64, who: &str, kind: Option<&str>) -> String {
-    let who = if who.is_empty() { "unknown" } else { who };
-    match kind {
-        Some(t) => format!("#{n}: the issue type {t} was set by '{who}', not an allowed account"),
-        None => format!("#{n}: {label} was applied by '{who}', not an allowed account"),
-    }
-}
-
-/// The tickets of GitHub's list, newest first. None when it is no list. A pull
-/// request is no ticket, nor is a row without a number or a title. Nothing in
-/// core calls this yet: it is kept for the lab plugin's `issues:` grant, the
-/// host-side reading of labelled issues (the plugin-lab spec, "Kept in T14";
-/// `console/xtask/tests/kept_for_plugins.rs` holds the rule).
-pub fn tickets(answer: &str) -> Option<Vec<Value>> {
-    let Value::Array(rows) = serde_json::from_str(answer).ok()? else {
-        return None;
-    };
-    let mut found: Vec<Value> = rows
-        .iter()
-        .filter(|row| row["pull_request"].is_null())
-        .filter_map(|row| {
-            let title: String = row["title"].as_str()?.chars().take(180).collect();
-            Some(serde_json::json!({
-                "number": row["number"].as_u64()?,
-                "title": title,
-                "url": row["html_url"],
-                "author": row["user"]["login"],
-                "updatedAt": row["updated_at"],
-            }))
-        })
-        .collect();
-    found.sort_by_key(|row| std::cmp::Reverse(row["number"].as_i64().unwrap_or(0)));
-    Some(found)
-}
-
-/// An account as the texts read asks for it: its login and its user id, so the
-/// login can be vouched for.
-pub const WHO: &str = "login ...on User { databaseId } ...on Bot { databaseId }";
-
-/// The issue as the GraphQL read answers it: its `body`, its `author` and
-/// `editor`, and its first hundred comments under `comments.nodes`, each with
-/// its `author` and `editor` and the logins vouched by [`crate::accounts`].
-/// None when GitHub does not answer with the issue. Nothing in core calls this
-/// yet: it is kept for the lab plugin's `issues:` grant, whose feed reads the
-/// issue this way (the plugin-lab spec, "Kept in T14").
-pub fn texts(repo: &str, gh: &mut dyn GhRunner, n: u64) -> Option<Value> {
-    let (owner, name) = repo.split_once('/')?;
-    let query = format!(
-        "query($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ issue(number: $number) {{ body author {{ {WHO} }} editor {{ {WHO} }} comments(first: 100) {{ nodes {{ body author {{ {WHO} }} editor {{ {WHO} }} }} }} }} }} }}"
-    );
-    let answer = gh
-        .run(&[
-            "api",
-            "graphql",
-            "-F",
-            &format!("owner={owner}"),
-            "-F",
-            &format!("name={name}"),
-            "-F",
-            &format!("number={n}"),
-            "-f",
-            &format!("query={query}"),
-        ])
-        .ok()?;
-    let mut v: Value = serde_json::from_str(&answer).ok()?;
-    crate::accounts::vouch(&mut v);
-    v.pointer("/data/repository/issue")
-        .filter(|i| i.is_object())
-        .cloned()
-}
 
 /// The links of an issue to fetch, the zips it names by address, and how many
 /// came from outside.
@@ -225,8 +64,8 @@ impl Refs {
     }
 }
 
-/// The links of one issue, from the issue as [`texts`] answers it: its body
-/// and its comments, each with its author and its last editor, the logins
+/// The links of one issue: its body and its comments under
+/// `comments.nodes`, each with its author and its last editor, the logins
 /// vouched. A link is fetched when an allowed account wrote the text, nobody
 /// off the list edited it last, and the line is no quote: a quote reply
 /// carries someone else's words. Any other link is only counted. With `zips`,
@@ -301,20 +140,14 @@ fn login_of(text: &Value, key: &str) -> String {
 }
 
 #[cfg(test)]
-mod feed_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-
-    const LABEL: &str = crate::kinds::Kind::Improvement.label();
-    const STAGE: &str = "the marked stage";
 
     fn alice(who: &str) -> bool {
         who == "alice"
     }
 
-    /// An issue as [`texts`] answers it: its body and its comments under
+    /// An issue as [`refs`] reads it: its body and its comments under
     /// `comments.nodes`, each with its `author` and, when edited, its
     /// `editor`, the logins vouched: the shape the lab plugin's `issues:`
     /// feed reads.
@@ -610,91 +443,5 @@ mod tests {
         // The unlisted link is no file of the site: neither fetched nor a
         // file of someone else either.
         assert_eq!(got.outside, 0);
-    }
-
-    #[test]
-    fn the_allowed_list_is_whole_logins_in_any_ascii_case() {
-        assert!(allowed("alice", "alice bob"));
-        assert!(allowed("bob", "alice bob"));
-        assert!(!allowed("ali", "alice bob"));
-        assert!(allowed("Alice", "alice bob"));
-    }
-
-    #[test]
-    fn only_the_pinned_label_puts_a_ticket_at_the_stage() {
-        assert_eq!(refusal(LABEL, STAGE, Some("LA_p"), "LA_p"), None);
-        assert_eq!(
-            refusal(LABEL, STAGE, Some("LA_p"), "LA_bug").unwrap(),
-            format!("refused: the label {LABEL} is not the one pinned in state/labels (pinned LA_p, now LA_bug): no ticket is at {STAGE}")
-        );
-        assert!(refusal(LABEL, STAGE, None, "LA_p")
-            .unwrap()
-            .starts_with(&format!(
-                "refused: the label {LABEL} (LA_p) has no pin in state/labels"
-            )));
-    }
-
-    #[test]
-    fn a_label_answer_names_its_node_id_or_none() {
-        assert_eq!(
-            node_id(&format!(r#"{{"name":"{LABEL}","node_id":"LA_p"}}"#)),
-            Some("LA_p".to_string())
-        );
-        for bad in [
-            r#"{"node_id":""}"#,
-            r#"{"message":"Not Found"}"#,
-            "[]",
-            "no json",
-        ] {
-            assert_eq!(node_id(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn the_denied_line_names_the_account_or_says_unknown() {
-        assert_eq!(
-            denied(LABEL, 7, "mallory", None),
-            format!("#7: {LABEL} was applied by 'mallory', not an allowed account")
-        );
-        assert_eq!(
-            denied(LABEL, 7, "", None),
-            format!("#7: {LABEL} was applied by 'unknown', not an allowed account")
-        );
-        assert_eq!(
-            denied(LABEL, 7, "mallory", Some("Prototype")),
-            "#7: the issue type Prototype was set by 'mallory', not an allowed account"
-        );
-    }
-
-    #[test]
-    fn the_list_is_issues_newest_first_and_nothing_else() {
-        assert!(tickets("{\"message\":\"Bad credentials\"}").is_none());
-        assert!(tickets("nope").is_none());
-        let got = tickets(
-            r#"[{"number":3,"title":"c","body":null,"user":{"login":"a"}},
-                {"number":11,"title":"a"},
-                {"number":4,"title":"pull","pull_request":{}},
-                {"number":5,"title":null},
-                {"title":"no number"}]"#,
-        )
-        .unwrap();
-        let numbers: Vec<i64> = got
-            .iter()
-            .map(|row| row["number"].as_i64().unwrap_or(0))
-            .collect();
-        assert_eq!(numbers, [11, 3]);
-        assert_eq!(got[1]["author"], "a");
-        let long = format!("[{{\"number\":1,\"title\":\"{}\"}}]", "ä".repeat(200));
-        let cut = tickets(&long).unwrap();
-        assert_eq!(cut[0]["title"].as_str().unwrap().chars().count(), 180);
-    }
-
-    #[test]
-    fn a_list_that_could_not_be_read_says_why() {
-        assert_eq!(
-            unlisted(": HTTP 401"),
-            "the open tickets could not be read (gh: HTTP 401), nothing built or removed"
-        );
-        assert!(unlisted("").contains("not a list of issues"));
     }
 }
