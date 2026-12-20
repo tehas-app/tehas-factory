@@ -38,6 +38,7 @@ use tehas_ports as p;
 use crate::caller::{Connection, Down, End, StreamBound, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
 use crate::lend::{handle_item, links_item, person_item, Book};
+use crate::names::{For, Names, Resolved};
 use crate::sockets::{self, Port, Socket};
 use crate::typed::{decode, encode};
 
@@ -123,10 +124,12 @@ struct Confirmed {
     on: Option<u64>,
 }
 
-/// One view: the shared connection and the deadline `Site::until` set.
+/// One view: the shared connection, the deadline `Site::until` set, and
+/// the lender's addresses for the calls that end by it.
 struct SiteView {
     inner: Arc<Inner>,
     until: Option<p::At>,
+    names: Names,
 }
 
 /// What the caller brings to one `over`: the addresses the lender
@@ -149,7 +152,7 @@ impl SiteView {
         // The lender's slow work goes first, as the links do: a resolver
         // that keeps a call waiting holds no other call, and ages no
         // connection, from behind the connection's lock.
-        let resolved = self.stamp_resolved();
+        let resolved = self.stamp_resolved(For::Call);
         let mut link = self.link();
         self.over(
             &mut link,
@@ -165,11 +168,15 @@ impl SiteView {
     }
 
     /// The lender's addresses for one call, asked before the call takes
-    /// the connection's lock, with the time the call's deadline leaves.
-    fn stamp_resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
-        match &self.inner.keys {
-            Some(keys) => keys.resolved(self.stamp_wait()),
-            None => Vec::new(),
+    /// the connection's lock, with the time the call's deadline leaves. A
+    /// view with a deadline asks once for its handles and its call, since
+    /// the asking takes the call's own time (`names`); a view with none
+    /// lives as long as the program, and asks at each call.
+    fn stamp_resolved(&self, what: For) -> Resolved {
+        match (&self.inner.keys, self.until) {
+            (None, _) => Vec::new(),
+            (Some(keys), None) => keys.resolved(None),
+            (Some(keys), Some(_)) => self.names.of(keys.as_ref(), what, self.stamp_wait()),
         }
     }
 
@@ -635,6 +642,16 @@ pub trait Lender: Send + Sync {
     fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
         Vec::new()
     }
+    /// The addresses of the names that `got`, an earlier answer of this
+    /// lender, has none of, asked as `resolved` asks; nothing is asked
+    /// where it has them all. A lender of one name asks where it has none.
+    fn missing(&self, got: &Resolved, within: Option<Duration>) -> Resolved {
+        if got.is_empty() {
+            self.resolved(within)
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 /// Where a caller takes the links each board call carries (10.2): the
@@ -792,6 +809,7 @@ impl AdapterSite {
                     later: Mutex::new(Vec::new()),
                 }),
                 until: None,
+                names: Names::default(),
             }),
         })
     }
@@ -817,7 +835,7 @@ impl AdapterSite {
         };
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let links = self.view.links_for(port)?;
-        let resolved = self.view.stamp_resolved();
+        let resolved = self.view.stamp_resolved(For::Handle);
         let opened = {
             let mut link = self.view.link();
             self.view.open_on(
@@ -1036,6 +1054,7 @@ impl p::Site for AdapterSite {
             view: Arc::new(SiteView {
                 inner: self.view.inner.clone(),
                 until: Some(until),
+                names: Names::default(),
             }),
         })
     }
@@ -1076,7 +1095,7 @@ impl Remote {
         bound: Option<StreamBound<'_>>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         let links = self.view.links_for(self.port)?;
-        let resolved = self.view.stamp_resolved();
+        let resolved = self.view.stamp_resolved(For::Call);
         let mut link = self.view.link();
         let on = if held {
             self.confirm(&mut link, &resolved)?
@@ -1276,7 +1295,7 @@ impl Remote {
     ) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         {
-            let resolved = self.view.stamp_resolved();
+            let resolved = self.view.stamp_resolved(For::Call);
             let mut link = self.view.link();
             self.confirm(&mut link, &resolved)?;
         }
@@ -1914,6 +1933,7 @@ mod tests {
                 later: Mutex::new(Vec::new()),
             }),
             until: None,
+            names: Names::default(),
         }
     }
 
