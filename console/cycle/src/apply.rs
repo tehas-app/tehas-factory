@@ -1452,7 +1452,7 @@ mod tests {
         fs::create_dir_all(home.cycles_dir()).unwrap();
         fs::create_dir_all(home.state_dir()).unwrap();
         tehas_core::testing::write_exe(
-            &d.join("libexec/store"),
+            d.join("libexec/store"),
             "#!/bin/sh\ncase $1 in\n  poll-begin) echo '{\"api\":1,\"ok\":true,\"at\":100}' ;;\n  cycle-show) echo '{\"api\":1,\"ok\":true,\"cycle\":null}' ;;\n  approval-current) echo '{\"api\":1,\"ok\":true,\"current\":null}' ;;\n  history-show) echo '{\"api\":1,\"ok\":true,\"rows\":[]}' ;;\n  *) echo \"{\\\"api\\\":1,\\\"verb\\\":\\\"$1\\\",\\\"ok\\\":true}\" ;;\nesac\n",
         )
         .unwrap();
