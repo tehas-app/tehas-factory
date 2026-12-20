@@ -567,7 +567,7 @@ pub fn history(calls: &mut Calls, n: u64) -> Value {
 
 /// The newest line of issue `n`'s cycles, when a cycle's report wrote it.
 /// None for none; Err when the store could not say, or a line does not read.
-pub fn last_end(calls: &mut Calls, n: u64) -> Result<Option<EndLine>, ()> {
+pub(super) fn last_end(calls: &mut Calls, n: u64) -> Result<Option<EndLine>, ()> {
     let said = calls
         .store(&Verb::HistoryCycles {
             issue: Some(n),
