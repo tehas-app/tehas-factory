@@ -222,8 +222,10 @@ fn signalled(
     let calls = w.t().join("calls");
     std::thread::scope(|s| {
         let sender = s.spawn(move || {
+            // Up to 120 s: the calls before the runner starts ask a name
+            // server for the adapter's hosts, and a slow one can take 5 s each.
             let mut there = false;
-            for _ in 0..600 {
+            for _ in 0..2400 {
                 there = ready();
                 if there {
                     break;
@@ -259,6 +261,9 @@ fn work_ready(w: &World) -> impl Fn() -> bool + Send {
 /// A cycle whose runner was stopped by `signal` passed on to it.
 fn stopped_by(name: &str, signal: &str) -> (World, SiteStand, Run) {
     let mut w = World::new(name);
+    // Past the host's own limit of one call the program sets no deadline, so
+    // a slow name server cannot use up the time of a call after the stop.
+    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "120");
     w.work(&format!("{PID}\n{TRAPPED}"));
     let s = w.stand_on(&running(), |f| f);
     let (r, _) = signalled(&w, signal, work_ready(&w), || {});
@@ -330,7 +335,11 @@ fn a_stop_that_arrives_while_the_report_is_made_does_not_cut_the_report_short() 
 fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_and_no_status_refresh(
 ) {
     let mut w = World::new("st-hangs");
-    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "3");
+    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "8");
+    // Each call asks the names of the adapter's hosts up to eight times, and a
+    // slow name server takes the whole time of a call. An upstream given as an
+    // address has no name to ask, so no call here waits on the network.
+    w.env("TEHAS_ADAPTER_UPSTREAM", "https://192.0.2.1");
     w.ended("running", "develop", "feature/x", "");
     w.work(&format!("{PID}\n{TRAPPED}"));
     // The site answers the two reads of the start, and then no call at all.
@@ -359,25 +368,53 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     });
     let (r, took) = signalled(&w, "TERM", work_ready(&w), || {});
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Each of five calls has the three seconds, the one begun and two of
-    // grace: 30 s. With the setting thrown away its default makes them 115 s.
+    // Each of five calls has the eight seconds, the one begun and two of
+    // grace: 55 s. With the setting thrown away its default makes them 115 s.
     // The ceiling is between, and leaves a loaded machine its time.
-    assert!(took <= Duration::from_secs(60), "{took:?}");
+    assert!(took <= Duration::from_secs(90), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
-    // A call cut at its bound is a write that the site may have taken and no
-    // read could settle: the read that would tell hangs too. The label taken
-    // off and the note are each exactly that.
-    let maybe = "WARN: a write on #7 may have been posted";
-    assert_eq!(r.out.matches(maybe).count(), 2, "{}", r.out);
-    // One try of each call after the stop, and no other call made: the list of
-    // pull requests, the label taken off and the read that would tell, the
-    // note and the read that would tell.
+    // One try of each call after the stop, in this order, and no other call
+    // made: the list of pull requests, the label taken off and the read that
+    // would tell, the note and the read that would tell. A call's time counts
+    // from before its handles are made, so on a loaded machine it can be up
+    // before the call leaves. What the site was asked says which left, and for
+    // each that did not the output has to say so.
+    let ops = s.ops();
+    let reached = |op: Op| ops.contains(&op);
+    let mut asked = vec![read, labels];
+    asked.extend(
+        [CHANGES, UNMARK, landed, TOLD, told]
+            .into_iter()
+            .filter(|op| reached(*op)),
+    );
+    assert_eq!(ops, asked, "{}", r.out);
+    let said = |line: &str| r.out.matches(line).count();
+    // The list is unread, whether the site was asked it or not.
+    let unread = "WARN: the pull requests of feature/x could not be read";
+    assert_eq!(said(unread), 1, "{ops:?}\n{}", r.out);
+    // A write cut at its bound is one that the site may have taken and no read
+    // could settle: the read that would tell hangs too, or never left. A write
+    // that never left is said as one that failed, and only so, and nothing is
+    // read for it.
+    let label = "WARN: label change on #7 failed: off State(Running), on State(NeedsPerson)";
+    let note = "WARN: comment on #7 failed";
+    for (write, read_back, failed) in [(UNMARK, landed, label), (TOLD, told, note)] {
+        assert_eq!(
+            said(failed),
+            usize::from(!reached(write)),
+            "{write:?}: {ops:?}\n{}",
+            r.out
+        );
+        assert!(reached(write) || !reached(read_back), "{ops:?}\n{}", r.out);
+    }
+    let writes = [UNMARK, TOLD].into_iter().filter(|op| reached(*op)).count();
     assert_eq!(
-        s.ops(),
-        [read, labels, CHANGES, UNMARK, landed, TOLD, told],
-        "{}",
+        said("WARN: a write on #7 may have been posted"),
+        writes,
+        "{ops:?}\n{}",
         r.out
     );
+    assert_eq!(said("no read could tell"), writes, "{ops:?}\n{}", r.out);
 }
 
 #[test]

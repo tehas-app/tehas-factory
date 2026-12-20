@@ -2693,7 +2693,8 @@ fn a_callers_token_is_kept_only_while_a_session_of_its_login_runs() {
     let d = Dev::new("caller-keep");
     let world = tehas_ports::fake::World::same_item().person("alice", "alice");
     let _s = d.w.serve(world.clone());
-    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // The law is not about the wait: it is long, so that a slow host keeps it.
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
     // No session of the login runs: the token has nowhere to be kept. The
     // person reads that none runs, the exit is 3, and no file stands
     // anywhere under dev/ or in the login's folder.
@@ -2829,7 +2830,8 @@ fn a_second_session_acting_as_a_login_is_refused_while_one_is_open() {
     let d = Dev::new("second-session");
     let _s =
         d.w.serve(tehas_ports::fake::World::same_item().person("alice", "alice"));
-    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // The law is not about the wait: it is long, so that a slow host keeps it.
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
     let held = d.open_as("alice");
     let r = d.dev(&["--disposable", "--login", "alice"]);
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -2851,7 +2853,8 @@ fn a_session_with_a_login_first_removes_what_sessions_killed_before_their_end_le
     let d = Dev::new("killed-left");
     let _s =
         d.w.serve(tehas_ports::fake::World::same_item().person("alice", "alice"));
-    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // The law is not about the wait: it is long, so that a slow host keeps it.
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
     // What a session killed before its end left in the one place: the
     // login's folder with its token, no one holding the login's lock.
     fs::create_dir_all(d.handed("alice")).unwrap();
@@ -3064,7 +3067,8 @@ fn a_killed_session_under_another_name_does_not_shadow_the_live_one() {
     let d = Dev::new("dead-name-shadow");
     let world = tehas_ports::fake::World::same_item().person("alice", "alice");
     let _s = d.w.serve(world.clone());
-    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // The law is not about the wait: it is long, so that a slow host keeps it.
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
     // Killed outright under name a: its state on the host and its login's
     // folder in the one place, no one holding the login's lock.
     fs::create_dir_all(d.devs.join("a.state")).unwrap();
@@ -3107,7 +3111,8 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
     let d = Dev::new("second-give");
     let world = tehas_ports::fake::World::same_item().person("alice", "alice");
     let _s = d.w.serve(world.clone());
-    d.w.env("TEHAS_DEV_TOKEN_WAIT", "8");
+    // The law is not about the wait: it is long, so that a slow host keeps it.
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
     // The stub container records its words and stands until the case lets
     // it go: the session is truly running when the second give comes. The
     // helper question of the start answers at once, as in every stub.

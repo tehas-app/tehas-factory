@@ -2546,7 +2546,9 @@ fn a_release_candidate_is_refused_while_the_red_list_holds_a_row() {
 fn the_fixture_proof_is_refused_with_the_reason_of_its_shape() {
     let digest = "a".repeat(64);
     let good = |day: &str| format!("fixture=plain\ndigest={digest}\nhost=gate\nday={day}\n");
-    assert!(proof_fault(Some(good("2026-01-01")), "2026-12-16").is_none());
+    for day in ["2026-01-01", "2026-12-15", "2026-12-16"] {
+        assert_eq!(proof_fault(Some(good(day)), "2026-12-16"), None, "{day}");
+    }
     says(
         &proof_fault(None, "2026-12-16").unwrap(),
         "riphub-neutral.proof",
@@ -2579,14 +2581,14 @@ fn the_fixture_proof_is_refused_with_the_reason_of_its_shape() {
         .unwrap(),
         "not 64 lowercase hex characters",
     );
-    says(
-        &proof_fault(Some(good("2026-12-16")), "2026-12-16").unwrap(),
-        "not a UTC day in the past",
-    );
-    says(
-        &proof_fault(Some(good("2999-01-01")), "2026-12-16").unwrap(),
-        "not a UTC day in the past",
-    );
+    for day in ["2026-12-17", "2999-01-01", "2026-1-01", "20261216", "today"] {
+        says(
+            &proof_fault(Some(good(day)), "2026-12-16").unwrap(),
+            &format!(
+                "the day in the fixture proof at the head is not a UTC day up to today: {day}"
+            ),
+        );
+    }
     says(
         &proof_fault(Some(good("2026-01-01") + "fixture=plain\n"), "2026-12-16").unwrap(),
         "names fixture on two lines",
