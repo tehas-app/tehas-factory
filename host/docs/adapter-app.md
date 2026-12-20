@@ -217,9 +217,15 @@ named stops every command with exit 78; take them out too.
 
 ## What tehas does with it
 
-- `tehasbot adapter-token` signs a short JSON Web Token with the key, exchanges
-  it for an installation token, and keeps that in `~/tehas/state/github/token`
-  (mode 600) until fewer than 10 minutes are left. Each mint holds the
+- `tehasbot adapter-token` asks the adapter host for a new token, on the
+  cycle's socket, and keeps it in `~/tehas/state/github/token` (mode 600)
+  until fewer than 10 minutes are left. The host asks GitHub, and the
+  command signs the short JSON Web Token with the key for that one call
+  alone. The answer must be for the scope and the repository asked, with
+  its end ahead, and for the project's id on record; otherwise the token
+  is dropped and nothing is kept. Only where no adapter host answers, as
+  on a host updated from 2.1 before its adapter host is set up, does the
+  command sign and exchange the token itself, as before. Each mint holds the
   project's id against the id on record in the state store: an answer that
   names the token's repository is held by that id; a narrowing's answer
   that names none is refused and kept by no hand; and the host's own bare
