@@ -7,7 +7,8 @@
 # carries them; the entry is the vetted one that stands beside the checkout,
 # the same bytes the hold read above. The laws of the readers on the staged
 # component run first, alone: the whole-address law, the law of a text's
-# files and the law of a ticket's marks. Each takes its component from
+# files, the law of a ticket's marks and the two laws of what an ask by
+# marks comes back with. Each takes its component from
 # TEHAS_PINWORLD_DIR the way the rig laws do and says SKIPPED by its name
 # when none stands, and a law that did not stand green by its name falls the
 # step, for a silent skip is a fault
@@ -41,6 +42,8 @@ TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
   host::plugin_laws_tests::the_published_component_names_a_whole_address_where_the_readers_look \
   host::plugin_laws_tests::the_staged_component_answers_a_texts_files_from_the_text_alone \
   host::plugin_laws_tests::the_published_component_answers_a_tickets_marks_over_the_whole_window \
+  host::plugin_laws_tests::the_published_component_narrows_the_open_work_by_marks_and_a_kind \
+  host::plugin_laws_tests::the_published_component_narrows_the_changes_by_marks_and_numbers \
   >"$laws" 2>&1
 rc=$?
 cat "$laws"
@@ -51,7 +54,9 @@ fi
 for law in \
   host::plugin_laws_tests::the_published_component_names_a_whole_address_where_the_readers_look \
   host::plugin_laws_tests::the_staged_component_answers_a_texts_files_from_the_text_alone \
-  host::plugin_laws_tests::the_published_component_answers_a_tickets_marks_over_the_whole_window; do
+  host::plugin_laws_tests::the_published_component_answers_a_tickets_marks_over_the_whole_window \
+  host::plugin_laws_tests::the_published_component_narrows_the_open_work_by_marks_and_a_kind \
+  host::plugin_laws_tests::the_published_component_narrows_the_changes_by_marks_and_numbers; do
   if ! grep -qE "PASS.*${law}[[:space:]]*$" "$laws"; then
     echo "the law of the readers did not run: it skipped, or it is absent: $law" >&2
     exit 1
@@ -126,4 +131,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the three laws of the readers, the eight laws of the rig, the twenty laws of the person rule and the law of the agent's write ran green on the staged release"
+echo "the five laws of the readers, the eight laws of the rig, the twenty laws of the person rule and the law of the agent's write ran green on the staged release"

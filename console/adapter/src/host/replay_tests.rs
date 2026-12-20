@@ -20,8 +20,8 @@ use std::str::FromStr;
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_ports::{
     At, Author, BlueprintNo, Blueprints, Board, BoardAsk, Branch, ChangeAsk, ChangeFilter,
-    ChangeNo, ChangeStates, CodeHost, Depth, Filter, HappenedKind, KeyText, Mark, Site, TicketKey,
-    Tickets, Window,
+    ChangeNo, ChangeStates, CodeHost, Depth, Filter, HappenedKind, KeyText, Mark, Site, State,
+    TicketKey, Tickets, Window,
 };
 
 use super::loaded_tests::{data, Seen};
@@ -58,7 +58,10 @@ const METHODS: [(&str, &[&str]); 20] = [
             "PullsByNumberViewer",
         ],
     ),
-    ("board.open_changes", &["BoardPulls", "BoardPullsFiles"]),
+    (
+        "board.open_changes",
+        &["BoardPulls", "BoardPullsFiles", "BoardOnePull"],
+    ),
     ("tickets.recent", &["IssueList"]),
     ("tickets.count", &["Repository"]),
     ("tickets.closed_since", &["ClosedSince"]),
@@ -544,6 +547,17 @@ fn asked(b: &mut dyn Board, f: ChangeFilter) {
     let _ = b.open_changes(&ask, bound(50));
 }
 
+/// The board's open change of number 3.
+fn board_by_number(b: &mut dyn Board) {
+    asked(
+        b,
+        open_and(ChangeFilter {
+            numbers: ChangeNo::new(3).into_iter().collect(),
+            ..ChangeFilter::default()
+        }),
+    );
+}
+
 /// The open changes of `f`, its states the open ones.
 fn open_and(f: ChangeFilter) -> ChangeFilter {
     ChangeFilter {
@@ -573,12 +587,13 @@ fn number(n: u64) -> TicketKey {
 /// by part before it enters (tehas-app/tehas-factory#5604). The marks a
 /// ticket filter carries and the author a board ask names narrow at the
 /// plugin after each page, so those calls send with the rest, as the
-/// polls of the round do; the marks a changes filter carries stay held
-/// in the shim, the plugin's carried reads refusing what they cannot do
-/// (tehas-app/tehas-factory#5608).
+/// polls of the round do, and so do two marks of a changes filter; one
+/// mark alone stays held in the shim, for the plugin leaves it to a word
+/// no call gives (tehas-app/tehas-factory#5608). A board ask of numbers
+/// rides the one change's question and never the list.
 #[test]
 fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
-    let cases: [(&str, &'static str, Port, bool); 20] = [
+    let cases: [(&str, &'static str, Port, bool); 22] = [
         (
             "number",
             "IssueEvents",
@@ -626,6 +641,12 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
             "PullsList",
             Port::CodeHost(|c| carrying(c, vec![Mark::Epic])),
             false,
+        ),
+        (
+            "two marks",
+            "PullsList",
+            Port::CodeHost(|c| carrying(c, vec![Mark::Epic, Mark::State(State::Running)])),
+            true,
         ),
         (
             "open",
@@ -716,18 +737,16 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
             false,
         ),
         (
-            "a board ask of numbers",
+            "a board ask of numbers, on the list",
             "BoardPulls",
-            Port::Board(|b| {
-                asked(
-                    b,
-                    open_and(ChangeFilter {
-                        numbers: ChangeNo::new(3).into_iter().collect(),
-                        ..ChangeFilter::default()
-                    }),
-                )
-            }),
+            Port::Board(board_by_number),
             false,
+        ),
+        (
+            "a board ask of numbers",
+            "BoardOnePull",
+            Port::Board(board_by_number),
+            true,
         ),
         (
             "a history of no kind",
@@ -1085,13 +1104,19 @@ fn closed_work(b: &mut dyn Board, filter: Filter) {
     let _ = b.closed_work(&board_of(filter), At::new(JAN_3), bound(50));
 }
 
+/// Ticket 7 as the board holds it, of `filter`.
+fn work_item(b: &mut dyn Board, filter: Filter) {
+    let _ = b.work_item(&number(7), &board_of(filter));
+}
+
 /// The open work asked by marks or a kind leaves the host on the shipped
 /// table, where the plugin narrows by them after its pages. A filter it
-/// would answer past sends nothing, and the closed tickets asked by a
-/// mark, which the plugin does not narrow, send nothing either.
+/// would answer past sends nothing, and the closed tickets and the one
+/// ticket asked by a mark or a kind, which the plugin does not narrow,
+/// send nothing either.
 #[test]
 fn the_open_work_by_marks_leaves_the_host_and_a_blocker_holds_it() {
-    let cases: [(&str, &'static str, Port, bool); 8] = [
+    let cases: [(&str, &'static str, Port, bool); 11] = [
         (
             "no filter",
             "OpenWork",
@@ -1170,6 +1195,32 @@ fn the_open_work_by_marks_leaves_the_host_and_a_blocker_holds_it() {
             "the closed tickets by a mark",
             "ClosedSince",
             Port::Board(|b| closed_work(b, epics())),
+            false,
+        ),
+        (
+            "one ticket",
+            "Repository",
+            Port::Board(|b| work_item(b, Filter::default())),
+            true,
+        ),
+        (
+            "one ticket by a mark",
+            "Repository",
+            Port::Board(|b| work_item(b, epics())),
+            false,
+        ),
+        (
+            "one ticket by a kind",
+            "Repository",
+            Port::Board(|b| {
+                work_item(
+                    b,
+                    Filter {
+                        kind: Some(tehas_ports::Kind::Task),
+                        ..Filter::default()
+                    },
+                )
+            }),
             false,
         ),
     ];

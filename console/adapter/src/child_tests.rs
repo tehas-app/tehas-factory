@@ -378,3 +378,21 @@ fn the_child_ends_when_its_caller_does() {
         "the child also ends after its own bound, whatever the caller does"
     );
 }
+
+/// The child takes its folder away whole, and one that is gone already is
+/// no failure: the name may be another child's by then. What will not go
+/// is told by its name.
+#[test]
+fn a_folder_that_is_gone_is_taken_away_and_one_that_stays_is_told() {
+    let dir = temp();
+    bind_folders(&dir, &[repo("a/b")], Socket::Console).expect("the child binds");
+    assert_eq!(take_away(&dir), Ok(()));
+    assert!(!dir.exists(), "the folder went with all in it");
+    assert_eq!(take_away(&dir), Ok(()), "not there is gone");
+    let home = temp();
+    let file = home.join("no-folder");
+    fs::write(&file, b"").expect("a file stands");
+    let why = take_away(&file).expect_err("a file is no folder to take away");
+    assert!(why.contains(&file.display().to_string()), "{why}");
+    let _ = fs::remove_dir_all(&home);
+}
