@@ -222,8 +222,10 @@ fn signalled(
     let calls = w.t().join("calls");
     std::thread::scope(|s| {
         let sender = s.spawn(move || {
+            // Up to 120 s: the calls before the runner starts ask a name
+            // server for the adapter's hosts, and a slow one can take 5 s each.
             let mut there = false;
-            for _ in 0..600 {
+            for _ in 0..2400 {
                 there = ready();
                 if there {
                     break;
@@ -259,6 +261,9 @@ fn work_ready(w: &World) -> impl Fn() -> bool + Send {
 /// A cycle whose runner was stopped by `signal` passed on to it.
 fn stopped_by(name: &str, signal: &str) -> (World, SiteStand, Run) {
     let mut w = World::new(name);
+    // Past the host's own limit of one call the program sets no deadline, so
+    // a slow name server cannot use up the time of a call after the stop.
+    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "120");
     w.work(&format!("{PID}\n{TRAPPED}"));
     let s = w.stand_on(&running(), |f| f);
     let (r, _) = signalled(&w, signal, work_ready(&w), || {});
