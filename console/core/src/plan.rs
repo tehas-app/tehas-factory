@@ -22,6 +22,14 @@ pub const UPDATE: &str = "Update this issue";
 /// whole of the issue, where the plan itself says nothing of later parts.
 pub const FILE_AND_CLOSE: &str = "File as a new issue and close this one";
 
+/// Whether this option stands after the end of the session: the answer that
+/// files and closes waits behind [`crate::question::BOX_END`], so the number
+/// a person knows as the end cannot file and close by it. The question lists
+/// it there, the store keeps it there, and every answer numbers it there.
+pub fn after_end(label: &str) -> bool {
+    label == FILE_AND_CLOSE
+}
+
 /// A GitHub comment holds 65,536 characters; the plan is cut well before.
 pub const CLIP: usize = 40_000;
 

@@ -545,11 +545,12 @@ fn a_refine_session_s_drafted_plan_also_offers_file_as_a_new_issue() {
     assert_eq!(r.rc, 0, "{}", r.out);
     let o = out(&p);
     // The shown plan says nothing of later parts, so the question carries
-    // the third answer that files it and closes this issue.
+    // the answer that files it and closes this issue. It stands after the
+    // end of the session, which keeps `3`.
     has(
         "the question",
         o.question_said(),
-        "this issue's text, `2` (File as a new issue) to file it as its own issue, `3` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.",
+        "this issue's text, `2` (File as a new issue) to file it as its own issue, `4` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.",
     );
     eq(
         "the options",

@@ -56,8 +56,10 @@ const NO_TITLE: &str = "the work in .tehas/brief.md";
 const DRAFTED: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, or reply in your own words to change it.";
 const DRAFTED_REFINE: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, `2` (File as a new issue) to file it as its own issue, or reply in your own words to change it.";
 /// What a drafted plan in a refine session is asked when it says nothing of
-/// later parts: a third answer says the plan holds the whole of the issue.
-const DRAFTED_REFINE_CLOSE: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, `2` (File as a new issue) to file it as its own issue, `3` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.";
+/// later parts: one more answer says the plan holds the whole of the issue.
+/// It is `4` because the question lists it after the end of the session,
+/// which is `3`: the number a person knows as the end must stay the end.
+const DRAFTED_REFINE_CLOSE: &str = "Reply `1` (Update this issue) to make the plan, proposals included, this issue's text, `2` (File as a new issue) to file it as its own issue, `4` (File as a new issue and close this one) to file it and close this issue, or reply in your own words to change it.";
 /// What a drafted plan the check refuses is asked, around the rule it failed.
 const WITHHELD: &str = "Tehas does not offer this plan as the text of an issue";
 const WITHHELD_NEXT: &str =
@@ -243,9 +245,11 @@ pub fn outcome(
                 options.push(json!({"label": "File as a new issue", "description": "file the plan above as one new issue"}));
                 // A plan that says nothing of later parts cannot answer
                 // whether the original has anything left: the person says
-                // it with this third answer, which closes the original with
-                // the filing. A plan with the section answers for itself,
-                // so it is offered two answers as before.
+                // it with this answer, which closes the original with the
+                // filing. The question lists it after the end of the session
+                // (q_render), so the end keeps its number. A plan with the
+                // section answers for itself, so it is offered two answers
+                // as before.
                 if later_parts(&spec).is_none() {
                     options.push(json!({"label": FILE_AND_CLOSE, "description": "file the plan above as one new issue and close this issue"}));
                     DRAFTED_REFINE_CLOSE

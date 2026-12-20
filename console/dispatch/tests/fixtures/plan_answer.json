@@ -787,6 +787,282 @@
     ],
     "nothing": true
    }
+  },
+  {
+   "case": "a reply of 4 on the refine offer chooses the answer that files and closes",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "4",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "actions": [
+     {
+      "plan_turn": 7,
+      "kind": "next",
+      "answer": "The operator chose: File as a new issue and close this one",
+      "by": "alice"
+     }
+    ],
+    "log": [
+     "planning #7 continues (answer from alice)"
+    ]
+   }
+  },
+  {
+   "case": "a reply of 3 on the refine offer is still the end",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "3",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "actions": [
+     {
+      "plan_end": 7,
+      "say": "Planning session ended by alice."
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "the words of the answer after the end choose it too",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "File as a new issue and close this one",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "actions": [
+     {
+      "plan_turn": 7,
+      "kind": "next",
+      "answer": "The operator chose: File as a new issue and close this one",
+      "by": "alice"
+     }
+    ],
+    "log": [
+     "planning #7 continues (answer from alice)"
+    ]
+   }
+  },
+  {
+   "case": "a reply of 2 on the refine offer files without the close",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "alice"
+       },
+       "body": "2",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "expect": {
+    "actions": [
+     {
+      "plan_turn": 7,
+      "kind": "next",
+      "answer": "The operator chose: File as a new issue",
+      "by": "alice"
+     }
+    ],
+    "log": [
+     "planning #7 continues (answer from alice)"
+    ]
+   }
   }
  ],
  "later": [],

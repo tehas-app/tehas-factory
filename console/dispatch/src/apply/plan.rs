@@ -27,7 +27,7 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::mask::mask;
 use tehas_core::plan::{
-    carries_update, clear_plan, draft_holds, is_refusal, keep_spec, refusal_document,
+    after_end, carries_update, clear_plan, draft_holds, is_refusal, keep_spec, refusal_document,
     refused_by_draft, says_refusal, text_of, Refused, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
@@ -597,7 +597,14 @@ impl Writer {
                     Some(Value::String(x)) => x.clone(),
                     Some(v) => v.to_string(),
                 };
-                labels.push(label.replace(['\r', '\n'], " ").replace('\0', ""));
+                let label = label.replace(['\r', '\n'], " ").replace('\0', "");
+                // The answer that files and closes stands after the end of
+                // the session, so the end is kept with the options too: the
+                // number a tick names is the one the person was shown.
+                if after_end(&label) && !labels.iter().any(|l| l == question::BOX_END) {
+                    labels.push(question::BOX_END.to_string());
+                }
+                labels.push(label);
             }
             // Each marker the store keeps: the ticket's own number, as the
             // site named it from the address, and the whole address the

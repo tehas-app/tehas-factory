@@ -254,7 +254,16 @@ impl Poll<'_> {
             format!("{speaker} replied on the issue:\n\n{reply}")
         } else {
             let i = index.unwrap_or(u64::MAX);
-            if i.checked_add(1) == Some(boxes) {
+            let choice = option(i);
+            // The end line ends the session. It is the last line unless the
+            // answer that files and closes stands after it: that one is no
+            // end, and runs the host's filing.
+            let ends = ans
+                .labels
+                .get(i as usize)
+                .is_some_and(|l| l == tehas_core::question::BOX_END)
+                || (i.checked_add(1) == Some(boxes) && choice.is_empty());
+            if ends {
                 if !millwright_said.is_empty() {
                     self.log(format!("skip #{n}: the millwright's answer runs no turn: it would end the session, which only a person may"));
                     return Ok(());
@@ -264,7 +273,6 @@ impl Poll<'_> {
                 }
                 return Ok(());
             }
-            let choice = option(i);
             if choice.is_empty() {
                 self.log(format!(
                     "skip #{n}: the choice made matches no option on record"

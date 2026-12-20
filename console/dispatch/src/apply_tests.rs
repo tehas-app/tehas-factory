@@ -3684,6 +3684,35 @@ fn a_turn_that_ended_is_recorded_and_its_question_posted() {
     assert!(!Home::new(&t.w.home).plan_file(7, ".out").exists());
 }
 
+/// The options the store keeps mirror the question as posted: the end of the
+/// session stands before the answer that files and closes, so a tick or an
+/// answer numbers them as the person was shown them.
+#[test]
+fn the_options_on_record_keep_the_end_before_the_answer_that_closes() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Drafted.", "question": {"question": "Q", "options": [
+        {"label": "Update this issue"}, {"label": "File as a new issue"},
+        {"label": tehas_core::plan::FILE_AND_CLOSE}]}
+        }),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn"))
+        .unwrap()
+        .clone();
+    assert!(
+        end.contains("--option Update this issue --option File as a new issue --option End this planning session --option File as a new issue and close this one"),
+        "{end}"
+    );
+}
+
 /// (F-C5b a) The filed list is read by the site, not by its letters. An
 /// address of another case is the ticket the site names in it, an address
 /// of another project keeps that item's own number, and a closing slash is
