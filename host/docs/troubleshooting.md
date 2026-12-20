@@ -90,6 +90,15 @@ cd ~/tehas/platform && ./install.sh --check
   stop a start: a folder that holds a good token answers, and when its name
   file is missing, as a folder of an older release leaves it, the mint
   completes it under its own lock without asking the network.
+- `the app is not installed on this project` or `the app is installed and may
+  not do this`, with an upstream named: the gateway refused the ask. For the
+  first, install the upstream's app on `TEHAS_REPO`. For the second, accept the
+  permissions the app asks for on that repository. `tehasbot adapter-token
+  --cycle` says the cause and what to do, and the adapter host's log names it
+  behind `mint:`, `app:` or `sign-in:`. The caller reads `this actor may not
+  do this`, not `the site could not be reached`: that line is kept for a fault
+  that may pass. After a refused mint the next ask waits one minute, and no
+  longer.
 - `tehas work: the sandbox image <image> is older than this host: it carries
   no /usr/local/bin/tehas-git-credential; build it with <home>/sandbox/build.sh,
   not starting a cycle` (planning turns say `not starting a turn`, a dev

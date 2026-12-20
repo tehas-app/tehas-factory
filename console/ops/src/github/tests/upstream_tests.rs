@@ -1057,6 +1057,36 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
     }
 }
 
+/// The command a person runs says which of the two refusals of the App it
+/// met and what to do, and neither holds the next ask off for longer than
+/// the minute every refusal does. A cause that may pass asks nothing of
+/// the person.
+#[test]
+fn a_refusal_of_the_app_says_which_it_is_and_what_to_do() {
+    for (cause, end) in [
+        (
+            Cause::NotInstalled,
+            "upstream: the app is not installed on this project; install the upstream's app on the repository",
+        ),
+        (
+            Cause::NotAllowed,
+            "upstream: the app is installed and may not do this; accept the permissions the upstream's app asks for on the repository",
+        ),
+        (Cause::Busy, "upstream: upstream busy"),
+    ] {
+        let d = law_dir("refusal-mend");
+        let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::Maybe, cause))]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            let (rc, _out, err) = ask_in_child(&["--cycle"]);
+            assert_eq!(rc, 1, "{cause}");
+            let want = format!("tehas: the cycle token was not minted through the {end}");
+            let said = String::from_utf8_lossy(&err).to_string();
+            assert!(child_out(&err).contains(&want), "{cause}: {said}");
+        });
+    }
+}
+
 /// (e) An answer that carries nothing mints nothing: an empty token and
 /// an expiry that is not ahead are refusals, not tokens.
 #[test]

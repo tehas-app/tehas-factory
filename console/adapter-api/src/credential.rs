@@ -85,7 +85,9 @@ pub(crate) fn of(item: &Item) -> Option<Token> {
 /// end, and an end names why the request reached nowhere, whether
 /// anything was sent, and whether to look again. The cause a named
 /// upstream fault rode to the caller with the desk, as with any
-/// request through the gate. This one function is the owner of the
+/// request through the gate. A cause that refuses the ask
+/// (`Cause::refuses`) ends `Forbidden`, as the gate's own requests end
+/// on it. This one function is the owner of the
 /// mint's ends, the direct path's named refusal among them: the host's
 /// minter, the served port and the credential desk's mint all map
 /// their fault here, so no two of them answer the same frame with two
@@ -104,6 +106,7 @@ pub fn outcome(fault: Fault) -> Outcome {
             why: p::Passing::Server,
             sent: p::Sent::Maybe,
         },
+        Fault::Upstream(_, cause) if cause.refuses() => Outcome::Forbidden,
         Fault::Upstream(s, _) => Outcome::Unavailable {
             why: p::Passing::Unreachable,
             sent: s,
