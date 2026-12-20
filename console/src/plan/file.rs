@@ -178,12 +178,14 @@ fn search(read: &mut dyn Blueprints, title: &str, first: NonZeroU32) -> Got<Took
 }
 
 /// The words of a title made of letters, digits and signs that every search
-/// takes.
+/// takes, less the words it reads as OR, AND and NOT.
 fn plain_words(title: &str) -> Vec<&str> {
-    let takes = |c: char| c.is_ascii_alphanumeric() || "-_.,:;!?()/".contains(c);
+    let takes = |c: char| c.is_ascii_alphanumeric() || "-_.,:;!?/".contains(c);
+    let joins = |w: &str| ["OR", "AND", "NOT"].iter().any(|j| w.eq_ignore_ascii_case(j));
     title
         .split_whitespace()
         .filter(|w| w.chars().all(takes) && w.contains(|c: char| c.is_ascii_alphanumeric()))
+        .filter(|w| !joins(w))
         .collect()
 }
 
@@ -326,8 +328,9 @@ mod tests {
         let asked = |title| plain_words(title).join(" ");
         assert_eq!(
             asked("Caf\u{e9} menu: don't count [old] parts, twice \u{2014} or 50%"),
-            "menu: count parts, twice or"
+            "menu: count parts, twice"
         );
+        assert_eq!(asked("Status does not show (all) items AND tasks"), "Status does show items tasks");
         assert_eq!(asked(TITLE), TITLE);
         assert_eq!(asked("\u{e9}t\u{e9} - [x]"), "");
     }
