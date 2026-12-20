@@ -145,3 +145,13 @@ unread|api graphql -X POSTS -f 'query=query{x}'
 unread|api graphql -X GET -f 'query=query{x}mutation{y}'
 unread|api graphql -X POST -X GET -f 'query=query{x}'
 unread|api graphql -f 'query=mutation{x}' -f 'query=query{x}'
+
+# beside operationName what stands before the mutation holds the document, and the name itself says nothing
+unread|api graphql -f operationName=B -f $'query=# a note\n mutation B{y}'
+said|does not begin with it
+unread|api graphql -f operationName=B -f 'query= mutation B{y}'
+unread|api graphql -f operationName=mutation -f 'query=query A{x} mutation B{y}'
+unread|api graphql -f operationName=A -f 'query=query A{a(b:"mutation"){id}}'
+said|give such a name as a field
+refused|api graphql -X DELETE -f operationName=A -f 'query=query A{x} mutation B{y}'
+refused|api graphql -X GET -f operationName=B -f 'query=mutation B{y}'

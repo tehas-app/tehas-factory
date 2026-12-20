@@ -32,5 +32,8 @@ guard "$shim" >"$T/host.guard"
 guard "$T_ROOT/host/sandbox/gh-shim" >"$T/container.guard"
 t_contains "$(tail -n 1 "$T/host.guard")" 'write" ]; then'
 t_eq "$(diff "$T/host.guard" "$T/container.guard")" ""
+# kit/gh_test.sh of tehas-plugin-github names this sum for the gh of its kit: the
+# three change together.
+t_eq "$(sha256sum <"$T/host.guard")" "7888eb47f3e3b1671dc2d84fac34d93bb4a8c6d2dc0eadf22c69e379a78f343e  -"
 
 t_done

@@ -438,6 +438,23 @@ while IFS='|' read -r does call <&3; do
   esac
 done 3<"$table"
 
+t_case "read-only: beside operationName a document is a known write only when it begins with the mutation"
+two='query A{x} mutation B{y}'
+for pick in "-f operationName=A" "-F operationName=B" "-foperationName=A" "-F=operationName=B" "--raw-field operationName=A" "--field=operationName=B"; do
+  unread "api graphql $pick -f 'query=$two'" "api graphql -f 'query=$two' $pick" "api graphql -X POST -F 'query=$two' $pick"
+  t_contains "$(cat "$T/shim.err")" "and operationName picks the operation: "
+  refused "api graphql $pick -f 'query=mutation B{y}'" "api graphql -f 'query=mutation B{y}' $pick"
+  reads "api graphql $pick -f 'query=query A{x} query C{z}'" "api graphql -f 'query=query A{x} query C{z}' $pick"
+done
+refused "api graphql -f 'query=$two'"
+
+t_case "read-only: a document over 16 KB with the word is held unread, one of 16 KB is read"
+pad=$(printf '%16371s' '') less=$(printf '%16364s' '')
+refused "api graphql -f 'query=mutation B{y}$pad'" "api graphql -f 'query=query{x} mutation{y}$less'"
+unread "api graphql -f 'query=mutation B{y}$pad '" "api graphql -f 'query=query{x} mutation{y}$less '"
+t_contains "$(cat "$T/shim.err")" "over 16 KB"
+reads "api graphql -f 'query=query A{x}$pad$pad'"
+
 t_case "without read-only a write goes to gh as before"
 stub_reset
 answer 1 "done" "" 0

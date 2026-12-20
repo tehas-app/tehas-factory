@@ -29,7 +29,8 @@
 # run either and ends 64 with a line that says why: a script must not take its
 # empty output for GitHub's answer. So ends a graphql query that holds the word
 # mutation in its text and is not seen to be one: such a name goes in a field,
-# -F name=...
+# -F name=... So ends one over 16 KB with that word, unread, and one with a
+# mutation beside the query that operationName picks.
 #
 # Exit: gh's own; 0 for a call known to write that a read-only instance refused,
 # 64 for an api call it refused since the guard cannot account for it; 1 when no
@@ -75,6 +76,7 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
   # the document, or of what stands after the brace that ends an operation or a
   # fragment. Blanks, commas, comments and a byte order mark before it say
   # nothing. A document this cannot follow to its end is told as none.
+  # The walk is slow in a long text: the caller gives it 16 KB at most.
   mutates() { # <document>
     t=$1 open='' first=1 blank=$(printf '\n\t\r ,') ends=$(printf '\n\r') mark=$(printf '\357\273\277')
     while :; do
@@ -123,6 +125,7 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     "auth status" | "auth token" | "auth git-credential" | "auth setup-git" | "search "* | "--version "* | "version "*) write= ;;
   "api "*)
     method='' fields='' graphql='' mutation='' asks='' named='' path='' speak='' input='' query='' varq='' unk='' g=''
+    picks='' why=''
     want='' kind='' v='' z='' bad=''
     # The words are read as gh reads them. A flag that takes a value takes it
     # joined, after an equals sign, or from the next word. A short word is a
@@ -245,8 +248,13 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
         case $v in
         query=*)
           query=${v#query=}
-          asks=''
-          if [ -n "$named" ] && mutates "$query"; then asks=1; fi
+          asks='' why='the text of its query holds the word mutation: give such a name as a field, -F name=...'
+          if [ -n "$named" ]; then
+            # Counted in bytes by every shell.
+            if [ "$(LC_ALL=C && echo "${#query}")" -gt 16384 ]; then
+              why='its query is over 16 KB and holds the word mutation'
+            elif mutates "$query"; then asks=1; fi
+          fi
           case $kind in
           typed) varq=1 ;;
           filled)
@@ -257,6 +265,8 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
             ;;
           esac
           ;;
+        # It picks one operation of the document. Which one is never read.
+        operationName=*) picks=1 ;;
         esac
         ;;
       esac
@@ -272,11 +282,16 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     if [ -n "$graphql" ] && [ -n "$path" ]; then unk=1; fi
     # gh posts a graphql ask with no method given, so POST says nothing more.
     case $graphql:$method in 1:[Pp][Oo][Ss][Tt]) method='' ;; esac
-    # With any other method only a document that begins with the word is told as a
-    # mutation.
+    # With any other method, or beside operationName, only a document that begins
+    # with the word is told as a mutation.
     case $query in
     [Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) ;;
-    *) if [ -n "$method" ]; then asks=''; fi ;;
+    *)
+      if [ -n "$asks" ] && [ -n "$picks" ]; then
+        why='its query holds a mutation, does not begin with it, and operationName picks the operation: send one operation alone, from its first word'
+      fi
+      if [ -n "$method$picks" ]; then asks=''; fi
+      ;;
     esac
     if [ -n "$asks" ]; then mutation=1; fi
     # What is known to write: a method that writes, a field or a body with no
@@ -288,7 +303,7 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
     if [ -n "$graphql" ] && [ -n "$mutation" ]; then sure=1; fi
     if [ -z "$sure" ]; then held='this guard cannot account for every word of it'; fi
     case $sure:$graphql:$named:$method in
-    :1:1:) held='the text of its query holds the word mutation: give such a name as a field, -F name=...' ;;
+    :1:1:) held=$why ;;
     esac
     if [ -n "$unk" ]; then fields=1; fi
     case $method in
