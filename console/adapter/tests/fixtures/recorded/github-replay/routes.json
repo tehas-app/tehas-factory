@@ -6097,7 +6097,9 @@
         "OpenWorkNotes",
         "OpenWorkChangesNotes",
         "OpenWorkEventsNotes",
-        "OpenWorkEventsChangesNotes"
+        "OpenWorkEventsChangesNotes",
+        "IssueEventsLast",
+        "OneTicketNotes"
       ]
     },
     "board.as_blockers": {
