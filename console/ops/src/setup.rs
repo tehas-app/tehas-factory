@@ -1047,12 +1047,15 @@ fn keep_new_app(
 const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 const INSTALL_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// What is said of the repository instance.env takes its releases from: they
-/// are read without an account, so the app has no part in it. Nothing is said
-/// where it is the factory's own repository `repo`: the app is needed there.
+/// What is said of the repository instance.env takes its releases from:
+/// they are read without an account unless the app is installed on that
+/// repository, so it has to be public, or private with the app on it;
+/// behind an industry only the public road stands (#5622). Nothing is
+/// said where it is the factory's own repository `repo`: the app is
+/// needed there.
 fn release_repo_words(named: &str, repo: &str) -> Option<String> {
     (is_repo(named) && !named.eq_ignore_ascii_case(repo)).then(|| {
-        format!("TEHAS_RELEASE_REPO names {named}: releases are read without an account, so it has to be public; the app is not needed there")
+        format!("TEHAS_RELEASE_REPO names {named}: its releases are read without an account unless the app is installed on it, so it has to be public, or private with the app on it; behind an industry it has to be public")
     })
 }
 
