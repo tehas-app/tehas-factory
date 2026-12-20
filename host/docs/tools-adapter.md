@@ -105,16 +105,26 @@ What the gh shim, the poll and the cycles run for a token. A person checks
 the token with [tehas adapter check](#tehas-adapter-check).
 
 Makes the installation token of the GitHub App named by `TEHAS_ADAPTER_APP_ID`.
-The host's own token asks nothing at the mint: its body is empty and GitHub
-gives it the permissions the installation holds, over every repository the App
-is installed on. Only the tokens given to containers are narrowed: their ask
-names one repository and the container's own permissions and nothing else, and
-GitHub refuses a mint that names a permission the installation does not hold.
-An app that holds fewer permissions than the manifest asks still gets the host
-token, because the installation's own permissions are what answer an empty ask.
+Without an upstream it asks the adapter host's credential port, on the
+cycle's socket, for each new token, the App's key signing that one call. There
+the host's own token is minted for `TEHAS_REPO` alone, with the permissions of
+the GitHub plugin's `full` row that the installation holds, and it is refused
+when the installation lacks Contents, Issues or Pull requests write. Where no
+adapter host takes the call (no socket directory set, the release's list of
+hosts unreadable, no host reached with nothing sent, or a host that does not
+serve the credential port), the App mints the token in this process, as in 2.1,
+with the project's id held, as the rest of this section says. On that road the
+host's own token asks nothing at the mint: its body is empty and GitHub gives it
+the permissions the installation holds, over every repository the App is
+installed on, and an app that holds fewer permissions than the manifest asks
+still gets it. On both roads the tokens given to containers are narrowed: their
+ask names one repository and the container's own permissions and nothing else,
+and GitHub refuses a mint that names a permission the installation does not
+hold.
 See [Which tokens are narrowed, and which are not](/adapter-app#which-tokens-are-narrowed-and-which-are-not).
-The app's installation on `TEHAS_REPO` and its login are looked up at GitHub
-with the app's key and kept in `~/tehas/state/github/installation` and
+On the App's own road, the app's installation on `TEHAS_REPO` and its login
+are looked up at GitHub with the app's key and kept in
+`~/tehas/state/github/installation` and
 `~/tehas/state/github/login`. Each new token asks GitHub for the login again
 and rewrites the file when the app was renamed, with a line on standard error,
 and so does `TEHAS_BOT_LOGIN` for the rest of that command. A renamed app also
@@ -154,7 +164,7 @@ Contents and Pull requests write, Issues read and nothing else; on a
 [read-only](/operating#read-only) instance all three are read. It is kept
 apart, in `~/tehas/state/adapter-cycle`, and made again the same way. A planning
 turn and a manual session ask this command for a token of the same body with
-`--session`, exactly as `tehas work` asks `--cycle`: no program mints a token
+`--session`, exactly as `tehas work` asks `--cycle`: neither mints a token
 in its own process; the command makes it, holds it to the project on record and
 keeps it in `~/tehas/state/adapter-session`. The asking program
 asks for it again every 5 minutes while its container runs, so a session
