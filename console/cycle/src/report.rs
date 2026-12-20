@@ -84,10 +84,9 @@ impl Ask for Given {
 /// Whether the image this cycle ran gives a retry the comments, as tehas work
 /// wrote it in `<issue>.comments`. No note offers no comments retry.
 pub fn comments_box(f: &Facts) -> bool {
-    matches!(
-        f.file("comments").text().map(str::trim),
-        Some("native" | "polyfill")
-    )
+    f.file("comments")
+        .text()
+        .is_some_and(tehas_core::cycle_notes::gives_comments)
 }
 
 /// What the end comment says of the comments a comments retry was given: the

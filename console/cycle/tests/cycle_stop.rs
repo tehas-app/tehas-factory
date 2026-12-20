@@ -612,3 +612,165 @@ fn and_a_failure_to_do_so_is_a_warning() {
     let r = w.run7();
     has(&r.out, "was not removed");
 }
+
+// --- The adapter host gone as a cycle ends -------------------------------------
+
+/// How the adapter host fails a caller once it is gone.
+#[derive(Clone, Copy, PartialEq)]
+enum Gone {
+    /// It is down: every connection ends.
+    Down,
+    /// It takes what it is sent and answers nothing.
+    Silent,
+}
+
+/// The cycle's socket in `dir`, passed on to the one in `host` until the file
+/// `gone` is there, and from then on as `how` says.
+fn host_until(gone: std::path::PathBuf, how: Gone, host: &std::path::Path, dir: &std::path::Path) {
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let name = tehas_adapter_api::sockets::Socket::Cycle.name();
+    let (listener, host) = (UnixListener::bind(dir.join(name)).unwrap(), host.join(name));
+    std::thread::spawn(move || {
+        for mut caller in listener.incoming().flatten() {
+            let Ok(mut served) = UnixStream::connect(&host) else {
+                return;
+            };
+            let (mut back, mut answers) =
+                (caller.try_clone().unwrap(), served.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut answers, &mut back));
+            let gone = gone.clone();
+            std::thread::spawn(move || {
+                let mut bytes = [0; 65536];
+                while let Ok(n @ 1..) = caller.read(&mut bytes) {
+                    match gone.exists().then_some(how) {
+                        None if served.write_all(&bytes[..n]).is_ok() => {}
+                        Some(Gone::Silent) => {}
+                        _ => break,
+                    }
+                }
+                let _ = caller.shutdown(std::net::Shutdown::Both);
+                let _ = served.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+}
+
+/// A cycle of #7 that ends as `w` says, by `signal` when one is given, the
+/// adapter host gone since its runner ran. The site took nothing of its end.
+fn untold(w: &mut World, signal: Option<&str>, how: Gone) -> Run {
+    let s = w.stand_on(&changed("feature/x"), |f| f);
+    let (gone, dir) = (w.t().join("calls/gone"), w.t().join("s"));
+    fs::create_dir(&dir).unwrap();
+    host_until(gone.clone(), how, s.dir(), &dir);
+    w.env(
+        tehas_adapter_api::operator::SOCK_DIR,
+        &dir.to_string_lossy(),
+    );
+    let rest = if signal.is_some() { TRAPPED } else { "" };
+    w.work(&format!(
+        "{PID}\necho 4 >\"$T_CYCLES/7.oom\"\n: >'{}'\n{rest}",
+        gone.display()
+    ));
+    let r = match signal {
+        Some(signal) => signalled(w, signal, work_ready(w), || {}).0,
+        None => w.run7(),
+    };
+    assert!(
+        s.count(Op::Blueprints(BlueprintsOp::Blueprint)) > 0,
+        "{}",
+        r.out
+    );
+    assert_eq!(s.wrote(), "", "{}", r.out);
+    r
+}
+
+/// What the store holds of the end: these words of its line of history.
+fn kept(w: &World, keys: &[&str]) -> Value {
+    let h = w.history0();
+    json!(keys.iter().map(|k| &h[*k]).collect::<Vec<_>>())
+}
+
+/// The one line that says the issue was not told.
+fn said_untold(r: &Run) {
+    assert_eq!(
+        r.out.matches("was not told how its cycle ended").count(),
+        1,
+        "{}",
+        r.out
+    );
+    lacks(&r.out, "label change on");
+    lacks(&r.out, "comment on #7 failed");
+}
+
+#[test]
+fn a_cycle_whose_adapter_host_is_down_as_it_ends_is_on_record_with_its_true_end() {
+    let mut w = World::new("st-down");
+    w.ended("failed", "develop", "feature/x", "verify-failed:develop");
+    let r = untold(&mut w, None, Gone::Down);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    said_untold(&r);
+    assert_eq!(
+        kept(&w, &["status", "step", "rc", "cap", "parked"]),
+        json!(["failed", "develop", 30, "verify-failed:develop", true])
+    );
+    assert_eq!(w.park()["reason"], "verify-failed:develop");
+    assert!(ended_at(&w));
+    assert_eq!(w.row(&["cycle-show", "7"])["cycle"]["oom_kills"], 4);
+    assert!(!w.state().join("7.oom").exists(), "the note is kept twice");
+}
+
+#[test]
+fn a_stopped_cycle_whose_adapter_host_is_down_is_on_record_with_its_true_end() {
+    let mut w = World::new("st-down-stop");
+    w.ended("interrupted", "review", "feature/x", "-");
+    let r = untold(&mut w, Some("TERM"), Gone::Down);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    said_untold(&r);
+    assert_eq!(
+        kept(&w, &["status", "step", "rc", "signalled", "parked"]),
+        json!(["interrupted", "review", 2, true, true])
+    );
+    assert_eq!(w.park()["reason"], "interrupted");
+}
+
+/// The first making of the handles takes longer than a stop leaves it: a host
+/// that takes the call and answers nothing.
+#[test]
+fn a_stopped_cycle_whose_handles_are_not_made_in_time_is_on_record_with_its_true_end() {
+    let mut w = World::new("st-slow");
+    w.env("TEHAS_CYCLE_STOP_GH_WAIT", "1");
+    w.ended("interrupted", "review", "feature/x", "-");
+    let r = untold(&mut w, Some("TERM"), Gone::Silent);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    said_untold(&r);
+    assert_eq!(
+        kept(&w, &["status", "step", "signalled", "parked"]),
+        json!(["interrupted", "review", true, true])
+    );
+    assert_eq!(w.park()["reason"], "interrupted");
+}
+
+#[test]
+fn a_merged_cycle_whose_adapter_host_is_down_is_on_record_as_merged() {
+    let mut w = World::new("st-down-merged");
+    w.ended("merged", "", "feature/x", "");
+    let r = untold(&mut w, None, Gone::Down);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    said_untold(&r);
+    assert_eq!(kept(&w, &["status", "rc"]), json!(["merged", 0]));
+    let cycle = w.row(&["cycle-show", "7"])["cycle"].clone();
+    assert_eq!(cycle["end_reason"], "merged");
+}
+
+/// The notes are the only account of an end the store did not take.
+#[test]
+fn the_notes_of_an_end_the_store_refused_stay() {
+    let mut w = World::new("st-down-store");
+    w.ended("failed", "develop", "feature/x", "");
+    w.store_answers("cycle-end", 1, "refused cycle-end: not now", 0);
+    let r = untold(&mut w, None, Gone::Down);
+    assert_eq!(r.rc, 70, "{}", r.out);
+    has(&r.out, "the end of #7 is not on record");
+    assert!(w.state().join("7.oom").exists());
+}

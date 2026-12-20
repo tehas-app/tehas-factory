@@ -513,26 +513,7 @@ impl Writer<'_> {
         }
         // On record before the issue is told: a question whose park is not on
         // record would offer boxes that start nothing.
-        let on_record = match p.call.as_ref() {
-            Some(call) => match host::store_try(self.home, 3, call) {
-                Ok(_) => true,
-                Err(e) => {
-                    log(&format!(
-                        "WARN: could not record the park of #{n} ({}: {}), so it asks no question",
-                        e.word, e.line
-                    ));
-                    false
-                }
-            },
-            // A park built with no record at all: nothing to put on record,
-            // and it asks no question. The report's parks all carry one.
-            None => {
-                log(&format!(
-                    "WARN: could not record the park of #{n} (usage: the park names no record), so it asks no question"
-                ));
-                false
-            }
-        };
+        let on_record = park_on_record(self.home, n, p.call.as_ref());
         self.last_attempt(p, f);
         // A park with nothing for a person to decide (no retry to offer)
         // says so in a comment, and asks nothing.
@@ -797,6 +778,21 @@ impl Writer<'_> {
             format!("WARN: label change on pull request #{pr} failed: off State(Refreshing)");
         self.tried_send(&warn, no.get(), &off);
     }
+}
+
+/// `store park`: false, and said, when the park is not on record.
+fn park_on_record(home: &Path, n: u64, call: Option<&Verb>) -> bool {
+    let why = match call.map(|c| host::store_try(home, 3, c)) {
+        Some(Ok(_)) => return true,
+        Some(Err(e)) => format!("{}: {}", e.word, e.line),
+        // A park built with no record at all: nothing to put on record, and
+        // it asks no question. The report's parks all carry one.
+        None => "usage: the park names no record".to_string(),
+    };
+    log(&format!(
+        "WARN: could not record the park of #{n} ({why}), so it asks no question"
+    ));
+    false
 }
 
 /// The pull request a report names: its number, or the last part of its
@@ -1103,6 +1099,27 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
     }
 }
 
+/// Report `r` with no handle to write through, for `why`: its parks go on
+/// record and nothing is sent. The issue keeps its running mark, by which the
+/// next poll tells it the end from the record.
+fn unsent(home: &Path, issue: u64, r: &Report, why: Outcome) -> Written {
+    for a in &r.actions {
+        if let Action::Park(p) = a {
+            park_on_record(home, issue, p.call.as_ref());
+        }
+    }
+    log(&format!(
+        "WARN: #{issue} was not told how its cycle ended ({}): the next poll tells it from the record",
+        why.line()
+    ));
+    log(&r.done);
+    Written {
+        handed_off: false,
+        handoff_failed: Some(Failure::Answered(why)),
+        handoff_maybe: false,
+    }
+}
+
 pub fn run(home: &Path, s: &Start, handles: HandlesOf) -> i32 {
     reported(home, s, handles).rc
 }
@@ -1147,7 +1164,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     }
     // The handles are made before the report reads: it reads the branch's
     // changes through the code host's. With none, the list is unread, and
-    // nothing is written below.
+    // only the store is told below.
     let mut ports = make();
     let (code_host, tickets, blueprints) = match ports.as_mut() {
         Ok(p) => (
@@ -1165,7 +1182,6 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         blueprints,
     };
     let mut r = report(&facts, &mut ask);
-    clear_notes(home, issue);
     for line in &r.log {
         log(line);
     }
@@ -1180,26 +1196,19 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         again: gh.again,
         workdir: workdir.clone(),
     };
-    let ports = match ports {
-        Ok(p) => p,
-        Err(e) => {
-            log(&format!(
-                "ERROR: the report of #{issue} has no handle to write through: {}",
-                e.line()
-            ));
-            return Reported {
-                rc: 70,
-                pr: None,
-                refused: false,
-            };
-        }
+    let w = match ports {
+        Ok(p) => write(home, &how, &mut r, &facts, p),
+        Err(why) => unsent(home, issue, &r, why),
     };
-    let w = write(home, &how, &mut r, &facts, ports);
     let approved = after::approved(home, issue, s.attempt);
     if !r.refused_why.is_empty() {
         refused_notice(home, &facts, &r.refused_why);
     }
     let on_record = end(home, &r, &facts);
+    // The notes are the only account of an end the store did not take.
+    if on_record {
+        clear_notes(home, issue);
+    }
     let mut a = r.after.clone();
     let delivered = &mut a.ended.handoff_delivered;
     *delivered = delivered.map(|d| d || w.handed_off);

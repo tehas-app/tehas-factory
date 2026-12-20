@@ -1181,6 +1181,11 @@ pub struct SiteStand {
 
 #[allow(dead_code)] // each test file uses a part of this module
 impl SiteStand {
+    /// The directory of the sockets the site answers on.
+    pub fn dir(&self) -> &Path {
+        self._served.dir()
+    }
+
     /// The method of every call the site was asked, in order.
     pub fn ops(&self) -> Vec<tehas_ports::fake::Op> {
         self.site.asked().into_iter().map(|c| c.op).collect()
