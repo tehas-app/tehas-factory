@@ -449,7 +449,10 @@ impl Writer<'_> {
     }
 
     /// The issue's marks, each taken off then each put on, a row each. One
-    /// that fails all its tries stops the rest.
+    /// that fails all its tries stops the rest. The person's mark goes on
+    /// before the running one comes off: a stop between, or a write whose end
+    /// no read can tell, leaves the issue with one of the two, and the poll
+    /// parks one that still says running.
     fn relabel(&mut self, remove: &[Mark], add: &[Mark]) -> bool {
         let warn = format!(
             "WARN: label change on #{} failed: {}",
@@ -457,17 +460,20 @@ impl Writer<'_> {
             said(remove, add)
         );
         let ticket = self.ticket();
-        let writes = remove
-            .iter()
-            .map(|m| Write::Unmark {
-                ticket: ticket.clone(),
-                mark: m.clone(),
-            })
-            .chain(add.iter().map(|m| Write::Mark {
-                ticket: ticket.clone(),
-                mark: m.clone(),
-            }));
-        for w in writes.collect::<Vec<_>>() {
+        let off = remove.iter().map(|m| Write::Unmark {
+            ticket: ticket.clone(),
+            mark: m.clone(),
+        });
+        let on = add.iter().map(|m| Write::Mark {
+            ticket: ticket.clone(),
+            mark: m.clone(),
+        });
+        let writes: Vec<Write> = if add.contains(&Mark::State(State::NeedsPerson)) {
+            on.chain(off).collect()
+        } else {
+            off.chain(on).collect()
+        };
+        for w in writes {
             if self.tried_send(&warn, self.issue, &w).0 != Some(true) {
                 return false;
             }
@@ -1677,9 +1683,9 @@ esac
             order,
             [
                 "store journal-record",
-                "write unmark State(Running)",
-                "store journal-record",
                 "write mark State(NeedsPerson)",
+                "store journal-record",
+                "write unmark State(Running)",
             ]
         );
         let record = h
@@ -1703,7 +1709,8 @@ esac
             Fault::Refused(Refusal::Invalid),
         );
         let mut writer = h.writer(&site);
-        assert!(!writer.relabel(&[running()], &[attention()]));
+        let merge = Mark::State(State::AwaitingMerge);
+        assert!(!writer.relabel(&[running()], &[merge]));
         assert_eq!(h.count("write unmark"), 3);
         assert_eq!(h.count("store journal-record"), 3);
         assert_eq!(h.count("write mark"), 0);
@@ -1932,8 +1939,8 @@ esac
                 &["write", "store park", "store question", "store cycle-end"]
             ),
             [
-                "write unmark State(Running)",
                 "write mark State(NeedsPerson)",
+                "write unmark State(Running)",
                 "store park 7",
                 "write note question",
                 "store question-asked 7",
@@ -2138,6 +2145,30 @@ esac
             .unwrap();
         assert!(said.contains("twice on the same text"), "{said}");
         assert!(!said.ends_with("markers [Park, Question]"), "{said}");
+    }
+
+    /// Both writes of a stopped cycle's park may end unknown with no read to
+    /// tell. The issue then still shows a person the park, or the running
+    /// mark by which the next poll parks it.
+    #[test]
+    fn a_stopped_park_whose_mark_ends_unknown_is_never_left_without_a_mark() {
+        let unread = |w: &World, op, applied| {
+            Faulty::new(FakeSite::new(w))
+                .on(Op::Tickets(op), Fault::TimeoutMaybe { applied })
+                .on(Op::Tickets(TicketsOp::Several), Fault::Unreachable)
+        };
+        let h = Host::new("park-unmark-unknown");
+        let w = world();
+        park(&h, &unread(&w, TicketsOp::Unmark, true), 1);
+        let marks = marks_of_7(&w);
+        assert!(!marks.contains(&running()), "{marks:?}");
+        assert!(marks.contains(&attention()), "{marks:?}");
+
+        let h = Host::new("park-mark-unknown");
+        let w = world();
+        park(&h, &unread(&w, TicketsOp::Mark, false), 1);
+        assert_eq!(marks_of_7(&w), vec![running()]);
+        assert_eq!(h.count("write unmark"), 0);
     }
 
     #[test]
@@ -2385,8 +2416,7 @@ esac
                 let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), fault);
                 let mut writer = h.writer(&site);
                 assert!(!writer.relabel(&[running()], &[attention()]), "{fault:?}");
-                assert_eq!(h.count("write mark"), 0, "{fault:?}");
-                assert_eq!(marks_of_7(&w), vec![running()], "{fault:?}");
+                assert_eq!(marks_of_7(&w), vec![running(), attention()], "{fault:?}");
                 assert_eq!(writer.last_failed, Some(Failure::Answered(fault.outcome())));
             }
         }

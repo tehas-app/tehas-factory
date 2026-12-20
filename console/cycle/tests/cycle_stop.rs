@@ -154,7 +154,7 @@ const UNMARK: Op = Op::Tickets(TicketsOp::Unmark);
 const TOLD: Op = Op::Tickets(TicketsOp::Note);
 
 /// The marks a park changes, as `said` says them.
-const PARKED: &str = "unmark State(Running)\nmark State(NeedsPerson)";
+const PARKED: &str = "mark State(NeedsPerson)\nunmark State(Running)";
 
 /// The runner notes the cycle's pid (its parent) before what it does.
 const PID: &str = r#"echo "$PPID" >"$T/calls/cycle.pid""#;
@@ -344,9 +344,9 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     );
     let gate = Gate::new();
     let held = Fault::Held(gate);
+    let mark = Op::Tickets(TicketsOp::Mark);
     let s = w.stand_on(&running(), |f| {
         let f = f.on(read, held).after(1).on(labels, held).after(1);
-        let mark = Op::Tickets(TicketsOp::Mark);
         [CHANGES, UNMARK, mark, TOLD, landed, told]
             .into_iter()
             .fold(f, |f, op| f.on(op, held))
@@ -365,16 +365,16 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     assert!(took <= Duration::from_secs(60), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
     // A call cut at its bound is a write that the site may have taken and no
-    // read could settle: the read that would tell hangs too. The label taken
-    // off and the note are each exactly that.
+    // read could settle: the read that would tell hangs too. The label put on
+    // and the note are each exactly that.
     let maybe = "WARN: a write on #7 may have been posted";
     assert_eq!(r.out.matches(maybe).count(), 2, "{}", r.out);
     // One try of each call after the stop, and no other call made: the list of
-    // pull requests, the label taken off and the read that would tell, the
+    // pull requests, the label put on and the read that would tell, the
     // note and the read that would tell.
     assert_eq!(
         s.ops(),
-        [read, labels, CHANGES, UNMARK, landed, TOLD, told],
+        [read, labels, CHANGES, mark, landed, TOLD, told],
         "{}",
         r.out
     );

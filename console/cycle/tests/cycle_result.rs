@@ -280,7 +280,7 @@ fn a_state_file_in_the_product_checkout_is_not_the_cycles_the_container_never_wr
     let w = World::new("res-checkout");
     work_state(&w.home.join("repos/widget"));
     let said = w.report_said();
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
+    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
 }
 
 #[test]
@@ -510,7 +510,7 @@ fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_r
     let mut asked = World::new("res-claim-writes");
     claim(&mut asked);
     let said = asked.report_said();
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
+    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
     has(&said, "Question(kind=Park blueprint=7 turn=1)");
     assert_eq!(asked.park()["question"], 4002);
 }
@@ -536,7 +536,7 @@ fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes
     let said = common::said(&writes);
     assert_eq!(
         marks(&said),
-        "unmark State(Running)\nmark State(NeedsPerson)"
+        "mark State(NeedsPerson)\nunmark State(Running)"
     );
     has(&said, "Tehas cycle stopped: its pull request https://fake.test/acme/widget/c/9 was closed without being merged");
     has(&said, &kept(&w));
