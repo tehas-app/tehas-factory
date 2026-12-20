@@ -727,10 +727,7 @@ mod tests {
             } else {
                 ""
             };
-            assert_eq!(
-                hide(&format!("log {cut}")),
-                format!("log ghs_***{stop}")
-            );
+            assert_eq!(hide(&format!("log {cut}")), format!("log ghs_***{stop}"));
         }
         let text = "log ghs_1234567_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0. end";
         assert_eq!(hide(text), "log ghs_*** end");
