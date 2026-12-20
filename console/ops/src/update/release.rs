@@ -2067,6 +2067,33 @@ mod tests {
         );
     }
 
+    /// A first install that installed nothing takes its own line and its own
+    /// tree out. A tree that an earlier line names stood here once: it stays,
+    /// with the line, as prune would keep it.
+    #[test]
+    fn an_undone_first_install_keeps_the_tree_an_earlier_line_names() {
+        for (before, kept) in [("v1.1.0\nv1.0.0\n", true), ("v1.0.0\n", false)] {
+            let d = dir("undo-earlier-line");
+            let h = host(&d.0);
+            d.file("versions/v1.1.0/VERSION", "v1.1.0\n");
+            let history = Home::new(d.0.path()).state(State::ReleaseHistory);
+            d.file(&history, before);
+            assert!(switch(&h, "v1.1.0"));
+            undo(
+                &h,
+                &Undo {
+                    to: "v1.1.0".to_string(),
+                    was: String::new(),
+                    image: None,
+                },
+            );
+            assert_eq!(fs::read_to_string(&history).unwrap(), before);
+            assert!(fs::symlink_metadata(d.0.join("current")).is_err());
+            let version = d.0.join("versions/v1.1.0/VERSION");
+            assert_eq!(version.is_file(), kept, "{before}");
+        }
+    }
+
     #[test]
     fn a_missing_setting_is_named_with_its_example() {
         let said = "tehas: TEHAS_NEW_KNOB is not set (see /i/instance.env)\nsomething else";

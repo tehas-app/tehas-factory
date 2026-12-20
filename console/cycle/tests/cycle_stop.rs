@@ -169,7 +169,7 @@ wait "$s""#;
 fn running() -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
-        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))
@@ -486,7 +486,7 @@ fn a_stop_at_commit_pr_with_its_draft_pull_request_open_names_it_as_a_draft() {
 
     // The list is asked in every state: one that ended while the cycle ran is
     // found as the open one is.
-    let at = At::new(tehas_core::time::now() + 120);
+    let at = At::new(tehas_core::time::now() + 1200);
     let merged = ChangeState::Merged {
         at,
         by: None,

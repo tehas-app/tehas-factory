@@ -2504,8 +2504,8 @@ impl<'a> Poll<'a> {
         // The site's own link for the pull request, carried onto the snapshot
         // by the read that named it: the same answer `open_pr` reads of
         // GitHub. Where a handle stood at the read, it answers here.
-        if let Some(said) = self.s.pulls_cite.get(&pr) {
-            return Some(said.link.clone());
+        if let Some(link) = self.s.pulls_link.get(&pr) {
+            return Some(link.clone());
         }
         // Where no handle stood (no site, unserved) the address comes from
         // the repository the page answered, the way `open_pr` reads GitHub's

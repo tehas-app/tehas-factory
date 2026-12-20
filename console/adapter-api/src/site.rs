@@ -1379,8 +1379,7 @@ impl p::Reports for Remote {
 
 impl p::Cites for Remote {
     /// The site's own words of the cite; a call that gave no answer reads
-    /// empty, and an empty cite names nothing: its one caller, `pull_cite`,
-    /// then spells the address itself.
+    /// empty, and an empty cite names nothing.
     fn cite(&self, what: &p::Cite) -> String {
         self.ask("cite", &(what,)).unwrap_or_default()
     }

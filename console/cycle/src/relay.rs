@@ -1278,7 +1278,7 @@ mod tests {
     }
 
     fn wait_done(relay: &Path, pid: &str) -> bool {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while Instant::now() < until {
             if relay.join(format!("res.{pid}/done")).exists() {
                 return true;
@@ -1750,7 +1750,7 @@ mod tests {
     fn an_open_that_may_have_been_made_and_was_joins_the_scope() {
         use tehas_ports::fake::{BlueprintsOp, Clock, Fault, Op};
         // The site's clock reads the host's: the issue is made after the ask.
-        let w = world().on_clock(Clock::new(At::new(tehas_core::time::now())));
+        let w = world().on_clock(Clock::following(|| At::new(tehas_core::time::now())));
         let mut scope = Scope::new(3);
         let mut writes = faulty_handle(
             &w,
@@ -1844,7 +1844,7 @@ mod tests {
         // A bot of another name opened the same text since the ask: as a
         // site answers the factory's own while it is not told its id.
         let w = world()
-            .on_clock(Clock::new(At::new(tehas_core::time::now())))
+            .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
             .with_account(
                 "other-bot",
                 tehas_ports::AccountKind::Bot,

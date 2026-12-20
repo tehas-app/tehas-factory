@@ -6,8 +6,8 @@
 The constructions that can start a process are few by name, and a new one
 is a decision, not a detail: `Command::new` (the core's own road, and the
 kill of a bounded call), `Child::start` (the adapter's child host) and the
-run roads `call::run...`. The check reads the Rust files of the shipped
-programs, counts the construction lines each file holds outside its tests,
+run roads `call::run...`, in a grouped import too. The check reads the Rust
+files of the shipped programs, counts the construction lines each file holds outside its tests,
 and names the files against the pinned table `.tehas/start-list.toml`,
 which holds the count and one line of why for each:
 
@@ -46,6 +46,8 @@ CONSTRUCTIONS = [
     re.compile(r"\bCommand::new\b"),
     re.compile(r"\bChild::start\b"),
     re.compile(r"\bcall::run\b|\bcall::run_"),
+    # The same roads in a grouped import, which `joined` puts on one line.
+    re.compile(r"\bcall::\{(?:[^}]*[\s,{])?run(?:_\w*)?\b"),
 ]
 
 TABLE = ".tehas/start-list.toml"
@@ -124,6 +126,17 @@ def gated_mods(root: Path, tracked: list[str]) -> set[str]:
     return out
 
 
+def joined(lines: list[str], at: int) -> str:
+    """The line at `at`, and where it opens a grouped import of `call::{`
+    that ends further down, with the lines up to its brace: the group is
+    one construction line, as an import of one road is."""
+    line = lines[at]
+    while re.search(r"\bcall::\{[^}]*$", line) and at + 1 < len(lines):
+        at += 1
+        line += " " + lines[at].split("//")[0].strip()
+    return line
+
+
 def hits(text: str) -> list[str]:
     """The construction lines a file holds outside its tests and its
     comments, one entry per line, so the count the table pins is the
@@ -168,7 +181,8 @@ def hits(text: str) -> list[str]:
             else:
                 i = j + 1
             continue
-        if any(pattern.search(line) for pattern in CONSTRUCTIONS):
+        whole = joined(lines, i)
+        if any(pattern.search(whole) for pattern in CONSTRUCTIONS):
             found.append(line)
         i += 1
     return found

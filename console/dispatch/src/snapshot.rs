@@ -748,17 +748,6 @@ pub struct ClosingPr {
     pub open: bool,
 }
 
-/// An open pull request that names an issue, as the site's handle cited
-/// it at the poll read: the link its own read of the change gives, and the
-/// text it names the pull request by in a body. Carried beside
-/// `pulls_name` only where a handle stood; where none stood, rule 6
-/// spells the address as it did before the handle carried it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PullCite {
-    pub link: String,
-    pub cite: String,
-}
-
 /// A running cycle as cycle-show --running has it. 0 is none on record.
 #[derive(Clone, Debug, Default)]
 pub struct Cycle {
@@ -1486,11 +1475,11 @@ pub struct Snapshot {
     /// list of pull requests held nothing a reader could use: an entry of no
     /// numbers would hold an issue back on nothing.
     pub pulls_name: BTreeMap<u64, Vec<u64>>,
-    /// The same pull requests as the site's handle cited them: `pulls_cite`
+    /// The links the site's handle gave the same pull requests: `pulls_link`
     /// of the snapshot, by pull request. The poll read writes an entry only
     /// where a standing handle linked the pull request; where one is absent,
     /// rule 6 spells the address itself.
-    pub pulls_cite: BTreeMap<u64, PullCite>,
+    pub pulls_link: BTreeMap<u64, String>,
     pub leftovers: Option<Vec<Leftover>>,
     /// What this poll read of the issues it would end something of, by
     /// number: open or closed, or unread with the line of why. A number
@@ -2241,21 +2230,14 @@ impl Snapshot {
                         .collect()
                 })
                 .unwrap_or_default(),
-            pulls_cite: v
-                .get("pulls_cite")
+            pulls_link: v
+                .get("pulls_link")
                 .and_then(Value::as_object)
                 .map(|m| {
                     m.iter()
                         .filter_map(|(k, e)| {
                             let pr = number(&Value::String(k.clone()))?;
-                            let said = |k: &str| e.get(k).and_then(Value::as_str);
-                            Some((
-                                pr,
-                                PullCite {
-                                    link: said("link")?.to_string(),
-                                    cite: said("cite")?.to_string(),
-                                },
-                            ))
+                            Some((pr, e.as_str()?.to_string()))
                         })
                         .collect()
                 })

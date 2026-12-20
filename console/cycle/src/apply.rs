@@ -1673,7 +1673,7 @@ esac
     /// Issue 7, running, and pull request 9 of its branch, refreshing. The
     /// site's clock reads the host's, as a row's time is the host's.
     fn world() -> World {
-        let now = Clock::new(At::new(tehas_core::time::now()));
+        let now = Clock::following(|| At::new(tehas_core::time::now()));
         World::new()
             .on_clock(now)
             .ticket(7, |t| t.title("the issue").mark(running()))
@@ -2130,7 +2130,7 @@ esac
         // A ticket of a long body: the note's base is the sum of all of it.
         let long = "word ".repeat(200);
         let w = World::new()
-            .on_clock(Clock::new(At::new(tehas_core::time::now())))
+            .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
             .ticket(7, |t| t.title("the issue").text(&long).mark(running()));
         case(&h, &FakeSite::new(&w), "park", 70, 3);
         let site = FakeSite::new(&w);

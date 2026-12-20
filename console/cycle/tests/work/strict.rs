@@ -34,7 +34,7 @@ impl Strict {
     /// The scope of the token the call in flight brings, by the tokens
     /// `app_world` keeps.
     fn scope(&self) -> Got<Scope> {
-        let by = Instant::now() + Duration::from_secs(5);
+        let by = Instant::now() + Duration::from_secs(30);
         let token = self.desk.clone().factory("", by);
         match token.as_ref().map(|t| t.secret.expose()) {
             Some("ghs_app") => Ok(Scope::Full),

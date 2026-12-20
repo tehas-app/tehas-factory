@@ -42,7 +42,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> Served {
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
-        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))
