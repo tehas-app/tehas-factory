@@ -32,7 +32,8 @@ operator's answer. Each turn is one run of pi-rukas's headless runner,
 `pi-rukas-headless plan`, as the container's command. It exits when the
 planner has questions (11), has drafted a plan to confirm (12), or thinks the
 plan duplicates open work (10). After a drafted plan in a refine session, an
-answer that chose **File as a new issue** runs no container: the host files
+answer that chose **File as a new issue**, or **File as a new issue and close
+this one**, runs no container: the host files
 the plan exactly as the question showed it, title and text byte for byte,
 mentions disarmed as there, as the factory's account, through the adapter
 host's operator where that host is installed and on, and where its socket
@@ -153,7 +154,11 @@ runs the turn again. On exit 0 the `--out` file holds the session id, what the
 turn says and what it asks. For a drafted plan the text holds the plan's title
 and spec, cut at 40000 characters, and the question lists its open points with
 the planner's proposals and offers **Update this issue**. A refine session
-also offers **File as a new issue**, since it exists to file one. Without
+also offers **File as a new issue**, since it exists to file one, and when the
+drafted plan has no "Later parts" section also **File as a new issue and close
+this one**, whose filing leaves `"close": true` in the outcome beside `filed`:
+the dispatcher then closes the original the way it closes one whose plan lists
+no later parts. Without
 `--kind refine`, a plan the runner lists an empty list of open points for and
 that was not cut adds `"clear": true`. That says only that no point is open; the
 dispatcher decides whether it starts, and posts the question otherwise. The `console` beside the command shapes it, and

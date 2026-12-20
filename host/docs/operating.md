@@ -1183,8 +1183,11 @@ dispatcher's log says so.
      tokens, keys and the host's private addresses as the planner's other
      words are. Reply to change the plan, and the next turn drafts it again.
    - A `tehas:refine` session also offers **File as a new issue**, which
-     files the plan as shown as one new issue that replaces this one. A
-     session files once.
+     files the plan as shown as one new issue that replaces this one. When
+     the drafted plan has no "Later parts" section, it offers
+     **File as a new issue and close this one** after it: the same filing,
+     and the original is then closed as one whose plan lists no later parts.
+     A session files once.
    - A plan the checks of the issue's text refuse is not offered at all: the
      comment still shows it, and the question names the rule it failed and
      lists its open points, with no choice but **End this planning session**.
@@ -1422,12 +1425,17 @@ label.
 
 When a refine files, the session is over: pi-rukas files once per session.
 The filed issue gets `Replaces #<n>` as its first line and is linked as a
-sub-issue of the original. If the plan lists no later parts, the original gets
-`tehas:replaced` and is closed as not planned. If it does list them, or its
-body cannot be read, the original stays open with `tehas:refined`: apply
-`tehas:refine` to it for the next part, and close it when nothing is left.
-Either way the original then gets a comment `Replaced by #<m>` with the
-planner's words. A sub-issue link that cannot be made is a warning in the log;
+sub-issue of the original. If the plan's "Later parts" section holds nothing,
+or the person answered with **File as a new issue and close this one**
+(offered when the plan has no such section), the original gets
+`tehas:replaced` and is closed as not planned. If the section names more
+work, if the plan says nothing either way, or if the filed body cannot be
+read, the original stays open with `tehas:refined`: apply `tehas:refine` to
+it for the next part, and close it when nothing is left. Either way the
+original then gets a comment `Replaced by #<m>` with the planner's words;
+when the plan's own words leave it open, that comment says so in one
+sentence: that the plan names later parts, or that it does not say whether
+anything is left and to close the issue by hand if nothing is. A sub-issue link that cannot be made is a warning in the log;
 the first line of the filed issue says the same, and a poll that cannot write
 that line tries again on the next. A `tehas:plan` session that files is
 posted as before.
