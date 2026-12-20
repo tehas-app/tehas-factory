@@ -719,6 +719,96 @@ fn a_tick_on_file_and_close_files_on_the_host_and_says_the_close() {
     );
 }
 
+/// The answer that files and closes, lost on the way: the site took the
+/// plan, but its answer never came back, and the keep holds the draft and
+/// the record of the session with its wish to close. The next turn of the
+/// session, whatever its answer, settles the record before anything else:
+/// it finds the plan by its title, ends filed with the close, and calls no
+/// docker and no runner. One issue stands under the title.
+#[test]
+fn the_next_turn_after_a_lost_filing_answer_ends_filed_and_closing() {
+    use tehas_ports::fake::{BlueprintsOp, Fault, Op};
+    use tehas_ports::{Actor, Caller, Scope, Site, Within};
+    for (n, next) in ["alice chose: Update this issue", "alice: Make it faster still."]
+        .iter()
+        .enumerate()
+    {
+        let p = Plan::new(&format!("lost-close-{n}"));
+        // The runner's spec names its session, the line the look finds the
+        // filed plan by.
+        p.turn_doc(
+            12,
+            &SHOWN.replace(
+                "- p95 under 100 ms",
+                "- p95 under 100 ms\\n\\n<!-- pi-rukas:provenance v1 plan-session=abc-123 -->",
+            ),
+        );
+        p.runner_keeps("{\"turn\":2}");
+        p.w.site_issue("Words.", "alice", tehas_ports::Relation::Collaborator);
+        let r = p.plan(&p.first_words());
+        assert_eq!(r.rc, 0, "{}", r.out);
+        // The first open of the plan lands on the site, and its answer is
+        // lost.
+        p.w.site_faults(|f| {
+            f.on(
+                Op::Blueprints(BlueprintsOp::Open),
+                Fault::TimeoutMaybe { applied: true },
+            )
+            .times(1)
+        });
+        let answer = answer_at(
+            &p,
+            "answer.md",
+            "alice chose: File as a new issue and close this one",
+        );
+        let r = p.plan(&p.later_words(&answer));
+        assert_ne!(r.rc, 0, "{}", r.out);
+        assert!(p.t().join("keep/draft.json").exists());
+        eq(
+            "the kept filing",
+            &read(p.t().join("keep/filing")),
+            "abc-123\nclose\n",
+        );
+        // The next turn, over the site as it now stands.
+        p.w.site_faults(|f| f);
+        p.clear_docker_calls();
+        let _ = fs::remove_file(p.t().join("out.json"));
+        let answer = answer_at(&p, "answer.md", next);
+        let r = p.plan(&p.later_words(&answer));
+        assert_eq!(r.rc, 0, "{next}: {}", r.out);
+        let link = "https://fake.test/acme/widget/b/8";
+        let got: serde_json::Value = serde_json::from_str(&out_text(&p)).unwrap();
+        let want: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"session":"abc-123","text":"Filed {link}: Faster search.","question":null,"filed":["{link}"],"close":true}}"#
+        ))
+        .unwrap();
+        assert_eq!(got, want, "{next}: {}", out_text(&p));
+        // Docker is asked of its cgroups, as every turn asks before it
+        // reads its answer, and of nothing else: no container, no runner.
+        let docker = p.w.calls(DOCKER_BIN);
+        assert!(
+            docker.lines().all(|l| l.starts_with("info ")),
+            "{next}: {docker}"
+        );
+        let started: Vec<String> = names(&p.t().join("calls"))
+            .into_iter()
+            .filter(|c| c.starts_with("docker."))
+            .collect();
+        assert!(started.is_empty(), "{next}: {started:?}");
+        assert!(plan_world::turn_args(&p.w).is_empty(), "{next}");
+        assert!(!p.t().join("keep/filing").exists(), "{next}");
+        let site = tehas_ports::fake::FakeSite::new(&p.w.site_world());
+        let mut b = site
+            .blueprints(&Actor::Ours(Scope::Full), Caller::new("law"))
+            .expect("the world answers the blueprints reads");
+        let first = std::num::NonZeroU32::new(20).unwrap();
+        let hits = b
+            .search("Faster search", Within::Titles, None, first)
+            .expect("the search answers");
+        assert_eq!(hits.items.len(), 1, "{next}: one issue under the title");
+    }
+}
+
 /// A planning turn runs from its own copy of the install: the filing
 /// carries the token the home keeps, and nothing is said of a missing one.
 #[test]
