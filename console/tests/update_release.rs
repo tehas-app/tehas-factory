@@ -43,16 +43,19 @@ fn instance_from_release(h: &mut Host, extra: &[&str]) {
 /// ask stands in the calls file, so a law sees whether it was asked at all;
 /// `refuses` says the App is not on the repository and answers nothing.
 fn stand_token_command(h: &Host, refuses: bool) {
+    // The kept folder comes from the home layout's one owner, as the
+    // command's own answer does: the stub writes where the road reads.
+    let (token, _) = kept_release(h);
+    let dir = token.parent().unwrap().display();
     let answer = if refuses {
         "echo \"the app is not installed on the repository\" >&2\nexit 1\n".to_string()
     } else {
         format!(
             "\
-d=\"$TEHAS_HOME/state/adapter-release\"
-mkdir -p \"$d\"
-printf '%s\\n' '{SENTINEL}' >\"$d/token\"
-printf '%s\\n' \"$(( $(date +%s) + 3600 ))\" >\"$d/token.expires\"
-chmod 600 \"$d/token\" \"$d/token.expires\"
+mkdir -p '{dir}'
+printf '%s\\n' '{SENTINEL}' >'{dir}/token'
+printf '%s\\n' \"$(( $(date +%s) + 3600 ))\" >'{dir}/token.expires'
+chmod 600 '{dir}/token' '{dir}/token.expires'
 printf '%s\\n' '{SENTINEL}'
 "
         )
