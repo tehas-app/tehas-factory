@@ -723,7 +723,6 @@ files=(
   "sandbox/Dockerfile|$TEHAS_HOME/sandbox/Dockerfile|644"
   "sandbox/base.Dockerfile|$TEHAS_HOME/sandbox/base.Dockerfile|644"
   "sandbox/build.sh|$TEHAS_HOME/sandbox/build.sh|755"
-  "sandbox/gh-shim|$TEHAS_HOME/sandbox/gh-shim|755"
   # The kit installer the image build runs, and the ask client beside it.
   "sandbox/kit-install|$TEHAS_HOME/sandbox/kit-install|755"
   "sandbox/tehas-ask|$TEHAS_HOME/sandbox/tehas-ask|755"

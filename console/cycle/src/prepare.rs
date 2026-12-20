@@ -2256,16 +2256,12 @@ pub(crate) mod tests {
     /// own test of a word it does not name. With no attempt of a dispatch, no
     /// record is ended: a run by hand owns none.
     /// A served start's push fault is said by a note through the port of
-    /// the start's handles, the host's gh never run.
+    /// the start's handles.
     #[test]
-    fn a_served_push_fault_is_a_note_through_the_port_and_runs_no_gh() {
+    fn a_served_push_fault_is_a_note_through_the_port() {
         let _env = fault_env();
         let d = tehas_core::testdir::TestDir::new("push-fault-served");
         fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
         crate::apply::world::set(&w);
         let g = crate::work::Given {
@@ -2278,15 +2274,12 @@ pub(crate) mod tests {
             served: true,
         };
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
-        std::env::set_var("TEHAS_GH_BIN", &gh);
         push_fault(d.path(), 7, "remote: Permission denied.", g.notes());
-        std::env::remove_var("TEHAS_GH_BIN");
         let notes = w
             .wrote()
             .into_iter()
             .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
         assert_eq!(notes.count(), 1);
-        assert!(!log.exists(), "gh ran");
     }
 
     #[test]

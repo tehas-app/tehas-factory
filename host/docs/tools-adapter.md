@@ -190,7 +190,7 @@ GitHub who it is.
 A cycle's container is never given the app's own token, its directory or the
 key. `tehas work` makes the cycle's token with
 `tehasbot adapter-token --cycle` and gives the container
-`~/tehas/state/adapter-cycle` read-only at `/run/tehas/github` and at
+`~/tehas/state/adapter-cycle` read-only at
 `/run/tehas/adapter` (#1814). The folder holds two files: the token, and the
 name git sends with it, kept fresh together and never apart: a reader never
 finds a token without its name, and a container starts at no folder that
@@ -226,11 +226,14 @@ client that leaves the fields of one write in the relay and waits for the
 host's answer.
 
 A planning turn's and a manual session's container is given
-`~/tehas/state/adapter-session` read-only at `/run/tehas/github` and at
+`~/tehas/state/adapter-session` read-only at
 `/run/tehas/adapter`, never the key
 or the app's own token, its token minted
 through the upstream when one is named. The
-image's `gh` (`host/sandbox/gh-shim`, before `/usr/bin/gh` on its `PATH`) reads
+`gh` of a container is the one the provider's plugin brings in its kit, at
+`/opt/tehas/kit/bin/gh`: the sandbox image has none of its own. An image built
+without a kit has no `gh`, the build says so, and a cycle in it cannot open a
+pull request. The plugin's `gh` reads
 the token there at every call, and a container's git runs the installed helper
 `/usr/local/bin/tehas-git-credential` (`host/sandbox/tehas-git-credential`)
 asked with the one origin of the vetted entry; the helper answers from the two
@@ -252,12 +255,12 @@ of kind `api POST`. An idle poll of the dispatcher asks nothing but queries, so
 it writes nothing. See [GitHub App identity](/adapter-app).
 
 A write that GitHub refuses for a rate limit is sent once more after 60
-seconds (`TEHAS_GH_RETRY_WAIT`), and only that call: gh shows no `Retry-After`,
+seconds, and only that call: gh shows no `Retry-After`,
 and GitHub asks for a minute when it names none. A rate limit here is a failed
 call whose error stream says `HTTP 429`, or `HTTP 403` together with the words
 `rate limit` in any case (`secondary rate limit` among them). The words with
 no 403 or 429, such as a GraphQL limit, are not sent again: a write of several
-steps sent again can make a second issue. The shim in the container reads a
+steps sent again can make a second issue. The plugin's `gh` in the container reads a
 limit the same way, except that there the words must come after the 403 in
 the stream, as gh prints them. Both attempts are lines of the log. A write
 that reads standard input is sent once. So is a write typed at a terminal:

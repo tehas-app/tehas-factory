@@ -92,8 +92,8 @@ pub const MARKER: &str = "tehas: the relay refuses text with a tehas marker (<!-
 /// How often the directory is read.
 const POLL: Duration = Duration::from_millis(500);
 
-/// How old an answer is when no one will read it: longer than the gh-shim
-/// waits, 120 s. It is removed then.
+/// How old an answer is when no one will read it: longer than
+/// tehas-ask waits, 120 s. It is removed then.
 const STALE: Duration = Duration::from_secs(300);
 
 fn no(why: &str) -> String {
@@ -2090,31 +2090,26 @@ mod tests {
         assert!(outside.join("keep").exists());
     }
 
-    /// The container's gh (`host/sandbox/gh-shim`) for a relay directory: it finds `tehas-ask` first on the sandbox `PATH`, and its gh is false.
-    fn gh_of_the_container(relay: &Path) -> std::process::Command {
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let path = std::env::var("PATH").unwrap_or_default();
-        let mut cmd =
-            std::process::Command::new(PathBuf::from(dir).join("../../host/sandbox/gh-shim"));
-        cmd.env("TEHAS_RELAY_DIR", relay)
+    /// The ask client of the container (`host/sandbox/tehas-ask`) run to the end for a relay directory, answering 0: its standard output.
+    fn asks(relay: &Path, args: &[&str], body: &str) -> String {
+        let ask = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../host/sandbox/tehas-ask");
+        let mut child = std::process::Command::new(ask)
+            .env("TEHAS_RELAY_DIR", relay)
             .env("TEHAS_RELAY_WAIT", "20")
-            .env("TEHAS_GH_BIN", "/usr/bin/false")
-            .env("PATH", format!("{dir}/../../host/sandbox:{path}"));
-        cmd
-    }
-
-    /// The container's gh run to the end, answering 0: its standard output.
-    fn gh_ok(relay: &Path, args: &[&str]) -> String {
-        let out = gh_of_the_container(relay)
             .args(args)
-            .output()
-            .expect("the program of the container answers");
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the program of the container starts");
+        // An ask that reads no body leaves the pipe alone.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes());
+        let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap()
     }
 
     /// One cycle's relay, served and stopped: what the world was asked to write, and what `run` left.
-    fn gh_served<T>(tag: &str, run: impl FnOnce(&Path) -> T) -> (Vec<Write>, T) {
+    fn ask_served<T>(tag: &str, run: impl FnOnce(&Path) -> T) -> (Vec<Write>, T) {
         let d = TestDir::new(tag);
         let w = world();
         let (relay, stop, t) = served(&d, &w);
@@ -2125,10 +2120,10 @@ mod tests {
     }
 
     #[test]
-    fn the_gh_of_the_container_creates_through_the_readers_of_the_relay() {
-        // The gh words become the named files, the readers take them into the port, and the link comes back.
-        let (writes, out) = gh_served("relay-gh-create", |r| {
-            gh_ok(r, &["issue", "create", "-t", "T", "-b", "B"])
+    fn tehas_ask_opens_through_the_readers_of_the_relay() {
+        // The words become the named files, the readers take them into the port, and the link comes back.
+        let (writes, out) = ask_served("relay-ask-create", |r| {
+            asks(r, &["open", "--title", "T", "--body-file", "-"], "B")
         });
         assert!(
             out.starts_with("https://fake.test/") && out.ends_with('\n'),
@@ -2139,10 +2134,10 @@ mod tests {
     }
 
     #[test]
-    fn the_gh_of_the_container_comments_on_its_cycle_issue() {
-        // A comment of the container's gh lands as one comment on its own issue.
-        let (writes, _) = gh_served("relay-gh-comment", |r| {
-            gh_ok(r, &["issue", "comment", "3", "--body", "hi"])
+    fn tehas_ask_comments_on_its_cycle_issue() {
+        // A comment of the ask client lands as one comment on its own issue.
+        let (writes, _) = ask_served("relay-ask-comment", |r| {
+            asks(r, &["comment", "3", "--body-file", "-"], "hi")
         });
         assert!(
             matches!(writes.as_slice(), [Write::Comment { on, body, .. }]
@@ -2151,12 +2146,12 @@ mod tests {
     }
 
     #[test]
-    fn the_gh_of_the_container_edits_the_issue_it_created() {
-        // The number on the link create printed names the issue the cycle edits.
-        let (writes, n) = gh_served("relay-gh-edit", |r| {
-            let made = gh_ok(r, &["issue", "create", "-t", "t", "-b", "b"]);
+    fn tehas_ask_edits_the_issue_it_created() {
+        // The number on the link open printed names the issue the cycle edits.
+        let (writes, n) = ask_served("relay-ask-edit", |r| {
+            let made = asks(r, &["open", "--title", "t", "--body-file", "-"], "b");
             let n = made.trim_end().rsplit('/').next().unwrap().to_string();
-            gh_ok(r, &["issue", "edit", &n, "--title", "New"]);
+            asks(r, &["edit", &n, "--title", "New"], "");
             n
         });
         let [Write::OpenBlueprint(o), Write::EditBlueprint {

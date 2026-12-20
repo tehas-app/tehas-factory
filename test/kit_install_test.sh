@@ -146,17 +146,19 @@ t_eq "$([ -e "$T/root/README" ] && echo there)" ""
 t_contains "$(t_calls curl)" "--connect-timeout 20"
 t_eq "$([ -e "$T/RAN" ] || [ -e "$T/RAN2" ] && echo ran)" ""
 
-t_case "a kit of the image's own gh leaves the image's gh out"
-prep gh ""
-printf '#!/bin/sh\nexit 0\n' >"$T/bin/gh"
-chmod 755 "$T/bin/gh"
-rm -rf "${T:?}/root"
-# KIT_BIN stands where the image's gh does, so its copies go before the name.
-t_run "export PATH='$T/bin:$T/usrbin' KIT_ROOT='$T/root' KIT_BIN='$T/bin'
-sh '$install_sh' '$T/kit' '$(fsha "$T/kit/kit.json")'"
+t_case "a kit brings gh to an image that has none, and is refused where one already answers"
+prep gh gh-cli
+run_install
 t_eq "$t_rc" 0
 t_eq "$(cat "$T/root/bin/gh")" "$(cat "$T/kit/bin/gh")"
-t_eq "$(readlink "$T/bin/gh")" "$T/root/bin/gh"
+t_eq "$(readlink "$T/binhash/gh")" "$T/root/bin/gh"
+printf '#!/bin/sh\nexit 0\n' >"$T/bin/gh"
+chmod 755 "$T/bin/gh"
+run_install
+t_eq "$t_rc" 1
+t_contains "$t_out" "gh already answers in the image"
+t_eq "$([ -e "$T/bin/gh" ] && echo there)" "there"
+untouched
 
 t_case "a kit.json with the lists absent, or none at all, installs nothing and ends 0"
 prep "" ""
@@ -229,24 +231,6 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "names a member no plain path"
 t_eq "$(t_calls curl)" ""
 untouched
-
-t_case "the image's own gh leaves only after every name has passed its check"
-prep gh ""
-printf '#!/bin/sh\nexit 0\n' >"$T/kit/bin/thatprog"
-psha=$(fsha "$T/kit/bin/thatprog")
-j=$(jq --arg p "$psha" '.programs += [{name: "thatprog",
-  path: "dist/kit/bin/thatprog", sha256: $p}]' "$T/kit/kit.json")
-printf '%s\n' "$j" >"$T/kit/kit.json"
-printf '#!/bin/sh\nexit 0\n' >"$T/bin/thatprog"
-chmod 755 "$T/bin/thatprog"
-printf '#!/bin/sh\nexit 0\n' >"$T/bin/gh"
-chmod 755 "$T/bin/gh"
-t_run "export PATH='$T/bin:$T/usrbin' KIT_ROOT='$T/root' KIT_BIN='$T/bin'
-sh '$install_sh' '$T/kit' '$(fsha "$T/kit/kit.json")'"
-t_eq "$t_rc" 1
-t_contains "$t_out" "thatprog already answers in the image"
-t_eq "$([ -e "$T/bin/gh" ] && echo there)" "there"
-t_eq "$([ -d "$T/root" ] && find "$T/root" -type f | wc -l || echo 0)" "0"
 
 t_case "shellcheck -s sh reads the installer"
 t_run "shellcheck -s sh '$install_sh'"

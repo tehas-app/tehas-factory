@@ -19,7 +19,7 @@
 # On a read-only instance (TEHAS_READ_ONLY=1, #608) a call that may write to
 # GitHub is refused here, before gh runs: the shim says what it would have
 # done and exits 0, so the work goes on. What reads is a short list, the same
-# as host/sandbox/gh-shim keeps, and anything else counts as a write, so a
+# as the gh of the plugin's kit keeps, and anything else counts as a write, so a
 # command gh adds later is refused too. `gh api` reads with -X GET, with no
 # method and no field, or as a graphql query given plain that names no
 # mutation: a query from an input flag or an at-file or bare-dash field value
