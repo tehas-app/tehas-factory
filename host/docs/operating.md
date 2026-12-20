@@ -578,7 +578,7 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
 Under its `factory` line, `tehas status` shows what the polls cost:
 
 ```
-poll      last 24 s wall, 3.1 s CPU, 12 gh (0 writes); last hour 14 polls, 41 s CPU, 2 writes
+poll      last 24 s wall, 3.1 s CPU, 12 calls (0 writes); last hour 14 polls, 41 s CPU, 2 writes
 ```
 
 Each poll that holds the dispatcher's lock records these figures in the state
@@ -587,19 +587,16 @@ store as it ends, however it ends. A dry run records nothing.
 - **wall**: the time from when the poll took the lock to its end.
 - **CPU**: user and system time of the poll and of the commands it waited for,
   as the kernel counts them for the dispatcher, `console tidy run` among them.
-- **gh**: the calls the dispatcher made to `gh` itself. Calls of the commands it
-  runs, such as `tehasbot status` and `console tidy run`, and a call under
-  `timeout`, are not counted.
-- **writes**: the lines of the host shim's write log,
-  `~/tehas/state/adapter-writes.log` (see [GitHub App identity](/adapter-app)),
-  dated from the second the poll started to its end, by kind: `label`,
-  `comment`, `edit` and other. They are the writes of the whole host in that
-  time, a cycle's included. What the shim counts as a write is what a call asks
-  GitHub to do, not how it asks it: a `gh api graphql` call sends POST whether
-  it reads or writes, and the shim logs it only when the query names a
-  `mutation`. An idle poll reads and writes nothing, and its figure is 0.
-  Without that log, on a host with no GitHub App, the writes are not counted
-  and the line leaves them out.
+- **calls**: the calls the poll made to the site through the adapter host, the
+  ones of the `console tidy run` at its end among them. Calls of the other
+  commands it runs, such as `tehasbot status`, are not counted.
+- **writes**: the calls of those that changed something on the site and that
+  the site took, by kind: `label` (a label put on or taken off), `comment`,
+  `edit` and other. A write that was refused, that failed or whose answer is
+  not known is a call and no write. A cycle's own writes, and those of a
+  command a person runs, are not the poll's and are not counted. An idle poll
+  writes nothing, and its figure is 0. A poll of an older tehas on a host with
+  no GitHub App kept no count, and the line leaves its writes out.
 - **starts**: the cycles the poll started, 0 when it started none. A poll of an
   older tehas keeps no answer for that, which is not the same as 0.
 - **last hour**: the polls that ended in the last hour, their CPU time and
@@ -616,8 +613,8 @@ other old rows of the store. With no poll on record there is no `poll` line.
 `~/tehas/libexec/store poll-idle --since <seconds> [--budget <spec>]` answers
 one object over the polls of the last `<seconds>` that started no cycle:
 `{"polls": n, "cpu_ms": m, "wall_ms": m, "writes": m}`, the three `m` being the
-median of those polls. The `writes` figure is left out when none of them had a
-write log, and `{"polls": 0, "over": []}` is the answer when no idle poll is on
+median of those polls. The `writes` figure is left out when none of them has a
+count of them, and `{"polls": 0, "over": []}` is the answer when no idle poll is on
 record. A poll with no `starts` on its row is not one of them.
 
 `--budget` is `cpu=<seconds>,wall=<seconds>,writes=<count>`, any part of it left
@@ -1484,7 +1481,7 @@ not published.
 
 With `TEHAS_READ_ONLY=on` in `instance.env` the instance reads its product's issues and code and runs cycles as usual, but writes nothing to GitHub: no label, comment, reaction, issue edit, pushed branch or pull request. It is meant for a factory on a developer's laptop that points at a repository a shared factory also serves. Off unless the instance turns it on; an instance that does not set it is unchanged.
 
-One setting decides every write. On the host each `gh` goes through the shim in `~/tehas/shim`, which `env.sh` puts first on `PATH` for a read-only instance whether or not it names a GitHub App, and the shim runs no call that writes. It prints `read-only: would gh issue edit` instead, the first two words of the command, and exits 0 so the command goes on as if the write was made. The line is on standard error alone: no log keeps a refused `gh` call. A read goes to GitHub as before. The writes tehas makes itself do not reach the shim: the dispatcher's and a cycle's, and those of `tidy`, the status run, `tehas labels`, `tehas stop`, `tehas setup`, a planning turn and the preview's notice. Their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and the command goes on. Where the command needs the answer of the write it says that nothing was made: a plan you choose to file as a new issue is not filed, and the turn says so. `tehas labels` makes no label, and ends with 1 when a label it pins is missing from the repository. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing. The line in `state/adapter-writes.log` is only for a write that reached GitHub, so none is written.
+One setting decides every write. On the host each `gh` goes through the shim in `~/tehas/shim`, which `env.sh` puts first on `PATH` for a read-only instance whether or not it names a GitHub App, and the shim runs no call that writes. It prints `read-only: would gh issue edit` instead, the first two words of the command, and exits 0 so the command goes on as if the write was made. The line is on standard error alone: no log keeps a refused `gh` call. A read goes to GitHub as before. The writes tehas makes itself do not reach the shim: the dispatcher's and a cycle's, and those of `tidy`, the status run, `tehas labels`, `tehas stop`, `tehas setup`, a planning turn and the preview's notice. Their writer is read-only, so each one prints `read-only: would send TicketNote`, keeps the line in `state/read-only.log`, records no row in the journal and the command goes on. Where the command needs the answer of the write it says that nothing was made: a plan you choose to file as a new issue is not filed, and the turn says so. `tehas labels` makes no label, and ends with 1 when a label it pins is missing from the repository. `tehas-cycle finish` and `tehas init-product` say what they would have pushed and push nothing.
 
 A cycle's container is told so too (`TEHAS_READ_ONLY=1` in its environment). Its git pushes to `origin` land in the workspace's own repository, so the push check before a cycle and the cycle's own pushes succeed and the branch stays in `~/tehas/work/<name>-<issue>`; a push that names a URL of github.com fails. The image's `gh` refuses every call that may write, by the same rule: what reads is a short list (`issue view`, `pr list`, `api` with no method and no field, a graphql query that names no mutation, and a few more), and anything else is a write. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run either: one with a flag the guard does not know, for example, or with a header that carries a login. On the host and in the container it ends with exit 64 and a line that says why, so a script does not take its empty output for GitHub's answer. A `gh pr create` it refuses leaves the title, the branch and the body in `.git/tehas-read-only-pr.md` of the workspace. The image's `gh` has this only from the release that brought the setting: rebuild the image with `install.sh` before you turn it on. The token the container is given writes nothing either: its Contents, Pull requests and Issues are read, so a request that passes neither guard, a `curl` to the API or a push to a URL with a user name in it, is refused by GitHub. A token kept from before the instance turned read-only is not handed on: the next ask makes a new one. The container of `tehas dev --login` is the exception: it is given the person's own token ([a session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)), which tehas does not narrow. Its `gh` and its git are held like a cycle's, but a request made by other means, such as a `curl` to the API with that token, is not, and writes what the person may write. `tehas update` makes the cycle token and asks it for no push, and says `Cycle token:  OK (read-only: ...)`.
 

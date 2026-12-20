@@ -89,7 +89,7 @@ impl std::fmt::Display for MissingShim {
 /// `program` of `PATH`. The caller names the program: the host's word for it
 /// belongs to the GitHub adapter. The shim is named rather than inherited
 /// from an ambient `PATH`, because it is the program that takes the bot's
-/// token and keeps the write log the poll's cost record reads (#649).
+/// token (#649).
 pub fn gh_program(
     home: Option<&str>,
     path: &str,
@@ -179,9 +179,8 @@ mod tests {
 
     #[test]
     fn the_instance_shim_is_the_program_when_it_is_installed() {
-        // The shim of the instance takes the bot's token and keeps the write log
-        // the poll's cost record reads, so a run that reached gh by name alone
-        // would write unmeasured and exit 0. With a home set the shim is the
+        // The shim of the instance takes the bot's token, so a run that reached
+        // gh by name alone would ask without it and exit 0. With a home set the shim is the
         // only program, and with no home set the prog of PATH answers.
         let word = "prog";
         let dir = scratch("shim");

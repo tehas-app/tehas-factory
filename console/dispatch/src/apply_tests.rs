@@ -500,6 +500,7 @@ pub(super) fn world() -> World {
         status_due: false,
         changed: false,
         port_calls: Default::default(),
+        wrote: Default::default(),
         unposted: 0,
         starts: 0,
         one_start: None,

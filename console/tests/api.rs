@@ -12,10 +12,10 @@ mod common;
 
 use common::*;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tehas_core::home::State;
 use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
-use tehas_core::time::{iso, now};
+use tehas_core::time::now;
 
 /// A host as the shell's reset() left it: a git stub that answers nothing,
 /// the minimal instance, and no home at all: no store, no app. The host is
@@ -86,34 +86,27 @@ fn api_sh(w: &World, rest: &str) -> Run {
 }
 
 /// A poll on the store at `at`, 24 seconds long, of 3 site calls of which
-/// 2 went through the adapter.
-fn poll_record(w: &World, at: i64, log: &Path, starts: &str) {
+/// 2 went through the adapter, with its writes by kind when given.
+fn poll_record(w: &World, at: i64, writes: Option<&str>, starts: &str) {
     let started = (at - 24).to_string();
-    let log = log.to_string_lossy();
-    let r = w.store_at(
-        at,
-        &[
-            "poll-record",
-            "--started",
-            &started,
-            "--cpu-ms",
-            "3100",
-            "--calls",
-            "3",
-            "--adapter",
-            "2",
-            "--writes-log",
-            &log,
-            "--starts",
-            starts,
-        ],
-    );
+    let mut words = vec![
+        "poll-record",
+        "--started",
+        &started,
+        "--cpu-ms",
+        "3100",
+        "--calls",
+        "3",
+        "--adapter",
+        "2",
+        "--starts",
+        starts,
+    ];
+    if let Some(writes) = writes {
+        words.extend(["--writes", writes]);
+    }
+    let r = w.store_at(at, &words);
     assert_eq!(r.rc, 0, "no poll recorded: {}", r.out);
-}
-
-/// A line of the writes log at `at`.
-fn write_line(at: i64, what: &str) -> String {
-    format!("{}\t{what}\tacme/widget\t7\t0\t-\n", iso(at))
 }
 
 /// A word as a jq string.
@@ -497,7 +490,7 @@ fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    poll_record(&w, at, &w.t().join("adapter-writes.log"), "0");
+    poll_record(&w, at, None, "0");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     let o = &r.out;
@@ -512,7 +505,7 @@ fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
         raw("[.poll.hour.polls, .poll.hour.cpuMs] | @json", o),
         "[1,3100]"
     );
-    // No write log on this host, so the writes are not on record: null, not 0.
+    // No count was given, so the writes are not on record: null, not 0.
     assert_eq!(raw(".poll.last.writes | type", o), "null");
     assert_eq!(raw(".poll.hour.writes | type", o), "null");
     assert_eq!(raw(".poll.last.kinds | type", o), "null");
@@ -524,13 +517,7 @@ fn json_the_writes_of_the_last_poll_by_kind() {
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    let log = w.t().join("adapter-writes.log");
-    let lines: String = ["label create", "issue comment", "pr edit"]
-        .iter()
-        .map(|what| write_line(at, what))
-        .collect();
-    fs::write(&log, lines).unwrap();
-    poll_record(&w, at, &log, "2");
+    poll_record(&w, at, Some("1,1,1,0"), "2");
     let r = api(&w, &["--json"]);
     let o = &r.out;
     assert_eq!(raw(".poll.last.writes", o), "3");
@@ -551,7 +538,7 @@ fn without_json_the_poll_line_of_the_store_under_the_millwrights() {
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    poll_record(&w, at, &w.t().join("no-such.log"), "0");
+    poll_record(&w, at, None, "0");
     let r = api(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "poll        last 2");
@@ -852,7 +839,7 @@ fn sample_is(name: &str, text: &str) {
 }
 
 #[test]
-fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_writes_log_and_one_with_it() {
+fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_count_of_writes_and_one_with_it() {
     // The clock and the wall time of the last poll are the run's, so the
     // samples keep their own; every other value is what the command printed.
     let w = host_plain("samples");
@@ -863,15 +850,13 @@ fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_writes_log_and_one_w
     sample_is("nopoll", &r.out);
     installed(&w, "v0.10.2");
     let at = now();
-    poll_record(&w, at, &w.t().join("no-such.log"), "0");
+    poll_record(&w, at, None, "0");
     let r = api(&w, &["--json"]);
     assert_eq!(raw(".poll | type", &r.out), "object");
     sample_is("nolog", &r.out);
     installed(&w, "v0.8.0+cb6912a");
     millwright(&w);
-    let log = w.t().join("adapter-writes.log");
-    fs::write(&log, write_line(at, "label create")).unwrap();
-    poll_record(&w, at, &log, "1");
+    poll_record(&w, at, Some("1,0,0,0"), "1");
     let r = api(&w, &["--json"]);
     assert_eq!(raw(".poll.last.kinds.label", &r.out), "1");
     sample_is("sample", &r.out);

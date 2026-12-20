@@ -1436,8 +1436,6 @@ fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
             "3",
             "--adapter",
             "1",
-            "--writes-log",
-            &w.t().join("no-such.log").to_string_lossy(),
         ],
     );
     assert_eq!(r.rc, 0, "no poll recorded: {}", r.out);

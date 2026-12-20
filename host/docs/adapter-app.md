@@ -289,26 +289,14 @@ named stops every command with exit 78; take them out too.
   login only when none is recorded, so a question asked before the rename is
   still found.
 
-The shim's `gh` keeps an account of what the factory writes. A call that writes
-to GitHub - a comment, a label, an `api` call that posts, patches, puts or
-deletes, a GraphQL `mutation` - appends one tab-separated line to
-`~/tehas/state/adapter-writes.log` before it hands gh's own output back: the
-time in UTC, the kind (`api POST`, `issue comment`, ...), the repository, the
-issue or PR number, gh's exit status, and `403` or `429` when gh's error stream
-says so, else `-`. It holds nothing else: not the token, not a body, not a
-field value. Reads are not logged and run as they always did. `gh api graphql`
-always sends POST, a query among them, so the shim reads its method for
-nothing: it reads the first word of the query instead, and logs the call only
-when that word is `mutation`. An idle poll asks GitHub nothing but queries, and
-so adds no line. Which call is a write, and the line, are decided by
-`console gh`, which the shim execs; a read goes on to gh at once. A host whose
-console is missing or cannot be run still has a working `gh`, with the token,
-and logs nothing until the console is repaired. The poll line of `tehas
-status` counts it: the poll reads the lines the gh shim wrote to
-`~/tehas/state/adapter-writes.log`, and the upkeep of the state directory
-rotates that file. A write GitHub refuses for a
-rate limit is sent once more after a minute, and only that call
-([the commands page](/tools-adapter#tehas-github-writes)).
+The shim's `gh` runs the installed gh with the app's token and gives back what
+gh answers. On a [read-only](/operating#read-only) instance it refuses a call
+that may write before gh runs. It keeps no log of the writes. What the
+dispatcher writes goes through the adapter host and not through the shim, and
+each poll counts its own writes for the `poll` line of `tehas status`
+([What a poll costs](/operating#what-a-poll-costs)). A
+`~/tehas/state/adapter-writes.log` on a host is an older tehas's: nothing writes
+it or reads it any more, and the upkeep of the state directory still rotates it.
 
 [The commands page](/tools-adapter#tehasbot-adapter-token) has the details.
 

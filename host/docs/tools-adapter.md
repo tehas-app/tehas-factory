@@ -291,6 +291,7 @@ command of either program prints the writes of a day any more. `tehas
 github writes` and `tehasbot github-writes` answer with exit 1 and the plain
 reason that the factory no longer keeps a list of the writes of a gh shim:
 the operator adapter makes them. The log file
-`~/tehas/state/adapter-writes.log` keeps its name: the gh shim writes its
-lines, the poll of `tehas status` reads it and the upkeep rotates it.
+`~/tehas/state/adapter-writes.log` is an older tehas's: nothing writes it or reads
+it any more, and the upkeep still rotates it. The writes of each poll are
+counted by the poll itself ([What a poll costs](/operating#what-a-poll-costs)).
 
