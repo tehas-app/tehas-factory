@@ -1,8 +1,8 @@
 ### Changes
 
 - A read of many issues through the adapter host has one bound for all its
-  parts, 29 seconds. A slow one answers the issues read by then, where the
-  command gave the whole read up. A write and the question before it share the
+  parts, 29 seconds. Where each issue has an answer of its own, a slow read
+  keeps those it had by then; the command gave the whole read up before. A write and the question before it share the
   bound too, so no write goes out after the command stopped waiting for it.
 - A command gives up after 5 seconds on an adapter host that takes no more
   connections. It waited without an end.
