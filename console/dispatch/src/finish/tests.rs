@@ -813,6 +813,8 @@ fn a_finish_reply_carries_its_marker_beside_a_text_that_holds_none() {
         "{said:?}"
     );
     let said = opened(5, "alice", &format!("https://example.test/pull/1{agent}"));
+    assert!(said.text.contains("stopped before its end"), "{said:?}");
+    assert!(!said.text.contains("did not pass"), "{said:?}");
     assert_eq!(said.markers, [finish(5, FinishResult::Opened)]);
     assert!(!tehas_core::text::has_marker(&said.text), "{said:?}");
 }

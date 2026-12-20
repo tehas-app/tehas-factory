@@ -118,8 +118,9 @@ through a link. The kept workspace is only ever read, the cycle's own branch
 never moves, and the run's repository and the body file go on every path,
 the refusals included.
 The draft's body says `Fixes #<issue>.`, that the factory opened it from a
-stopped cycle, and that its gate did not pass, with the `--reason` as the asker
-put it: whether the failure was outside the change is the asker's judgement, and
+stopped cycle, and that the cycle had stopped before its end, so nothing in the
+draft was checked by it, with the `--reason` as the asker put it: whether the
+failure was outside the change is the asker's judgement, and
 the draft never says the gate was green. Of its environment it reads only
 `TEHAS_WORK_DIR`, the name the workspace was given by, and `TEHAS_BOT_LOGIN`
 (the App's login, which loading the settings sets) and
