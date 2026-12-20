@@ -240,6 +240,7 @@ mod tests {
     struct Clock {
         seconds: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
+        leap: usize,
     }
 
     impl Clock {
@@ -247,14 +248,28 @@ mod tests {
             Clock {
                 seconds: Arc::new(AtomicUsize::new(seconds as usize)),
                 reads: Arc::new(AtomicUsize::new(0)),
+                leap: 0,
+            }
+        }
+
+        /// A clock that reads `seconds` once and `leap` seconds later from
+        /// then on, as a host does whose wait was overtaken by its clock.
+        fn leaping(seconds: u64, leap: u64) -> Clock {
+            Clock {
+                leap: leap as usize,
+                ..Clock::at(seconds)
             }
         }
 
         /// What the loop reads: the count grows, and the clock says what it
         /// reads.
         fn read(&self) -> u64 {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            self.seconds.load(Ordering::Relaxed) as u64
+            let first = self.reads.fetch_add(1, Ordering::Relaxed) == 0;
+            let seconds = self.seconds.load(Ordering::Relaxed) as u64;
+            if first {
+                self.seconds.fetch_add(self.leap, Ordering::Relaxed);
+            }
+            seconds
         }
 
         /// The case's side: how often the loop has read the clock.
@@ -503,15 +518,18 @@ mod tests {
     /// stopped by the flag the signal handler sets. The flag is set once the
     /// clock was read `holds` times, so a wait that cannot end on its own is
     /// ended by the flag and not by the wall, and one that can ends without it.
-    /// With no reads to wait for the flag is set before the wait begins.
     ///
     /// The case reads back what the wait left on the clock: its seconds, and
     /// how often the clock was read while the wait lasted.
     fn stood(seconds: u64, at: u64, holds: usize) -> (u64, usize) {
-        let clock = Clock::at(at);
+        stood_on(Clock::at(at), seconds, holds)
+    }
+
+    /// `stood` on a clock the case made.
+    fn stood_on(clock: Clock, seconds: u64, holds: usize) -> (u64, usize) {
         let name = wait_name("stand");
         give(&name, &clock);
-        let stop = Arc::new(AtomicBool::new(holds == 0));
+        let stop = Arc::new(AtomicBool::new(false));
         let s = Arc::clone(&stop);
         let handle = thread::Builder::new()
             .name(name.clone())
@@ -787,8 +805,10 @@ mod tests {
 
     #[test]
     fn a_wait_whose_clock_is_past_it_is_over_at_once() {
-        let (seconds, reads) = stood(30, 1030, 0);
-        assert_eq!(seconds, 1030);
+        // The bound is read at 1000, so the wait is for 1030; the next reading
+        // is 1040, past it, and the wait ends there without the flag.
+        let (seconds, reads) = stood_on(Clock::leaping(1000, 40), 30, 10);
+        assert_eq!(seconds, 1040);
         assert!(reads <= 3, "the wait stood still when it was over: {reads}");
     }
 
