@@ -953,14 +953,31 @@ fn make_app(
         id: id.clone(),
         key: app_key.to_path_buf(),
     };
+    // The wait asks the credential port where the App is installed, the
+    // new key its holder for each call alone (tehas-app/tehas-factory#5240).
+    // An App the site does not know yet polls on.
+    let holder: std::sync::Arc<dyn tehas_ports::CredentialHolder> =
+        std::sync::Arc::new(github::App {
+            id: id.clone(),
+            key: app_key.to_path_buf(),
+        });
+    let mut waiting = open(adapter, &repo_name, std::sync::Arc::new(NoKeys), Some(holder))
+        .map_err(|why| {
+            Die(format!(
+                "could not wait for the installation of {slug}: no adapter host answers for {repo} ({why}); its ID and its key stand at {} and {}, so you need make no new app: install it at {install} and run tehas setup again: it finds app {id} and checks it",
+                dir.join("instance.env").display(),
+                app_key.display()
+            ))
+        })?;
     let started = std::time::Instant::now();
     loop {
-        match app.installations() {
-            Ok(Some(n)) if n > 0 => break,
-            Ok(_) => {}
+        match waiting.app() {
+            Ok(facts) if !facts.on.is_empty() => break,
+            Ok(_) | Err(tehas_ports::Outcome::NotFound) => {}
             Err(why) => {
                 return Err(Die(format!(
-                    "GitHub did not list the installations of {slug} ({why}); a refused app token often means the host's clock is off. Check it, install the app at {install} and run tehas setup again: it finds app {id} and checks it"
+                    "GitHub did not say where {slug} is installed ({}); a refused app token often means the host's clock is off. Check it, install the app at {install} and run tehas setup again: it finds app {id} and checks it",
+                    why.line()
                 )));
             }
         }
@@ -973,6 +990,7 @@ fn make_app(
         }
         std::thread::sleep(INSTALL_POLL);
     }
+    drop(waiting);
     say(&format!("the app {slug} is installed"));
     Ok(app)
 }
@@ -3346,7 +3364,8 @@ fn owed_pin_at(
 /// process loaded. See [`owed_pin_at`] for what each answer means. The
 /// pin still mints in this process through `token_env` on the upstream
 /// road, unlike the programs that ask the token command (plan, dev, the
-/// cycle, setup's git and pair, and the gate).
+/// cycle, setup's git and pair, and the gate), until
+/// tehas-app/tehas-factory#5240 moves that mint.
 pub fn record_the_owed_pin() -> Result<bool, String> {
     crate::github::give_the_process_the_adapter_socket();
     let Some(home) = std::env::var_os("TEHAS_HOME").map(PathBuf::from) else {
@@ -3372,7 +3391,8 @@ pub fn record_the_owed_pin() -> Result<bool, String> {
 /// mint while it lasts. `Err` is the one plain line naming what could not
 /// be had. The pin still mints in this process through `token_env` on the
 /// upstream road, unlike the programs that ask the token command (plan,
-/// dev, the cycle, setup's git and pair, and the gate).
+/// dev, the cycle, setup's git and pair, and the gate), until
+/// tehas-app/tehas-factory#5240 moves that mint.
 pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
     crate::github::give_the_process_the_adapter_socket();
     let Ok(home) = std::env::var("TEHAS_HOME") else {
@@ -3465,7 +3485,8 @@ fn pin_at(
 /// without one the App's own mint. See [`pin_at`] for the answers. The
 /// pin still mints in this process through `token_env` on the upstream
 /// road, unlike the programs that ask the token command (plan, dev, the
-/// cycle, setup's git and pair, and the gate).
+/// cycle, setup's git and pair, and the gate), until
+/// tehas-app/tehas-factory#5240 moves that mint.
 pub fn record_the_project_pin() -> Result<(), String> {
     let Ok(home) = std::env::var("TEHAS_HOME") else {
         return Err("TEHAS_HOME is not set".to_string());

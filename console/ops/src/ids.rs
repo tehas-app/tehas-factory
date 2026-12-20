@@ -225,7 +225,8 @@ fn logins() -> Vec<String> {
 /// two names gh and the factory's shim read. With an upstream named the
 /// token is the one minted through the upstream, by `token_env` in this
 /// process: the record is not among the programs that ask the token
-/// command (plan, dev, the cycle, setup's git and pair, and the gate).
+/// command (plan, dev, the cycle, setup's git and pair, and the gate)
+/// until tehas-app/tehas-factory#5240 moves that mint.
 /// Neither the App's credential nor the person's is used, and a token the
 /// person left in the environment is replaced, so every ask answers as the
 /// factory's own. On the direct path the App's credential is given, and a

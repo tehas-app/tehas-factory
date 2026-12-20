@@ -155,7 +155,7 @@ linked_page() { grep -o 'data:text/html;base64,[A-Za-z0-9+/=]*' <<<"$t_out" | he
 # shellcheck source=test/serve_lib.sh
 . "$(dirname "$0")/serve_lib.sh" || exit 1
 WORLD=$T/world.json
-# world_write [no-made]: the groups, the App's bot with its id, and the
+# world_write [no-made]: the groups, the App's bot with its id and owner, the
 # answer of a made app; with no-made the made answer stands nowhere and
 # the port refuses the conversion as GitHub refuses a spent code.
 world_write() {
@@ -163,7 +163,7 @@ world_write() {
   # account read, as it did when the conversion rode curl.
   local made=
   [ "${1:-}" = no-made ] || made=',"made_id":"9","made_login":"widget-factory","made_key":"-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----","made_client_id":"ci_client_1","made_client_secret":"cs_secret"'
-  printf '{"cred":{"groups":["acme"],"app_id":"9191","app_login":"tehas-app[bot]"%s}}\n' "$made" >"$WORLD"
+  printf '{"cred":{"groups":["acme"],"app_id":"9191","app_login":"tehas-app[bot]","app_on":["acme"]%s}}\n' "$made" >"$WORLD"
 }
 # plant_child <dir>: the child planter of one libexec. On the child start
 # it records the arguments it was started with (the check says no code
