@@ -758,7 +758,10 @@ two forms:
   under `target/` they are cargo's own build output and lock files, left by a
   gate that built Rust with the repository as its workspace root, sometimes by
   the driver's own earlier pass. The repository's `.gitignore` now ignores
-  `/target/` at the root, so these no longer count. Check the names in the cap
+  `/target/` at the root, so these no longer count. When the name is
+  `Cargo.lock`, the product is a Rust project that neither holds the file nor
+  ignores it: the gate's cargo writes it, and every cycle whose gate does stops
+  here. Commit the file, or add it to `.gitignore`. Check the names in the cap
   before you delete anything: dirt the gate did not make may be work. When the
   driver wrote no reason, the cycle's `err.txt` says so in one line naming the
   cap. (#248, #285.)
@@ -1270,6 +1273,19 @@ A line that starts `settings:` and exit 78 right after the fast-forward mean
 the new code asks for a setting the instance does not have. The checkout is
 at the new code and nothing was installed. Add the setting to `instance.env`
 and run `tehas update` again.
+
+With `TEHAS_ADAPTER_UPSTREAM` set, an update from 2.1 that a full disk or a
+power cut stopped between its copies is not finished by the next one: each run
+ends 78 with `no token was minted through the upstream`. The adapter host that
+runs is still 2.1's and cannot answer the new release. Put the new adapter in
+place by hand and restart its host, with the instance's id, the name of its
+file in `/etc/tehas/instances`, for `ID`. Then update again:
+
+```
+cp -R --remove-destination ~/tehas/current/libexec/tehas-adapter ~/tehas/current/libexec/adapter ~/tehas/libexec/
+sudo /usr/bin/systemctl restart tehas-ad-ID.service
+tehas update
+```
 
 ## `bootstrap.sh user` stopped after the line naming the pi-rukas commit
 
