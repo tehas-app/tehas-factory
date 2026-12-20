@@ -1261,7 +1261,8 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
             unread.join(", ")
         ));
     }
-    match super::judge::judge(host, &tree, &target) {
+    match super::way::whole(&tree, &target).and_then(|()| super::judge::judge(host, &tree, &target))
+    {
         Ok(moves) => moves.iter().for_each(|line| say(line)),
         Err((rc, words)) => {
             tell(&words);

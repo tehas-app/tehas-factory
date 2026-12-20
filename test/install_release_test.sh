@@ -81,17 +81,23 @@ pack_tree() { # [pack arguments]
   # which is the header it reads and nothing else; the program the host runs is
   # the script of the same name, as a real release's is a program of one name.
   [ ! -e "$tree/libexec/store" ] || cp "$T/bin/store" "$tree/libexec/store"
+  adapter_at "$tree"
+  kit_at "$tree"
 }
 tree=$T/rel/tehas-v9.9.9
 # The adapter trio, put where the pack puts it: the host, the component, and
-# the table and operations beside it.
+# the table and operations beside it, with the pin and the entry that name them.
 adapter_at() { # <tree>
+  local pin=$1/api/adapter/component.pin entries=$1/api/plugins-default old
   mkdir -p "$1/libexec/adapter/dist"
   echo wasm >"$1/libexec/adapter/adapter.wasm"
   echo routes >"$1/libexec/adapter/dist/routes.json"
   echo ops >"$1/libexec/adapter/dist/operations.json"
   echo host >"$1/libexec/tehas-adapter"
   chmod 755 "$1/libexec/tehas-adapter"
+  old=$(sed -n 's/^component-sha256=//p' "$pin")
+  sed -i "s/$old/$(sha256sum <"$1/libexec/adapter/adapter.wasm" | cut -d' ' -f1)/" "$pin" "$entries"
+  sed -i "s/\"routes_sha256\": \"[0-9a-f]*\"/\"routes_sha256\": \"$(sha256sum <"$1/libexec/adapter/dist/routes.json" | cut -d' ' -f1)\"/" "$entries"
 }
 # The kit beside the trio, and the entry of the carried defaults patched to
 # name its kit.json: the shape a release has when the pinned package carries
@@ -129,12 +135,6 @@ entry_kit() { # <tree> <hash or empty>
 
 t_case "a release's programs are installed as they are, and cargo is not asked"
 pack_tree --analytics "$build/analytics" --mcp "$build/mcp" --store "$build/store" --attach "$build/attach"
-# The adapter host and the three files beside it, put where the pack puts them.
-mkdir -p "$tree/libexec/adapter/dist" && echo wasm >"$tree/libexec/adapter/adapter.wasm" && echo routes >"$tree/libexec/adapter/dist/routes.json" && echo ops >"$tree/libexec/adapter/dist/operations.json" && echo host >"$tree/libexec/tehas-adapter" && chmod 755 "$tree/libexec/tehas-adapter"
-# The entry of the pinned package names a kit, so a release with the
-# component carries one: the refusal of the kitless trio is right, and this
-# release is of the kind that holds its kit.
-kit_at "$tree"
 fresh
 instance
 t_run "'$tree/install.sh'"
@@ -235,8 +235,6 @@ fi
 
 t_case "a release that names a kit installs its folder with the modes of the install"
 pack_tree --analytics "$build/analytics" --mcp "$build/mcp" --store "$build/store" --attach "$build/attach"
-adapter_at "$tree"
-kit_at "$tree"
 chmod 600 "$tree/libexec/adapter/kit/kit.json"
 chmod 700 "$tree/libexec/adapter/kit/bin/forge"
 fresh
@@ -256,8 +254,6 @@ t_lacks "$t_out" "libexec/adapter/kit"
 
 t_case "the kit build clears when the build is done, and the run after owes nothing"
 pack_tree --analytics "$build/analytics" --mcp "$build/mcp" --store "$build/store" --attach "$build/attach"
-adapter_at "$tree"
-kit_at "$tree"
 fresh
 instance
 t_run "'$tree/install.sh'"
@@ -287,8 +283,6 @@ t_lacks "$t_out" "libexec/adapter/kit"
 
 t_case "a release whose kit.json is not the hash its entry names installs nothing"
 pack_tree --store "$build/store"
-adapter_at "$tree"
-kit_at "$tree"
 printf 'x\n' >>"$tree/libexec/adapter/kit/kit.json"
 fresh
 instance
@@ -298,10 +292,19 @@ t_contains "$t_out" "kit.json is not the hash the entry names"
 t_contains "$t_out" "nothing was installed"
 t_eq "$(host_files | wc -l)" 0
 
+t_case "a release that lacks its adapter component installs nothing"
+pack_tree --store "$build/store"
+rm "$tree/libexec/adapter/adapter.wasm"
+fresh
+instance
+t_run "'$tree/install.sh'"
+t_eq "$t_rc" 78
+t_contains "$t_out" "this release carries no adapter component, libexec/adapter/adapter.wasm; unpack this release anew"
+t_contains "$t_out" "nothing was installed"
+t_eq "$(host_files | wc -l)" 0
+
 t_case "a release that names a kit and carries none installs nothing"
 pack_tree --store "$build/store"
-adapter_at "$tree"
-kit_at "$tree"
 rm -rf "$tree/libexec/adapter/kit"
 fresh
 instance
@@ -312,10 +315,6 @@ t_eq "$(host_files | wc -l)" 0
 
 t_case "a release carrying a kit its entry does not name installs nothing"
 pack_tree --store "$build/store"
-adapter_at "$tree"
-mkdir -p "$tree/libexec/adapter/kit/bin"
-printf '#!/bin/sh\n' >"$tree/libexec/adapter/kit/bin/forge"
-printf '{"kit":1,"env_prefixes":[]}\n' >"$tree/libexec/adapter/kit/kit.json"
 # The case is about a folder the entry does not name: the entry of the
 # checkout names the pinned kit, so this release says none.
 entry_kit "$tree" ""
@@ -328,8 +327,6 @@ t_eq "$(host_files | wc -l)" 0
 
 t_case "a kit folder of the release that is a link is refused before the first write"
 pack_tree --store "$build/store"
-adapter_at "$tree"
-kit_at "$tree"
 mv "$tree/libexec/adapter/kit" "$T/kit.real"
 ln -s "$T/kit.real" "$tree/libexec/adapter/kit"
 fresh
@@ -341,8 +338,6 @@ t_eq "$(host_files | wc -l)" 0
 
 t_case "a host going back to a release without a kit ends without the folder and owes the build"
 pack_tree --store "$build/store"
-adapter_at "$tree"
-kit_at "$tree"
 fresh
 instance
 t_run "'$tree/install.sh'"
@@ -351,9 +346,9 @@ t_eq "$t_rc" 0
 # be what its sweep alone asks for.
 rm -f "$th/state/update-pending"
 pack_tree --store "$build/store"
-adapter_at "$tree"
 # Going back to a release without a kit: this release names none, which is
 # what lets the sweep take the standing folder away.
+rm -rf "$tree/libexec/adapter/kit"
 entry_kit "$tree" ""
 t_run "'$tree/install.sh'"
 t_eq "$t_rc" 0

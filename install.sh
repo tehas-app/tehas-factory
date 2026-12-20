@@ -807,7 +807,7 @@ while read -r kind name rest; do
       case $name in
         # A kit the entry refuses stops the whole run before its first write,
         # as the unreadable sandbox file below does; in a check it is drift.
-        kit)
+        kit | tree)
           echo "tehas: $rest" >&2
           if [ "$check" = 1 ]; then
             exit 1

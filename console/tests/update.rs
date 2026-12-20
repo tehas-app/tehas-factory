@@ -1968,6 +1968,44 @@ fn a_follow_line_the_targets_image_cannot_run_stops_the_update_before_anything_c
     has(&h.calls("install"), "install v2.1.0");
 }
 
+#[test]
+fn a_release_not_whole_is_refused_before_the_switch_and_a_2_1_is_gone_back_to_as_before() {
+    if release_arch().is_none() {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    }
+    let mut h = Host::new("not-whole");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, "v2.2.0");
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    // Both are on the host, and the console of both says what it lacks.
+    for tag in ["v2.2.1", "v2.1.4"] {
+        let tree = h.home.join("versions").join(tag);
+        release_tree(&tree, tag);
+        fs::create_dir_all(tree.join("libexec")).unwrap();
+        write_exe(
+            tree.join("libexec/console"),
+            "#!/bin/sh\n[ \"$1 $2\" = 'update featured' ] || exit 64\necho 'refused adapter it carries no table'\n",
+        )
+        .unwrap();
+    }
+    let _site = h.serve_site(&release_world("v2.2.1", "v2.1.4", "t", b"t"));
+    let r = h.update(&["--to", "v2.2.1"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "release: v2.2.1 is not whole: it carries no table; nothing was switched",
+    );
+    has(&r.out, "run tehas update --to v2.2.1 again");
+    assert_eq!(current_of(&h), "versions/v2.2.0");
+    assert_eq!(h.calls("install"), "");
+    let r = h.update(&["--to", "v2.1.4"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.1.4");
+    assert_eq!(h.calls("install").trim_end(), "install v2.1.4");
+}
+
 /// What a refusal before the switch leaves: the host on v2.0.0, its history
 /// and settings as they were, nothing unpacked and no install.sh run.
 fn stands_on_v2_0_0(h: &Host, settings: &[u8]) {

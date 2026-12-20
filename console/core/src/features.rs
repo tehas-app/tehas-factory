@@ -338,8 +338,9 @@ pub fn release_entry(
 /// install, status and health say it.
 pub const ADAPTER_LEFT_OUT: &str = "tehas-adapter is not installed: the adapter is on, but this tree carries no adapter component, which only a release carries";
 
-/// Why an install leaves the adapter out when the release tree carries the
-/// component but not the table the host reads beside it: the host would
+/// Why an install leaves the adapter out when a tree that is no release (one
+/// is refused whole, ops/src/update/way.rs) carries the component but not the
+/// table the host reads beside it: the host would
 /// run without a wire and refuse every request of the component as off
 /// its routes (tehas-app/tehas-factory#5102), so no part of the adapter
 /// is installed.

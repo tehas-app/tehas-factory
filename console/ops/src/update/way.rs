@@ -1,0 +1,145 @@
+//! Whether the way to a version is open, asked before anything of the host
+//! moves: a release that lacks a part of its adapter is not installed.
+//!
+//! A release is judged by its own console, the program that knows what it
+//! carries: install.sh asks it with `console update featured` before its first
+//! copy, and an update asks the same of the target before it moves current. No
+//! version below 2.2 is judged, so the way back to one stays open.
+
+use super::{release, timed};
+use std::fs;
+use std::path::Path;
+use tehas_core::{features, sum, version};
+
+const LIMIT: u32 = 120;
+const SAID: usize = 64 * 1024;
+
+/// The first version whose releases carry the whole adapter.
+const WHOLE_SINCE: &str = "v2.2.0";
+
+/// What a person does about a release tree that is not whole.
+pub(super) const CURE: &str =
+    "; unpack this release anew from its tarball, or install another release";
+
+/// Whether `tag` is of a line before 2.2. A prerelease is of its release's line.
+fn below(tag: &str) -> bool {
+    let of = version::prerelease(tag).map_or(tag, |(of, _, _)| of);
+    release::older(of, WHOLE_SINCE)
+}
+
+/// A tree as a release unpacks it, by the marks install.sh reads: a VERSION,
+/// and no source to build from.
+pub(super) fn is_release(tree: &Path) -> bool {
+    !tree.join("console").is_dir() && tree.join("VERSION").is_file()
+}
+
+/// What the release at `tree` lacks of the adapter it pins, None when the
+/// component, its table and its operations stand and are the ones its own pin
+/// and entry name. The kit is judged beside it (src/update/host.rs).
+pub(super) fn lacks(tree: &Path) -> Option<String> {
+    let parts = [
+        (features::ADAPTER_COMPONENT, "adapter component"),
+        (features::ADAPTER_ROUTES, "adapter route table"),
+        (features::ADAPTER_OPERATIONS, "table of adapter operations"),
+    ];
+    let at = |file: &str| tree.join("libexec").join(file);
+    if let Some((file, what)) = parts.into_iter().find(|(file, _)| !at(file).is_file()) {
+        return Some(format!("this release carries no {what}, libexec/{file}"));
+    }
+    let read = |file: &Path| {
+        fs::read(file).map_err(|e| format!("{} of this release: {e}", file.display()))
+    };
+    let held = || {
+        let pin = read(&tree.join(features::ADAPTER_PIN_FILE))?;
+        let component = sum::sha256_hex(&read(&at(features::ADAPTER_COMPONENT))?);
+        let (routes, _) = features::release_routes_sha256(
+            &String::from_utf8_lossy(&pin),
+            &read(&tree.join(features::PLUGINS_DEFAULT))?,
+            &component,
+        )?;
+        match sum::sha256_hex(&read(&at(features::ADAPTER_ROUTES))?) == routes {
+            true => Ok(()),
+            false => Err(format!(
+                "libexec/{} is not the route table this release's entry names",
+                features::ADAPTER_ROUTES
+            )),
+        }
+    };
+    held().err()
+}
+
+/// Whether the release unpacked at `tree` is whole, by its own console: else
+/// the status of the update and its words. One that gives no list is asked
+/// again by its own install.sh, before the first copy.
+pub(crate) fn whole(tree: &Path, target: &str) -> Result<(), (u8, String)> {
+    if below(target) {
+        return Ok(());
+    }
+    let mut ask = timed(LIMIT, tree.join("libexec/console"));
+    ask.args(["update", "featured"]).arg(tree);
+    let (rc, said, _) = crate::store::merged_up_to(&mut ask, SAID);
+    let lacking = said.lines().filter(|_| rc == 0).find_map(|line| {
+        let (kind, why) = line.strip_prefix("refused ")?.split_once(' ')?;
+        // `adapter` is the word of a 2.2 that would have gone on without it.
+        matches!(kind, "adapter" | "tree" | "kit").then_some(why)
+    });
+    let Some(why) = lacking else {
+        return Ok(());
+    };
+    let why = why.strip_suffix(CURE).unwrap_or(why);
+    Err((
+        78,
+        format!(
+            "release: {target} is not whole: {why}; nothing was switched\nrelease: remove {} and run tehas update --to {target} again, which downloads it anew, or name another release with --to",
+            tree.display()
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{dir, Dir};
+    use super::*;
+
+    /// A target whose own console answers `featured` with `body`.
+    fn target(name: &str, body: &str) -> Dir {
+        let d = dir(name);
+        let console = d.file("libexec/console", "");
+        let asked = "[ \"$1 $2 $3/libexec/console\" = \"update featured $0\" ] || exit 64";
+        tehas_core::testing::write_exe(console, format!("#!/bin/sh\n{asked}\n{body}\n")).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_target_whose_console_names_a_missing_part_is_refused_with_the_cure() {
+        for kind in ["adapter", "tree", "kit"] {
+            let d = target(
+                "way-lacks",
+                &format!("echo 'program x'; echo 'refused {kind} no part{CURE}'"),
+            );
+            let (rc, said) = whole(d.0.path(), "v2.2.0-rc.1").unwrap_err();
+            assert_eq!(rc, 78);
+            assert_eq!(
+                said,
+                format!(
+                    "release: v2.2.0-rc.1 is not whole: no part; nothing was switched\nrelease: remove {} and run tehas update --to v2.2.0-rc.1 again, which downloads it anew, or name another release with --to",
+                    d.0.path().display()
+                )
+            );
+            // A 2.1 says the same of the table it never carried.
+            assert_eq!(whole(d.0.path(), "v2.1.4"), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_whole_target_and_one_that_gives_no_list_go_on() {
+        for body in [
+            "echo 'program tehas-adapter'",
+            "echo 'refused adapter x'; exit 64",
+        ] {
+            let d = target("way-whole", body);
+            assert_eq!(whole(d.0.path(), "v2.2.0"), Ok(()), "{body}");
+        }
+        assert_eq!(whole(dir("way-none").0.path(), "v2.2.0"), Ok(()));
+    }
+}

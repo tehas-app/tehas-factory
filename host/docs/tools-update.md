@@ -296,6 +296,12 @@ it is now: then it is not put back, and the build `install.sh` owes runs. The ve
 in the order `~/tehas/state/release-history` records; older ones are removed
 with their image tags.
 
+A release from 2.2 on that does not carry the adapter component it pins, its
+tables or its kit is refused with 78 before `current` moves, and by its
+`install.sh` before the first copy, with the missing part and what to do named;
+a checkout, and a version before 2.2 that `--to` goes back to, are not held to
+this.
+
 `~/tehas/state/update-hold` stops a plain `tehas update`. `--to` names its
 version and runs with the hold there.
 
