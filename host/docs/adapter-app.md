@@ -223,14 +223,20 @@ named stops every command with exit 78; take them out too.
   command signs the short JSON Web Token with the key for that one call
   alone. The answer must be for the scope and the repository asked, with
   its end ahead, and for the project's id on record; otherwise the token
-  is dropped and nothing is kept. Where no adapter host takes the call,
-  the App mints the token in this process, as in 2.1, with the project's
-  id held: when no socket directory is set, when the release's list of
-  hosts cannot be read, when no host can be reached and nothing was sent,
-  or when the host answers that it does not serve the credential port. A
-  host updated from 2.1 before its adapter host is set up takes this
-  road. Any other refusal of the host stops the command, and the App then
-  mints nothing in this process. Each mint holds the
+  is dropped and nothing is kept. The App mints the token in this
+  process, as in 2.1, with the project's id held, in two cases alone. In
+  the first no adapter host takes the call: no socket directory is set,
+  the release's list of hosts cannot be read, or nothing listens on the
+  cycle's socket. In the second the host answers that it does not serve
+  the credential port at all, as a host older than the port does. A host
+  updated from 2.1 before its adapter host is set up takes this road.
+  Either way one line on standard error says why, and that the App mints
+  in this process over every repository it is installed on. A host that
+  took the call and failed ends the command with exit 1 and the host's
+  line, nothing kept and nothing minted in this process: a plugin it
+  could not start, GitHub it could not reach, or any refusal of its own.
+  An App without Contents, Issues or Pull requests write is told so by
+  name. Each mint holds the
   project's id against the id on record in the state store: an answer that
   names the token's repository is held by that id; a narrowing's answer
   that names none is refused and kept by no hand; and the host's own bare

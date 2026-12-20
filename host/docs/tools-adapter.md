@@ -109,11 +109,16 @@ Without an upstream it asks the adapter host's credential port, on the
 cycle's socket, for each new token, the App's key signing that one call. There
 the host's own token is minted for `TEHAS_REPO` alone, with the permissions of
 the GitHub plugin's `full` row that the installation holds, and it is refused
-when the installation lacks Contents, Issues or Pull requests write. Where no
-adapter host takes the call (no socket directory set, the release's list of
-hosts unreadable, no host reached with nothing sent, or a host that does not
-serve the credential port), the App mints the token in this process, as in 2.1,
-with the project's id held, as the rest of this section says. On that road the
+when the installation lacks Contents, Issues or Pull requests write; the
+command then names the write the App lacks. Where no adapter host takes the
+call (no socket directory set, the release's list of hosts unreadable, or
+nothing listening on the cycle's socket), or the host answers that it does not
+serve the credential port at all, the App mints the token in this process, as
+in 2.1, with the project's id held, as the rest of this section says, and one
+line on standard error says why and that the App mints over every repository.
+A host that took the call and failed (its plugin would not start, GitHub could
+not be reached, or it refused) ends the command with exit 1 and the host's
+line: nothing is kept and the App mints nothing in this process. On that road the
 host's own token asks nothing at the mint: its body is empty and GitHub gives it
 the permissions the installation holds, over every repository the App is
 installed on, and an app that holds fewer permissions than the manifest asks
