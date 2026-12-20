@@ -362,7 +362,10 @@ fn a_runner_that_started_no_cycle_exit_4_is_parked_without_naming_a_cause_it_can
     let said = dump(&world);
     has(&said, "Tehas started no cycle: tehas work refused the start before its runner ran (runner exit 4). It refuses one, for example, when the issue changed after its approval, when the approval or the issue cannot be read, or when an image or file the issue links cannot be given to the cycle.");
     let (off, on) = (said.find("State(Running)"), said.find("State(NeedsPerson)"));
-    assert!(off.is_some() && off < on, "Running comes off first: {said}");
+    assert!(
+        on.is_some() && on < off,
+        "the person's mark goes on first: {said}"
+    );
     lacks(&said, "stopped without a pull request");
     // Exit 4 has many causes and only tehas work's own comment names which:
     // an edited body is not said to be an image that could not be given.

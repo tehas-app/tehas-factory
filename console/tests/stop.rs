@@ -502,6 +502,11 @@ fn running() -> Mark {
     Mark::State(State::Running)
 }
 
+/// The mark of an issue that waits for a person.
+fn person() -> Mark {
+    Mark::State(State::NeedsPerson)
+}
+
 /// Issue `n` on the fake: open, titled, carrying these marks. Laws seed it
 /// as the old issue fixture answered it; what the stop does to it reads
 /// back from the fake's record of writes.
@@ -592,7 +597,7 @@ fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_recor
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
     w.set_env(&["CONTAINERS=tehas-work-5 tehas-work-51"]);
     let label = running_label();
-    seeded(&st, 5, &[running()]);
+    seeded(&st, 5, &[running(), person()]);
     let began = Instant::now();
     let r = stop(&w, &["5"]);
     rc(&r, 0);
@@ -631,6 +636,29 @@ fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_recor
     assert_eq!(asks.len(), 2, "{asks:?}");
     assert_eq!(st.writes(), vec![took_running(&st, 5)]);
     assert_eq!(st.writes_on(51), Vec::<Write>::new());
+}
+
+#[test]
+fn a_parked_issue_that_still_says_running_gets_the_persons_label_first() {
+    // The cycle parked as it stopped and its write of the person's label was
+    // lost, so the issue carries the running one alone.
+    let (w, st) = served_host("lost-mark");
+    cycle_files(&w, 5);
+    let _cycle = holder(&w, 5);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
+    seeded(&st, 5, &[running()]);
+    let r = stop(&w, &["5"]);
+    rc(&r, 0);
+    let put = Write::Mark {
+        ticket: st.world.key(5),
+        mark: person(),
+    };
+    assert_eq!(st.writes(), vec![put, took_running(&st, 5)]);
+    has(
+        &r.out,
+        &format!("added {} to #5", label_of("State::NeedsPerson")),
+    );
+    has(&r.out, &format!("removed {} from #5", running_label()));
 }
 
 #[test]
@@ -723,7 +751,7 @@ fn stopping_5_touches_nothing_of_51_or_55_and_asks_the_port_of_5_alone() {
         cycle_files(&w, n);
     }
     w.set_env(&["CONTAINERS=tehas-work-5 tehas-work-51 tehas-work-55"]);
-    seeded(&st, 5, &[running()]);
+    seeded(&st, 5, &[running(), person()]);
     let r = stop(&w, &["5"]);
     rc(&r, 0);
     assert_eq!(leftovers(&w, 5), Vec::<String>::new());

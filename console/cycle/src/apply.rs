@@ -427,18 +427,22 @@ impl Writer<'_> {
         rules::read(write, self.ports(), At::new(since), bound)
     }
 
-    /// A write of the ports tried as the bash tried it, `warn` logged when
-    /// all tries fail. One the site may have taken is read before it is sent
-    /// again, and its row settled by what the read found: Some(true) when it
-    /// is there, None when no read could tell (#1754). `n` is the item it
-    /// writes to, for the log.
+    /// A write of the ports tried as the bash tried it, `warn` logged with
+    /// why the last try failed when all of them do. One the site may have
+    /// taken is read before it is sent again, and its row settled by what the
+    /// read found: Some(true) when it is there, None when no read could tell
+    /// (#1754). `n` is the item it writes to, for the log.
     fn tried_send(&mut self, warn: &str, n: u64, write: &Write) -> (Option<bool>, Option<Receipt>) {
         let home = self.home;
+        let mut last = "";
         for t in 1..=self.gh.tries {
             let since = tehas_core::time::now();
             match self.send(write) {
                 Sent::Done(r) => return (Some(true), Some(r)),
-                Sent::Failed(why) => self.last_failed = Some(Failure::Answered(why)),
+                Sent::Failed(why) => {
+                    last = why.line();
+                    self.last_failed = Some(Failure::Answered(why));
+                }
                 Sent::Unknown(why, row) => {
                     let said = format!(": {}", why.line());
                     self.last_failed = Some(Failure::Answered(why));
@@ -456,6 +460,7 @@ impl Writer<'_> {
                     if landed {
                         return (Some(true), None);
                     }
+                    last = "a read shows that it was not made";
                     continue;
                 }
             }
@@ -463,7 +468,7 @@ impl Writer<'_> {
                 std::thread::sleep(self.gh.retry_wait);
             }
         }
-        log(warn);
+        log(&format!("{warn}: {last}"));
         (Some(false), None)
     }
 
@@ -472,7 +477,11 @@ impl Writer<'_> {
     }
 
     /// The issue's marks, each taken off then each put on, a row each. One
-    /// that fails all its tries stops the rest.
+    /// that fails all its tries stops the rest. The person's mark goes on
+    /// before the running one comes off: a stop between, or a write whose end
+    /// no read can tell, leaves the issue with one of the two. The poll
+    /// parks one that still says running, and `tehas stop` puts the person's
+    /// mark on a parked one before it takes the running mark off.
     fn relabel(&mut self, remove: &[Mark], add: &[Mark]) -> bool {
         let warn = format!(
             "WARN: label change on #{} failed: {}",
@@ -480,17 +489,20 @@ impl Writer<'_> {
             said(remove, add)
         );
         let ticket = self.ticket();
-        let writes = remove
-            .iter()
-            .map(|m| Write::Unmark {
-                ticket: ticket.clone(),
-                mark: m.clone(),
-            })
-            .chain(add.iter().map(|m| Write::Mark {
-                ticket: ticket.clone(),
-                mark: m.clone(),
-            }));
-        for w in writes.collect::<Vec<_>>() {
+        let off = remove.iter().map(|m| Write::Unmark {
+            ticket: ticket.clone(),
+            mark: m.clone(),
+        });
+        let on = add.iter().map(|m| Write::Mark {
+            ticket: ticket.clone(),
+            mark: m.clone(),
+        });
+        let writes: Vec<Write> = if add.contains(&Mark::State(State::NeedsPerson)) {
+            on.chain(off).collect()
+        } else {
+            off.chain(on).collect()
+        };
+        for w in writes {
             if self.tried_send(&warn, self.issue, &w).0 != Some(true) {
                 return false;
             }
@@ -1708,9 +1720,9 @@ esac
             order,
             [
                 "store journal-record",
-                "write unmark State(Running)",
-                "store journal-record",
                 "write mark State(NeedsPerson)",
+                "store journal-record",
+                "write unmark State(Running)",
             ]
         );
         let record = h
@@ -1734,7 +1746,8 @@ esac
             Fault::Refused(Refusal::Invalid),
         );
         let mut writer = h.writer(&site);
-        assert!(!writer.relabel(&[running()], &[attention()]));
+        let merge = Mark::State(State::AwaitingMerge);
+        assert!(!writer.relabel(&[running()], &[merge]));
         assert_eq!(h.count("write unmark"), 3);
         assert_eq!(h.count("store journal-record"), 3);
         assert_eq!(h.count("write mark"), 0);
@@ -1963,8 +1976,8 @@ esac
                 &["write", "store park", "store question", "store cycle-end"]
             ),
             [
-                "write unmark State(Running)",
                 "write mark State(NeedsPerson)",
+                "write unmark State(Running)",
                 "store park 7",
                 "write note question",
                 "store question-asked 7",
@@ -2169,6 +2182,52 @@ esac
             .unwrap();
         assert!(said.contains("twice on the same text"), "{said}");
         assert!(!said.ends_with("markers [Park, Question]"), "{said}");
+    }
+
+    /// Both writes of a stopped cycle's park may end unknown with no read to
+    /// tell. The issue then still shows a person the park, or the running
+    /// mark by which the next poll parks it.
+    #[test]
+    fn a_stopped_park_whose_mark_ends_unknown_is_never_left_without_a_mark() {
+        let unread = |w: &World, op, applied| {
+            Faulty::new(FakeSite::new(w))
+                .on(Op::Tickets(op), Fault::TimeoutMaybe { applied })
+                .on(Op::Tickets(TicketsOp::Several), Fault::Unreachable)
+        };
+        let h = Host::new("park-unmark-unknown");
+        let w = world();
+        park(&h, &unread(&w, TicketsOp::Unmark, true), 1);
+        let marks = marks_of_7(&w);
+        assert!(!marks.contains(&running()), "{marks:?}");
+        assert!(marks.contains(&attention()), "{marks:?}");
+
+        let h = Host::new("park-mark-unknown");
+        let w = world();
+        park(&h, &unread(&w, TicketsOp::Mark, false), 1);
+        assert_eq!(marks_of_7(&w), vec![running()]);
+        assert_eq!(h.count("write unmark"), 0);
+    }
+
+    #[test]
+    fn a_label_change_that_failed_says_why() {
+        let said = |op, fault| {
+            let h = Host::new("marks-why");
+            let site = Faulty::new(FakeSite::new(&world())).on(Op::Tickets(op), fault);
+            let mut writer = h.writer(&site);
+            after::holding(|| assert!(!writer.relabel(&[running()], &[attention()]))).1
+        };
+        let head = "WARN: label change on #7 failed: off State(Running), on State(NeedsPerson)";
+        let late = said(TicketsOp::Unmark, Fault::Timeout);
+        assert!(
+            late.contains(&format!("{head}: timed out before sending")),
+            "{late}"
+        );
+        // One that went out, and that the read after it did not find.
+        let lost = said(TicketsOp::Unmark, Fault::TimeoutMaybe { applied: false });
+        assert!(
+            lost.contains(&format!("{head}: a read shows that it was not made")),
+            "{lost}"
+        );
     }
 
     #[test]
@@ -2416,8 +2475,7 @@ esac
                 let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), fault);
                 let mut writer = h.writer(&site);
                 assert!(!writer.relabel(&[running()], &[attention()]), "{fault:?}");
-                assert_eq!(h.count("write mark"), 0, "{fault:?}");
-                assert_eq!(marks_of_7(&w), vec![running()], "{fault:?}");
+                assert_eq!(marks_of_7(&w), vec![running(), attention()], "{fault:?}");
                 assert_eq!(writer.last_failed, Some(Failure::Answered(fault.outcome())));
             }
         }

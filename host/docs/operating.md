@@ -439,8 +439,9 @@ console shows the cycle as interrupted.
 host: its container, its workspace, its transcripts, and the files in
 `~/tehas/state` that make this host think the cycle still runs, is owed, or is
 parked. It keeps the cycle's record and its logs. Its last step is the issue's
-own: when the host part went clean, `tehas:running` comes off it, with no other
-label added and nothing written there. See
+own: when the host part went clean, `tehas:running` comes off it. A parked issue
+that lacks `needs-human-attention` gets it first; no other label is added and
+no comment is written. See
 [`tehas stop`](/tools-control#tehas-stop).
 
 `tehas` is the one command to type on the host; `tehas help` lists what it
@@ -893,8 +894,8 @@ so and asks no question.
 
 A cycle that was killed outright cannot report, for example when the host
 lost power. The next poll finds its issue: open, marked `tehas:running`, and
-no cycle on the host behind it. It takes `tehas:running` off, adds
-`needs-human-attention` and says so in a plain comment without boxes. Look for
+no cycle on the host behind it. It adds `needs-human-attention`, takes
+`tehas:running` off and says so in a plain comment without boxes. Look for
 a pull request the cycle may have opened, then apply `tehas:ready` to retry.
 The poll starts nothing for it by itself. A closed issue in that state only
 loses `tehas:running`. Once the cycle has not been heard from for two minutes,

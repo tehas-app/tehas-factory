@@ -851,17 +851,18 @@ impl Writer {
         if let Some(line) = a.get("first").and_then(Value::as_str) {
             log.push(line.to_string());
         }
-        // As the bash sites give them: what comes off, then what goes on,
-        // one write each; a part that does not go stops the change there.
+        // What goes on, then what comes off, one write each; a part that does
+        // not go stops the change there, so a stop between leaves the issue
+        // more held, never with neither mark.
         let Some(key) = ticket(n) else {
             log.push(format!("{}: #{n} is no ticket", text(a, "fail")));
             return;
         };
         let (off, on) = (strings(a, "remove"), strings(a, "add"));
-        let parts = off
+        let parts = on
             .iter()
-            .map(|l| (l, false))
-            .chain(on.iter().map(|l| (l, true)));
+            .map(|l| (l, true))
+            .chain(off.iter().map(|l| (l, false)));
         for (label, on) in parts {
             if !self.mark_part(n, &key, label, on, text(a, "fail"), log) {
                 return;
