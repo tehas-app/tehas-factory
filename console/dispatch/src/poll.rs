@@ -374,7 +374,6 @@ fn writer(
         // state of one poll, made here and not by its parts.
         row_not_begun: false,
         before,
-        bound: Duration::from_secs(30),
         // The fixed retry and poll steps of apply, at the values the bash
         // dispatcher used: not settings of the instance.
         store_retry: Duration::from_secs(1),
@@ -744,11 +743,11 @@ pub fn run_poll(
     // handles are opened on the program's kept site alone. A wiring that
     // cannot make them leaves the rows of the ports open: the settle says so
     // of each.
-    w.ports = (wiring.handles)(home, &w.repo, w.bound, w.port_calls.clone()).ok();
+    w.ports = (wiring.handles)(home, &w.repo, w.port_calls.clone()).ok();
     // The word to mark map of the poll, made at the same open: the host
     // inverts the site's `mark-name` over the closed mark list once, and
     // every ask's label word is resolved through it (#3325).
-    w.mark_of = (wiring.mark_of)(home, &w.repo, w.bound, w.port_calls.clone());
+    w.mark_of = (wiring.mark_of)(home, &w.repo, w.port_calls.clone());
     // The site's reading of a whole address, made at the open the poll
     // keeps: the plan's end names what its turn filed through it.
     w.named_link = wiring.named_link;
@@ -870,7 +869,7 @@ fn body(
     // read rather than decide from an empty one.
     {
         let calls = w.port_calls.clone();
-        if let Ok(h) = handles(home, &w.repo, w.bound, calls) {
+        if let Ok(h) = handles(home, &w.repo, calls) {
             src.code_host = Some(h.code_host);
             src.board = Some(h.board);
             src.tickets = Some(h.tickets);
@@ -880,7 +879,7 @@ fn body(
     // The blockers' states are read through the board, made by the same
     // wiring and counted with the writes' calls.
     let calls = w.port_calls.clone();
-    let made = board(home, &w.repo, w.bound, calls);
+    let made = board(home, &w.repo, calls);
     src.board = board_or_said(made, &mut src.said);
     let snap = snapshot(&mut src, settings);
     // What the reads met that their outcome alone does not say, once each:
@@ -1984,7 +1983,7 @@ mod tests {
         crate::apply::Wiring {
             handles: no_handles,
             board: no_board,
-            mark_of: |_, _, _, _| Arc::new(|_| None),
+            mark_of: |_, _, _| Arc::new(|_| None),
             mark_name: |_| String::new(),
             marker_text: |_| String::new(),
             named_link: Arc::new(|urls| {
@@ -2000,7 +1999,6 @@ mod tests {
     fn no_handles(
         _: &Path,
         _: &str,
-        _: Duration,
         _: std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) -> tehas_ports::Got<crate::apply::Handles> {
         Err(tehas_ports::Outcome::Refused(
@@ -2012,7 +2010,6 @@ mod tests {
     fn no_board(
         _: &Path,
         _: &str,
-        _: Duration,
         _: std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
         Err(tehas_ports::Outcome::Refused(
@@ -2023,7 +2020,7 @@ mod tests {
     #[test]
     fn a_board_not_made_is_said_and_reads_nothing() {
         let mut said = Vec::new();
-        let made = no_board(Path::new("/"), "", Duration::ZERO, Default::default());
+        let made = no_board(Path::new("/"), "", Default::default());
         assert!(super::board_or_said(made, &mut said).is_none());
         assert_eq!(
             said,

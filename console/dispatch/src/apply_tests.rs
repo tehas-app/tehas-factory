@@ -453,7 +453,6 @@ pub(super) fn world() -> World {
         poll_at: 1000,
         row_not_begun: false,
         before: 990,
-        bound: Duration::from_secs(10),
         store_retry: Duration::from_secs(1),
         host: start::Host {
             name: "tehas-tehas".into(),

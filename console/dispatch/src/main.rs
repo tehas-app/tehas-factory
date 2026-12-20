@@ -352,7 +352,6 @@ fn poll_site() -> tehas_ports::Got<std::sync::Arc<dyn tehas_ports::Site>> {
 fn mark_of(
     _home: &Path,
     _repo: &str,
-    _bound: std::time::Duration,
     _calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_dispatch::apply::MarkOf {
     marks_of()
@@ -461,7 +460,6 @@ fn assignee_of(login: &str) -> Option<Result<tehas_ports::AccountId, String>> {
 fn board(
     _home: &Path,
     _repo: &str,
-    _bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
     let counted = OPERATOR.lock().unwrap().is_some().then(|| calls.clone());
@@ -482,7 +480,6 @@ fn board_of() -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
 fn handles(
     _home: &Path,
     _repo: &str,
-    _bound: std::time::Duration,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
     let counted = OPERATOR.lock().unwrap().is_some().then(|| calls.clone());
@@ -785,9 +782,6 @@ mod tests {
             "one stop, its words shared by every poll form"
         );
     }
-
-    /// The seconds the poll bounds one call by, as the wiring gives it.
-    const BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
     /// the environment for a test.
@@ -1344,8 +1338,8 @@ mod tests {
         clear();
         let refused = "refused: not supported here";
         for got in [
-            handles(&no_home(), REPO, BOUND, calls()).map(|_| ()),
-            board(&no_home(), REPO, BOUND, calls()).map(|_| ()),
+            handles(&no_home(), REPO, calls()).map(|_| ()),
+            board(&no_home(), REPO, calls()).map(|_| ()),
         ] {
             let Err(o) = got else {
                 panic!("a handle opened with no site kept");
