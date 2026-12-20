@@ -58,14 +58,26 @@ const CALL_MAX: usize = 128;
 /// The whole bounds this client's fixed table names, each with the one
 /// scope word its request carries. A bound is taken pair for pair, in
 /// order: a list that only covers one of these, or whose nearest this
-/// one is, is not it. The writer's bound, the cycle's two, the adapter's
-/// reads and the files reads are the only bounds the road knows; the
-/// table stands here whole so the refusals can read it too.
+/// one is, is not it. The writer's bound, the agent's, the session's, the
+/// adapter's reads and the files reads are the only bounds the road
+/// knows; the table stands here whole so the refusals can read it too.
 const SCOPES: &[(&str, &[(&str, &str)])] = &[
     (
         "full",
         &[
             ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ],
+    ),
+    (
+        "agent",
+        &[
+            ("contents", "read"),
             ("issues", "write"),
             ("pull_requests", "write"),
             ("metadata", "read"),
