@@ -506,7 +506,7 @@ fn the_hosts_git_gets_the_kept_token_from_tehasbot_and_runs_no_gh() {
         assert_eq!(kept(&w), "ghs_kept", "{verb}");
     }
     assert!(!w.t().join("denied").exists(), "a denied program ran");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
 }
 
 #[test]

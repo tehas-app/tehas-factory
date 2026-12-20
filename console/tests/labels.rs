@@ -500,5 +500,5 @@ fn a_home_without_the_shim_is_answered_by_the_site() {
     let _ = fs::remove_dir_all(w.home.join("shim"));
     let r = allowed(&w);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
 }
