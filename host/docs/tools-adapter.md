@@ -122,10 +122,10 @@ ask names one repository and the container's own permissions and nothing else,
 and GitHub refuses a mint that names a permission the installation does not
 hold.
 See [Which tokens are narrowed, and which are not](/adapter-app#which-tokens-are-narrowed-and-which-are-not).
-On the App's own road, the app's installation on `TEHAS_REPO` and its login
-are looked up at GitHub with the app's key and kept in
-`~/tehas/state/github/installation` and
-`~/tehas/state/github/login`. Each new token asks GitHub for the login again
+On the App's own road, the app's installation on `TEHAS_REPO` is looked up at
+GitHub with the app's key and kept in `~/tehas/state/github/installation`. On
+both roads the app's login is looked up at GitHub with the app's key, in this
+process, and kept in `~/tehas/state/github/login`. Each new token asks GitHub for the login again
 and rewrites the file when the app was renamed, with a line on standard error,
 and so does `TEHAS_BOT_LOGIN` for the rest of that command. A renamed app also
 needs `console ids record` for its new login: until then `state/account-ids`
