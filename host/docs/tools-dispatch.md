@@ -106,7 +106,8 @@ the searches, the decision of what comes off which issue and the edits are all
 there. It makes one search,
 for the closed issues
 that carry one of those labels, up to a hundred a poll, the most recently updated
-first, and gives it 60 seconds. It takes all of an issue's state labels off in
+first, and gives it 60 seconds. Where the name of the repository is too long
+for one search under all nine labels, it asks in parts. It takes all of an issue's state labels off in
 one edit and logs `tidy #N: removed <labels>`. The names it takes off are the
 state labels above and no others, whatever the search sent back: the console
 drops every other name before the plan reaches the edit or the log. An open issue is
