@@ -917,6 +917,11 @@ comments before it is posted again, so it is posted once. What the cycle's
 own report would have added, such as the handoff of pi-rukas, is in the run
 log that the comment names.
 
+The end on record counts as the cycle's own only when `tehas:running` went on
+no later than the end. When the poll cannot read the label's events, or the
+clocks of the host and GitHub disagree, it falls back to the general comment
+that says the cycle ended without changing the label, or never started.
+
 An answer counts only from an allowed labeller, and only while the issue is
 parked and open: it carries `needs-human-attention` and neither
 `tehas:running` nor `tehas:awaiting-merge`. It is used once. The poll first
