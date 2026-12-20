@@ -818,6 +818,33 @@ pub fn adapter_label() -> &'static str {
         .as_str()
 }
 
+/// The shapes of the adapters' tokens in the release's default entries,
+/// held on first call. None where the entries cannot be read, which a
+/// reader takes as "any text may hold one", never as "no shapes". It does
+/// not panic as [`adapter_label`] does: the mask asks it, and a mask that
+/// panicked once would panic on every line after.
+pub(crate) fn token_shapes() -> Option<&'static [vetted::TokenShape]> {
+    static SHAPES: OnceLock<Option<Vec<vetted::TokenShape>>> = OnceLock::new();
+    SHAPES
+        .get_or_init(|| token_shapes_of(DEFAULT_ENTRIES))
+        .as_deref()
+}
+
+/// The token shapes of every adapter entry in `bytes`, whatever its state
+/// or its pin: a token outlives both. None when the entries do not parse,
+/// when none is an adapter's, or when an adapter's names no shapes.
+pub(crate) fn token_shapes_of(bytes: &[u8]) -> Option<Vec<vetted::TokenShape>> {
+    let shapes = vetted::parse_defaults(bytes)
+        .ok()?
+        .entries
+        .into_iter()
+        .filter(|d| vetted::policy_is_adapter(&d.entry.policy))
+        .map(|d| d.entry.token_shapes)
+        .collect::<Option<Vec<_>>>()?
+        .concat();
+    (!shapes.is_empty()).then_some(shapes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

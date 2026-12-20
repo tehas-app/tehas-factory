@@ -1760,8 +1760,28 @@ mod tests {
 
     #[test]
     fn does_not_mask_a_short_or_incomplete_github_token_prefix() {
-        // Fewer than 16 secret characters: the prefix is not a real token.
-        assert_eq!(mask("github_pat_short123"), "github_pat_short123");
+        // Fewer than the entry's least length, 16 with the prefix: the
+        // prefix is not a real token.
+        assert_eq!(mask("github_pat_abc"), "github_pat_abc");
+        assert_eq!(mask("the ghs_ prefix"), "the ghs_ prefix");
+    }
+
+    #[test]
+    fn masks_an_installation_token_that_holds_a_jwt() {
+        let token = "ghs_1234567_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+        for (text, masked) in [
+            (format!("is {token}"), "is ghs_***"),
+            (format!("is \"{token}\" ok"), "is \"ghs_***\" ok"),
+            (format!("GH_TOKEN={token} x"), "GH_TOKEN=*** x"),
+            (format!("Bearer {token} x"), "Bearer ghs_*** x"),
+            (
+                format!("https://bot:{token}@github.com/a/b"),
+                "https://bot:***@github.com/a/b",
+            ),
+        ] {
+            assert_eq!(mask(&text), masked);
+            assert_eq!(mask(masked), masked, "a second mask changes nothing");
+        }
     }
 
     #[test]

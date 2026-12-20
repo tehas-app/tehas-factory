@@ -3,6 +3,14 @@
 //! the one list of shapes, so what the mask hides and what the check refuses
 //! are the same tokens. The rule of which setting names hold a secret is here
 //! too, for the same reason.
+//!
+//! The prefixes of the code host's tokens come from the adapter's entry among
+//! the release's default entries (crate::plugin::token_shapes). The shapes
+//! that are no adapter's are written here, and so is where a token that holds
+//! a JWT ends: an entry may add to what is hidden, never take from it.
+
+use crate::plugin::token_shapes;
+use crate::plugin::vetted::TokenShape;
 
 /// The words a setting's name holds, in any case, when its value is a secret.
 pub const NAME_WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL"];
@@ -272,19 +280,64 @@ fn strip_console_prefix(s: &str) -> &str {
 }
 
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
-/// A GitHub token, a provider key (`sk-`), a Slack token, an AWS key id, a JWT
-/// and a private key block. A token is a token whatever comes before it, as a
-/// URL-encoded one follows a letter or a digit, except a provider key, whose
-/// `sk-` also ends words such as task-.
-fn at(b: &[u8], i: usize) -> Option<(usize, usize)> {
+/// One of the entry's shapes or one of the host's own; where more than one
+/// fits, the one that ends last. A token is a token whatever comes before it,
+/// as a URL-encoded one follows a letter or a digit, except a provider key,
+/// whose `sk-` also ends words such as task-.
+fn at(b: &[u8], i: usize, entry: &[TokenShape]) -> Option<(usize, usize)> {
+    entry
+        .iter()
+        .filter_map(|shape| entry_token(b, i, shape))
+        .chain(host_token(b, i))
+        .max_by_key(|(_, end)| *end)
+}
+
+/// The token of the entry's `shape` that starts at `i`. The entry's least
+/// length counts the whole token, its prefix too.
+fn entry_token(b: &[u8], i: usize, shape: &TokenShape) -> Option<(usize, usize)> {
+    let prefix = shape.prefix.as_bytes();
+    // Asked at every byte of a log: the first byte alone turns most away.
+    if b.get(i) != prefix.first() || !b[i..].starts_with(prefix) {
+        return None;
+    }
+    let keep = i + prefix.len();
+    let run = keep + run_of(b, keep, |c| shape.rest.holds(c));
+    let end = entry_token_end(b, keep, run);
+    (end - i >= usize::from(shape.least)).then_some((keep, end))
+}
+
+/// Where the token ends whose rest starts at `from` and whose entry's run
+/// ends at `run`: the furthest of that run and of any host shape that starts
+/// inside it. An installation token may be `ghs_<app id>_<JWT>`, and the
+/// entry's word for the rest describes the older form, letters and digits.
+/// So a JWT in the run, or behind the `_` that ends it, goes whole over its
+/// dots, also one cut off in any of its parts. A full stop behind it stays.
+fn entry_token_end(b: &[u8], from: usize, run: usize) -> usize {
+    let joined = run + usize::from(b.get(run) == Some(&b'_'));
+    if let Some(jwt) = (from..=joined).find(|&j| b[j..].starts_with(b"eyJ")) {
+        let dotted = jwt + run_of(b, jwt, |c| base64url(c) || c == b'.');
+        let stops = b[jwt..dotted].iter().rev().take_while(|c| **c == b'.');
+        return dotted - stops.count();
+    }
+    let mut end = run;
+    let mut j = from;
+    while j < end {
+        match host_token(b, j) {
+            Some((_, e)) => {
+                end = end.max(e);
+                j = e.max(j + 1);
+            }
+            None => j += 1,
+        }
+    }
+    end
+}
+
+/// The token of a shape that is no adapter's and starts at `i`: a provider
+/// key (`sk-`), a Slack token, an AWS key id, a JWT and a private key block.
+fn host_token(b: &[u8], i: usize) -> Option<(usize, usize)> {
     let t = &b[i..];
     let token = |keep: usize, n: usize, least: usize| (n >= least).then_some((keep, keep + n));
-    if t.len() >= 4 && t.starts_with(b"gh") && b"pousr".contains(&t[2]) && t[3] == b'_' {
-        return token(i + 4, run_of(b, i + 4, alnum), 16);
-    }
-    if t.starts_with(b"github_pat_") {
-        return token(i + 11, run_of(b, i + 11, |c| alnum(c) || c == b'_'), 16);
-    }
     if t.starts_with(b"sk-") && (i == 0 || !alnum(b[i - 1])) {
         return token(i + 3, run_of(b, i + 3, base64url), 20);
     }
@@ -327,19 +380,24 @@ fn at(b: &[u8], i: usize) -> Option<(usize, usize)> {
 
 /// Each token in `b`, in order and apart: where it starts, where its kept
 /// prefix ends and where it ends. The key blocks are found first, by a scan
-/// of their own, and the other shapes in the text between them.
+/// of their own, and the other shapes in the text between them. Where the
+/// entry cannot be read, the host's own shapes alone.
 pub fn tokens(b: &[u8]) -> Vec<(usize, usize, usize)> {
+    tokens_with(b, token_shapes().unwrap_or_default())
+}
+
+fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
     let mut found = Vec::new();
     let mut from = 0;
     let mut i = 0;
     while i < b.len() {
         let block = b[i..]
             .starts_with(b"-----BEGIN ")
-            .then(|| at(b, i))
+            .then(|| host_token(b, i))
             .flatten();
         match block {
             Some((keep, end)) => {
-                found.extend(shapes(&b[..i], from));
+                found.extend(shapes(&b[..i], from, entry));
                 found.push((i, keep, end));
                 from = end.max(i + 1);
                 i = from;
@@ -347,17 +405,17 @@ pub fn tokens(b: &[u8]) -> Vec<(usize, usize, usize)> {
             None => i += 1,
         }
     }
-    found.extend(shapes(b, from));
+    found.extend(shapes(b, from, entry));
     found
 }
 
 // The tokens of the other shapes in `b` from `from`, which ends where the
 // next key block starts.
-fn shapes(b: &[u8], from: usize) -> Vec<(usize, usize, usize)> {
+fn shapes(b: &[u8], from: usize, entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
     let mut found = Vec::new();
     let mut i = from;
     while i < b.len() {
-        match at(b, i) {
+        match at(b, i, entry) {
             Some((keep, end)) => {
                 found.push((i, keep, end));
                 i = end.max(i + 1);
@@ -368,16 +426,32 @@ fn shapes(b: &[u8], from: usize) -> Vec<(usize, usize, usize)> {
     found
 }
 
-/// Whether `b` holds a token of one of the shapes.
+/// Whether `b` holds a token of one of the shapes. Where the entry cannot be
+/// read, any text may hold one.
 pub fn secret(b: &[u8]) -> bool {
-    (0..b.len()).any(|i| at(b, i).is_some())
+    secret_with(b, token_shapes())
 }
+
+fn secret_with(b: &[u8], entry: Option<&[TokenShape]>) -> bool {
+    entry.is_none_or(|entry| (0..b.len()).any(|i| at(b, i, entry).is_some()))
+}
+
+/// What [`hide`] answers for a text when the entry cannot be read: the whole
+/// text goes, not the text with fewer shapes hidden.
+const UNREAD: &str = "*** (the token shapes could not be read)";
 
 /// `s` with each token written as its prefix and `***`.
 pub fn hide(s: &str) -> String {
+    hide_with(s, token_shapes())
+}
+
+fn hide_with(s: &str, entry: Option<&[TokenShape]>) -> String {
+    let Some(entry) = entry else {
+        return if s.is_empty() { "" } else { UNREAD }.to_string();
+    };
     let mut out = String::with_capacity(s.len());
     let mut from = 0;
-    for (_, keep, end) in tokens(s.as_bytes()) {
+    for (_, keep, end) in tokens_with(s.as_bytes(), entry) {
         // Every shape starts and ends at an ASCII byte, so both are character
         // boundaries.
         out.push_str(&s[from..keep]);
@@ -391,6 +465,8 @@ pub fn hide(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::token_shapes_of;
+    use crate::plugin::vetted::TokenRest;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
 
@@ -408,6 +484,125 @@ mod tests {
             format!("jwt {JWT} expired"),
         ] {
             assert!(secret(shape.as_bytes()), "{shape}");
+        }
+    }
+
+    fn shape(prefix: &str, rest: TokenRest) -> TokenShape {
+        TokenShape {
+            prefix: prefix.to_string(),
+            rest,
+            least: 16,
+            person: false,
+        }
+    }
+
+    #[test]
+    fn the_shipped_entry_names_every_token_shape_the_mask_knew() {
+        // The prefixes the mask held before the entry named them: an entry
+        // pinned anew may add one, and none of these may go.
+        for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"] {
+            let text = format!("a {prefix}{} b", "A1b2".repeat(4));
+            assert_eq!(hide(&text), format!("a {prefix}*** b"));
+            assert!(secret(text.as_bytes()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_shape_of_the_entry_is_hidden_and_one_it_lacks_is_not() {
+        let entry = [shape("fix_", TokenRest::Alnum)];
+        let held = format!("a fix_{} b", "x".repeat(12));
+        let lacked = format!("a ghp_{} b", "x".repeat(36));
+        assert_eq!(hide_with(&held, Some(&entry)), "a fix_*** b");
+        assert!(secret_with(held.as_bytes(), Some(&entry)));
+        assert_eq!(hide_with(&lacked, Some(&entry)), lacked);
+        assert!(!secret_with(lacked.as_bytes(), Some(&entry)));
+        // The least length counts the whole token.
+        let short = format!("a fix_{} b", "x".repeat(11));
+        assert_eq!(hide_with(&short, Some(&entry)), short);
+    }
+
+    #[test]
+    fn an_installation_token_of_either_form_is_hidden_whole() {
+        // The older form is letters and digits, the newer one the App's id
+        // and a JWT. The shipped entry describes the older one; an entry that
+        // gives the rest more letters must not open what the first one hides.
+        let older = format!("ghs_{}", "A1b2".repeat(9));
+        let newer = format!("ghs_1234567_{JWT}");
+        let long_id = format!("ghs_12345678901234567890_{JWT}");
+        let wider = [shape("ghs_", TokenRest::Word)];
+        let shipped = token_shapes().expect("the shipped entry is read");
+        for entry in [shipped, &wider[..]] {
+            for token in [&older, &newer, &long_id] {
+                for (before, after) in [
+                    ("", ""),
+                    ("\"", "\""),
+                    ("'", "'"),
+                    ("{\\\"token\\\":\\\"", "\\\"}"),
+                    ("https://x-access-token:", "@github.com/a/b.git"),
+                    ("https://api.example/x?t=", "&page=2"),
+                    ("the line ends in ", "\nand the next one stands"),
+                    ("it was ", ". The next sentence stands."),
+                ] {
+                    let text = format!("{before}{token}{after}");
+                    assert_eq!(
+                        hide_with(&text, Some(entry)),
+                        format!("{before}ghs_***{after}"),
+                        "{text}"
+                    );
+                    assert!(secret_with(text.as_bytes(), Some(entry)), "{text}");
+                }
+            }
+            // In the older form a dot ends the token: the rest is text.
+            assert_eq!(
+                hide_with(&format!("{older}.txt"), Some(entry)),
+                "ghs_***.txt"
+            );
+        }
+    }
+
+    #[test]
+    fn an_installation_token_cut_off_anywhere_shows_none_of_its_parts() {
+        let token = format!("ghs_1234567_{JWT}");
+        for cut in "ghs_1234567_eyJh".len()..=token.len() {
+            // A cut just behind a dot leaves the dot, as a full stop.
+            let stop = if token[..cut].ends_with('.') { "." } else { "" };
+            assert_eq!(
+                hide(&format!("log {}", &token[..cut])),
+                format!("log ghs_***{stop}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_shape_that_starts_inside_an_entrys_run_is_hidden_to_its_end() {
+        let text = format!("ghp_{}xoxb-123456789012-tail end", "A".repeat(20));
+        assert_eq!(hide(&text), "ghp_*** end");
+        // A key block keeps its header, and nothing of its body stands.
+        let block = "-----BEGIN PRIVATE KEY-----\nMIIBOgIBAAJB\n-----END PRIVATE KEY-----";
+        let text = format!("github_pat_{}{block} end", "A".repeat(20));
+        assert_eq!(
+            hide(&text),
+            "github_pat_***-----BEGIN PRIVATE KEY-----*** end"
+        );
+    }
+
+    #[test]
+    fn with_no_entry_to_read_nothing_is_shown() {
+        let shipped = include_str!("../../../api/plugins-default");
+        let read: serde_json::Value = serde_json::from_str(shipped).unwrap();
+        let mut no_shapes = read.clone();
+        for of in no_shapes["entries"].as_array_mut().unwrap() {
+            of["entry"].as_object_mut().unwrap().remove("token_shapes");
+        }
+        let mut none = read;
+        none["entries"] = serde_json::json!([]);
+        assert!(token_shapes_of(shipped.as_bytes()).is_some());
+        for bytes in ["not json", &no_shapes.to_string(), &none.to_string()] {
+            let entry = token_shapes_of(bytes.as_bytes());
+            assert_eq!(entry, None);
+            assert_eq!(hide_with("a plain line", entry.as_deref()), UNREAD);
+            assert_eq!(hide_with("", entry.as_deref()), "");
+            assert!(secret_with(b"a plain line", entry.as_deref()));
         }
     }
 
