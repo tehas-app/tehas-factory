@@ -87,7 +87,7 @@ pub const UNRULED: &[(&str, &str)] = &[
         "TEHAS_RELAY_WAIT",
         "the sandbox's gh shim: the relay's wait",
     ),
-    ("TEHAS_ADAPTER_WRITES_LOG", "the gh shim's log of writes"),
+    ("TEHAS_ADAPTER_WRITES_LOG", "an older tehas's log of writes"),
     ("TEHAS_MCP_MASK", "handed by tehasbot mcp to the MCP server"),
     (
         "TEHAS_PREVIEW_SETTLE",

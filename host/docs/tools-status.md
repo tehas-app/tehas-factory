@@ -149,7 +149,7 @@ repo        tehas-app/tehas-factory
 features    status limit drain history export analytics state-move mcp-dashboard-keys clean disk state-check finish
 flags       plugins=off adapter=on adapter-upstream=on
 millwright  none
-poll        last 24 s wall, 1.5 s CPU, 12 gh; last hour 14 polls, 41 s CPU
+poll        last 24 s wall, 1.5 s CPU, 12 calls; last hour 14 polls, 41 s CPU
 ```
 
 What this factory speaks: the API version, the release and commit it was
