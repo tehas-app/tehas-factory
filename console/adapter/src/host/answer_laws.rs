@@ -100,25 +100,34 @@ fn asked(text: &str) -> Vec<Asked> {
     out
 }
 
-/// The answer to `asked`, every field in it and all of it our own.
-fn own(asked: &[Asked], a: &Answers) -> Value {
+/// The answer to `asked` as JSON text, every field in it: all of it our
+/// own, or with each of its texts another repository's where `foreign`.
+fn answer_text(asked: &[Asked], a: &Answers, foreign: bool) -> String {
+    let theirs = if foreign { "FOREIGN " } else { "" };
     let one = |f: &Asked| match f.under.as_slice() {
-        [] if f.key == a.identity.number => json!(7001),
-        [] if f.key == a.identity.name => json!(REPO),
-        [] => json!(format!("our {}", f.key)),
-        under if f.key == a.items => json!([own(under, a)]),
-        under => own(under, a),
+        [] if f.key == a.identity.number => "7001".to_string(),
+        [] if f.key == a.identity.name && foreign => json!(format!("{theirs}{REPO}")).to_string(),
+        [] if f.key == a.identity.name => json!(REPO).to_string(),
+        [] => json!(format!("{theirs}our {}", f.key)).to_string(),
+        under if f.key == a.items => format!("[{}]", answer_text(under, a, foreign)),
+        under => answer_text(under, a, foreign),
     };
-    Value::Object(asked.iter().map(|f| (f.key.clone(), one(f))).collect())
+    let fields: Vec<String> = asked
+        .iter()
+        .map(|f| format!("{}:{}", json!(f.key), one(f)))
+        .collect();
+    format!("{{{}}}", fields.join(","))
 }
 
 /// A place where a document asks for a node with its repository: the
-/// pointer to it in the answer, the key of the position, and the keys
-/// its repository is asked under.
+/// pointer to it in the answer, the key of the position, the keys its
+/// repository is asked under, and the node with every field asked there
+/// as another repository's, as JSON text.
 struct Place {
     at: String,
     position: String,
     identities: Vec<String>,
+    theirs: String,
 }
 
 /// The places under `asked`, which the answer holds at `at` under the
@@ -148,36 +157,19 @@ fn places(asked: &[Asked], at: &str, position: &str, a: &Answers, out: &mut Vec<
             at: at.to_string(),
             position: position.to_string(),
             identities,
+            theirs: answer_text(asked, a, true),
         });
     }
 }
 
-/// `value` with each of its texts another repository's.
-fn theirs(value: &Value) -> Value {
-    match value {
-        Value::String(s) => json!(format!("FOREIGN {s}")),
-        Value::Array(items) => items.iter().map(theirs).collect(),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), theirs(v))).collect()),
-        other => other.clone(),
+/// What the host hands on of the answer `body`, or None where it holds
+/// it whole.
+fn handed_bytes(body: Vec<u8>) -> Option<Vec<u8>> {
+    match checked_persisted_answer(&body, Some(REPO), Some(&answers())) {
+        Checked::Pass => Some(body),
+        Checked::Cut { body, .. } => Some(body),
+        Checked::Refused { .. } => None,
     }
-}
-
-/// `answer` with `node` at `at`.
-fn with(answer: &Value, at: &str, node: Map<String, Value>) -> Value {
-    let mut out = answer.clone();
-    *out.pointer_mut(at).expect("the place stands") = Value::Object(node);
-    out
-}
-
-/// What the host hands on of `answer`, or None where it holds it whole.
-fn handed(answer: &Value) -> Option<Value> {
-    let body = answer.to_string().into_bytes();
-    let out = match checked_persisted_answer(&body, Some(REPO), Some(&answers())) {
-        Checked::Pass => body,
-        Checked::Cut { body, .. } => body,
-        Checked::Refused { .. } => return None,
-    };
-    Some(serde_json::from_slice(&out).expect("the host hands on JSON"))
 }
 
 /// The law over the documents of `operations`, the text of a plugin's
@@ -189,9 +181,17 @@ pub(super) fn every_foreign_node_is_cut_to_its_stub(operations: &str) {
     for o in all["operations"].as_array().expect("the operations") {
         let name = o["name"].as_str().expect("a name");
         let fields = asked(o["text"].as_str().expect("a text"));
-        let mut top = Map::new();
-        top.insert(a.data.clone(), own(&fields, &a));
-        let answer = Value::Object(top);
+        let text = format!("{{{}:{}}}", json!(a.data), answer_text(&fields, &a, false));
+        let answer: Value = serde_json::from_str(&text).expect("the answer is JSON");
+        let handed = |answer: &Value| {
+            handed_bytes(answer.to_string().into_bytes())
+                .map(|b| serde_json::from_slice::<Value>(&b).expect("the host hands on JSON"))
+        };
+        let with = |at: &str, node: Map<String, Value>| {
+            let mut out = answer.clone();
+            *out.pointer_mut(at).expect("the place stands") = Value::Object(node);
+            out
+        };
         assert_eq!(
             handed(&answer).as_ref(),
             Some(&answer),
@@ -206,8 +206,10 @@ pub(super) fn every_foreign_node_is_cut_to_its_stub(operations: &str) {
             let what = format!("{name}: {}", p.at);
             let ours = answer.pointer(&p.at).expect("the place stands");
             let our_id = &ours[&p.identities[0]];
+            let theirs: Map<String, Value> =
+                serde_json::from_str(&p.theirs).expect("the node is JSON");
             let of = |id: &Value| {
-                let mut node = theirs(ours).as_object().expect("a node").clone();
+                let mut node = theirs.clone();
                 for key in &p.identities {
                     node.insert(key.clone(), id.clone());
                 }
@@ -221,7 +223,7 @@ pub(super) fn every_foreign_node_is_cut_to_its_stub(operations: &str) {
             // The results of a search are no reference: the host asks for
             // our repository alone, so another's holds the answer.
             if a.roots.get(&p.position) == Some(&AnswerRoot::Found) {
-                assert_eq!(handed(&with(&answer, &p.at, node)), None, "{what}");
+                assert_eq!(handed(&with(&p.at, node)), None, "{what}");
                 continue;
             }
             seen.insert(p.position.clone());
@@ -236,8 +238,8 @@ pub(super) fn every_foreign_node_is_cut_to_its_stub(operations: &str) {
                 let mut stub = node.clone();
                 stub.retain(|k, _| a.stub_keys.contains(k));
                 assert_eq!(
-                    handed(&with(&answer, &p.at, node)),
-                    Some(with(&answer, &p.at, stub)),
+                    handed(&with(&p.at, node)),
+                    Some(with(&p.at, stub)),
                     "{what}: the stub alone is left of the foreign node"
                 );
             }
@@ -250,17 +252,13 @@ pub(super) fn every_foreign_node_is_cut_to_its_stub(operations: &str) {
             {
                 let mut two = node.clone();
                 two.insert(k.clone(), our_id.clone());
-                assert_eq!(handed(&with(&answer, &p.at, two)), None, "{what}: {k} ours");
+                assert_eq!(handed(&with(&p.at, two)), None, "{what}: {k} ours");
             }
             // And our name under the other's number, where the answer
             // carries our own number to tell it by: a search does not.
             let root = p.at.split('/').nth(2).expect("a root");
             if answer[&a.data][root].get(&a.identity.number).is_some() {
-                assert_eq!(
-                    handed(&with(&answer, &p.at, our_name)),
-                    None,
-                    "{what}: name"
-                );
+                assert_eq!(handed(&with(&p.at, our_name)), None, "{what}: name");
             }
         }
     }
