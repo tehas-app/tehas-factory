@@ -4438,6 +4438,7 @@ mod tests {
                 prefix: "fix_".to_string(),
                 rest: crate::plugin::vetted::TokenRest::Base64Url,
                 least: 20,
+                person: false,
             }])
         );
         let plain = reads(&adapter());
@@ -4446,9 +4447,9 @@ mod tests {
 
     /// An exact row's variable may carry an identity value type: the
     /// shipped schema admits `bigid`, `login` and `tag` beside the old
-    /// words, the reader reads such a row whole, and the pattern still
-    /// refuses what only looks like the words and what names a git
-    /// object.
+    /// words, and now the git objects `sha` and `ref` beside them, the
+    /// reader reads such a row whole, and the pattern still refuses what
+    /// only looks like the words.
     #[test]
     fn an_exact_line_admits_the_identity_value_types() {
         let s = api("plugin-manifest.schema.json");
@@ -4464,7 +4465,7 @@ mod tests {
             b.insert("reach".into(), r);
             set(&adapter(), "adapter", Value::Object(b))
         };
-        for word in ["bigid", "login", "tag"] {
+        for word in ["bigid", "login", "tag", "sha", "ref"] {
             let m = with_ty(word);
             let v: Value = serde_json::from_str(&m).unwrap();
             assert!(fits(&v, &s), "{word}: the shipped schema admits the kind");
@@ -4478,7 +4479,7 @@ mod tests {
                 "{word}: the reader answers the kind"
             );
         }
-        for bad in ["nonsense", "Text", "bigidx", "logins", "ref", "sha", ""] {
+        for bad in ["nonsense", "Text", "bigidx", "logins", ""] {
             let v: Value = serde_json::from_str(&with_ty(bad)).unwrap();
             assert!(!fits(&v, &s), "{bad}: not a kind the pattern admits");
         }
@@ -4487,7 +4488,7 @@ mod tests {
     /// A row of a `tag` reads, vets and loads whole: the manifest schema
     /// admits the kind, the vetted list admits it for its rows as the
     /// manifest does, and the reader keeps the row whole. `ref` and `sha`
-    /// are no kinds the rows may name.
+    /// name the git objects and stand beside the tag.
     #[test]
     fn a_tag_row_reads_vets_and_loads_whole() {
         let mut r: Value = serde_json::from_str(ADAPTER_REACH).unwrap();
@@ -4514,12 +4515,12 @@ mod tests {
             "the vetted list admits a row of a tag"
         );
         assert!(
-            !fits(&json!("ref"), ty_at_list),
-            "a row naming a ref is no row"
+            fits(&json!("ref"), ty_at_list),
+            "the vetted list leaves out a row naming a ref"
         );
         assert!(
-            !fits(&json!("sha"), ty_at_list),
-            "a row naming a sha is no row"
+            fits(&json!("sha"), ty_at_list),
+            "the vetted list leaves out a row naming a sha"
         );
         let reach = reads(&m)
             .adapter

@@ -101,6 +101,9 @@ fn ask_within(home: &Path, verb: &str, args: &[String], secs: u64) -> Result<Val
             .stdin(Stdio::null())
             .stdout(writer.try_clone().map_err(|_| NoAnswer::NotRun)?)
             .stderr(writer);
+        // The child holds no token: the environment is closed, as the
+        // fetch start's is, so no name of the caller rides the start.
+        tehas_core::attach_env::close(&mut cmd);
         cmd.spawn()
     };
     let mut child = child.map_err(|_| NoAnswer::NotRun)?;
@@ -167,13 +170,14 @@ fn take_within(
         images.to_string(),
     ];
     child_args.splice(1..1, args.iter().map(|a| a.to_string()));
-    let token = env("GH_TOKEN");
-    let ran = call::run_input_env(
+    // The child holds no token: what it fetches, it fetches through the
+    // adapter's socket, as its own caller with read scope alone. Its
+    // environment is closed: the caller's names do not ride the start.
+    let ran = call::run_input_closed(
         &bin.to_string_lossy(),
         &child_args,
         Some(input),
         Duration::from_secs(secs),
-        &[("GH_TOKEN", token.as_str())],
     );
     // A call that outlived its bound was stopped by it: the refusal names the
     // repository, the verb and the seconds waited on.
@@ -1397,6 +1401,51 @@ mod tests {
                 30,
             ),
             Ok(())
+        );
+    }
+
+    /// The child of the cycle's fetch start sees none of the planted names:
+    /// the provider's tokens, the adapter's token and app key, and a name
+    /// nobody knows stand in the parent before the start, and none of them
+    /// rides the child's environment.
+    #[test]
+    fn no_planted_name_reaches_the_cycle_fetch_child() {
+        const PLANTED: [&str; 5] = [
+            "GH_TOKEN",
+            "GH_CYCLE_TOKEN",
+            "TEHAS_GH_TOKEN",
+            "TEHAS_ADAPTER_APP_KEY",
+            "TEHAS_NAME_OF_NO_ONE",
+        ];
+        let _held = crate::testenv::hold();
+        let d = scratch("planted-child");
+        let bin = d.join("libexec/attach");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let record = d.join("names-seen");
+        let script = r#"#!/bin/sh
+: > 'RECORD'
+for n in NAMES ; do
+  eval 'v=$'"$n"
+  if [ -n "$v" ]; then printf '%s\n' "$n" >> 'RECORD'; fi
+done
+printf '%s\n' '{"api":1,"ok":true,"verb":"issue"}'
+"#;
+        let script = script
+            .replace("RECORD", &record.to_string_lossy())
+            .replace("NAMES", &PLANTED.join(" "));
+        tehas_core::testing::write_exe(&bin, &script).unwrap();
+        for name in PLANTED {
+            std::env::set_var(name, "planted-for-the-law");
+        }
+        let got = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 30);
+        for name in PLANTED {
+            std::env::remove_var(name);
+        }
+        assert_eq!(got, Ok(()), "the fetch start stopped");
+        assert_eq!(
+            fs::read_to_string(&record).unwrap_or_default(),
+            "",
+            "the child saw a planted name"
         );
     }
 

@@ -86,6 +86,8 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::config::Config;
+use crate::egress::config::app::{self, Reply as AppReply};
+use crate::egress::config::mint::DeskAnswer;
 use crate::egress::config::Upstream;
 use crate::egress::{direct, Way};
 use crate::peer;
@@ -257,7 +259,7 @@ impl Minter for CycleMint {
             answer: limits().answer,
             repository: self.repository.as_deref(),
         };
-        let got = upstream.mint(&ask);
+        let got = upstream.mint(&ask).map(|given| given.token);
         if let Err(Fault::Upstream(_, cause)) = &got {
             // The told line names the cause in the host's own words and
             // nothing of the answer (10.7): no token's bytes are ever
@@ -289,6 +291,9 @@ pub struct CredentialDesk {
     /// takes (tehas-app/tehas-factory#5533).
     #[cfg(test)]
     test_wire: Option<Box<dyn Fn() -> Box<dyn Wire + Send> + Send + Sync>>,
+    /// The lines the desk tells of a failure of the App or mint
+    /// question.
+    log: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 impl CredentialDesk {
@@ -303,7 +308,15 @@ impl CredentialDesk {
             witness: std::sync::Mutex::new(String::new()),
             #[cfg(test)]
             test_wire: None,
+            log: Arc::new(|line| eprintln!("adapter: {line}")),
         }
+    }
+
+    /// For a law: where the told lines of the App question go.
+    #[cfg(test)]
+    pub(super) fn logged(mut self, log: impl Fn(String) + Send + Sync + 'static) -> Self {
+        self.log = Arc::new(log);
+        self
     }
 
     /// The evidence of the last call, for the panics of the rig laws:
@@ -331,8 +344,147 @@ impl CredentialDesk {
             settings_row,
             witness: std::sync::Mutex::new(String::new()),
             test_wire: Some(Box::new(make)),
+            log: Arc::new(|line| eprintln!("adapter: {line}")),
         }
     }
+
+    /// The host's own App answer, asked of its upstream on an upstream
+    /// row; None on the direct path, where the component keeps the
+    /// answer (tehas-app/tehas-industry#3100). The call's stamp names
+    /// the request id and the addresses to dial, as for the mint; with
+    /// no stamp the question cannot be formed and ends unreachable
+    /// with nothing sent, never in the component.
+    fn ask_app(&self, desk: &Desk, end: At) -> Option<AppReply> {
+        let Way::Upstream(up) = self.way.as_ref()? else {
+            return None;
+        };
+        let stamp = desk.stamp();
+        let Some(request) = stamp.request else {
+            return Some(AppReply::Unreachable(Sent::No, Cause::Unformed));
+        };
+        if stamp.resolved.is_empty() {
+            return Some(AppReply::Unreachable(Sent::No, Cause::NoAddress));
+        }
+        let now = SystemTime::now();
+        let now_secs = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let secs = end.secs().min(now_secs + limits().request.as_secs() as i64);
+        let left = secs.saturating_sub(now_secs).max(1) as u64;
+        let ask = app::App {
+            request: Some(request),
+            resolved: &stamp.resolved,
+            until: UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64),
+            deadline: Instant::now() + Duration::from_secs(left),
+            answer: limits().answer,
+            repository: self.rt.repository.as_deref(),
+        };
+        Some(up.app(&ask))
+    }
+
+    /// The host's own mint, asked of its upstream on an upstream row
+    /// (tehas-app/tehas-factory#5589): the one read-scope token the
+    /// gateway mints, asked the way the App is asked, under the call's
+    /// own id and the addresses its stamp names. The gateway answers of
+    /// the host's own repository alone, and the end names that project
+    /// with the answer's id and name, and the scope it minted: the
+    /// bound comes from the scope that was asked, never a constant.
+    /// The gateway serves three scope words, full, session and read,
+    /// and the desk asks it the one its callers prove with: a call
+    /// asking any other scope, or none, is refused before a socket
+    /// opens, Files among them, until the gateway serves it. This desk
+    /// mints no wider token than the gateway's one, and never a token
+    /// of one scope under the name of another.
+    fn ask_mint(
+        &self,
+        up: &Upstream,
+        desk: &Desk,
+        scope: Option<p::Scope>,
+        end: At,
+    ) -> Result<Item, p::Outcome> {
+        let Some(scope) = scope.filter(|s| matches!(s, p::Scope::Read)) else {
+            return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        };
+        let stamp = desk.stamp();
+        let Some(request) = stamp.request else {
+            return Err(cred::outcome(Fault::Upstream(Sent::No, Cause::Unformed)));
+        };
+        if stamp.resolved.is_empty() {
+            return Err(cred::outcome(Fault::Upstream(Sent::No, Cause::NoAddress)));
+        }
+        let now = SystemTime::now();
+        let now_secs = now
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let secs = end.secs().min(now_secs + limits().request.as_secs() as i64);
+        let left = secs.saturating_sub(now_secs).max(1) as u64;
+        let bound: Vec<(String, String)> = permissions(scope, false)
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        let ask = crate::egress::config::mint::Mint {
+            request: Some(request),
+            bound: &bound,
+            resolved: &stamp.resolved,
+            until: UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64),
+            deadline: Instant::now() + Duration::from_secs(left),
+            answer: limits().answer,
+            repository: self.rt.repository.as_deref(),
+        };
+        match up.mint_credential(&ask) {
+            Ok(DeskAnswer::Given(given)) => cred::end_mint(&p::Minted::new(
+                given.token,
+                scope,
+                p::ProjectName::new(given.project_name),
+                p::ProjectId::new(given.project_id),
+            ))
+            .ok_or(p::Outcome::Unread(p::Unread::Inconsistent)),
+            Ok(DeskAnswer::SignedOut) => Err(p::Outcome::SignedOut),
+            Ok(DeskAnswer::Spent(until)) => Err(p::Outcome::Spent {
+                pool: p::Pool::Calls,
+                until,
+            }),
+            Ok(DeskAnswer::NotYet) => {
+                // The gateway of the release before this road: the same
+                // word the App's road speaks, the industry beside the
+                // host to upgrade, and never the word for a down site.
+                desk.clone().failed(Cause::NotServed);
+                (self.log)("mint: upstream does not serve it".to_string());
+                Err(p::Outcome::Refused(p::Refusal::Unsupported))
+            }
+            Err(why) => {
+                if let Fault::Upstream(_, cause) = &why {
+                    // The failure is kept for the call's end and told
+                    // in the host's own words, as the App's are.
+                    desk.clone().failed(*cause);
+                    (self.log)(format!("mint: {cause}"));
+                }
+                Err(cred::outcome(why))
+            }
+        }
+    }
+}
+
+/// The end of the host's own App answer, one row per kind, in the ends
+/// the credential port already speaks: the not-yet word refuses the
+/// industry by name and is never the word for a site that is down
+/// (tehas-app/tehas-industry#3100).
+fn app_end(reply: AppReply) -> Result<Item, p::Outcome> {
+    let end = match reply {
+        AppReply::Facts(facts) => return Ok(cred::end_app(&facts)),
+        AppReply::SignedOut => p::Outcome::SignedOut,
+        AppReply::Spent(until) => p::Outcome::Spent {
+            pool: p::Pool::Calls,
+            until,
+        },
+        AppReply::NotYet => p::Outcome::Refused(p::Refusal::Unsupported),
+        AppReply::Unreachable(sent, _) => p::Outcome::Unavailable {
+            why: p::Passing::Unreachable,
+            sent,
+        },
+        AppReply::Unread => p::Outcome::Unread(p::Unread::Inconsistent),
+    };
+    Err(end)
 }
 
 impl CredentialHost for CredentialDesk {
@@ -375,6 +527,52 @@ impl CredentialHost for CredentialDesk {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         let end = at.unwrap_or_else(|| At::new(secs + limits().request.as_secs() as i64));
+        // On an upstream row the App's facts are the host's own to
+        // ask, held to the host's own repository; the component is not
+        // entered for them, and the direct path keeps the component's
+        // answer (tehas-app/tehas-industry#3100).
+        if matches!(method, Method::App) {
+            let own = self
+                .rt
+                .repository
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(&project));
+            if matches!(self.way.as_ref(), Some(Way::Upstream(_))) && !own {
+                // A `for` naming another repository is refused before
+                // anything is asked, or its answer would read as the
+                // gateway's own. The host's own name is compared in any
+                // letter case, as the answer's is.
+                return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+            }
+            if let Some(reply) = self.ask_app(desk, end) {
+                if let Some(cause) = reply.cause() {
+                    // The failure is kept for the call's end and told
+                    // in the host's own words, as the mint's are.
+                    desk.clone().failed(cause);
+                    (self.log)(format!("app: {cause}"));
+                }
+                return app_end(reply);
+            }
+        }
+        // On an upstream row the mint is the host's own to ask too: the
+        // gateway mints the one read-scope token and names its own
+        // repository alone, so a `for` naming another is refused before
+        // anything is asked, as the App's is. The component is entered
+        // for nothing of it, and the direct path keeps the rows and
+        // their laws (tehas-app/tehas-factory#5589).
+        if matches!(method, Method::Mint) {
+            if let Some(Way::Upstream(up)) = self.way.as_ref() {
+                let own = self
+                    .rt
+                    .repository
+                    .as_deref()
+                    .is_some_and(|own| own.eq_ignore_ascii_case(&project));
+                if !own {
+                    return Err(p::Outcome::Refused(p::Refusal::Unsupported));
+                }
+                return self.ask_mint(up, desk, args.scope, end);
+            }
+        }
         // The exchange row of the sign-in reads the App's client from
         // the caller's holder: the desk asks the desk's own connection
         // for it inside a sign-in alone, once, and the answer fills
@@ -1048,10 +1246,28 @@ impl Data {
         // the methods of the component's table stay closed over the
         // five and the entry's rows answer the host's desk alone
         // (tehas-app/tehas-factory#5533).
-        let mut call = method
-            .filter(|(m, _)| !m.starts_with("credentials."))
-            .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
-            .unwrap_or_else(|| self.call.clone());
+        // The standing port method is the host's own read: the pair of
+        // rows of the standing read of the vetted entry, planned beside
+        // the table's credential plan, held by the gate by the rows
+        // themselves and armed by the host alone. With no such pair the
+        // call begins with no route, and nothing of it leaves
+        // (tehas-app/tehas-factory#5243).
+        // The stranger's handle plans nothing of the pair: a handle of
+        // nobody that asks a standing begins with no route, so nothing
+        // of it is ever sent (tehas-app/tehas-factory#5243).
+        let standing = !self.stranger && method.is_some_and(|(m, _)| m == shim::STANDING_PORT);
+        let mut call = if standing {
+            self.table
+                .as_ref()
+                .and_then(|t| t.reach.as_ref())
+                .and_then(shim::standing_plan)
+                .unwrap_or_else(|| self.call.clone())
+        } else {
+            method
+                .filter(|(m, _)| !m.starts_with("credentials."))
+                .and_then(|(m, args)| self.table.as_ref()?.call(m, args))
+                .unwrap_or_else(|| self.call.clone())
+        };
         if self.stranger {
             // A stranger reads public pages with no credential and
             // writes nothing, whatever call the table named: the gate
@@ -1086,7 +1302,40 @@ impl Data {
         {
             self.lent_person = person.clone();
         }
-        let begun = self.gate.begin(call, instant_of(end), person);
+        // The standing pair goes under the gate's entry opening, held
+        // by the rows themselves, and the host arms it alone: the id
+        // the caller carried fills the account row's place, and the
+        // instance's own project the permission row's. Where the entry
+        // carries no such pair, or the opening refuses it, the call
+        // begins with no route and no standing is ever read
+        // (tehas-app/tehas-factory#5243).
+        let begun = if standing {
+            let values = edge::Values {
+                project: self
+                    .table
+                    .as_ref()
+                    .and_then(|t| t.repository.clone())
+                    .unwrap_or_default(),
+                name: method
+                    .and_then(|(_, args)| args("who"))
+                    .filter(|v| v.len() == 1)
+                    .map(|mut v| v.remove(0)),
+                scope: None,
+                code: None,
+                back: None,
+                client: None,
+            };
+            match self.gate.begin_entry(call, instant_of(end)) {
+                Ok(()) => {
+                    self.gate.arm_credential(values);
+                    Ok(())
+                }
+                Err(Begin::Late) => Err(Begin::Late),
+                Err(_) => self.gate.begin(no_routes(), instant_of(end), None),
+            }
+        } else {
+            self.gate.begin(call, instant_of(end), person)
+        };
         self.late = matches!(begun, Err(Begin::Late));
         if method.is_some() {
             self.gate.edits(named.as_deref(), owner);
@@ -1453,6 +1702,26 @@ impl Given for Data {
     /// no writes, whatever call the table named (`Data::enter`).
     fn stranger(&mut self, bare: bool) {
         self.stranger = bare;
+    }
+
+    /// The host's own reading of the standing pair of the call in
+    /// flight, from the rows of the vetted entry and the words the gate
+    /// proved: the component's word of the level and the account rides
+    /// no row here. An argument that speaks no account number reads no
+    /// pair: a refusal, never a silence dressed as a result
+    /// (tehas-app/tehas-factory#5243).
+    fn standing_read(&self, asked: &str) -> Option<shim::StandingRead> {
+        let Ok(asked) = asked.parse::<u64>() else {
+            return Some(shim::StandingRead::Missing);
+        };
+        let taken = self.gate.credential_taken()?;
+        let reach = self.table.as_ref()?.reach.as_ref()?;
+        Some(shim::standing_of(
+            reach,
+            taken,
+            asked,
+            self.gate.credential_unread(),
+        ))
     }
 
     fn made_request(&self) -> bool {
@@ -3482,6 +3751,38 @@ mod tests {
             ),
             Err(p::Outcome::Unread(p::Unread::Inconsistent)),
             "a mint that asked no scope is no mint"
+        );
+    }
+
+    /// The kinds of the host's own App answer stand apart at the end,
+    /// one row each: the not-yet word refuses the industry by name and
+    /// never reads as a site that is down (tehas-app/tehas-industry#3100).
+    #[test]
+    fn the_app_answer_ends_stand_apart_one_row_each() {
+        let facts = p::read_app(p::APP_ANSWER.as_bytes(), "acme/web").expect("the sample reads");
+        assert_eq!(
+            app_end(AppReply::Facts(facts.clone())),
+            Ok(cred::end_app(&facts))
+        );
+        assert_eq!(app_end(AppReply::SignedOut), Err(p::Outcome::SignedOut));
+        let at = p::At::new(1_800_000_000);
+        let spent = Err(p::Outcome::Spent {
+            pool: p::Pool::Calls,
+            until: at,
+        });
+        assert_eq!(app_end(AppReply::Spent(at)), spent);
+        assert_eq!(
+            app_end(AppReply::NotYet),
+            Err(p::Outcome::Refused(p::Refusal::Unsupported))
+        );
+        let down = Err(p::Outcome::Unavailable {
+            why: p::Passing::Unreachable,
+            sent: Sent::No,
+        });
+        assert_eq!(app_end(AppReply::Unreachable(Sent::No, Cause::Down)), down);
+        assert_eq!(
+            app_end(AppReply::Unread),
+            Err(p::Outcome::Unread(p::Unread::Inconsistent))
         );
     }
 }

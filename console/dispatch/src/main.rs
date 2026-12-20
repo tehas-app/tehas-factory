@@ -227,6 +227,7 @@ fn main() {
             mark_of,
             mark_name,
             marker_text,
+            named_link: named_link(),
             assignee: assignee(),
         },
     ));
@@ -294,14 +295,22 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
 /// The dispatcher's lender (10.4): on the upstream path the stamping
 /// lender, which stamps the Dispatch socket's scope word and the
 /// addresses the factory resolved for the upstream's host, and lends no
-/// token; on the direct path it lends nothing: the dispatcher cannot
+/// token; on the direct path the entry's lender: the dispatcher cannot
 /// reach the app's mint, which is ops'. The law in the tests below
 /// reads the scope this one function gives, so a wrong socket at the
 /// connect site goes red.
 fn dispatch_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Dispatch, lookup)
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Dispatch, lookup).or_else(
+        || {
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                None,
+                &|why| eprintln!("tehas-dispatch: {why}, so the poll dials no host"),
+            )
+        },
+    )
 }
 
 /// The operator's site the preflight kept, or the one refused outcome when
@@ -362,6 +371,47 @@ fn marker_text(marker: &tehas_ports::Marker) -> String {
         .ok()
         .map(|site| site.marker_text(marker))
         .unwrap_or_default()
+}
+
+/// What a whole address names, for the plan's end: the kept site's own
+/// reading of it, and nothing with no site kept, as an address no site
+/// names already names nothing. A reading that named nothing of a text
+/// holding whole addresses may have failed, and answers `Unread`: it is
+/// never cached as no item, so the next ask in the poll asks again.
+fn named_link() -> tehas_dispatch::apply::NamedLink {
+    use tehas_dispatch::apply::LinkRead;
+    let site = poll_site().ok();
+    // What the site has already named this poll, by address: a list asked
+    // again answers from here, so the site is asked once for a link and
+    // once for a list, never once per ask. An `Unread` address stands
+    // outside the cache, so a reading that may have failed never holds the
+    // poll.
+    let read = std::sync::Mutex::new(std::collections::HashMap::<String, LinkRead>::new());
+    std::sync::Arc::new(move |urls: &[String]| {
+        let Some(site) = site.as_deref() else {
+            return urls.iter().map(|_| LinkRead::NoItem).collect();
+        };
+        let mut read = read.lock().unwrap_or_else(|p| p.into_inner());
+        let todo: Vec<String> = urls
+            .iter()
+            .filter(|u| !read.contains_key(*u))
+            .map(|u| (*u).clone())
+            .collect();
+        if !todo.is_empty() {
+            // One reading of the site for the whole list, judged as the
+            // library's reader judges it. An `Unread` address is left
+            // uncached, so the next ask in the poll asks again.
+            let parts = tehas_dispatch::apply::read_links(site, &todo);
+            for (u, r) in todo.iter().zip(parts) {
+                if r != LinkRead::Unread {
+                    read.insert(u.clone(), r);
+                }
+            }
+        }
+        urls.iter()
+            .map(|u| read.get(u).cloned().unwrap_or(LinkRead::Unread))
+            .collect()
+    })
 }
 
 /// `TEHAS_ASSIGNEE`'s account through the site's identity, once a poll:
@@ -457,7 +507,7 @@ fn handles_of() -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
 mod tests {
     use super::{
         adapter_on, ask, assignee_of, board, board_of, dispatch_lender, handles, handles_of,
-        marks_of, poll_refusal, poll_site, preflight, usage, Ask, OPERATOR,
+        marks_of, named_link, poll_refusal, poll_site, preflight, usage, Ask, OPERATOR,
     };
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -488,6 +538,17 @@ mod tests {
             Some(Scope::Full),
             "the writer's scope, not the reader's"
         );
+    }
+
+    /// The direct path's lender is the one of the checked entry (10.3):
+    /// it stands so the host dials by name, and it lends no token and
+    /// stamps no scope, as the poll lent nothing and stamped nothing
+    /// before the wrap.
+    #[test]
+    fn the_direct_lender_names_the_entrys_hosts() {
+        let keys = dispatch_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
+        assert!(keys.lend().is_none(), "the poll lends no token");
+        assert_eq!(keys.scope(), None, "and stamps no scope");
     }
 
     /// The argv table of the command: `poll --once` is the one pass, the
@@ -871,11 +932,11 @@ mod tests {
         assert_eq!(counted.load(Ordering::Relaxed), 0, "no runner ran");
         // The board of the blockers is the operator's too.
         let mut board = board_of().expect("the operator opens the board");
-        assert!(board.take_reports().is_empty());
+        assert!(board.take_reports().unwrap().is_empty());
         // And the handles a poll writes and settles through, reads and
         // writes alike, over the one caller socket of the dispatcher.
         let mut handles = handles_of().expect("the operator opens the write handles too");
-        assert!(handles.board.take_reports().is_empty());
+        assert!(handles.board.take_reports().unwrap().is_empty());
         assert_eq!(counted.load(Ordering::Relaxed), 0);
         // `TEHAS_ASSIGNEE`'s account is the operator's identity's answer:
         // alice's id comes over the socket, and no site of the repository
@@ -1097,9 +1158,12 @@ mod tests {
             dispatch_lender(&lookup(&[up])).is_some(),
             "an upstream named makes the stamping lender"
         );
-        assert!(
-            dispatch_lender(&lookup(&[("TEHAS_ADAPTER_UPSTREAM", "")])).is_none(),
-            "no upstream named lends no stamp: that path is the direct one"
+        let direct = dispatch_lender(&lookup(&[("TEHAS_ADAPTER_UPSTREAM", "")]))
+            .expect("the direct path lends the entry's hosts");
+        assert_eq!(
+            direct.scope(),
+            None,
+            "no upstream named lends no stamp: that path is the direct one, and its lender stamps nothing"
         );
         let named = (tehas_core::features::TEST_VAR, "adapter");
         let home = installed();
@@ -1141,5 +1205,100 @@ mod tests {
         );
         let marks = marks_of();
         assert_eq!(marks("mark:epic"), None);
+    }
+
+    /// The filed readings of the plan's end: one reading of the site for
+    /// the whole list, a closing slash no word of the address as the
+    /// cycle's report reads it, a list already read asked once, and a
+    /// text with no address in it judged without a request.
+    #[test]
+    fn the_filed_readings_ask_once_judge_no_failed_reading_and_trim_the_slash() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let world = Arc::new(World::new().named(REPO));
+        *OPERATOR.lock().unwrap() = Some(Arc::new(FakeSite::new(&world)));
+        let read = named_link();
+        let urls = [
+            "https://fake.test/acme/widget/c/9".to_string(),
+            "https://fake.test/acme/widget/c/9/".to_string(),
+            "https://fake.test/acme/widget/t/41".to_string(),
+            "not a link".to_string(),
+        ];
+        let got = read(&urls);
+        assert!(
+            matches!(got[0], tehas_dispatch::apply::LinkRead::Named(_)),
+            "the change is named"
+        );
+        assert!(
+            matches!(got[1], tehas_dispatch::apply::LinkRead::Named(_)),
+            "a closing slash is no word of the address"
+        );
+        assert!(
+            matches!(got[2], tehas_dispatch::apply::LinkRead::Named(_)),
+            "the ticket is named"
+        );
+        assert_eq!(
+            got[3],
+            tehas_dispatch::apply::LinkRead::NoItem,
+            "no whole address names nothing without a request"
+        );
+        let asked = world.names_asks();
+        assert_eq!(asked, 1, "one reading for the whole list");
+        read(&urls);
+        assert_eq!(
+            world.names_asks(),
+            asked,
+            "the list already read is not asked again"
+        );
+        clear();
+    }
+
+    /// The truth of a filed reading: the site's answer of the empty is
+    /// its answer, a no item kept for the poll, while a reading that
+    /// failed is `Unread`, never kept as no item, so the next ask reads
+    /// again. With no site kept nothing names anything, and nothing is
+    /// asked.
+    #[test]
+    fn a_failed_reading_is_asked_again_and_the_sites_empty_answer_is_kept() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let world = Arc::new(World::new());
+        *OPERATOR.lock().unwrap() = Some(Arc::new(FakeSite::new(&world)));
+        let read = named_link();
+        // A whole address of a host the kept site never names: the site
+        // reads the text and names nothing, which is its answer. Any
+        // address of the kept host the fake always names, whole.
+        let urls = ["https://other.test/acme/widget/c/9".to_string()];
+        assert_eq!(
+            read(&urls),
+            vec![tehas_dispatch::apply::LinkRead::NoItem],
+            "the site's empty answer is the site's answer, not a failure"
+        );
+        let asked = world.names_asks();
+        read(&urls);
+        assert_eq!(world.names_asks(), asked, "the answer was kept");
+        clear();
+        *OPERATOR.lock().unwrap() = Some(Arc::new(
+            tehas_ports::fake::Faulty::new(FakeSite::new(&world))
+                .on_reads(tehas_ports::fake::Fault::Timeout),
+        ));
+        let read = named_link();
+        assert_eq!(
+            read(&urls),
+            vec![tehas_dispatch::apply::LinkRead::Unread],
+            "a reading that failed is no answer of a site"
+        );
+        assert_eq!(
+            read(&urls),
+            vec![tehas_dispatch::apply::LinkRead::Unread],
+            "the failure was not kept as a judgment: the next ask reads again"
+        );
+        clear();
+        let none = named_link();
+        assert_eq!(
+            none(&urls),
+            vec![tehas_dispatch::apply::LinkRead::NoItem],
+            "with no site kept an address names nothing"
+        );
     }
 }

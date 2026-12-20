@@ -290,7 +290,7 @@ fn the_cycle_s_own_line_of_history_is_what_tehas_history_says() {
     assert_eq!(
         jq(".", &read(&got(&w, "1760700000-12-1", "history.json"))),
         format!(
-            r#"{{"cursor":"1760700000-12-1","kind":"work","issue":12,"cycle":"12-1","ended":"{}","started":"{}","status":10,"outcome":"handoff","end":"handoff","progress":{{"step":"review"}},"provider":false,"parked":true,"pr":"https://github.com/acme/widget/pull/9","change":9,"how":"hand"}}"#,
+            r#"{{"cursor":"1760700000-12-1","kind":"work","issue":12,"cycle":"12-1","ended":"{}","started":"{}","status":10,"outcome":"handoff","end":"handoff","progress":{{"step":"review"}},"provider":false,"parked":true,"pr":"https://fake.test/acme/widget/c/9","change":9,"how":"hand"}}"#,
             iso(T0),
             iso(T0 - 60)
         )

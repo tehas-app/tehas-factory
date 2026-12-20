@@ -289,6 +289,17 @@ impl Table {
             held_to_the_instance(r, entry.reach)
                 .map_err(|why| format!("{}: {}: {why}", routes::ROUTES, r.operation))?;
         }
+        // The operations the standing port method names: the routes it
+        // names alone are the host's own read, and a component route of
+        // the one place keeps its plan (tehas-app/tehas-factory#5243).
+        let standing: Vec<String> = read
+            .routes()
+            .methods
+            .iter()
+            .flatten()
+            .find(|(name, _)| *name == tehas_adapter_api::shim::STANDING_PORT)
+            .map(|(_, m)| m.operations.clone())
+            .unwrap_or_default();
         let mut planned = Vec::new();
         for r in &read.routes().routes {
             // The credential ports' own routes, wholly: the one that
@@ -304,7 +315,15 @@ impl Table {
             // call's routes, and a request for it is refused as one off
             // them. The arms inside `planned_of` keep their own refusal
             // as the second wall for every route that reaches the plan.
-            if routes::is_ports_route(r) {
+            // Save the routes of the standing read: they stand on the
+            // two rows the entry carries under the standing port method
+            // alone, the host plans that pair itself beside
+            // `Table::credential_call`, and the host fills the account
+            // row's place with the caller's own argument, never a word
+            // of the component (DS7 3.4, tehas-app/tehas-factory#5243).
+            // The opening is by that method and nothing else: an
+            // argument off these rows is still no port call's argument.
+            if routes::is_ports_route(r) || stands_on_a_standing_row(r, entry.reach, &standing) {
                 continue;
             }
             let p = planned_of(r, &made, repository)
@@ -327,15 +346,20 @@ impl Table {
             // no methods, and a row with a body would meet no body the
             // origin may carry. The rows' own methods join the
             // methods, and a row with a body caps its origin as a
-            // rest write does (tehas-app/tehas-factory#5533).
+            // rest write does (tehas-app/tehas-factory#5533). The rows
+            // of the standing read join them the same way: the host
+            // plans and arms that pair itself, so an origin standing
+            // under the standing pair alone would else fall away here
+            // with no methods (tehas-app/tehas-factory#5243).
             let mut bodies: Vec<Option<u32>> = on.iter().map(|p| p.route.body).collect();
             for row in entry.reach.exact.iter().filter(|r| {
                 r.origin == o.id
-                    && r.methods.iter().any(|m| {
-                        cred::Method::ALL
-                            .iter()
-                            .any(|mm| *m == format!("credentials.{}", mm.row_word()))
-                    })
+                    && (r.is_standing()
+                        || r.methods.iter().any(|m| {
+                            cred::Method::ALL
+                                .iter()
+                                .any(|mm| *m == format!("credentials.{}", mm.row_word()))
+                        }))
             }) {
                 if !methods.contains(&row.method.as_str()) {
                     methods.push(row.method.as_str());
@@ -530,6 +554,36 @@ impl Table {
     }
 }
 
+/// Whether route `r` is one of the two routes of the standing read:
+/// its place stands on an exact row of the vetted entry that names the
+/// standing port method alone, and the standing port method names the
+/// operation of the route (DS7 3.4). Such a route is the host's own
+/// read: the host plans the pair beside `Table::credential_call` and
+/// arms it with the caller's argument, so the load leaves these routes
+/// out of every plan as it leaves the credential ports' own, and the
+/// account route's argument stands for the standing call's own word,
+/// not for a component's. The place alone names no standing route: a
+/// component route may share it with the standing row, and only the
+/// name of the standing method keeps it out of the plan. A route of no
+/// standing row keeps every refusal the load speaks
+/// (tehas-app/tehas-factory#5243).
+fn stands_on_a_standing_row(
+    r: &routes::Route,
+    reach: &tehas_ports::Reach,
+    standing: &[String],
+) -> bool {
+    if !standing.contains(&r.operation) {
+        return false;
+    }
+    let (Some(method), Some(path)) = (r.method, r.path.as_ref()) else {
+        return false;
+    };
+    let method = method_of(method);
+    reach.exact.iter().any(|row| {
+        row.is_standing() && row.origin == r.origin && row.method == method && row.path == *path
+    })
+}
+
 /// The body an origin is granted, of the caps of its loaded routes,
 /// `caps`: bounded at the largest, which the host's body limit holds
 /// under. No body where no route takes one.
@@ -696,6 +750,7 @@ fn typed(word: &str) -> Result<(Type, bool, bool), String> {
         "sha" => Type::Sha,
         "ref" => Type::Ref,
         "tag" => Type::Tag,
+        "filename" => Type::Filename,
         "label" => Type::Label,
         "login" => Type::Login,
         "datetime" => Type::Datetime,

@@ -92,13 +92,13 @@
         "step": "handoff",
         "role": "developer"
       },
-      "prUrl": "https://github.com/acme/widget/pull/41",
+      "prUrl": "https://fake.test/acme/widget/c/41",
       "handoff": {
         "channel": "host",
         "marker": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->",
         "labelApplied": false,
         "labelSkipped": "host-channel",
-        "body": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\n\nThe pull request https://github.com/acme/widget/pull/41 is green and waits for a person to merge it."
+        "body": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\n\nThe pull request https://fake.test/acme/widget/c/41 is green and waits for a person to merge it."
       }
     }
   ]

@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{has, lacks, served_world, World};
+use common::{has, lacks, no_pinned_tool_ran, World};
 use std::fs;
 use std::process::Command;
 use tehas_core::home::{Home, State};
@@ -43,8 +43,8 @@ fn ended_days_ago(w: &World, n: u64, days: i64) {
 
 #[test]
 fn the_lock_of_an_issue_nothing_has_used_for_30_days_goes_and_one_used_lately_stays() {
-    let site = tehas_ports::fake::World::new();
-    let (w, served) = served_world(&site, "locks-30-days", 1);
+    let w = World::new("locks-30-days");
+    let s = w.serve(tehas_ports::fake::World::new());
     ended_days_ago(&w, 31, 40);
     ended_days_ago(&w, 32, 10);
     let r = w.dispatch(&["--dry-run"]);
@@ -56,17 +56,26 @@ fn the_lock_of_an_issue_nothing_has_used_for_30_days_goes_and_one_used_lately_st
         .collect();
     assert_eq!(locks, ["31.lock", "32.lock"]);
     let r = w.poll();
-    drop(served);
     has(&r.out, "removed the lock of #31: unused for 30 days");
     lacks(&r.out, "#32: unused");
     assert!(!w.cycles_dir().join("31.lock").exists());
     assert!(w.cycles_dir().join("32.lock").exists());
+    // Nothing ran, and the sweep judged the old lock from the store and
+    // the lock files alone: the site took no write and no pinned tool ran.
+    no_pinned_tool_ran(&w);
+    assert_eq!(
+        s.writes(),
+        [],
+        "the sweep wrote to the site: {:?}",
+        s.asked()
+    );
+    drop(s);
 }
 
 #[test]
 fn a_backup_restored_into_a_fresh_home_is_a_store_a_poll_runs_on() {
-    let site = tehas_ports::fake::World::new();
-    let (w, served) = served_world(&site, "locks-backup", 1);
+    let w = World::new("locks-backup");
+    let s = w.serve(tehas_ports::fake::World::new());
     ended_days_ago(&w, 33, 1);
     let r = w.store(&["backup"]);
     assert_eq!(r.rc, 0, "the store made no backup: {}", r.out);
@@ -96,8 +105,17 @@ fn a_backup_restored_into_a_fresh_home_is_a_store_a_poll_runs_on() {
         "merged"
     );
     let r = w.dispatch(&["--dry-run"]);
-    drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
+    // The restored store let the poll run: nothing ran, and the dry run
+    // wrote nothing on the site.
+    no_pinned_tool_ran(&w);
+    assert_eq!(
+        s.writes(),
+        [],
+        "the dry run wrote to the site: {:?}",
+        s.asked()
+    );
+    drop(s);
 }
 
 // The poll asks the store once which locks are held, so a host with a long
@@ -109,7 +127,8 @@ fn a_thousand_old_lock_files_cost_the_poll_no_probe_each_and_the_two_held_ones_s
     let site = tehas_ports::fake::World::new()
         .ticket(7, |t| t.title("Seven").mark(Mark::State(PState::Running)))
         .ticket(8, |t| t.title("Eight").mark(Mark::State(PState::Running)));
-    let (w, served) = served_world(&site, "locks-thousand", 1);
+    let w = World::new("locks-thousand");
+    let s = w.serve(site);
     fs::create_dir_all(w.cycles_dir()).unwrap();
     for n in 1001..=2000 {
         fs::write(w.cycles_dir().join(format!("{n}.lock")), "").unwrap();
@@ -119,7 +138,6 @@ fn a_thousand_old_lock_files_cost_the_poll_no_probe_each_and_the_two_held_ones_s
     w.stub("flock", r#"exec "$(command -pv flock)" "$@""#);
     w.stub("true", "");
     let r = w.dispatch(&["--dry-run"]);
-    drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.calls("true"), "");
     let probes = w.calls("flock").lines().count();
@@ -127,5 +145,15 @@ fn a_thousand_old_lock_files_cost_the_poll_no_probe_each_and_the_two_held_ones_s
         probes < 20,
         "the poll ran flock {probes} times over 1,002 lock files"
     );
+    // Nothing ran, and the dry run wrote nothing on the site: the two
+    // held cycles kept their place from the host's locks alone.
+    no_pinned_tool_ran(&w);
+    assert_eq!(
+        s.writes(),
+        [],
+        "the dry run wrote to the site: {:?}",
+        s.asked()
+    );
     w.release();
+    drop(s);
 }

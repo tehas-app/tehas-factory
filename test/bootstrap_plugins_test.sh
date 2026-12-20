@@ -83,7 +83,8 @@ upfresh() { chmod -R u+rwx "$T/up" 2>/dev/null; rm -rf "$T/up" "$T/ud" "$T/uh" "
 upl() { grep '^RestartPrevent\|UPSTREAM\|^LoadCredential' "$unit"; }
 rc_refused() { before=$(state) && rm -f "$T"/calls/* && t_run "$2"; t_eq "$t_rc:$(changes):$(state)" "$1::$before"; t_contains "$t_out" "$3"; } # <rc> <command> <words>
 # What the adapter host's callers were given: "<count of drop ins>:<there>" of the
-# person's socket file, empty when it is gone. Both come with an upstream and go without one.
+# person's socket file, empty when it is gone. Both come wherever the adapter
+# host's unit stands, upstream named or none, and go only when it does not.
 dropins() { printf '%s:%s' "$(find "$T/$1/.config/systemd/user" -name tehas-adapter.conf 2>/dev/null | wc -l)" "$([ -e "$T/$1/.config/tehas/adapter-sock.env" ] && echo there)"; }
 
 t_case "plugins makes the users, the group, the directories, the units and the rule of an instance"
@@ -553,7 +554,7 @@ t_case "root goes on over a host with an instance, no adapter host unit and no k
 upfresh
 t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$([ -e "$unit" ] && echo there):$([ -e "$etc/systemd/system/tehas-ad-$a.service.d" ] && echo there):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0:::0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.service tehas-af-$a.timer")"
-t_contains "$t_out" "the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0"
+t_contains "$t_out" "so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub"
 t_contains "$t_out" "run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.service -p NeedDaemonReload" "show tehas-af-$a.timer -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.service" "is-enabled --quiet tehas-af-$a.timer")"
@@ -583,17 +584,26 @@ t_eq "$t_rc:$(upl):$(t_calls systemctl | grep try-restart)" "0:RestartPreventExi
 p4() { printf '%d.%d.%d.%d/%d' "$1" "$2" "$3" "$4" "$5"; }; deny="IPAddressDeny=$(p4 127 0 0 0 8) ::1/128 $(p4 169 254 0 0 16) fe80::/10 $(p4 10 0 0 0 8) $(p4 172 16 0 0 12) $(p4 192 168 0 0 16) $(p4 100 64 0 0 10) $(p4 224 0 0 0 4) ff00::/8 ::ffff:0:0/96 ::ffff:0:0:0/96" # the prefixes from numbers, as the generic lint's rule asks
 upfresh; t_run "$bootstrap plugins alice --repo acme/widget --upstream direct"; t_eq "$t_rc:$(upl):$(grep '^IPAddressDeny=' "$unit")" "0:RestartPreventExitStatus=78 243:$deny" # a_direct_unit_denies_the_refused_ranges
 before=$(cat "$unit"); t_run "$bootstrap plugins alice --repo acme/widget"; t_eq "$t_rc:$(cat "$unit")" "0:$before"; t_run "$bootstrap plugins alice --repo acme/widget $up"; t_eq "$(grep -c '^IPAddressDeny=' "$unit")" "0"
-t_case "the callers' drop ins and the person's socket file come only where the unit names an upstream, and a run that names none takes out what an earlier run wrote; the operator that runs plugins is not affected"
+t_case "the callers' drop ins and the person's socket file come wherever the adapter host's unit stands, upstream named or none, and a run that leaves the unit out takes them out; the operator that runs plugins is not affected"
 upfresh && t_run "$bootstrap plugins alice --repo acme/widget"
-t_eq "$t_rc:$(dropins alice):$(grep -c '^ExecStart=.*tehas-operator' "$etc/systemd/system/tehas-op-$a.service")" "0:0::1"
+t_eq "$t_rc:$(dropins alice):$(grep -c '^ExecStart=.*tehas-operator' "$etc/systemd/system/tehas-op-$a.service")" "0:4:there:1"
 t_run "$bootstrap plugins alice --repo acme/widget --upstream direct"
-t_eq "$(dropins alice)" "0:"
+t_eq "$(dropins alice)" "4:there"
+t_run "$bootstrap plugins alice --repo acme/widget"
+t_eq "$t_rc:$(dropins alice):$(grep -c 'bootstrap: removed the drop ins' <<<"$t_out")" "0:4:there:0"
 upfresh && t_run "$bootstrap plugins alice --repo acme/widget $up"
 t_eq "$(dropins alice):$(tail -n 1 "$T/alice/.config/tehas/adapter-sock.env")" "4:there:TEHAS_ADAPTER_SOCK_DIR=$var/tehas/$a/sock"
 t_run "$bootstrap plugins alice --upstream direct"
-t_eq "$t_rc:$(dropins alice):$(grep -c 'bootstrap: removed the drop ins' <<<"$t_out")" "0:0::1"
+t_eq "$t_rc:$(dropins alice):$(grep -c 'bootstrap: removed the drop ins' <<<"$t_out")" "0:4:there:0"
 t_run "$bootstrap plugins alice $up"
 t_eq "$t_rc:$(dropins alice)" "0:4:there"
+t_case "the upgrade of a factory that stood alone since 2.1 gets the drop ins from the repository its installed unit carries, and hears the group word"
+fresh
+t_run "$bootstrap plugins alice --repo acme/widget"
+rm -rf "$T/alice/.config/systemd/user" "$T/alice/.config/tehas/adapter-sock.env" && rm -f "$T"/calls/*
+t_run "$bootstrap plugins alice"
+t_eq "$t_rc:$(dropins alice):$(grep '^Environment=TEHAS_REPO=' "$unit")" "0:4:there:Environment=TEHAS_REPO=acme/widget"
+t_contains "$t_out" "only once alice's user manager has the group tehas-$a"
 t_case "an upstream option twice, direct with another, an address without the other three, or one of them without --upstream is usage"
 upfresh
 n="needs --upstream-spki, --upstream-cert and --upstream-cert-key" g="go with --upstream <https address>"

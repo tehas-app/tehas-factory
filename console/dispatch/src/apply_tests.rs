@@ -60,8 +60,19 @@ case "$name $1" in
     for a; do [ "${prev:-}" != --text-file ] || cp "$a" "$d/answer"; prev=$a; done
     cat "$d/answered" 2>/dev/null || echo '{"api":1,"verb":"plan-answer","ok":true,"planning":{"answer":"Do A.\n"}}' ;;
   "store plan-show") cat "$d/plan" 2>/dev/null || echo '{"api":1,"verb":"plan-show","ok":true,"planning":null}' ;;
+  "store plan-wait") n=$(($(cat "$d/waits" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/waits"
+    echo "{\"api\":1,\"verb\":\"plan-wait\",\"ok\":true,\"waits\":$(cat "$d/waits")}" ;;
   "store plan-end") case "$*" in
-      *--turn*) if [ -f "$d/plan" ]; then sed 's/"verb":"plan-show"/"verb":"plan-end"/' "$d/plan"; else echo '{"api":1,"verb":"plan-end","ok":true}'; fi ;;
+      *--turn*)
+        want="" prev=""
+        for a in "$@"; do [ "${prev:-}" = --turn ] && want=$a; prev=$a; done
+        held=$(sed -n 's/.*"turns": *\([0-9]\{1,\}\).*/\1/p' "$d/plan" 2>/dev/null)
+        # The store ends only the turn the row carries plus one, alone.
+        if [ -n "$held" ] && [ "$want" != "$((held + 1))" ]; then
+          echo "store: turn: stub" >&2
+          exit 1
+        fi
+        if [ -f "$d/plan" ]; then sed 's/"verb":"plan-show"/"verb":"plan-end"/' "$d/plan"; else echo '{"api":1,"verb":"plan-end","ok":true}'; fi ;;
       *) echo '{"api":1,"verb":"plan-end","ok":true}' ;;
     esac ;;
   "store cycle-end") cat "$d/end" 2>/dev/null || echo '{"api":1,"verb":"cycle-end","ok":true}' ;;
@@ -218,6 +229,23 @@ fn open_issues() -> tehas_ports::fake::World {
     (1..=30).fold(tehas_ports::fake::World::new(), |w, n| {
         w.ticket(n, |t| t.title("an issue"))
     })
+}
+
+/// The site the plan's end reads a filed address through, named as the
+/// world's repository so its own filings read as its own.
+fn filed_site() -> tehas_ports::fake::FakeSite {
+    tehas_ports::fake::FakeSite::new(
+        &tehas_ports::fake::World::new().named("example-owner/example-product"),
+    )
+}
+
+/// The world's readings of a whole address, of a site named `project`:
+/// for a world whose repository is named otherwise.
+fn reads_links_from(t: &mut World, project: &str) {
+    let site = tehas_ports::fake::FakeSite::new(&tehas_ports::fake::World::new().named(project));
+    let reading = site.clone();
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&reading, urls));
 }
 
 /// Whether the writes hold the label change gh's words `flags` give on
@@ -490,6 +518,10 @@ pub(super) fn world() -> World {
             ..handles(&open_issues())
         }),
         mark_of: std::sync::Arc::new(mark_of_word),
+        named_link: {
+            let site = filed_site();
+            std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls))
+        },
         assignee: None,
         credits: Some(credits()),
         ready_off: Vec::new(),
@@ -670,6 +702,10 @@ const READY: &str = "tehas:ready";
 const NHA: &str = "needs-human-attention";
 const REPLACED: &str = "tehas:replaced";
 const RUNNING: &str = crate::read::github::RUNNING;
+const PLAN: &str = crate::read::github::PLAN;
+const REFINE: &str = crate::read::github::REFINE;
+const PLANNING: &str = crate::read::github::PLANNING;
+const QUESTION: &str = crate::read::github::QUESTION;
 
 /// The words of the change that fails to go, as its line names them.
 fn failed_flags() -> String {
@@ -3643,16 +3679,13 @@ fn turn_ended(t: &World, n: u64, rc: &str, out: Value) {
 #[test]
 fn a_turn_that_ended_is_recorded_and_its_question_posted() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:plan"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
     turn_ended(
         &t,
         7,
         "0",
         json!({"session": "s-2", "text": "Which?", "question": {"question": "Q", "options": [{"label": "A"}]},
-        "filed": ["https://github.com/example-owner/example-product/issues/9", "no address"]}),
+        "filed": ["https://fake.test/example-owner/example-product/t/9", "no address"]}),
     );
     let a = t.apply(json!([{"plan_collect": 7}]));
     assert_eq!(a.log, vec!["done planning #7 turn=2 rc=0"]);
@@ -3661,11 +3694,9 @@ fn a_turn_that_ended_is_recorded_and_its_question_posted() {
         .iter()
         .find(|c| c.starts_with("store plan-end 7 --turn"))
         .unwrap();
-    assert!(end.contains("--turn 2 --outcome finished --rc 0 --session s-2 --option A --filed https://github.com/example-owner/example-product/issues/9 --out "));
+    assert!(end.contains("--turn 2 --outcome finished --rc 0 --session s-2 --option A --filed 9=https://fake.test/example-owner/example-product/t/9 --out "));
     assert!(w.iter().any(|c| asked(c, 7)
-        && c.contains(
-            "Filed in this turn: https://github.com/example-owner/example-product/issues/9"
-        )));
+        && c.contains("Filed in this turn: https://fake.test/example-owner/example-product/t/9")));
     assert!(w.contains(&"store question-asked 7 --id 4002 --kind plan".to_string()));
     assert!(changed(
         &w,
@@ -3675,6 +3706,451 @@ fn a_turn_that_ended_is_recorded_and_its_question_posted() {
     assert!(w.contains(&"store plan-end 7 --posted".to_string()));
     assert!(!Home::new(&t.w.home).plan_file(7, ".rc").exists());
     assert!(!Home::new(&t.w.home).plan_file(7, ".out").exists());
+}
+
+/// (F-C5b a) The filed list is read by the site, not by its letters. An
+/// address of another case is the ticket the site names in it, an address
+/// of another project keeps that item's own number, and a closing slash is
+/// no word of the address: the real reading trims it and names the item,
+/// and the row stores the address as the site named it, without the
+/// slash, so a whole-name reading lands on what stands in the store. An
+/// address that is no whole address at all answers none, as a text that
+/// holds no address was before.
+#[test]
+fn the_filed_list_is_read_by_the_site_and_not_by_its_letters() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-2", "text": "Words.", "filed": [
+            "https://fake.test/Example-Owner/Example-Product/t/9",
+            "https://fake.test/other/place/t/3",
+            "https://fake.test/example-owner/example-product/t/11/"
+        ]}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn"))
+        .cloned()
+        .expect("the plan-end call");
+    assert!(
+        end.contains("--filed 9=https://fake.test/Example-Owner/Example-Product/t/9"),
+        "{end}"
+    );
+    assert!(
+        end.contains("--filed 3=https://fake.test/other/place/t/3"),
+        "{end}"
+    );
+    assert!(
+        end.contains("--filed 11=https://fake.test/example-owner/example-product/t/11"),
+        "{end}"
+    );
+    assert!(
+        !end.contains("example-product/t/11/"),
+        "the row stores the address without the closing slash: {end}"
+    );
+}
+
+/// A reading of the site that failed is no answer of the site: the end
+/// waits for the next poll and says why, and records no end.
+#[test]
+fn a_plan_end_whose_reading_failed_waits_with_a_line() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(
+        a.log.iter().any(|l| l
+            == "WARN: the site could not read the addresses the turn of #7 filed; the next poll tries again"),
+        "{:?}",
+        a.log
+    );
+    assert!(!t
+        .writes()
+        .iter()
+        .any(|c| c.starts_with("store plan-end 7 --turn")));
+}
+
+/// An address the site reads whole and names nothing of is no filing of
+/// ours: the turn ends on this poll, with no filed entry for it. Waiting
+/// for such an address to be named is waiting for an answer the site has
+/// already given.
+#[test]
+fn a_filed_address_of_another_host_ends_the_turn_at_once() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "filed": ["https://other.test/x"]}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(end.contains("--outcome finished"), "{end}");
+    assert!(!end.contains("other.test"), "{end}");
+}
+
+/// The replace asks the project's own page nothing: the reading of the
+/// address itself says whose item it names, so a site whose page reading
+/// answers nothing replaces with its own filing as any other site does.
+/// Before, a failed page reading held the replace waiting at every poll,
+/// the person read nothing, and the same replace repeated for ever.
+#[test]
+fn a_replace_asks_no_home_page_and_judges_the_filing_by_its_reading() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert_eq!(
+        a.log,
+        vec![
+            "planning #7 ended: tehas:replaced by https://fake.test/example-owner/example-product/t/9",
+            "done planning #7 turn=2 rc=0"
+        ],
+        "the page is asked nothing and the replace stands: {:?}",
+        a.log
+    );
+    assert!(t.writes().contains(&sent(&tehas_ports::Write::Close {
+        ticket: key(7),
+        reason: tehas_ports::CloseReason::NotPlanned,
+    })));
+}
+
+/// A turn that waits on a reading of the site waits a named number of
+/// polls: the tenth ends it, with the count in its line, and its files
+/// are kept.
+#[test]
+fn a_waiting_plan_turn_ends_after_ten_polls_and_keeps_its_files() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    fs::create_dir_all(t.w.home.join("tmp")).unwrap();
+    fs::write(t.w.home.join("tmp/plan-7.brief.md"), "the brief").unwrap();
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    for _ in 0..9 {
+        t.apply(json!([{"plan_collect": 7}]));
+        assert!(!t
+            .writes()
+            .iter()
+            .any(|c| c.starts_with("store plan-end 7 --turn")));
+    }
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.iter().any(|l| l.contains("10 polls")), "{:?}", a.log);
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn 2 --outcome finished"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(!end.is_empty(), "the bound ends the turn: {:?}", a.log);
+    // The boxes the person was shown stand on the record with the end:
+    // a tick reads the options on record, and none kept is a tick with
+    // nothing to answer. The filed addresses stand too, as the session
+    // gave them and without a number no reading gave one: this is where
+    // the next turn reads that this one filed.
+    assert!(end.contains("--option A"), "the boxes are kept: {end}");
+    assert!(
+        end.contains("--filed https://fake.test/example-owner/example-product/t/9")
+            && !end.contains("--filed 9="),
+        "the addresses stand without a number: {end}"
+    );
+    assert!(
+        t.w.home.join("tmp/plan-7.brief.md").exists(),
+        "the turn ends with its files kept"
+    );
+}
+
+/// A filed address may hold an equals sign, for a query names a page:
+/// the bound end passes it whole and keeps it without a number, and the
+/// turn ends. Split at the first sign such an address would be no
+/// marker, the store would refuse the whole end, and the turn would
+/// stand for ever, the very fault the ended wait cured.
+#[test]
+fn a_filed_address_holding_an_equals_sign_ends_the_bound_turn_whole() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Words.",
+               "filed": ["https://fake.test/example-owner/example-product/t/9?ref=1"]}),
+    );
+    for _ in 0..9 {
+        t.apply(json!([{"plan_collect": 7}]));
+    }
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.iter().any(|l| l.contains("10 polls")), "{:?}", a.log);
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn 2 --outcome finished"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        end.contains("--filed https://fake.test/example-owner/example-product/t/9?ref=1")
+            && !end.contains("--filed 9="),
+        "the address with a query stands whole: {end}"
+    );
+}
+
+/// A filed text that is no address holds no end either: the bound end
+/// leaves it out of the kept list and names it in the log, so the turn
+/// ends instead of standing for ever on a store that must refuse the
+/// whole end for one such text.
+#[test]
+fn a_filed_text_that_is_no_address_is_left_out_named_and_the_turn_ends() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Words.",
+               "filed": ["https://fake.test/example-owner/example-product/t/9", "no address at all"]}),
+    );
+    for _ in 0..9 {
+        t.apply(json!([{"plan_collect": 7}]));
+    }
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.iter().any(|l| l.contains("10 polls")), "{:?}", a.log);
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.contains("no address at all") && l.contains("no filed entry")),
+        "the bad text is named in the log: {:?}",
+        a.log
+    );
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn 2 --outcome finished"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        end.contains("--filed https://fake.test/example-owner/example-product/t/9")
+            && !end.contains("no address at all"),
+        "the good address stands and the bad text is out: {end}"
+    );
+}
+
+/// The post of a turn whose reading of the filed addresses failed counts
+/// its wait as the collect counts it: the poll bumps the count and posts
+/// nothing, and the wait has an end.
+#[test]
+fn a_plan_post_whose_reading_failed_counts_the_wait() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    fs::write(
+        Home::new(&t.w.home).plan_file(7, ".out"),
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9"]})
+        .to_string(),
+    )
+    .unwrap();
+    t.apply(json!([{"plan_post": 7}]));
+    let w = t.writes();
+    assert!(
+        w.iter().any(|c| c.starts_with("store plan-wait 7")),
+        "the poll takes the count as the collect does: {w:?}"
+    );
+    assert!(
+        !w.iter().any(|c| c.starts_with("store question-asked")),
+        "the wait posts nothing: {w:?}"
+    );
+}
+
+/// The bound of that wait posts the question: one line says the
+/// addresses could not be read, the session's files stay, and the
+/// labels are passed on as any other ask passes them.
+#[test]
+fn a_plan_post_at_the_bound_posts_the_question_and_keeps_its_files() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    let keep = t.dir.join("works/tehas-work-plan-7.keep");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("draft.json"), "{}").unwrap();
+    fs::write(
+        Home::new(&t.w.home).plan_file(7, ".out"),
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9/",
+                         "https://other.test/x"]})
+        .to_string(),
+    )
+    .unwrap();
+    for _ in 0..9 {
+        t.apply(json!([{"plan_post": 7}]));
+        assert!(
+            !t.writes()
+                .iter()
+                .any(|c| c.starts_with("store question-asked")),
+            "the wait posts nothing before the bound"
+        );
+    }
+    t.apply(json!([{"plan_post": 7}]));
+    let w = t.writes();
+    assert!(
+        w.iter()
+            .any(|c| c.starts_with("store question-asked 7 --id") && c.contains("--kind plan")),
+        "the bound posts the question: {w:?}"
+    );
+    assert!(
+        w.iter()
+            .any(|c| asked(c, 7)
+                && c.contains("The addresses of what was filed could not be read")),
+        "one line says the reading failed: {w:?}"
+    );
+    // The line names each address the turn filed, cleaned: the record
+    // alone will hold them after this ask, and the person reads the
+    // question before the ask removes the file that named them.
+    assert!(
+        w.iter().any(|c| asked(c, 7)
+            && c.contains("https://fake.test/example-owner/example-product/t/9,")
+            && c.contains("https://other.test/x")),
+        "the posted line names each address: {w:?}"
+    );
+    assert!(
+        !w.iter().any(|c| asked(c, 7) && c.contains("t/9/")),
+        "the line cleans the closing slash: {w:?}"
+    );
+    assert!(
+        changed(
+            &w,
+            7,
+            &format!("--remove-label {PLANNING} --add-label {QUESTION}")
+        ),
+        "the labels are passed on: {w:?}"
+    );
+    assert!(w.contains(&"store plan-end 7 --posted".to_string()));
+    assert!(
+        keep.join("draft.json").exists(),
+        "the session's files stay through the bound"
+    );
+}
+
+/// The same count at the replace: a re-reading that failed waits with the
+/// count, and its bound asks the person instead of replacing, with the
+/// files kept.
+#[test]
+fn a_plan_replace_at_the_bound_asks_instead_of_replacing_and_keeps_its_files() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("the plan"));
+    // The post's own reading stands; it is the replace's re-reading that
+    // fails, which is the path that waited without a count.
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let good = filed_site();
+    let bad =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    let seen = calls.clone();
+    t.w.named_link = std::sync::Arc::new(move |urls: &[String]| {
+        let turn = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if turn.is_multiple_of(2) {
+            crate::apply::read_links(&good, urls)
+        } else {
+            crate::apply::read_links(&bad, urls)
+        }
+    });
+    let keep = t.dir.join("works/tehas-work-plan-7.keep");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("draft.json"), "{}").unwrap();
+    fs::write(
+        Home::new(&t.w.home).plan_file(7, ".out"),
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9"]})
+        .to_string(),
+    )
+    .unwrap();
+    for _ in 0..9 {
+        t.apply(json!([{"plan_post": 7}]));
+        assert!(
+            !t.writes()
+                .iter()
+                .any(|c| c
+                    .contains("Replaced by https://fake.test/example-owner/example-product/t/9")),
+            "the wait replaces nothing before the bound"
+        );
+    }
+    let w_after = t.writes();
+    assert!(
+        w_after.iter().any(|c| c.starts_with("store plan-wait 7")),
+        "the replace counts the wait too: {w_after:?}"
+    );
+    t.apply(json!([{"plan_post": 7}]));
+    let w = t.writes();
+    assert!(
+        w.iter()
+            .any(|c| c.starts_with("store question-asked 7 --id") && c.contains("--kind plan")),
+        "the bound asks the person: {w:?}"
+    );
+    assert!(
+        w.iter()
+            .any(|c| asked(c, 7)
+                && c.contains("The addresses of what was filed could not be read")),
+        "one line says the reading failed: {w:?}"
+    );
+    assert!(
+        !w.iter().any(|c| c.contains("Replaced by")),
+        "the bound asks, it does not replace: {w:?}"
+    );
+    assert!(
+        keep.join("draft.json").exists(),
+        "the files stay through the bound"
+    );
 }
 
 #[test]
@@ -4010,10 +4486,10 @@ fn a_refine_that_filed_replaces_its_issue() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     let a = t.apply(json!([{"plan_collect": 7}]));
-    assert_eq!(a.log, vec!["planning #7 ended: tehas:replaced by https://github.com/example-owner/example-product/issues/9", "done planning #7 turn=2 rc=0"]);
+    assert_eq!(a.log, vec!["planning #7 ended: tehas:replaced by https://fake.test/example-owner/example-product/t/9", "done planning #7 turn=2 rc=0"]);
     let w = t.writes();
     assert!(edit_of(&w, 9).is_some_and(|(_, b)| b.starts_with("Replaces #7")));
     assert!(w.contains(&sent(&tehas_ports::Write::AddPart {
@@ -4043,7 +4519,7 @@ fn a_refine_that_filed_replaces_its_issue() {
     assert_eq!(p.at, tehas_ports::At::new(1793008800));
     let ledger = fs::read_to_string(Home::new(&t.w.home).state(State::Refined)).unwrap();
     assert!(ledger.contains(
-        r#""source":7,"filed":9,"url":"https://github.com/example-owner/example-product/issues/9"}"#
+        r#""source":7,"filed":9,"url":"https://fake.test/example-owner/example-product/t/9"}"#
     ));
     // Its room for planning is free for the next poll, and the issue closed
     // waits for nothing.
@@ -4068,7 +4544,7 @@ fn a_close_the_journal_said_done_raises_no_ticket_closed() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     // The poll's settle read the close done: an earlier call landed it.
     // This poll must not close it again, and must not raise its
@@ -4105,7 +4581,7 @@ fn a_close_the_site_answered_without_a_time_raises_no_event() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     fs::write(t.dir.join("closed-at"), "none\n").unwrap();
     let a = t.apply(json!([{"plan_collect": 7}]));
@@ -4196,7 +4672,7 @@ fn a_close_answered_but_not_recorded_raises_once_from_the_settle() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     // The close is the eighth journalled write of this refine: only its
     // settle is refused. The close was sent and answered; nothing is
@@ -5577,7 +6053,7 @@ fn a_refine_with_later_parts_is_refined_and_stays_open() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
@@ -5898,14 +6374,14 @@ fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "filed": ["https://github.com/other/place/issues/3"]}),
+        json!({"session": "s-1", "filed": ["https://fake.test/other/place/t/3"]}),
     );
     t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
     assert!(changed(&w, 7, "--add-label tehas:refined"));
     assert!(w
         .iter()
-        .any(|c| c.contains("Replaced by https://github.com/other/place/issues/3.")));
+        .any(|c| c.contains("Replaced by https://fake.test/other/place/t/3.")));
     assert!(!edited(&w, 3));
     // A second poll after a body that says Replaces already, and the mark on:
     // nothing is edited or said again.
@@ -5924,7 +6400,7 @@ fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
     );
     fs::write(
         Home::new(&t.w.home).plan_file(7, ".out"),
-        json!({"filed": ["https://github.com/example-owner/example-product/issues/9"]}).to_string(),
+        json!({"filed": ["https://fake.test/example-owner/example-product/t/9"]}).to_string(),
     )
     .unwrap();
     plan_row(
@@ -5944,11 +6420,12 @@ fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
 fn a_repository_named_issues_is_its_own() {
     let mut t = world();
     t.w.repo = "owner/issues".into();
+    reads_links_from(&mut t, "owner/issues");
     plan_row(&t, json!({"turns": 1, "label": "tehas:refine"}));
     reads_issue(&mut t, 5, |i| i.text("x"));
     fs::write(
         Home::new(&t.w.home).plan_file(7, ".out"),
-        json!({"filed": ["https://github.com/owner/issues/issues/5"]}).to_string(),
+        json!({"filed": ["https://fake.test/owner/issues/t/5"]}).to_string(),
     )
     .unwrap();
     t.apply(json!([{"plan_post": 7}]));
@@ -5974,7 +6451,7 @@ fn the_refined_ledger_keeps_its_last_500_lines() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     t.apply(json!([{"plan_collect": 7}]));
     let lines: Vec<String> = fs::read_to_string(&ledger)
@@ -6279,7 +6756,7 @@ fn a_next_turn_is_given_the_answer_on_record_with_what_was_filed() {
         json!({"turns": 2, "session": "s-1", "label": "tehas:plan"}),
     );
     fs::write(t.dir.join("answered"), json!({"api": 1, "verb": "plan-answer", "ok": true, "planning": {"answer": "Do A.\n",
-        "filed": ["https://github.com/example-owner/example-product/issues/9", "https://github.com/example-owner/example-product/issues/9"]}}).to_string()).unwrap();
+        "filed": ["https://fake.test/example-owner/example-product/t/9", "https://fake.test/example-owner/example-product/t/9"]}}).to_string()).unwrap();
     fs::create_dir_all(t.dir.join("works")).unwrap();
     fs::write(t.dir.join("works/.tehas-workspaces"), "").unwrap();
     let a = t.apply(
@@ -6301,7 +6778,7 @@ fn a_next_turn_is_given_the_answer_on_record_with_what_was_filed() {
     assert!(changed(&w, 7, "--add-label tehas:planning --remove-label tehas:plan --remove-label tehas:question --remove-label needs-human-attention"));
     let keep = t.dir.join("works/tehas-work-plan-7.keep");
     assert_eq!(fs::read_to_string(keep.join("answer.md")).unwrap(),
-        "Already filed in this session: https://github.com/example-owner/example-product/issues/9\n\nDo A.\n");
+        "Already filed in this session: https://fake.test/example-owner/example-product/t/9\n\nDo A.\n");
     let unit = fs::read_to_string(t.dir.join("calls.log")).unwrap();
     assert!(unit.contains(&format!(
         "--session s-1 --answer {}/answer.md --comment 55",

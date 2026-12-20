@@ -115,6 +115,21 @@ fn poll_of(answer: &J) -> J {
     ])
 }
 
+/// `project`: whether the project's id is on record, read of the store the
+/// way the poll and the store id are. `recorded` is true when the store
+/// answers an id and false when it answers none; when the store answers
+/// nothing at all, the whole `project` is null. The id itself is never
+/// printed (#5226).
+fn project_of(answer: Option<&J>) -> J {
+    match answer {
+        Some(answer) => match answer.get("id") {
+            J::Str(id) if !id.is_empty() => obj(vec![("recorded", J::Bool(true))]),
+            _ => obj(vec![("recorded", J::Bool(false))]),
+        },
+        None => J::Null,
+    }
+}
+
 /// Every word of `features`: this release's, then its shipped features'.
 fn features() -> Vec<&'static str> {
     let mut words = FEATURES.to_vec();
@@ -149,6 +164,7 @@ fn object(
     login: &str,
     flags: &[(&str, bool)],
     (poll, store): (J, J),
+    project: J,
 ) -> J {
     let (tehas, commit) = split_version(version);
     let millwright = if login.is_empty() {
@@ -169,6 +185,7 @@ fn object(
         ("millwright", millwright),
         ("poll", poll),
         ("store", store),
+        ("project", project),
     ])
 }
 
@@ -220,7 +237,21 @@ pub fn main(given: &[String]) -> u8 {
             .map_or((J::Null, J::Null), |answer| {
                 (poll_of(&answer), store_of(&answer))
             });
-        tehas_core::outln!("{}", object(&version, &repo, &login, &flags, read).dump());
+        let pin = store::line(&home, &Verb::ProjectPinShow)
+            .ok()
+            .and_then(|text| J::parse(&text));
+        tehas_core::outln!(
+            "{}",
+            object(
+                &version,
+                &repo,
+                &login,
+                &flags,
+                read,
+                project_of(pin.as_ref())
+            )
+            .dump()
+        );
     } else {
         let poll = store::call(&home, &Verb::PollShow { api_now: None }).ok();
         let line = poll.as_ref().and_then(|v| v["line"].as_str()).unwrap_or("");
@@ -259,12 +290,21 @@ mod tests {
         let poll = J::parse(r#"{"z":1,"a":2}"#).unwrap();
         let flags = [("plugins", false), ("other", true)];
         let store = J::str("0123456789abcdef0123456789abcdef");
-        let printed = object("v1.2.3", "acme/widget", "mill", &flags, (poll, store)).dump();
+        let answer = J::parse(r#"{"api":1,"ok":true,"verb":"project-pin","id":"123"}"#).unwrap();
+        let printed = object(
+            "v1.2.3",
+            "acme/widget",
+            "mill",
+            &flags,
+            (poll, store),
+            project_of(Some(&answer)),
+        )
+        .dump();
         assert!(printed.starts_with(
             r#"{"api":1,"tehas":"v1.2.3","commit":null,"repo":"acme/widget","features":["status","#
         ));
         assert!(printed.ends_with(
-            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events","config-set","plugins","adapter","adapter-upstream","adapter-upstream-login"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef"}"#
+            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events","config-set","plugins","adapter","adapter-upstream","adapter-upstream-login"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef","project":{"recorded":true}}"#
         ));
     }
 

@@ -7,10 +7,11 @@
 //! list itself owns, [`LIST_STATE`] names: those fields the tool never
 //! writes and never compares.
 
-use super::asset::{Asset, MANIFEST, OPERATIONS, ROUTES, WASM};
-use std::collections::{BTreeMap, BTreeSet};
+use super::asset::{Asset, KIT, MANIFEST, OPERATIONS, ROUTES, WASM};
+use std::collections::BTreeMap;
 use tehas_core::features::AdapterPin;
 use tehas_core::plugin::dist;
+use tehas_core::plugin::kit::Kit;
 use tehas_core::plugin::manifest;
 use tehas_core::plugin::vetted::{Entry, Origin, Vendor, Word as EntryWord};
 use tehas_core::sum::sha256_hex;
@@ -147,7 +148,8 @@ pub fn entry(asset: &Asset, pin: &AdapterPin) -> Result<Derived, Vec<String>> {
 
     let vendor: BTreeMap<String, Vendor> = BTreeMap::new();
 
-    let (kit_sha256, kit_names) = kit_of(asset);
+    let (kit_sha256, kit_names, kit_refusals) = kit_of(asset, &adapter);
+    refusals.extend(kit_refusals);
 
     let entry = Entry {
         repo: PLUGIN_REPO.to_string(),
@@ -188,21 +190,91 @@ pub fn entry(asset: &Asset, pin: &AdapterPin) -> Result<Derived, Vec<String>> {
     }
 }
 
+/// The kit's file, by its name under [`KIT`]: the one file whose hash
+/// the entry keeps and whose lists the entry names.
+const KIT_FILE: &str = "kit.json";
+
 /// The kit's hash and names, or two `None`s when the package carries no
 /// kit: the entry says nothing about a kit the release does not ship.
-fn kit_of(asset: &Asset) -> (Option<String>, Option<Vec<String>>) {
+/// The hash is the sha256 of the kit's own file, `dist/kit/kit.json`,
+/// which is the word the install, the pack and the image build hold the
+/// folder to; the names are the programs and the tools that file lists,
+/// read through [`Kit`], the one reader of `kit.json`
+/// (tehas-app/tehas-factory#5586). The manifest names both too, and the
+/// two sides are held together: a package that names a kit and carries
+/// none is refused, and the other way round, as is a kit whose file
+/// does not read, whose hash the manifest does not name, whose lists
+/// the manifest does not name, or whose program files are not the bytes
+/// the kit file names. Every refusal comes back whole for the run.
+fn kit_of(
+    asset: &Asset,
+    adapter: &manifest::Adapter,
+) -> (Option<String>, Option<Vec<String>>, Vec<String>) {
+    let mut refusals = Vec::new();
     let files = asset.kit_files();
     if files.is_empty() {
-        return (None, None);
+        if adapter.kit_sha256.is_some() || adapter.kit_names.is_some() {
+            refusals.push(format!(
+                "{MANIFEST}: the manifest names a kit the package does not carry"
+            ));
+        }
+        return (None, None, refusals);
     }
-    let names: BTreeSet<&str> = files
+    let (want_sha, want_names) = match (&adapter.kit_sha256, &adapter.kit_names) {
+        (Some(sha), Some(names)) => (sha.clone(), names.clone()),
+        _ => {
+            refusals.push(format!(
+                "{MANIFEST}: the package carries a kit the manifest does not name"
+            ));
+            return (None, None, refusals);
+        }
+    };
+    let Some(bytes) = files
         .iter()
-        .filter_map(|(name, _)| name.split('/').next())
+        .find(|(name, _)| name == KIT_FILE)
+        .map(|(_, bytes)| bytes.clone())
+    else {
+        refusals.push(format!("{KIT}{KIT_FILE}: the kit carries no kit file"));
+        return (None, None, refusals);
+    };
+    let sha = sha256_hex(&bytes);
+    if sha != want_sha {
+        refusals.push(format!(
+            "{KIT}{KIT_FILE}: the kit file is {sha}, the manifest names {want_sha}"
+        ));
+    }
+    let Ok(kit) = Kit::parse(&bytes) else {
+        refusals.push(format!("{KIT}{KIT_FILE}: no kit the reader reads"));
+        return (None, None, refusals);
+    };
+    if let Err(why) = kit.check_names(&want_names) {
+        refusals.push(format!("{MANIFEST} and the kit file: {why}"));
+    }
+    for program in &kit.programs {
+        let member = program.path.strip_prefix(KIT).unwrap_or(&program.path);
+        match files.iter().find(|(name, _)| name == member) {
+            None => refusals.push(format!("{}{member}: the kit names no such file", KIT)),
+            Some((_, bytes)) => {
+                if let Err(why) = kit.check_program(&program.name, bytes) {
+                    refusals.push(format!("{}{member}: {why}", KIT));
+                }
+                let sum = sha256_hex(bytes);
+                if sum != program.sha256 {
+                    refusals.push(format!(
+                        "{}{member}: the file is {sum}, the kit names {}",
+                        KIT, program.sha256
+                    ));
+                }
+            }
+        }
+    }
+    let names: Vec<String> = kit
+        .programs
+        .iter()
+        .map(|p| p.name.clone())
+        .chain(kit.tools.iter().map(|t| t.name.clone()))
         .collect();
-    (
-        Some(dist::sha256(&files)),
-        Some(names.into_iter().map(String::from).collect()),
-    )
+    (Some(sha), Some(names), refusals)
 }
 
 /// The host of a declared origin: the parsed form the manifest reader

@@ -955,7 +955,7 @@ fn the_unserved_methods_of_the_anon_curl_handle_refuse_with_no_child_started() {
     assert_eq!(host.delta(None, ALL_MAX).unwrap_err(), refused);
     assert_eq!(host.remote(Access::Fetch).unwrap_err(), refused);
     // The report and cite duties answer empty, as unserved names do.
-    assert!(host.take_reports().is_empty());
+    assert!(host.take_reports().unwrap().is_empty());
     assert_eq!(host.cite(&Cite::Account(Login::new("someone"))), "");
     assert_eq!(host.link(&Cite::Account(Login::new("someone"))), None);
     assert!(

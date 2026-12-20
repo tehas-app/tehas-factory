@@ -265,6 +265,12 @@ struct Site {
     faults: RefCell<Option<Box<SiteFaults>>>,
     /// The wrapped site of the last served run, for its record of calls.
     faulty: RefCell<Option<Arc<Faulty<FakeSite>>>>,
+    /// What the laws taught to `net` and `net_gone`, in the order they
+    /// were taught: a link with its bytes, or a link whose fetch ends with
+    /// the host's word. The served fetch crosses the console socket now,
+    /// not the curl stub, so the teaching seeds the fake's store as well
+    /// (see `seed_store_files`).
+    net: RefCell<Vec<(String, Option<Vec<u8>>)>>,
 }
 
 impl Site {
@@ -279,6 +285,7 @@ impl Site {
             fixture: RefCell::new(None),
             faults: RefCell::new(None),
             faulty: RefCell::new(None),
+            net: RefCell::new(vec![]),
         }
     }
 }
@@ -575,16 +582,21 @@ impl World {
                 .borrow()
                 .clone()
                 .unwrap_or_else(|| self.site.world.clone());
+            // What the laws taught for the curl stub stands under the same
+            // link in the fake's store: the served fetch answers over the
+            // console socket now, so the teaching must reach the store.
+            self.seed_store_files(&world);
             let inner = FakeSite::new(&world);
-            let served_site: Arc<dyn tehas_ports::Site> = match self.site.faults.borrow().as_ref() {
-                Some(arm) => {
-                    let faulty = Arc::new(arm(Faulty::new(inner)));
-                    *self.site.faulty.borrow_mut() = Some(Arc::clone(&faulty));
-                    faulty as Arc<dyn tehas_ports::Site>
-                }
-                None => Arc::new(inner) as Arc<dyn tehas_ports::Site>,
+            // Every run's site stands behind the faulty wrapper: its
+            // record of asked calls is what the socket-observing laws read
+            // back, whether or not the law armed any faults.
+            let faulty = match self.site.faults.borrow().as_ref() {
+                Some(arm) => Arc::new(arm(Faulty::new(inner))),
+                None => Arc::new(Faulty::new(inner)),
             };
-            let served = Served::temp(served_site).expect("the sockets bind");
+            *self.site.faulty.borrow_mut() = Some(Arc::clone(&faulty));
+            let served =
+                Served::temp(faulty as Arc<dyn tehas_ports::Site>).expect("the sockets bind");
             let (name, dir) = served.env();
             let dir = dir.to_path_buf();
             self.site.served.borrow_mut().push(Arc::new(served));
@@ -811,7 +823,11 @@ impl World {
             .clone()
             .relation(login, relation)
             .ticket(7, |t| {
-                t.title("The issue").text(body).raw(body).author(login)
+                t.title("The issue")
+                    .text(body)
+                    .raw(body)
+                    .author(login)
+                    .listed_of_text(Self::SITE_STORES)
             });
         // The evidence of the installed adapter host: the program every
         // release install leaves in the home's libexec
@@ -931,6 +947,59 @@ impl World {
     /// issues, their marks and the code host's answers here.
     pub fn site_world(&self) -> FakeWorld {
         self.site.world.clone()
+    }
+
+    /// The two roads of the site's own file store, as these laws name
+    /// them: a link of one is a file the site holds and lists as its own,
+    /// a link of any other site is not the site's. The fake takes the
+    /// names from the caller, the ports keep no supplier name of their
+    /// own.
+    pub const SITE_STORES: &'static [&'static str] = &[
+        "https://github.com/user-attachments/",
+        "https://user-images.githubusercontent.com/",
+    ];
+
+    /// Something GitHub would hand out at `link`: the curl stub keeps it
+    /// for the roads that still run curl, and the fake's store is taught to
+    /// hold it under the link for the served fetch that crosses the
+    /// sockets. The teaching stands until the run takes its world.
+    pub fn site_net(&self, link: &str, bytes: &[u8]) {
+        self.site
+            .net
+            .borrow_mut()
+            .push((link.to_string(), Some(bytes.to_vec())));
+    }
+
+    /// The fetch of `link` ends with the host's word, as a file the store
+    /// cannot hand out does: the served fetch of the link fails, and the
+    /// start that asked for it is held.
+    pub fn site_net_gone(&self, link: &str) {
+        self.site.net.borrow_mut().push((link.to_string(), None));
+    }
+
+    /// Teach the fake's store what the laws taught for the curl stub: the
+    /// bytes a law wrote under a link stand as the file the store keeps,
+    /// and a link taught as gone ends its fetch with the host's word. The
+    /// served fetch crosses the console socket now, so the answer it reads
+    /// must be the answer the law taught; one place here, not law by law.
+    fn seed_store_files(&self, fake: &FakeWorld) {
+        for (link, bytes) in self.site.net.borrow().iter() {
+            // The site must know the file before the store can hold it:
+            // issue 7 lists the taught link as its own, nameless until
+            // the bytes come.
+            fake.list_file(
+                &TicketKey::Number(std::num::NonZeroU64::new(7).expect("issue seven")),
+                link,
+            );
+            match bytes {
+                Some(bytes) => {
+                    fake.give_store_bytes(link, bytes.clone());
+                }
+                None => {
+                    fake.fail_store_file(link);
+                }
+            }
+        }
     }
 
     /// `serve`, keeping the stub gh on the PATH for the reads the ports do

@@ -1455,12 +1455,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// The served limit until the attach check moves to the ports: a start
-    /// holds no app token, so the attach program fetches a private
-    /// repository's user attachment with an empty GH_TOKEN, is answered 404
-    /// and the start is refused with the attachment comment.
+    /// The attach check moved to the ports: the fetch asks the adapter's
+    /// socket as the program's own caller, so no private answer refuses a
+    /// start any more. The start gives the child no token: what stands in
+    /// the process's GH_TOKEN never reaches it, and the fetch asks the
+    /// console for no token of its own.
     #[test]
-    fn a_served_start_fetches_attachments_with_no_token_and_is_refused() {
+    fn a_served_start_fetches_attachments_with_no_token_and_is_not_refused() {
         let _held = tokens();
         let d = tehas_core::testdir::TestDir::new("work-attach-served");
         let (asked, seen) = (d.join("asked"), d.join("seen"));
@@ -1468,10 +1469,9 @@ pub(crate) mod tests {
         let script = "#!/bin/sh\necho \"$*\" >>'{a}'\ncase \"$*\" in *--cycle*) echo ghs_cycle ;; label*) ;; *) echo ghs_app ;; esac\n";
         let script = script.replace("{a}", &asked.to_string_lossy());
         tehas_core::testing::write_exe(&console, script).unwrap();
-        const WHY: &str = "https://github.com/user-attachments/assets/1 answered 404";
         let attach = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$GH_TOKEN\" >'{}'\ngrep -q user-attachments/assets/1 || exit 3\n\
-             [ -n \"$GH_TOKEN\" ] && why= || why='{WHY}'\n\
+             [ -z \"${{GH_TOKEN:-}}\" ] || why='the child was given a token'\n\
              echo '{{\"api\":1,\"ok\":true,\"verb\":\"issue\",\"why\":\"'\"$why\"'\"}}'\n",
             seen.display()
         );
@@ -1497,7 +1497,8 @@ pub(crate) mod tests {
         let answer = r#"{"body":"See https://github.com/user-attachments/assets/1"}"#;
         let got = fetch(&f, answer, &console);
         std::env::remove_var(sandbox::CYCLE_TOKEN);
-        assert_eq!(got, Err(i32::from(NOT_STARTED)));
+        std::env::remove_var("GH_TOKEN");
+        assert!(got.is_ok(), "the start was refused: {got:?}");
         assert_eq!(
             fs::read_to_string(&seen).unwrap(),
             "\n",
@@ -1508,16 +1509,10 @@ pub(crate) mod tests {
             !asks.lines().any(|l| l == "tehasbot adapter-token"),
             "{asks}"
         );
-        let bodies: Vec<_> = w
-            .wrote()
-            .into_iter()
-            .filter_map(|x| match x.what {
-                tehas_ports::Write::TicketNote { body, .. } => Some(body),
-                _ => None,
-            })
-            .collect();
-        let want = tehas_ports::Body::Text(refused_comment(WHY));
-        assert_eq!(bodies, vec![want]);
+        assert!(
+            w.wrote().is_empty(),
+            "a start with no token wrote a comment"
+        );
     }
 
     /// The start asks the app for the cycle's narrowed token and holds no GH_TOKEN.

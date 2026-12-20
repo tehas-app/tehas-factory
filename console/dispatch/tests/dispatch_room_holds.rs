@@ -1,13 +1,14 @@
 //! The free disk that holds a start, and the model endpoint and its backup,
 //! as the poll reads them from df, docker, models.json and curl. The pure
-//! rules are in tests/fixtures/room.json.
+//! rules are in tests/fixtures/room.json. The site answers from the ports'
+//! fake, served as the operator's site.
 //!
 //! The model endpoint's hold sits above the disk's, so a case about the disk
 //! brings its own answer for it.
 
 mod common;
 
-use common::{has, World};
+use common::{default_world, has, no_gh_ran, World};
 use serde_json::json;
 use std::fs;
 
@@ -56,6 +57,7 @@ fn backed(w: &World, answer: Option<&str>) {
 #[test]
 fn a_token_models_json_names_and_the_host_has_not_set_stops_the_dispatcher_exit_78() {
     let w = World::new("room-holds");
+    let s = w.serve(default_world());
     w.stub("curl", BACKED_CURL);
     w.env("TEHAS_MODEL_KEY_MAIN", "main-secret");
     backed(&w, Some(OFFERS));
@@ -66,11 +68,21 @@ fn a_token_models_json_names_and_the_host_has_not_set_stops_the_dispatcher_exit_
         "models.json names TEHAS_MODEL_KEY_BACKUP and it is not set",
     );
     assert_eq!(format!("{}{}", w.calls("curl"), w.started()), "");
+    // Nothing ran and the site was never reached: the guard ends the poll
+    // before any port opens.
+    no_gh_ran(&w);
+    assert!(
+        s.asked().is_empty(),
+        "the poll called the site before its guard: {:?}",
+        s.asked()
+    );
+    drop(s);
 }
 
 #[test]
 fn providers_given_as_a_list_stop_the_dispatcher_exit_78() {
     let w = World::new("room-holds");
+    let s = w.serve(default_world());
     w.mesh_curl();
     fs::create_dir_all(w.t().join("home/.pi/agent")).unwrap();
     models_json(&w, r#"{"providers": [{"apiKey": "$GH_TOKEN"}]}"#);
@@ -78,4 +90,13 @@ fn providers_given_as_a_list_stop_the_dispatcher_exit_78() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "providers is not a map of provider names");
     assert_eq!(format!("{}{}", w.calls("curl"), w.started()), "");
+    // Nothing ran and the site was never reached: the guard ends the poll
+    // before any port opens.
+    no_gh_ran(&w);
+    assert!(
+        s.asked().is_empty(),
+        "the poll called the site before its guard: {:?}",
+        s.asked()
+    );
+    drop(s);
 }

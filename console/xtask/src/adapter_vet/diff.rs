@@ -247,6 +247,13 @@ fn fits_the_list(reach: Option<&Reach>, r: &dist::routes::Route) -> bool {
     if dist::routes::writes(r) {
         return false;
     }
+    // The closed list holds the factory's reads alone: the root's arm
+    // answers a deep path by name and asks no credential, so a read of
+    // another class under a standing root is a request the list never
+    // held, and the one who vets must hear it as wider.
+    if dist::class_of(r.credential()) != tehas_ports::Class::Factory {
+        return false;
+    }
     // A read of the closed list fills nothing new: the component gives
     // its values, and only the instance's own words for the places the
     // root binds stand in for the host. An `argument` or an `intent`
@@ -261,8 +268,17 @@ fn fits_the_list(reach: Option<&Reach>, r: &dist::routes::Route) -> bool {
     }
     match (reach, &r.path) {
         (Some(reach), Some(path)) => {
+            // The route asks by its own credential: two rows of one
+            // place under different credentials stand side by side, and
+            // the first of them answers for its class alone
+            // (tehas-app/tehas-plugin-github#296).
             matches!(
-                reach.template(&r.origin, method_word(r.method).unwrap_or(""), path),
+                reach.template(
+                    &r.origin,
+                    method_word(r.method).unwrap_or(""),
+                    path,
+                    dist::class_of(r.credential()),
+                ),
                 Ok(Fit::Root)
             )
         }

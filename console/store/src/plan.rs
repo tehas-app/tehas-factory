@@ -47,6 +47,11 @@ pub enum Call {
         issue: i64,
         open: bool,
     },
+    /// One poll of a turn waiting on a reading of the site: the count
+    /// after the bump, or nothing where the session is not open.
+    Wait {
+        issue: i64,
+    },
     Note {
         issue: i64,
         kind: &'static str,
@@ -62,7 +67,7 @@ pub struct TurnEnd {
     pub rc: Option<i64>,
     pub session: Option<String>,
     pub options: Vec<String>,
-    /// `(url, issue number)`.
+    /// `(address, number)`, of each `--filed` marker the caller gave.
     pub filed: Vec<(String, i64)>,
     pub out: Option<PathBuf>,
     pub cleaned: Cleaned,
@@ -151,6 +156,8 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
             })
         }
         "plan-note" => note_args(rest),
+        "plan-wait" => Args::parse("plan-wait", rest, &[], true)
+            .and_then(|a| Ok(Call::Wait { issue: a.issue()? })),
         _ => return None,
     })
 }
@@ -251,15 +258,26 @@ pub fn session_ok(s: &str) -> bool {
     (1..=128).contains(&s.len()) && s.bytes().all(verbs::cap_char)
 }
 
-/// The issue number of a GitHub issue URL of any repository.
-pub fn filed_issue(url: &str) -> Option<i64> {
-    let rest = url.strip_prefix("https://github.com/")?;
-    let mut parts = rest.split('/');
-    let (owner, repo, issues, n) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || owner.is_empty() || repo.is_empty() || issues != "issues" {
-        return None;
+/// One `--filed` marker as a caller that has a site gives it:
+/// `<number>=<address>`. The number is the item's own, as the site's reading
+/// of the address named it, and the address is one whole address the site
+/// gave: `WebLink`'s own rule, and no parsing of it here. A caller whose
+/// reading of the site never answered gives the whole address alone, with
+/// no number and none claimed for it: the number 0 says the record holds
+/// the address itself, which is what the next turn reads, until a reading
+/// names the item. The whole-address form is read FIRST, for an address may
+/// hold an equals sign (a query names a page), and splitting such a one
+/// would refuse a whole address; no numbered form can be mistaken for it,
+/// since no address begins with a number and an equals sign. A marker that
+/// reads as neither form is none, and the argument is cleaned.
+pub fn filed_marker(given: &str) -> Option<(String, i64)> {
+    if tehas_ports::WebLink::new(given).is_ok() {
+        return Some((given.to_string(), 0));
     }
-    verbs::number(n)
+    let (n, url) = given.split_once('=')?;
+    let n = verbs::number(n)?;
+    tehas_ports::WebLink::new(url).ok()?;
+    Some((url.to_string(), n))
 }
 
 fn end_args(rest: &[String]) -> Result<Call, String> {
@@ -334,9 +352,9 @@ fn end_args(rest: &[String]) -> Result<Call, String> {
         })
         .collect();
     let mut filed = Vec::new();
-    for url in a.values("--filed") {
-        match filed_issue(url) {
-            Some(n) => filed.push((url.to_string(), n)),
+    for given in a.values("--filed") {
+        match filed_marker(given) {
+            Some(pair) => filed.push(pair),
             None => c.mark("--filed"),
         }
     }
@@ -376,6 +394,7 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
         Call::Close { issue } => close(home, *issue, now),
         Call::Show { issue } => verbs::look(home, |c| show(c, *issue)),
         Call::View { issue, open } => view(home, *issue, *open),
+        Call::Wait { issue } => wait(home, *issue),
         Call::Note { issue, kind, id } => note(home, *issue, kind, *id, now),
     }
 }
@@ -666,8 +685,11 @@ fn answer(
             params![issue, turn, by, millwright, text],
         )
         .q()?;
+        // The polls the last turn waited on a reading are no debt of the
+        // turn this answer starts: the count goes back with the row.
         c.execute(
-            "UPDATE planning SET running = 1, started_at = ?2, pending = 0, comment_id = NULL
+            "UPDATE planning SET running = 1, started_at = ?2, pending = 0, comment_id = NULL,
+               waits = 0
              WHERE issue = ?1",
             params![issue, now],
         )
@@ -799,9 +821,15 @@ fn end(home: &Path, e: &TurnEnd, now: i64) -> Result<String, Fail> {
             )
             .q()?;
             for (url, n) in &e.filed {
+                // The address stands once: a later marker of the same
+                // address fills in the number only where none was on
+                // record, which is the form kept when no reading had
+                // named the item. A number once read is never erased.
                 c.execute(
-                    "INSERT OR IGNORE INTO planning_filed (issue, url, filed_issue, at)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO planning_filed (issue, url, filed_issue, at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(issue, url) DO UPDATE SET filed_issue = excluded.filed_issue
+                       WHERE planning_filed.filed_issue = 0 AND excluded.filed_issue > 0",
                     params![issue, url, n, now],
                 )
                 .q()?;
@@ -874,6 +902,31 @@ fn close(home: &Path, issue: i64, now: i64) -> Result<String, Fail> {
             "plan-end",
             &[("closed", j(true)), ("planning", planning_json(c, issue)?)],
         ))
+    })
+}
+
+/// `plan-wait <issue>`: the polls a waiting turn has waited on a reading
+/// of the site. The bump answers the count after it; with no open session
+/// there is nothing to wait, and the answer says so. An answer to the
+/// session's question takes the count back (see `answer`).
+fn wait(home: &Path, issue: i64) -> Result<String, Fail> {
+    verbs::write(home, |c| {
+        if open(c, issue)?.is_none() {
+            return Ok(line("plan-wait", &[("waits", j(Value::Null))]));
+        }
+        c.execute(
+            "UPDATE planning SET waits = waits + 1 WHERE issue = ?1",
+            [issue],
+        )
+        .q()?;
+        let waits = c
+            .query_row(
+                "SELECT waits FROM planning WHERE issue = ?1",
+                [issue],
+                |r| r.get::<_, i64>(0),
+            )
+            .q()?;
+        Ok(line("plan-wait", &[("waits", j(waits))]))
     })
 }
 

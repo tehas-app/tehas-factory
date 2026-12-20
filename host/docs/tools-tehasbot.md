@@ -29,8 +29,7 @@ tehasbot clean                # remove what the host can make again; what tehas-
 tehasbot adapter-token         # the GitHub App's token for the product repository only; what the gh shim runs
 tehasbot adapter-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot adapter-token --session [--check]  # the same body, for a planning turn or a manual session
-tehasbot adapter-token --access [--check]  # the plugin gate's token: the product repository's metadata, read only
-tehasbot adapter-token --release [--check]  # the update's token: the contents of TEHAS_RELEASE_REPO, read only
+tehasbot adapter-token --read [--check]  # the plugin gate's reads: the product repository, read only
 tehasbot github-token --check  # tehas adapter check, under the name 1.0 had, read with a notice
 tehasbot github-writes         # refused with exit 1: the operator adapter makes the writes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day

@@ -320,13 +320,21 @@ fn adapter_site(
 /// The MCP server's lender (10.4): the server mints nothing, so on the
 /// upstream path the stamping lender stamps its socket's read scope word
 /// and the addresses the factory resolved for the upstream's host, and
-/// lends no token; on the direct path it lends nothing. The law in the
-/// tests below reads the scope this one function gives, so a wrong
+/// lends no token; on the direct path the entry's lender names hosts. The law
+/// in the tests below reads the scope this one function gives, so a wrong
 /// socket at the connect site goes red.
 fn mcp_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Mcp, lookup)
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Mcp, lookup).or_else(
+        || {
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                None,
+                &|why| eprintln!("tehas-mcp: {why}, so the server dials no host"),
+            )
+        },
+    )
 }
 
 /// The links' maker the server is served with: the operator's site over the
@@ -383,6 +391,16 @@ mod tests {
             Some(Scope::Read),
             "the reader's scope, not the writer's"
         );
+    }
+
+    /// The direct path's lender is the one of the checked entry (10.3):
+    /// it stands so the host dials by name, and it lends no token and
+    /// stamps no scope, as the server minted nothing before the wrap.
+    #[test]
+    fn the_direct_lender_names_the_entrys_hosts() {
+        let keys = mcp_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
+        assert!(keys.lend().is_none(), "the server lends no token");
+        assert_eq!(keys.scope(), None, "and stamps no scope");
     }
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
@@ -520,6 +538,12 @@ mod tests {
         }
         fn mark_name(&self, mark: &Mark) -> String {
             self.inner.mark_name(mark)
+        }
+        fn read_names(&self, text: &str) -> Got<Vec<tehas_ports::Named>> {
+            self.inner.read_names(text)
+        }
+        fn read_page(&self, page: &tehas_ports::SitePage) -> Got<Option<tehas_ports::WebLink>> {
+            self.inner.read_page(page)
         }
         fn until(&self, until: At) -> Arc<dyn Site> {
             self.inner.until(until)

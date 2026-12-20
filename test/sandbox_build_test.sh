@@ -418,4 +418,34 @@ t_contains "$(cat "$T_ROOT/host/sandbox/Dockerfile")" 'FROM ${PI_RUKAS_IMAGE}'
 t_lacks "$(cat "$T_ROOT/host/versions.env")" "PI_RUKAS_COMMIT"
 t_contains "$(cat "$T_ROOT/host/versions.env")" "PI_RUKAS_FOLLOW=release"
 
+# The kit of the pinned entry, answered by the rig's console so both laws
+# below stand on the entry naming a kit, whatever the shipped bytes say.
+kit_named=$(sed -n 's/^ *"kit_sha256": "\([0-9a-f]\{64\}\)".*/\1/p' "$T_ROOT/api/plugins-default" | head -1)
+kit_named_console() {
+  printf '#!/bin/sh\nif [ "$1" = sandbox ] && [ "$2" = kit-hash ]; then echo %s; exit 0; fi\nexec %s "$@"\n' \
+    "$kit_named" "$T_CONSOLE" >"$home/libexec/console"
+  chmod 755 "$home/libexec/console"
+}
+
+t_case "the component without its kit is refused though the entry names a kit"
+reset
+kit_named_console
+mkdir -p "$home/libexec/adapter"
+printf 'wasm\n' >"$home/libexec/adapter/adapter.wasm"
+t_run "$build"
+t_eq "$t_rc" 1
+t_contains "$t_out" "sandbox: the release names a kit and the folder holds none"
+t_eq "$(sandbox_builds)" ""
+
+t_case "neither the component nor its kit builds the image without a kit and says so"
+reset
+kit_named_console
+rm -f "$home/libexec/adapter/adapter.wasm"
+t_run "$build"
+t_eq "$t_rc" 0
+t_contains "$t_out" "no component stands under the home, so the image is built without a kit"
+t_contains "$(sandbox_builds)" "KIT_SHA256= "
+t_lacks "$(sandbox_builds)" "KIT_SHA256=$kit_named"
+cp "$T_CONSOLE" "$home/libexec/console"
+
 t_done

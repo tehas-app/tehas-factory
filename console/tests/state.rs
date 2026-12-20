@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tehas_core::home::{Home, State, TokenDir};
 
-/// The schema this build's store writes.
-const SCHEMA: u64 = 36;
+/// The schema this build's store writes, as the store itself knows it.
+const SCHEMA: u64 = store::SCHEMA_VERSION as u64;
 
 /// A host as the shell's reset() leaves it: both homes made at v0.17.0, a
 /// systemctl that lists `$T/units`, and git a stub that does nothing.

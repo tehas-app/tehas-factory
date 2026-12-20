@@ -108,17 +108,25 @@ fn adapter_ports(
         // The bot id on record: the host reads the factory's own account
         // by it.
         tehas_core::accounts::bot(home).1,
-        // The gate's lender, the one composition of ops (10.4): on the
-        // upstream path the stamping lender, which stamps the gate's
-        // read scope word and the upstream's addresses, lends no token
-        // and asks no mint; on the direct path the adapter's reads, minted
-        // by ops with their own narrowing; none where the settings name
-        // no app, so nothing needs one. Both halves read this `lookup`,
-        // and the law in ops holds this one function.
-        tehas_ops::github::lender(lookup),
+        gate_lender(lookup),
     )
     .map(|site| Ports::new(Arc::new(site)))
     .map_err(|down| down.why)
+}
+
+/// The gate's lender (10.4, 10.3): the one composition of ops, its direct
+/// half wrapped to name the entry's hosts.
+fn gate_lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<Arc<dyn tehas_adapter_api::site::Lender>> {
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::PluginGate, lookup)
+        .or_else(|| {
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                tehas_ops::github::lender(lookup),
+                &|why| eprintln!("tehas-plugin-gate: {why}, so the gate dials no host"),
+            )
+        })
 }
 
 /// A file of the App's client: one line, a file of the host's user alone
@@ -290,7 +298,7 @@ fn make_exchange(
         )?))
     };
     let dir = tehas_adapter_api::operator::sock_dir(lookup).map_err(|down| down.why)?;
-    let keys = tehas_ops::github::lender(lookup).unwrap_or_else(|| Arc::new(NoLend));
+    let keys = gate_lender(lookup).unwrap_or_else(|| Arc::new(NoLend));
     Ok(Trading {
         dir,
         keys,
@@ -448,8 +456,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_ports, client_value, entry_reach, fallback, gate_wiring, make_exchange, Files,
-        NoLend, Trading,
+        adapter_ports, client_value, entry_reach, fallback, gate_lender, gate_wiring,
+        make_exchange, Files, NoLend, Trading,
     };
     use std::collections::BTreeMap;
     use std::io::Read as _;
@@ -490,13 +498,26 @@ mod tests {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
-        let keys = tehas_ops::github::lender(&lookup).expect("an upstream named makes the lender");
+        let keys = gate_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
         assert_eq!(
             keys.scope(),
             Some(Scope::Read),
             "the reader's scope, not the writer's"
         );
+    }
+
+    /// The direct path's lender is the one of the checked entry (10.3):
+    /// it stands so the host dials by name, wrapping what ops lends
+    /// today, and it stamps no scope of its own.
+    #[test]
+    fn the_direct_lender_names_the_entrys_hosts() {
+        let keys = gate_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
+        assert!(
+            keys.lend().is_none(),
+            "with no app named the gate lends no token"
+        );
+        assert_eq!(keys.scope(), None, "and stamps no scope");
     }
 
     /// The environment of an adapter run: the pairs the case adds, the

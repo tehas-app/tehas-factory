@@ -113,9 +113,15 @@ fn found(dir: &Path, start: &str) -> usize {
         .sum()
 }
 
-const I41: &str = "https://github.com/acme/widget/issues/41";
-const I42: &str = "https://github.com/acme/widget/issues/42";
-const I43: &str = "https://github.com/acme/widget/issues/43";
+const I41: &str = "https://fake.test/acme/widget/t/41";
+const I42: &str = "https://fake.test/acme/widget/t/42";
+const I43: &str = "https://fake.test/acme/widget/t/43";
+
+/// A record's filed entry as a caller that has a site gives it to the
+/// store: the ticket's number and its address.
+const P41: &str = "41=https://fake.test/acme/widget/t/41";
+const P42: &str = "42=https://fake.test/acme/widget/t/42";
+const P43: &str = "43=https://fake.test/acme/widget/t/43";
 
 /// A note the site holds: its id, its author, its time and its body.
 type Note = (u64, String, i64, String);
@@ -340,6 +346,20 @@ fn a_turn_that_filed_issues_says_so_under_its_words_and_keeps_them_on_record() {
     no_pinned_tool_ran(&w);
 }
 
+/// (F-C5b d) The poll reads the whole filed list back in one ask of the
+/// site, not once per link.
+#[test]
+fn the_filed_list_of_a_turn_is_read_back_by_the_site_in_one_ask() {
+    let (w, served, site) = planned("plan-answer");
+    w.plan_files(&[I41, I42, I43]);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.rec()["filed"], json!([I41, I42, I43]));
+    assert_eq!(site.names_asks(), 1, "the site was asked per link");
+    no_pinned_tool_ran(&w);
+}
+
 #[test]
 fn the_next_turn_of_a_session_that_filed_is_told_not_to_file_them_again() {
     let (w, served, _site) = planning(
@@ -349,7 +369,7 @@ fn the_next_turn_of_a_session_that_filed_is_told_not_to_file_them_again() {
     w.t_plan(
         7,
         json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4001,
-            "filed": [I42, I43]}),
+            "filed": [P42, P43]}),
     );
     w.plan_files(&[]);
     let r = w.poll();
@@ -381,7 +401,7 @@ fn what_a_later_turn_files_is_added_to_what_the_session_filed_before() {
     w.t_plan(
         7,
         json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4001,
-            "filed": [I41]}),
+            "filed": [P41]}),
     );
     w.plan_files(&[I43, I42]);
     let r = w.poll();
@@ -432,7 +452,7 @@ fn of_what_a_turn_says_it_filed_only_github_issue_addresses_are_kept_each_once()
     w.t_plan(
         7,
         json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4002,
-            "filed": [I42]}),
+            "filed": [P42]}),
     );
     let r = w.poll();
     drop(served);

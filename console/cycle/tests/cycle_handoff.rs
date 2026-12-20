@@ -14,7 +14,7 @@ use tehas_adapter_api::serve::Served;
 use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Fault, Faulty, Op, World as FakeWorld};
 use tehas_ports::{At, ChangeState, Refusal};
 
-const PR9: &str = "https://github.com/acme/widget/pull/9";
+const PR9: &str = "https://fake.test/acme/widget/c/9";
 
 fn pr9(w: &World) {
     w.fx("pr.txt", &format!("{PR9}\n"));

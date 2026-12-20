@@ -538,6 +538,19 @@ pub struct TokenShape {
     pub rest: TokenRest,
     /// The token's least length, the prefix among them.
     pub least: u8,
+    /// True where the shape is a user token of an App that expires: the
+    /// one kind a person may bring to a development session. The list of
+    /// shapes tells tokens apart; this mark says what a person may bring.
+    /// A plain bool: absent and false are one thing, no; a null is
+    /// refused, as the schema says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub person: bool,
+}
+
+/// A plain no is left out on the way back out: what read as absent
+/// stays absent, and only a true is written.
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// What follows a token's prefix.

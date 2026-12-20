@@ -11,12 +11,20 @@
 //! name that came twice. A body that fails any check gives no token and
 //! the host's own cause; its bytes reach no fault, no line and no
 //! `Debug`, as no token's do.
+//!
+//! Two roads read this one answer: the host's own mint takes a token or
+//! a fault, and the credential desk's mint (tehas-app/tehas-factory
+//! #5589) keeps the contract's three refusals as their own kinds, as
+//! the App's road beside it gives them.
 
 use std::net::IpAddr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::http::wire::{Cause, Fault, Incoming};
-use tehas_ports::{At, Secret, Sent, Token};
+use tehas_ports::{
+    read_app_spent, At, Secret, Sent, Token, APP_REFUSAL_NOT_YET, APP_REFUSAL_SIGNED_OUT,
+    APP_REFUSAL_SPENT,
+};
 
 use super::{Inner, Upstream};
 
@@ -50,90 +58,198 @@ pub(crate) struct Mint<'a> {
     pub(crate) repository: Option<&'a str>,
 }
 
-/// The mint's one request and its answer, read whole or not at all.
-/// Every check before a socket opens is `Sent::No`; after the request's
-/// first byte left, every fault is `Sent::Maybe`. The answer's bytes
-/// reach no fault text and no `Debug`: a refused answer leaves the
-/// host's own `Cause::MintFailed`, or the cause its error header named.
-impl Upstream {
-    pub(crate) fn mint(&self, ask: &Mint<'_>) -> Result<Token, Fault> {
-        let inner = &*self.0;
-        if !inner.in_dates() {
-            return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
+/// What a whole answer gives: the token, and the project the answer
+/// named it for, the id and the name as they came. A caller whose end
+/// names no project drops these; the credential desk keeps them
+/// (tehas-app/tehas-factory#5589). The token prints as the `Secret`'s
+/// own `Debug` has it: no `Given` tells a token's bytes.
+#[derive(Debug)]
+pub(crate) struct Given {
+    pub(crate) token: Token,
+    pub(crate) project_id: String,
+    pub(crate) project_name: String,
+}
+
+/// The mint's answer as one of the kinds the head came in with: the
+/// contract's four keys are a token; the three refusals the contract
+/// keeps its own words for are each a kind of itself, read as the
+/// App's road reads them beside this one (tehas-app/tehas-factory#5589);
+/// everything else is a cause. No kind keeps the bytes of a refused
+/// answer.
+#[derive(Debug)]
+pub(crate) enum Answer {
+    /// A whole answer of the contract: the token, and the project the
+    /// answer named it for.
+    Given(Given),
+    /// The site will not take the App's key.
+    SignedOut,
+    /// The budget is spent; the refusal kept its time.
+    Spent(At),
+    /// The gateway does not answer this yet: the industry beside the
+    /// host must be upgraded. Never the word for a site that is down.
+    NotYet,
+    /// An answer refused, with the cause the host reads from it.
+    Bad(Cause),
+}
+
+/// The credential desk's kinds of the mint's answer: the token beside
+/// the three refusals of the contract, each its own kind. The causes of
+/// a refused answer are faults of the way and never come back this way
+/// (tehas-app/tehas-factory#5589).
+#[derive(Debug)]
+pub(crate) enum DeskAnswer {
+    /// A whole answer of the contract: the token, and the project the
+    /// answer named it for.
+    Given(Given),
+    /// The site will not take the App's key.
+    SignedOut,
+    /// The budget is spent; the refusal kept its time.
+    Spent(At),
+    /// The gateway does not answer this yet.
+    NotYet,
+}
+
+/// The mint's one request and its answer in. Every check before a
+/// socket opens is `Sent::No`; after the request's first byte left,
+/// every fault is `Sent::Maybe`. The answer's bytes reach no fault text
+/// and no `Debug`: a refused answer leaves the host's own
+/// `Cause::MintFailed`, or the cause its error header named.
+fn answered(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fault> {
+    if !inner.in_dates() {
+        return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
+    }
+    super::send::mint_answer(inner, ask).map_err(|why| match why {
+        // An answer past the cap is no answer at all: it leaves the
+        // mint's own named cause, as any other refused answer does,
+        // and no bytes of it are kept.
+        Fault::TooLarge => Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+        // An answer whose bytes cannot be read is no answer either:
+        // a gzip body that does not inflate, a coding the host does
+        // not know, framing that does not hold, and a body that breaks
+        // or ends short after its head all come here as the host's
+        // catch-all `Other`, which is the mint's own cause for a mint
+        // the upstream did not give. An answer that carried an error
+        // header named its cause where it broke, and that named cause
+        // comes back as it is: the header names the cause on any status.
+        Fault::Upstream(Sent::Maybe, Cause::Other) => {
+            Fault::Upstream(Sent::Maybe, Cause::MintFailed)
         }
-        let answered = super::send::mint_answer(inner, ask).map_err(|why| match why {
-            // An answer past the cap is no answer at all: it leaves the
-            // mint's own named cause, as any other refused answer
-            // does, and no bytes of it are kept.
-            Fault::TooLarge => Fault::Upstream(Sent::Maybe, Cause::MintFailed),
-            // An answer whose bytes cannot be read is no answer either:
-            // a gzip body that does not inflate, a coding the host does
-            // not know, framing that does not hold, and a body that
-            // breaks or ends short after its head all come here as the
-            // host's catch-all `Other`, which is the mint's own cause
-            // for a mint the upstream did not give. An answer that
-            // carried an error header named its cause where it broke,
-            // and that named cause comes back as it is: the header
-            // names the cause on any status.
-            Fault::Upstream(Sent::Maybe, Cause::Other) => {
-                Fault::Upstream(Sent::Maybe, Cause::MintFailed)
-            }
-            why => why,
-        })?;
+        why => why,
+    })
+}
+
+impl Upstream {
+    /// The host's own mint of its cycle's token: the direct road,
+    /// which sees the answer as it ever did, one token or a fault.
+    pub(crate) fn mint(&self, ask: &Mint<'_>) -> Result<Given, Fault> {
+        let inner = &*self.0;
+        let answered = answered(inner, ask)?;
         // The request went out and an answer came: anything refused
-        // after it is `Sent::Maybe`.
-        check(inner, &answered, ask).map_err(|cause| Fault::Upstream(Sent::Maybe, cause))
+        // after it is `Sent::Maybe`. The contract's three refusals
+        // fold here as they ever did on this road: the not-served
+        // names itself, and the other two are the host's word for an
+        // answer it cannot read.
+        match read_answer(inner, &answered, ask) {
+            Answer::Given(given) => Ok(given),
+            Answer::NotYet => Err(Fault::Upstream(Sent::Maybe, Cause::NotServed)),
+            Answer::SignedOut | Answer::Spent(_) => Err(Fault::Upstream(Sent::Maybe, Cause::Other)),
+            Answer::Bad(cause) => Err(Fault::Upstream(Sent::Maybe, cause)),
+        }
+    }
+
+    /// The credential desk's mint road (tehas-app/tehas-factory#5589):
+    /// the one request and the same strict reading, and the contract's
+    /// refusals come back as their own kinds, as the App's road gives
+    /// them, so the desk answers its caller with the kind it is. A
+    /// refused answer is a fault here, never a kind of its own.
+    pub(crate) fn mint_credential(&self, ask: &Mint<'_>) -> Result<DeskAnswer, Fault> {
+        let inner = &*self.0;
+        let answered = answered(inner, ask)?;
+        match read_answer(inner, &answered, ask) {
+            Answer::Given(given) => Ok(DeskAnswer::Given(given)),
+            Answer::SignedOut => Ok(DeskAnswer::SignedOut),
+            Answer::Spent(until) => Ok(DeskAnswer::Spent(until)),
+            Answer::NotYet => Ok(DeskAnswer::NotYet),
+            Answer::Bad(cause) => Err(Fault::Upstream(Sent::Maybe, cause)),
+        }
     }
 }
 
-/// The answer read to a token, or the cause it leaves. An error header
-/// names the cause on any status; past it, anything but a 200, and any
-/// body that is not the contract's exact answer, is `MintFailed`.
-fn check(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Result<Token, Cause> {
+/// The answer read to a token, a refusal of the contract, or the cause
+/// it leaves. The contract's own refusal words are read first, in their
+/// own words, as the App's road reads them; an error header names any
+/// other cause on any status; past it, anything but a 200, and any body
+/// that is not the contract's exact answer, is `MintFailed`.
+fn read_answer(inner: &Inner, answered: &Incoming, ask: &Mint<'_>) -> Answer {
+    let word = answered
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
+        .map(|(_, v)| v.trim().to_ascii_lowercase());
+    match word.as_deref() {
+        Some(APP_REFUSAL_SIGNED_OUT) => return Answer::SignedOut,
+        Some(APP_REFUSAL_SPENT) => {
+            // The spent refusal is only a spent refusal with its time:
+            // one that names none is no answer, as none the App's road
+            // can read is.
+            return read_app_spent(&answered.body)
+                .map_or(Answer::Bad(Cause::MintFailed), Answer::Spent);
+        }
+        Some(APP_REFUSAL_NOT_YET) => return Answer::NotYet,
+        _ => {}
+    }
     if let Some(cause) = answer_cause(&answered.headers) {
-        return Err(cause);
+        return Answer::Bad(cause);
     }
     if answered.status != 200 {
-        return Err(Cause::MintFailed);
+        return Answer::Bad(Cause::MintFailed);
     }
-    let answer = read(&answered.body).ok_or(Cause::MintFailed)?;
-    let Word::Object(top) = answer else {
-        return Err(Cause::MintFailed);
+    let Some(Word::Object(top)) = read(&answered.body) else {
+        return Answer::Bad(Cause::MintFailed);
     };
     // Exactly the contract's four keys, each once: a fifth, a missing
     // one or a duplicate refuses, whatever else the answer holds.
     let wanted = ["expires_at", "project", "scope", "token"];
     if !named_as(&keys_of(&top), &wanted) {
-        return Err(Cause::MintFailed);
+        return Answer::Bad(Cause::MintFailed);
     }
     let got = |name: &str| top.iter().find(|(k, _)| k == name).map(|(_, v)| v);
     let secret = match got("token") {
         Some(Word::Text(secret)) if is_token(secret) => secret.clone(),
-        _ => return Err(Cause::MintFailed),
+        _ => return Answer::Bad(Cause::MintFailed),
     };
-    let now = (inner.clock)()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Cause::MintFailed)?
-        .as_secs() as i64;
-    let until = match got("expires_at") {
+    let Ok(since) = (inner.clock)().duration_since(UNIX_EPOCH) else {
+        return Answer::Bad(Cause::MintFailed);
+    };
+    let now = since.as_secs() as i64;
+    let Some(until) = (match got("expires_at") {
         Some(Word::Text(text)) => expiry(text).filter(|secs| *secs > now),
         _ => None,
-    }
-    .ok_or(Cause::MintFailed)?;
+    }) else {
+        return Answer::Bad(Cause::MintFailed);
+    };
     // The scope is the one the asked bound stands for in the fixed
     // table: the very word the request carried on its path, and no
     // other. The bound passed the table before the socket opened, so
     // its word is one the table names.
-    let asked = super::send::scope_of(Some(ask.bound)).ok_or(Cause::MintFailed)?;
+    let Some(asked) = super::send::scope_of(Some(ask.bound)) else {
+        return Answer::Bad(Cause::MintFailed);
+    };
     match got("scope") {
         Some(Word::Text(word)) if word == asked => {}
-        _ => return Err(Cause::MintFailed),
+        _ => return Answer::Bad(Cause::MintFailed),
     }
-    match got("project") {
-        Some(Word::Object(project)) if is_project(project, ask.repository) => {}
-        _ => return Err(Cause::MintFailed),
-    }
-    Ok(Token::new(Secret::new(secret), At::new(until)))
+    let Some((project_id, project_name)) = (match got("project") {
+        Some(Word::Object(project)) => named_project(project, ask.repository),
+        _ => None,
+    }) else {
+        return Answer::Bad(Cause::MintFailed);
+    };
+    Answer::Given(Given {
+        token: Token::new(Secret::new(secret), At::new(until)),
+        project_id,
+        project_name,
+    })
 }
 
 /// The cause the answer's error header names, on this route alone read
@@ -248,21 +364,21 @@ fn days_from_civil(year: u32, month: u32, day: u32) -> i64 {
 /// Whether the answer's project is the factory's own and nothing else:
 /// of exactly `id` and `name`, the id visible ASCII text (a JSON
 /// number is no id), and the name the factory's own repository in any
-/// case. A host that knows no repository can be told none.
-fn is_project(project: &[(String, Word)], repository: Option<&str>) -> bool {
+/// case. A host that knows no repository can be told none. Some keeps
+/// the id and the name as they came, for the end that names its
+/// project (tehas-app/tehas-factory#5589).
+fn named_project(project: &[(String, Word)], repository: Option<&str>) -> Option<(String, String)> {
     let wanted = ["id", "name"];
     if !named_as(&keys_of(project), &wanted) {
-        return false;
+        return None;
     }
     let got = |name: &str| project.iter().find(|(k, _)| k == name).map(|(_, v)| v);
     let (id, name) = match (got("id"), got("name")) {
         (Some(Word::Text(id)), Some(Word::Text(name))) => (id, name),
-        _ => return false,
+        _ => return None,
     };
-    let Some(repository) = repository.filter(|r| !r.is_empty()) else {
-        return false;
-    };
-    is_visible(id) && name.eq_ignore_ascii_case(repository)
+    let repository = repository.filter(|r| !r.is_empty())?;
+    (is_visible(id) && name.eq_ignore_ascii_case(repository)).then(|| (id.clone(), name.clone()))
 }
 
 /// Whether `text` is visible ASCII: not empty, and every byte printable

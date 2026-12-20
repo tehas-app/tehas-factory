@@ -58,6 +58,29 @@ pub fn run_input(program: &str, args: &[String], input: Option<&str>, bound: Dur
     run_input_env(program, args, input, bound, &[])
 }
 
+/// run_input for the attachment checker's child: the environment is cleared
+/// and only [`crate::attach_env::NAMES`] passes, so no token or key of the
+/// caller's environment rides the start.
+pub fn run_input_closed(
+    program: &str,
+    args: &[String],
+    input: Option<&str>,
+    bound: Duration,
+) -> Ran {
+    run_capped(
+        program,
+        args,
+        input,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: None,
+        },
+        &[],
+        true,
+    )
+}
+
 /// run_input with extra variables in the child's environment, each a name and
 /// its value. A poll gives every gh call it makes the token it took once.
 pub fn run_input_env(
@@ -80,23 +103,47 @@ pub fn run_full(
     grace: Duration,
     extra: &[(&str, &str)],
 ) -> Ran {
-    run_capped(program, args, input, bound, grace, extra, None)
+    run_capped(
+        program,
+        args,
+        input,
+        Caps {
+            bound,
+            grace,
+            ceiling: None,
+        },
+        extra,
+        false,
+    )
 }
 
-/// run_full, its standard output held up to `ceiling` bytes when there is one.
-/// What comes past it is read and dropped, so the program is not held up.
+/// The times and the cap of one capped run, riding together: the bound, the
+/// grace between TERM and KILL, and the ceiling on the bytes of the answer
+/// when there is one.
+struct Caps {
+    bound: Duration,
+    grace: Duration,
+    ceiling: Option<u64>,
+}
+
+/// run_full, its standard output held to the ceiling of its `caps` when there
+/// is one. What comes past it is read and dropped, so the program is not
+/// held up.
 fn run_capped(
     program: &str,
     args: &[String],
     input: Option<&str>,
-    bound: Duration,
-    grace: Duration,
+    caps: Caps,
     extra: &[(&str, &str)],
-    ceiling: Option<u64>,
+    closed: bool,
 ) -> Ran {
+    let ceiling = caps.ceiling;
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(program);
     cmd.args(args);
+    if closed {
+        crate::attach_env::close(&mut cmd);
+    }
     if crate::forge::is_gh(program) {
         cmd.env(crate::forge::GH_NO_RETRY.0, crate::forge::GH_NO_RETRY.1);
     }
@@ -159,7 +206,7 @@ fn run_capped(
         Some(s) => drain(s),
         None => (String::new(), true),
     });
-    let status = wait(&mut child, bound, grace, true);
+    let status = wait(&mut child, caps.bound, caps.grace, true);
     // A reader that panicked read nothing that can be trusted.
     let (out, truncated, out_unread) = reader.join().unwrap_or((String::new(), false, true));
     let (err, err_read) = ereader.join().unwrap_or_default();
@@ -241,7 +288,18 @@ pub fn run_input_bounded(
     extra: &[(&str, &str)],
     ceiling: u64,
 ) -> Ran {
-    run_capped(program, args, input, bound, GRACE, extra, Some(ceiling))
+    run_capped(
+        program,
+        args,
+        input,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: Some(ceiling),
+        },
+        extra,
+        false,
+    )
 }
 
 /// Run a program with a bound and no pipe: nothing it leaves running can hold

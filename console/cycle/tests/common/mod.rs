@@ -427,19 +427,18 @@ impl World {
         self.fx("progress.json", &v.to_string());
     }
 
-    /// The bot's pull request on the branch, merged. The one question of
-    /// its number is answered by no case here: the stub fails it, the
-    /// raise falls back to the line's end, and the merge time itself is
+    /// The bot's pull request on the branch, merged. Its number comes with
+    /// the digest entry, as the port gives it; the merge time itself is
     /// tested on the ports' fake (R7).
     pub fn merged_pr(&self) {
-        self.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+        self.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
         self.fx("pr-state", "MERGED\n");
     }
 
     /// The bot's pull request on the branch, open.
     pub fn open_pr(&self, url: &str) {
         let url = if url.is_empty() {
-            "https://github.com/acme/widget/pull/347"
+            "https://fake.test/acme/widget/c/347"
         } else {
             url
         };
@@ -772,9 +771,12 @@ impl World {
             self.as_run(&store, &self.t.join("store-bin"));
         }
         let env = |k: &str| self.setting(k);
-        let facts = tehas_cycle::host::facts_with(&self.home, &start, &env)
+        let mut facts = tehas_cycle::host::facts_with(&self.home, &start, &env)
             .checked()
             .expect("the facts read");
+        // The report reads its addresses back on a site of the fixture's
+        // project, as the run's wiring gives it the served one.
+        facts.site = fixture_site();
         let mut ask = self.fx_answers();
         let mut r = tehas_cycle::report::report(&facts, &mut ask);
         let fake = through;
@@ -869,9 +871,20 @@ impl World {
         } else if let Some(all) = fx("pr.json") {
             serde_json::from_str(&all).unwrap_or(Value::Null)
         } else if let Some(url) = fx("pr.txt") {
-            json!([{"url": url.trim(), "state": or("pr-state", "OPEN"),
+            let url = url.trim();
+            // The port gives each digest entry its own number, read from
+            // the address as its own project's change: the harness says the
+            // same, so the report never needs the site for one.
+            let number = url
+                .rsplit_once("/c/")
+                .and_then(|(_, k)| k.trim_end_matches('/').parse::<u64>().ok());
+            let mut entry = json!({"url": url, "state": or("pr-state", "OPEN"),
                 "body": or("pr-body", "Fixes #7"), "isDraft": self.fx.join("pr-draft").exists(),
-                "createdAt": tehas_core::time::iso(tehas_core::time::now())}])
+                "createdAt": tehas_core::time::iso(tehas_core::time::now())});
+            if let Some(n) = number {
+                entry["number"] = json!(n);
+            }
+            json!([entry])
         } else {
             json!([])
         };
@@ -1267,7 +1280,7 @@ impl tehas_ports::Cites for Numbered {
 }
 
 impl tehas_ports::Reports for Numbered {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }
@@ -1331,7 +1344,7 @@ impl tehas_ports::Blueprints for Numbered {
     ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Attachment>> {
         self.inner.attachments(no)
     }
-    fn attachments_in(&self, text: &str) -> Vec<tehas_ports::Attachment> {
+    fn attachments_in(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Attachment>> {
         self.inner.attachments_in(text)
     }
     fn fetch(
@@ -1393,6 +1406,14 @@ pub fn twins(name: &str, setup: impl Fn(&mut World)) -> (World, Run, World, Stri
     setup(&mut twin);
     let said = twin.report_said();
     (w, r, twin, said)
+}
+
+/// The site the in-process reports read their addresses back on: the fake
+/// naming `acme/widget`, the project of the fixtures' addresses.
+pub fn fixture_site() -> tehas_cycle::facts::ReportSite {
+    tehas_cycle::facts::ReportSite(Some(std::sync::Arc::new(tehas_ports::fake::FakeSite::new(
+        &tehas_ports::fake::World::new().named("acme/widget"),
+    ))))
 }
 
 /// The site the report writes to in process: issue 7, running, and the bot's

@@ -41,11 +41,12 @@ use tehas_core::file::read_regular;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::Certificate;
 
+pub(crate) mod app;
 pub(crate) mod mint;
 pub(crate) mod send;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The upstream every request leaves through: `direct`, or empty, or
 /// unset, for none.

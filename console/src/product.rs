@@ -14,13 +14,14 @@
 //!     started here, read off the arguments it is started with.
 //!   console init-product <branch> [--dry-run]
 //!     The missing contract files, on tehas/init-product off origin/<branch>,
-//!     pushed with gh's credentials and proposed in a pull request. Where the
-//!     operator's adapter serves the ports the pull request opens through the
-//!     code host port and no gh runs; the words it says and the exits are the
-//!     same. Exit 0 the pull request is open, or nothing is missing, 1 git or
-//!     gh failed, the open was refused, or the branch is already on origin,
-//!     64 usage, 78 <branch> is that branch, a setting is missing, or the
-//!     operator's adapter cannot be reached.
+//!     pushed with the factory's own token through its credential helper
+//!     (the one host function of ops), and proposed in a pull request. Where
+//!     the operator's adapter serves the ports the pull request opens
+//!     through the code host port and no gh runs; the words it says and the
+//!     exits are the same. Exit 0 the pull request is open, or nothing is
+//!     missing, 1 git or gh failed, the open was refused, or the branch is
+//!     already on origin, 64 usage, 78 <branch> is that branch, a setting is
+//!     missing, or the operator's adapter cannot be reached.
 
 use serde_json::Value;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -34,7 +35,9 @@ use std::time::{Duration, Instant};
 use tehas_core::file::Temp;
 use tehas_core::home::{Home, State};
 use tehas_core::install::{self, Step};
+use tehas_core::settings::load::Vars;
 use tehas_core::{exit, sandbox, slice, time};
+use tehas_ops::setup::{the_factory_git, FactoryGit};
 
 const HEAD: &str = "tehas/init-product";
 const COMMIT: &str = "The tehas contract files";
@@ -99,6 +102,13 @@ fn setting(name: &str) -> Result<String, u8> {
             Err(78)
         }
     }
+}
+
+/// The environment this command carries, in the form the ops host
+/// function takes it: the settings `console run` left stand.
+fn host_vars() -> Vars {
+    use std::os::unix::ffi::OsStringExt;
+    Vars::new(std::env::vars_os().map(|(k, v)| (k.into_vec(), v.into_vec())))
 }
 
 fn git(dir: &str) -> Command {
@@ -784,10 +794,22 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
     let home = setting("TEHAS_HOME")?;
     let name = setting("TEHAS_REPO")?;
     let src = setting("TEHAS_WORK_REPO")?;
+    // The direct road signs the factory's git with a token minted from
+    // the App: the road says when the run must stop for the setting, and
+    // it stops here, naming it, before it makes anything (#4421,
+    // tehas-app/tehas-factory#5560).
+    if let Some(setting_name) = tehas_ops::github::the_direct_road_app_setting() {
+        setting(setting_name)?;
+    }
 
     let scratch = Scratch::new(&home, &name, "init-product").ok_or(1u8)?;
     let tree = scratch.0.as_str();
-    let url = read(git(&src).args(["config", "--get", "remote.origin.url"])).unwrap_or_default();
+    // The one address the factory's git keeps to, built from the
+    // settings rather than copied from the checkout: the fetch below
+    // reads the local checkout by path and the read and the push sign
+    // on the product's own address, which is what the road's guard
+    // holds every call to (tehas-app/tehas-factory#5560).
+    let url = format!("https://github.com/{name}");
     let tip = format!("refs/remotes/origin/{branch}");
     if !(ran(git(tree).args(["init", "-q"]))
         && ran(git(tree).args(["remote", "add", "origin", &url]))
@@ -855,8 +877,31 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
         return Ok(0);
     }
 
-    let on_origin = read(git(tree).args(["ls-remote", "--heads", "origin", HEAD]));
-    if !on_origin.unwrap_or_default().is_empty() {
+    let vars = host_vars();
+    // The read of origin needs the credential too, so it goes through the
+    // one host function: it asks the token road first and stops the run
+    // with the road's own line where the road gives no token, before a
+    // push would create anything.
+    let peek = match the_factory_git(&vars, FactoryGit::Peek { tree, branch: HEAD }) {
+        Ok(ran) => ran,
+        Err(why) => {
+            complain(&format!("tehas init-product: {why}"));
+            return Err(1);
+        }
+    };
+    // A git call that failed says nothing about what origin holds: an
+    // empty answer of a failed read is not an absence, and the run
+    // says the exit it got instead of pushing over a branch it never
+    // read (tehas-app/tehas-factory#5560).
+    if peek.rc() != 0 {
+        complain(&format!(
+            "tehas init-product: the read of origin failed, git exit {}",
+            peek.rc()
+        ));
+        return Err(1);
+    }
+    let on_origin = peek.out();
+    if !on_origin.is_empty() {
         complain(&format!(
             "tehas init-product: {HEAD} is already on origin: review or close its pull request first"
         ));
@@ -873,18 +918,28 @@ fn propose(branch: &str, dry: bool) -> Result<u8, u8> {
          Check them, and fill in AGENTS.md, before you merge. \
          `tehas check-product` says what is still missing."
     );
-    let cred = format!("credential.helper={}", tehas_core::sandbox::HELPER);
     if !(ran(git(tree).args(["add", "--"]).args(&wrote))
-        && ran(git(tree).args(["commit", "-q", "-m", COMMIT]))
-        && ran(git(tree)
-            .args(["-c", "credential.helper="])
-            .args(["-c", cred.as_str()])
-            .args(["push", "-q", "origin", HEAD])))
+        && ran(git(tree).args(["commit", "-q", "-m", COMMIT])))
     {
         complain(&format!(
             "tehas init-product: could not commit and push {HEAD}"
         ));
         return Err(1);
+    }
+    // The push asks the contents-write ask of the token road: a clone's
+    // read token is kept elsewhere and answers nothing here.
+    match the_factory_git(&vars, FactoryGit::Push { tree, branch: HEAD }) {
+        Ok(ran) if ran.rc() == 0 => {}
+        Ok(_) => {
+            complain(&format!(
+                "tehas init-product: could not commit and push {HEAD}"
+            ));
+            return Err(1);
+        }
+        Err(why) => {
+            complain(&format!("tehas init-product: {why}"));
+            return Err(1);
+        }
     }
     let host_lookup = tehas_core::features::env_lookup;
     let opened = open_proposal(branch, &body, &Ask::of_the_host(&host_lookup));

@@ -44,7 +44,7 @@ macro_rules! pass {
 }
 
 impl<T: ?Sized + Reports> Reports for Counted<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
@@ -108,7 +108,7 @@ impl<T: ?Sized + Blueprints> Blueprints for Counted<T> {
         fetch(a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did;
         delta(from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta>;
     );
-    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
         self.inner.attachments_in(text)
     }
 }

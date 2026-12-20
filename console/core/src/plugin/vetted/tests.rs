@@ -2871,6 +2871,10 @@ fn full_list() -> VettedList {
                     prefix: "fix_".to_string(),
                     rest: TokenRest::Base64Url,
                     least: 20,
+                    // The mark of the kind a person may bring: the field
+                    // the reader has, so the full value must carry it and
+                    // a no would drop it on the way back out.
+                    person: true,
                 }]),
                 grants: vec!["view".to_string()],
                 policy: adapter_world(),
@@ -7130,7 +7134,103 @@ fn the_declared_shapes_are_held_to_their_words() {
             prefix: "fix_".to_string(),
             rest: TokenRest::Base64Url,
             least: 20,
+            person: false,
         }])
+    );
+}
+
+/// The mark of a person's kind is a plain yes or no in the entry too:
+/// a null is refused, as the schema has it.
+#[test]
+fn a_person_mark_of_null_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let entry = with_fields(
+        &good,
+        &format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20,\"person\":null}}]"
+        ),
+    );
+    assert!(parsed_with(&entry).is_err(), "a null mark is refused");
+}
+
+/// An absent mark and a false mark are one thing, no: both read the
+/// same, and what read as no is not written out again.
+#[test]
+fn an_absent_person_mark_and_a_false_one_are_one_thing() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let fields = |mark: &str| {
+        format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20{mark}}}]"
+        )
+    };
+    let absent = parsed_with(&with_fields(&good, &fields(""))).expect("no mark reads");
+    let no = parsed_with(&with_fields(&good, &fields(",\"person\":false")))
+        .expect("a false mark reads as the absent one");
+    let of = |l: &VettedList| {
+        l.plugins[0]
+            .vetted
+            .as_ref()
+            .expect("the entry")
+            .token_shapes
+            .clone()
+    };
+    assert_eq!(
+        of(&absent),
+        of(&no),
+        "absent and false are one thing for the derive"
+    );
+    let back = serde_json::to_value(of(&absent)).expect("the shapes write back");
+    assert!(
+        back[0].get("person").is_none(),
+        "a no is left out, not written"
+    );
+}
+
+/// A shape the entry marks keeps its true through the derive: in as a
+/// true, and out again as one.
+#[test]
+fn the_derive_carries_a_person_mark_of_true() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let entry = with_fields(
+        &good,
+        &format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20,\"person\":true}}]"
+        ),
+    );
+    let list = parsed_with(&entry).expect("a true mark reads");
+    let shapes = list.plugins[0]
+        .vetted
+        .as_ref()
+        .expect("the entry")
+        .token_shapes
+        .clone();
+    assert_eq!(
+        shapes,
+        Some(vec![TokenShape {
+            prefix: "fix_".to_string(),
+            rest: TokenRest::Base64Url,
+            least: 20,
+            person: true,
+        }]),
+        "the mark of a person's kind is carried in"
+    );
+    let back = serde_json::to_value(&shapes).expect("the shapes write back");
+    assert_eq!(
+        back[0]["person"],
+        json!(true),
+        "the mark of a person's kind is carried out"
     );
 }
 

@@ -27,7 +27,10 @@ printf '#!/usr/bin/env bash\necho $* >>"$T/calls/steps"\n' >"$T/home/tehas/bin/t
 printf '#!/usr/bin/env bash\necho $* >>"$T/calls/tehasbot"\n' >"$T/home/tehas/bin/tehasbot"
 mkdir -p "$(dirname "$build")"
 printf '#!/usr/bin/env bash\necho build $* >>"$T/calls/steps"\n' >"$build"
-chmod +x "$plat/install.sh" "$T/home/tehas/bin/tehas" "$T/home/tehas/bin/tehasbot" "$build"
+# The credential helper install.sh carries: the road asks for it first.
+printf '#!/usr/bin/env bash\necho helper\n' >"$T/home/tehas/sandbox/tehas-git-credential"
+chmod +x "$plat/install.sh" "$T/home/tehas/bin/tehas" "$T/home/tehas/bin/tehasbot" \
+  "$build" "$T/home/tehas/sandbox/tehas-git-credential"
 
 printf 'ghp_secret_token\n' >"$T/token"
 printf 'sk_model_key\n' >"$T/model-key"
@@ -44,19 +47,35 @@ chmod +x "$T/home/tehas/shim/gh"
 # spelling fails there or here, not on a host.
 HK=credential.https://github.com.helper
 
-# gh: the app's bot has the ID 9191, a new issue is number 7, a clone makes
-# the checkout. The token it was given is kept.
+# gh: the app's bot has the ID 9191, a new issue is number 7. The product
+# clone is no longer its: an answer of the clone line would be a gh asked to
+# clone, and the stub answers nothing else.
 stub_gh() {
-  # The stubs are written with @T@ in place of the scratch directory: t_stub
-  # echoes its body unquoted, so the path is substituted here, before it does.
-  t_stub gh "$(printf '%s' 'case "$*" in
+  t_stub gh 'case "$*" in
   "api users/"*"[bot] --jq .id") echo 9191 ;;
   # The ids install.sh records of the allowed accounts, as t_stub gives them.
   "api users/"*" --jq .id") ;;
-  "repo clone acme/widget "*) mkdir -p "${4}/.git" ;;
   *) exit 1 ;;
-esac
-[ -z "${GH_TOKEN:-}" ] || printf "%s\n" "$GH_TOKEN" >"@T@/gh-token"' | sed -e "s|@T@|$T|g")"
+esac'
+}
+
+# git: the clone of the product through the one host function is answered by
+# making the checkout, and its line must carry the factory's helper and its
+# origin (a case reads both from t_calls git). The read of the origin that
+# the one host function guards answers the address the remote names itself,
+# as the Rust rig of setup.rs answers it by TEHAS_GIT_ORIGINS: the harness
+# rides an insteadOf to reach its local origin, and the guard must see the
+# address the fetch is written for, not that rewrite. Every other call runs
+# the host's git, so a fetch of a local origin is really fetched, rewrite
+# and all.
+GIT_REAL=$(command -v git)
+stub_git() {
+  t_stub git "$(printf '%s' 'case "$*" in
+*" clone -q https://github.com/"*) mkdir -p "${@: -1}/.git" ;;
+*" remote get-url "*) tree=.; if [ "$1" = -C ]; then tree=$2; fi
+  exec "@GIT@" -C "$tree" config --get "remote.${@: -1}.url" ;;
+*) exec "@GIT@" "$@" ;;
+esac' | sed -e "s|@GIT@|$GIT_REAL|g")"
 }
 
 # curl: the endpoint's model list (MODELS, space separated). What it was given
@@ -70,7 +89,7 @@ esac
 stub_curl() {
   t_stub curl 'in=$(cat)
 case "$*" in
-*access_tokens) printf "%s\n" "$in" >>"$T/calls/app-auth"; printf "{\"token\":\"ghs_minted\",\"expires_at\":\"2099-01-01T00:00:00Z\",\"permissions\":%s}\n" "${PERMS:-{\"contents\":\"write\",\"issues\":\"write\",\"pull_requests\":\"write\"\}}"; exit 0 ;;
+*access_tokens) printf "%s\n" "$in" >>"$T/calls/app-auth"; f=${APP_REPOS:-acme/widget acme/other}; f=${f%% *}; case "$*" in *repositories*) a=",\"repository_selection\":\"selected\",\"repositories\":[{\"id\":123456,\"full_name\":\"$f\"}]";; *) a= ;; esac; printf "{\"token\":\"ghs_minted\",\"expires_at\":\"2099-01-01T00:00:00Z\",\"permissions\":%s%s}\n" "${PERMS:-{\"contents\":\"write\",\"issues\":\"write\",\"pull_requests\":\"write\"\}}" "$a"; exit 0 ;;
 */app/installations) printf "%s\n" "$in" >>"$T/calls/app-auth"; printf "%s\n" "${INSTALLS:-[{\"id\":88\}]}"; exit 0 ;;
 */repos/*/installation)
   printf "%s\n" "$in" >>"$T/calls/app-auth"
@@ -100,6 +119,7 @@ stub_all() {
   rm -rf "$T/calls" && mkdir -p "$T/calls"
   stub_gh
   stub_curl
+  stub_git
   t_stub systemctl
   t_stub openssl 'case "$1" in dgst) cat >/dev/null; printf signature ;; esac'
 }
@@ -155,8 +175,10 @@ t_contains "$t_out" "bin/tehas is not installed, so the product's gates were not
 t_contains "$t_out" "http://127.0.0.1:8080/"
 t_contains "$(t_calls curl)" "https://api.github.com/repos/acme/widget/installation"
 t_contains "$(t_calls curl)" '--data {} -H Accept: application/vnd.github+json https://api.github.com/app/installations/88/access_tokens'
-t_contains "$(t_calls shim)" "repo clone acme/widget"
-t_eq "$(cat "$T/gh-token")" "ghs_shim"
+t_contains "$(t_calls git)" "credential.helper=!$T/home/tehas/sandbox/tehas-git-credential https://github.com clone -q https://github.com/acme/widget.git $T/home/tehas/repos/widget"
+# The clone's ask reads the product alone: the mint that answers it says so.
+t_contains "$(t_calls curl)" '--data {"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}'
+t_lacks "$(t_calls shim)" "repo clone"
 t_eq "$(t_calls app-auth | grep -c 'Authorization: Bearer ')" "$(t_calls app-auth | grep -c .)"
 
 t_case "no token or key is on any command line, and the obsolete app settings are not written"
@@ -301,39 +323,17 @@ t_eq "$t_rc" 0
 t_eq "$(git config -f "$T/home/.gitconfig" user.name)" "Someone"
 t_contains "$t_out" "kept"
 
-# The app's helper is environment-level config, which outranks git's files:
-# nothing is written to them and gh is not asked to write one.
-t_case "git asks the app's gh for credentials, and nothing is written to git's files"
+# The factory's git carries its helper on the line of the call it starts
+# (tehas-app/tehas-factory#5560): nothing is written to git's files, and gh
+# is never asked to make a clone or write a helper.
+t_case "the clone carries the factory's own helper, and nothing is written to git's files"
 fresh
 run_setup "${args[@]}" --no-build
 t_eq "$t_rc" 0
-t_contains "$t_out" "git asks the app's gh for github.com credentials ($T/home/tehas/shim/gh auth git-credential)"
+t_contains "$(t_calls git)" "credential.helper=!$T/home/tehas/sandbox/tehas-git-credential https://github.com"
+t_lacks "$(t_calls gh)" "repo clone"
 t_lacks "$(t_calls gh)" "auth setup-git"
 t_eq "$(git config -f "$T/home/.gitconfig" --get-all "$HK")" ""
-
-# A helper an operator wrote can hold a token in its arguments: it is not
-# printed, and git's words about the file it read are not either.
-t_case "a helper in git's files is not printed"
-fresh
-git config -f "$T/home/.gitconfig" "$HK" '!store --file ~/.token-cache'
-run_setup "${args[@]}" --no-build
-t_eq "$t_rc" 0
-t_lacks "$t_out" "token-cache"
-t_lacks "$t_out" "store"
-t_lacks "$(t_calls gh)" "auth setup-git"
-
-# A config git will not open is a settings problem, not a step failure: the
-# run stops with 78, says which key it could not read, and neither asks gh for
-# a helper nor clones, so nothing is written over a file git refused to read.
-t_case "a git config git cannot open is exit 78 before the helper is set"
-fresh
-mkdir -p "$T/home/.gitconfig"
-run_setup "${args[@]}" --no-build
-t_eq "$t_rc" 78
-t_contains "$t_out" "could not read git's credential helper for github.com"
-t_lacks "$t_out" "Is a directory"
-t_lacks "$(t_calls gh)" "auth setup-git"
-t_lacks "$(t_calls gh)" "repo clone"
 
 t_case "the product's gates run in the sandbox when check-product is there; --no-build skips both"
 fresh
@@ -380,6 +380,8 @@ behind_origin() {
   g -C "$T/src" add -A && g -C "$T/src" commit -qm one
   g clone -q --bare "$T/src" "$T/origin/acme/widget.git"
   g clone -q "$T/origin/acme/widget.git" "$T/home/tehas/repos/widget"
+  g -C "$work" remote set-url origin https://github.com/acme/widget.git
+  g -C "$work" config "url.$T/origin/acme/widget.git/.insteadOf" https://github.com/acme/widget.git
   echo b >"$T/src/a" && g -C "$T/src" commit -qam two
   g -C "$T/src" push -q "$T/origin/acme/widget.git" main
 }
@@ -398,7 +400,11 @@ t_eq "$t_rc" 0
 t_eq "$(git -C "$work" rev-parse HEAD)" "$to"
 t_contains "$t_out" "tehas setup: fast-forwarded the product checkout $work ${from:0:12} -> ${to:0:12}"
 t_eq "$(grep check-product "$T/calls/steps")" "check-product --sandbox $to $to"
-t_lacks "$(t_calls gh)" "repo clone"
+t_lacks "$(t_calls git)" "clone -q"
+# The fetch of origin goes through the one host function too: helper and
+# origin on the line, no token on it.
+t_contains "$(t_calls git)" "credential.helper=!$T/home/tehas/sandbox/tehas-git-credential https://github.com fetch --quiet --prune origin"
+t_lacks "$(t_calls git)" "ghs_"
 
 t_case "a second setup on a current checkout changes nothing and makes no commit"
 stub_all
@@ -452,22 +458,22 @@ t_contains "$t_out" "GitHub's answer for app 77 held no slug"
 t_contains "$t_out" "nothing was written"
 t_eq "$([ -e "$cfg/instance.env" ] && echo written)" ""
 
-t_case "a first app run installs before it clones, because the app's gh is the install's"
+t_case "a first app run installs before it clones, because the helper the line names is the install's"
 fresh
 mv "$T/home/tehas/shim/gh" "$T/shim-gh"
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\nmkdir -p "$T/home/tehas/shim"\ncp "$T/shim-gh" "$T/home/tehas/shim/gh"\n' >"$plat/install.sh"
 run_setup "${app_args[@]}" --no-build
 t_eq "$t_rc" 0
 t_eq "$(grep -c '^install.sh' "$T/calls/steps")" 2
-t_contains "$(t_calls shim)" "repo clone acme/widget"
+t_contains "$(t_calls git)" "clone -q https://github.com/acme/widget.git"
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n' >"$plat/install.sh"
 chmod +x "$plat/install.sh"
 
 t_case "another app key is refused with 78 until --force, which replaces the key and drops the old token"
 printf 'another key\n' >"$T/app2.pem"
 stub_all
-mkdir -p "$T/home/tehas/state/github" "$T/home/tehas/state/adapter-access" "$T/home/tehas/state/adapter-release"
-echo ghs_old | tee "$T/home/tehas/state/adapter-access/token" "$T/home/tehas/state/adapter-release/token" >"$T/home/tehas/state/github/token"
+mkdir -p "$T/home/tehas/state/github" "$T/home/tehas/state/adapter-read" "$T/home/tehas/state/adapter-release"
+echo ghs_old | tee "$T/home/tehas/state/adapter-read/token" "$T/home/tehas/state/adapter-release/token" >"$T/home/tehas/state/github/token"
 run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build
 t_eq "$t_rc" 78
 t_contains "$t_out" "adapter-app.pem"
@@ -477,7 +483,7 @@ run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build --force
 t_eq "$t_rc" 0
 t_eq "$(cat "$cfg/adapter-app.pem")" "another key"
 t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
-t_eq "$(ls "$T"/home/tehas/state/github{,-access,-release}/token 2>/dev/null)" ""
+t_eq "$(ls "$T"/home/tehas/state/github/token "$T"/home/tehas/state/adapter-read/token "$T"/home/tehas/state/adapter-release/token 2>/dev/null)" ""
 
 t_case "another app ID is refused with 78 until --force, which forgets what was kept for the old app"
 stub_all

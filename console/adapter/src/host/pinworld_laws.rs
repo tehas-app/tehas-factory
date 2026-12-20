@@ -19,13 +19,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::credential::{self as cred, Args, CredentialHost, Method};
 use tehas_adapter_api::frame::{self, Body, Frame, Item, Kind};
+use tehas_adapter_api::http::grant::Credential;
 use tehas_adapter_api::http::wire::{Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::words::Stamp;
 use tehas_ports::{self as p, At, Outcome, Secret, Token};
 
-use super::{limits, CredentialDesk, Held, Runtime};
+use super::{limits, mount, CredentialDesk, Data, Held, Runtime};
 
 /// The vetted entry of this checkout, beside the crate: the one the
 /// vetting tool wrote from the pinned release, and the rig's own entry.
@@ -86,6 +87,10 @@ pub(super) fn held_over(
 /// the body of each one the call sent.
 type Handed = Vec<(String, String, Vec<u8>)>;
 
+/// What went out on each request the wire was handed: the URL, the
+/// secret the gate sent, and the credential class it was under.
+type TokenLog = Arc<Mutex<Vec<(String, Option<String>, Credential)>>>;
+
 /// The code host of the laws: it answers as the code host answers, from
 /// the script the law wrote, and keeps what it was handed.
 struct Github {
@@ -94,11 +99,33 @@ struct Github {
     answers: BTreeMap<String, (u16, String)>,
     /// What the calls sent, in order.
     seen: Arc<Mutex<Handed>>,
+    /// The token and the hop class the gate attached to each request,
+    /// in order: the round law of the standing pair reads the factory
+    /// token on both requests from here (tehas-app/tehas-factory#5243).
+    tokens: TokenLog,
 }
 
 impl Github {
     fn new(answers: BTreeMap<String, (u16, String)>, seen: Arc<Mutex<Handed>>) -> Self {
-        Github { answers, seen }
+        Github {
+            answers,
+            seen,
+            tokens: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// As [`Github::new`], with the tokens the gate attaches kept for
+    /// the standing law to read.
+    fn with_tokens(
+        answers: BTreeMap<String, (u16, String)>,
+        seen: Arc<Mutex<Handed>>,
+        tokens: TokenLog,
+    ) -> Self {
+        Github {
+            answers,
+            seen,
+            tokens,
+        }
     }
 
     /// The answer of a request: its path, escaped on the wire or not,
@@ -119,6 +146,11 @@ impl Wire for Github {
             out.method.to_string(),
             out.url.to_string(),
             body,
+        ));
+        self.tokens.lock().expect("one lock").push((
+            out.url.to_string(),
+            out.credential.map(|t| t.secret.expose().to_string()),
+            out.class,
         ));
         let answer = self.answered(out.method, &path).unwrap_or_else(|| {
             panic!(
@@ -215,6 +247,13 @@ pub(super) struct Script {
     pub(super) conversions: String,
     /// The whole body of `GET /users/{group}`, the group answer.
     pub(super) group: Option<String>,
+    /// The whole body of `GET /user/{id}`, the standing account answer:
+    /// None is the code host knowing no such account
+    /// (tehas-app/tehas-factory#5243).
+    pub(super) standing_account: Option<String>,
+    /// The whole body of the standing permission answer for the login
+    /// the account row took.
+    pub(super) standing_permission: Option<String>,
     /// The shapes the code host answers with a redirect: the gate
     /// follows the location and refuses it, so the row of that shape
     /// never answers and no word of it is taken.
@@ -229,6 +268,9 @@ pub(super) const BOT: &str = "tehas-factory[bot]";
 pub(super) const ORG: &str = "tehas-org";
 pub(super) const GRANT: &str = "12345";
 pub(super) const CODE: &str = "c0de-1234";
+/// The account the standing law asks, and the login its answer wears.
+const STANDING_ID: &str = "7";
+const ASKED_LOGIN: &str = "rig-person";
 
 impl Script {
     /// The standing script: everything the code host holds, answered
@@ -277,6 +319,12 @@ impl Script {
             conversions: r#"{"id":500,"slug":"tehas-new","pem":"-----BEGIN RSA PRIVATE KEY-----\nbWFrZXNoaWZ0\n-----END RSA PRIVATE KEY-----\n","client_id":"Iv1.abc123","client_secret":"s3cr3t-v4lu3"}"#
                 .to_string(),
             group: Some(format!(r#"{{"login":"{ORG}","type":"Organization"}}"#)),
+            standing_account: Some(format!(
+                r#"{{"id":{STANDING_ID},"login":"{ASKED_LOGIN}","type":"User"}}"#
+            )),
+            standing_permission: Some(format!(
+                r#"{{"role_name":"admin","user":{{"id":{STANDING_ID},"login":"{ASKED_LOGIN}"}}}}"#
+            )),
             redirect: Vec::new(),
         }
     }
@@ -315,6 +363,14 @@ impl Script {
             Some(&self.conversions),
         );
         put(format!("GET /users/{ORG}"), self.group.as_ref());
+        put(
+            format!("GET /user/{STANDING_ID}"),
+            self.standing_account.as_ref(),
+        );
+        put(
+            format!("GET /repos/{repo}/collaborators/{ASKED_LOGIN}/permission"),
+            self.standing_permission.as_ref(),
+        );
         for (shape, where_to) in &self.redirect {
             out.insert(shape.clone(), (302, where_to.clone()));
         }
@@ -918,4 +974,207 @@ fn an_app_installed_nowhere_is_unread_when_the_bots_row_proves_no_id() {
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
+}
+
+/// The run of the standing call: its end, the requests the wire was
+/// handed, and the token and class the gate attached to each.
+struct StandingRun {
+    got: Result<p::Standing, p::Outcome>,
+    handed: Handed,
+    tokens: Vec<(String, Option<String>, Credential)>,
+}
+
+/// The standing pair of the round law: the account row of the entry,
+/// armed by the caller's own argument, with the permission row of the
+/// instance's project beside it under the standing port method alone
+/// (tehas-app/tehas-factory#5243).
+fn standing_pair_reach() -> tehas_ports::Reach {
+    let mut reach = tree_reach();
+    // The pair goes whole: the entry's own standing rows come out and
+    // the rig's two go in, so no law plans against a row it did not write.
+    let mut account = reach
+        .exact
+        .iter()
+        .find(|r| r.is_standing() && r.vars.contains_key("id"))
+        .cloned()
+        .expect("the entry carries the account row of the pair");
+    account
+        .vars
+        .get_mut("id")
+        .expect("the account row names its id")
+        .source = p::Source::Argument;
+    reach.exact.retain(|r| !r.is_standing());
+    reach.exact.push(account);
+    let permission: p::Exact = serde_json::from_value(serde_json::json!({
+        "origin": "api",
+        "method": "GET",
+        "path": "/repos/{owner}/{name}/collaborators/{account-login}/permission",
+        "vars": {
+            "owner": {"ty": "login", "source": "instance"},
+            "name": {"ty": "tag", "source": "instance"},
+            "account-login": {"ty": "login", "source": "taken"}
+        },
+        "keys": {},
+        "body": null,
+        "credential": "factory",
+        "methods": ["identity.standing"],
+        "answer": {
+            "take": {
+                "level": ["role_name"],
+                "account-id": ["user", "id"],
+                "account-login": ["user", "login"]
+            },
+            "standings": {"read": "read", "admin": "admin"}
+        }
+    }))
+    .expect("the permission row reads");
+    reach.exact.push(permission);
+    reach
+}
+
+/// The standing call through the host's own entry: the staged component
+/// mounted over the script's wire as the credential desk mounts it,
+/// the desk's opening carrying the factory token both requests of the
+/// pair must ride, and the identity handle asking the standing of the
+/// id it carries (tehas-app/tehas-factory#5243).
+fn standing_call(dir: &std::path::Path, script: Script) -> StandingRun {
+    let rt = Arc::new(
+        Runtime::open_held(
+            &dir.join("adapter.wasm"),
+            "i",
+            &[],
+            Some(REPO),
+            Held::Rig {
+                reach: Box::new(standing_pair_reach()),
+            },
+        )
+        .expect("the engine starts"),
+    );
+    assert!(
+        rt.held().is_none(),
+        "the published component starts the host under the rig's entry: {:?}",
+        rt.held()
+    );
+    assert!(rt.table.is_some(), "the rig's table loaded");
+    let seen: Arc<Mutex<Handed>> = Arc::new(Mutex::new(Vec::new()));
+    let tokens: TokenLog = Arc::new(Mutex::new(Vec::new()));
+    let answers = script.table_at(REPO);
+    let desk = Desk::new(limits().renew);
+    // The factory token the pair must ride: the gate asks the keys of
+    // the desk, and the desk hands out the token its call carried.
+    desk.open(
+        1,
+        Some((
+            7,
+            Token::new(
+                Secret::new("factory-rig-token"),
+                At::new(now_secs() + 3_600),
+            ),
+        )),
+        None,
+        None,
+        Stamp::default(),
+        None,
+    );
+    let data = Data::with_wire(
+        &rt.plugin,
+        &rt.instance,
+        Vec::new(),
+        rt.table.clone(),
+        Box::new(Github::with_tokens(answers, seen.clone(), tokens.clone())),
+        &rt.site_hosts,
+        desk.clone(),
+    )
+    .expect("the pass starts");
+    let adapter = mount(&rt, data, &desk).expect("the component answers the world");
+    let mut handle = p::Site::identity(
+        &adapter,
+        &p::Actor::Ours(p::Scope::Full),
+        p::Caller::new("law.standing"),
+    )
+    .expect("the identity handle opens");
+    let got = p::Identity::standing(&mut *handle, &p::AccountId::new(STANDING_ID));
+    let handed = seen.lock().expect("one lock").clone();
+    let tokens = tokens.lock().expect("one lock").clone();
+    StandingRun {
+        got,
+        handed,
+        tokens,
+    }
+}
+
+/// The round law of the standing read over the staged release: from
+/// the standing caller through the host's entry to both requests and
+/// back, the factory token on both, the asked id on the caller's own
+/// argument in the account place, the login the account answer took in
+/// the permission place, and an end that reads the pair
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn the_standing_call_goes_whole_under_the_factory_token() {
+    let Some(dir) = staged() else { return };
+    let run = standing_call(&dir, Script::whole());
+    assert_eq!(
+        run.handed.len(),
+        2,
+        "the pair of the entry went out, each once: {:?}",
+        run.handed
+    );
+    assert!(
+        run.handed[0].1.ends_with(&format!("/user/{STANDING_ID}")),
+        "the id on the caller's own argument fills the account row: {:?}",
+        run.handed[0].1
+    );
+    assert!(
+        run.handed[1].1.ends_with(&format!(
+            "/repos/{REPO}/collaborators/{ASKED_LOGIN}/permission"
+        )),
+        "the login the account answer took fills the permission row: {:?}",
+        run.handed[1].1
+    );
+    assert_eq!(run.tokens.len(), 2, "one token record per request");
+    for (url, secret, class) in &run.tokens {
+        assert_eq!(
+            *class,
+            Credential::Factory,
+            "the {url} row is of the factory class"
+        );
+        assert_eq!(
+            secret.as_deref(),
+            Some("factory-rig-token"),
+            "the {url} request went out under the factory's token"
+        );
+    }
+    assert_eq!(
+        run.got,
+        Ok(p::Standing::Admin),
+        "the pair ends the admin standing the rows read: gave {:?}",
+        run.got
+    );
+}
+
+/// The account GitHub does not know: the user answer is a 404, the pair
+/// reads no standing for anyone, and the ask ends refused, never as
+/// the standing of a nobody
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn an_account_github_does_not_know_is_refused() {
+    let Some(dir) = staged() else { return };
+    let run = standing_call(
+        &dir,
+        Script {
+            standing_account: None,
+            ..Script::whole()
+        },
+    );
+    assert!(
+        matches!(run.got, Err(p::Outcome::NotFound)),
+        "a 404 on the user answer ends the ask refused, not as the standing of a nobody: gave {:?}",
+        run.got
+    );
+    assert_eq!(
+        run.handed.len(),
+        1,
+        "the account read asked and the permission read never went: {:?}",
+        run.handed
+    );
 }

@@ -687,7 +687,7 @@ fn file_this_plan_files_after_the_line_of_what_the_session_filed() {
     let answer = answer_at(
         &p,
         "answer.md",
-        "Already filed in this session: https://github.com/acme/widget/issues/40\n\nalice chose: File this plan",
+        "Already filed in this session: https://fake.test/acme/widget/t/40\n\nalice chose: File this plan",
     );
     write(p.t().join("keep/exit"), "12\n");
     p.clear_docker_calls();

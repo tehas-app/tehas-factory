@@ -24,19 +24,23 @@
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use attach::take::{Children, Net};
 use serde_json::Value;
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::http::grant::Credential;
-use tehas_adapter_api::http::wire::{Incoming, Keys, Outgoing, Stamp, Wire};
+use tehas_adapter_api::http::wire::{Fault, Incoming, Keys, Outgoing, Stamp, Wire};
 use tehas_adapter_api::http::Gate;
+use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::shim::Sinks;
-use tehas_ports::{At, Scope, Secret, Token};
+use tehas_adapter_api::sockets::Socket;
+use tehas_ports::{Actor, At, Caller, Scope, Secret, Sent, Site, Token};
 
 use super::table_tests::given;
-use super::{limits, now_secs, Data, Held, Runtime, COMPONENT_PIN, DEFAULT_ENTRIES};
+use super::{limits, mount, now_secs, Data, Held, Runtime, COMPONENT_PIN, DEFAULT_ENTRIES};
 
 /// The instance these laws stand on: the words the table fills its rows
 /// with, and the one no request may turn into another.
@@ -241,6 +245,8 @@ fn planted_values(ty: &str) -> &'static [&'static str] {
 struct Saw {
     url: String,
     accept: Option<String>,
+    /// Every header the request wore, as the gate handed them.
+    headers: Vec<(String, String)>,
     /// The secret of the token the gate handed the wire, None where it
     /// handed none.
     credential: Option<String>,
@@ -279,6 +285,7 @@ impl Scripted {
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("accept"))
                 .map(|(_, v)| v.clone()),
+            headers: out.headers.to_vec(),
             credential: out.credential.map(|t| t.secret.expose().to_string()),
             class: out.class,
         });
@@ -847,4 +854,257 @@ fn a_foreign_owner_and_name_is_refused_on_the_shipped_rows_direct_and_behind_a_g
         );
     }
     assert_eq!(walked, 5, "five shipped rows stand on instance words");
+}
+
+/// The caller word the attachment program opens its handles as.
+const ATTACH: &str = "attach";
+
+/// The token planted for the token law. Its bytes may stand nowhere the
+/// rig reads: not in a request it keeps, nor in a byte of the file.
+const PLANTED: &str = "ghs_planted-token-9999";
+
+static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
+
+/// The socket folder one law serves: a short name under the temporary
+/// directory, 0700 like the host's own.
+fn socket_dir(tag: &str) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ad-attach-{}-{tag}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&dir)
+        .expect("the socket folder is made");
+    dir
+}
+
+/// The wire of the slow-site law: the request goes out, no answer ever
+/// comes, and the host's own bound ends the read.
+struct Slow;
+
+impl Wire for Slow {
+    fn send(&mut self, _out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        Err(Fault::Timeout(Sent::Maybe))
+    }
+    /// The same direct path as the scripted law: held at the stamp, the
+    /// request would never go out and the read would end on the stamp's
+    /// word, not on the site's silence as the law claims.
+    fn upstream(&self) -> bool {
+        false
+    }
+}
+
+/// The public download row the published table names under the
+/// blueprints fetch method: the very row the caller brings an attachment
+/// down by. A table that names none is the row to name and stop on.
+fn fetch_row(rows: &[Row]) -> &Row {
+    rows.iter()
+        .find(|r| r.method == "blueprints.fetch" && r.class != "factory")
+        .unwrap_or_else(|| {
+            let names: Vec<(&str, &str, &str)> = rows
+                .iter()
+                .filter(|r| r.method == "blueprints.fetch")
+                .map(|r| (r.operation.as_str(), r.origin.as_str(), r.class.as_str()))
+                .collect();
+            panic!(
+                "STOP ROW: the published table names no public download row under the blueprints fetch method; its fetch rows stand as {names:?}"
+            )
+        })
+}
+
+/// The attachment program's own caller over the served sockets once: the
+/// attachment of the public fetch row, through the program's net, into a
+/// file of at most `cap` bytes. The file, the end the fetch gave, the
+/// host's word of it, and what the scripted wire kept. Where `slow`
+/// stands the wire answers nothing, and the host's bound ends the read.
+///
+/// The bound of the host that binds this path is `limits` beside the
+/// data: a request of twenty seconds, an answer of sixteen mebibytes,
+/// two redirects. The caller carries no bound of its own: the 120
+/// seconds the fetch used to read curl with stand nowhere on it.
+fn bring_down(
+    dir: &Path,
+    answers: VecDeque<Script>,
+    cap: i64,
+    slow: bool,
+) -> (PathBuf, i32, String, Vec<Saw>) {
+    let (rows, hosts) = published(dir);
+    let row = fetch_row(&rows);
+    let host = hosts
+        .iter()
+        .find(|(id, _)| *id == row.origin)
+        .map(|(_, h)| h.clone())
+        .expect("the shipped entry names the row's origin");
+    let link = format!("https://{host}{}", filled_path(row));
+    // The site's own hosts, as the instance's settings hand them to the
+    // running host: a remote crosses only a URL whose host is one of them,
+    // so the stage of the law must name the hosts the shipped entry holds
+    // or the fetch never leaves for the wire.
+    let site_hosts: Vec<String> = hosts.iter().map(|(_, h)| h.clone()).collect();
+    // The law's instance names no upstream: the direct path, where the
+    // vetted entry's wire dials the origin itself, here the scripted one.
+    // An upstream wire would hold every request at the stamp, needing an
+    // address the bare console client never carries, and the fetch would
+    // end "the site could not be reached" without a request ever leaving.
+    let scripted = Arc::new(Scripted {
+        answers: Mutex::new(answers),
+        seen: Mutex::new(Vec::new()),
+        up: false,
+    });
+    let rt = Arc::new(
+        Runtime::open_held(
+            &dir.join("adapter.wasm"),
+            "i",
+            &[],
+            Some(REPOSITORY),
+            Held::Pinned {
+                pin: COMPONENT_PIN.to_string(),
+                defaults: DEFAULT_ENTRIES.to_vec(),
+            },
+        )
+        .expect("the published files open the host"),
+    );
+    if let Some(why) = rt.held() {
+        panic!("the published files hold the adapter: {why}");
+    }
+    let table = rt.table.clone().expect("the published table loads");
+    let of_law = scripted.clone();
+    let served = Served::start_with(&socket_dir("rig"), move |desk| {
+        let wire: Box<dyn Wire + Send> = if slow {
+            Box::new(Slow)
+        } else {
+            Box::new(Shared(of_law.clone()))
+        };
+        let data = Data::with_wire(
+            "p",
+            "i",
+            Vec::new(),
+            Some(table.clone()),
+            wire,
+            &site_hosts,
+            desk.clone(),
+        )
+        .expect("the data starts");
+        Arc::new(mount(&rt, data, desk).expect("the host mounts")) as Arc<dyn Site>
+    })
+    .expect("the sockets bind");
+    let site = served.site(Socket::Console);
+    let blues = site
+        .blueprints(&Actor::Ours(Scope::Read), Caller::new(ATTACH))
+        .expect("the console socket serves the read handle to the caller");
+    let net = Children::new("attach-under-law");
+    net.open(blues);
+    let text = format!("See {link} for the picture");
+    let listed = net.listed(&text);
+    if !listed.iter().any(|l| l == &link) {
+        panic!(
+            "STOP ROW: the component lists no attachment of the published row {} at {link}; its answer listed {listed:?}",
+            row.operation
+        );
+    }
+    let file = std::env::temp_dir().join(format!(
+        "attach-rig-{}-{}.bin",
+        std::process::id(),
+        NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let code = net.fetch(&link, &file.to_string_lossy(), cap);
+    (file, code, net.why(), scripted.seen())
+}
+
+/// The rig law: the attachment program's own caller, in front of the
+/// pin's download rig over the real sockets, brings one attachment of
+/// the published table down to its bytes. What the site's own
+/// attachments answer lists is fetched, the row leaves bare, and no
+/// credential of anyone's goes out with it.
+#[test]
+fn the_attach_caller_brings_a_published_attachment_down_over_the_sockets() {
+    let Some(dir) = pinworld() else { return };
+    let bytes: Vec<u8> = b"attachment-bytes".to_vec();
+    let (file, code, why, seen) = bring_down(
+        &dir,
+        vec![(200u16, Vec::new(), bytes.clone())].into(),
+        1 << 20,
+        false,
+    );
+    assert_eq!(code, 0, "the fetch ends with the host's word: {why}");
+    assert_eq!(
+        std::fs::read(&file).expect("the file stands"),
+        bytes,
+        "the bytes of the published answer reach the caller's file"
+    );
+    assert_eq!(seen.len(), 1, "one request serves the row");
+    assert!(
+        seen.iter().all(|s| s.credential.is_none()),
+        "the public row leaves bare: {seen:?}"
+    );
+    let _ = std::fs::remove_file(&file);
+}
+
+/// The token law: with a token planted in the environment, not one of its
+/// bytes stands in a request the rig records, in a header of one, in a
+/// credential, or in a byte of the file the caller writes. The fetch
+/// starts no child either: the program brings its bytes through the
+/// socket alone, with no token in the room.
+#[test]
+fn a_planted_token_reaches_no_request_and_no_file() {
+    let Some(dir) = pinworld() else { return };
+    std::env::set_var("GH_TOKEN", PLANTED);
+    let bytes: Vec<u8> = b"attachment-bytes".to_vec();
+    let (file, code, why, seen) = bring_down(
+        &dir,
+        vec![(200u16, Vec::new(), bytes.clone())].into(),
+        1 << 20,
+        false,
+    );
+    std::env::remove_var("GH_TOKEN");
+    assert_eq!(code, 0, "the fetch ends with the host's word: {why}");
+    for s in &seen {
+        assert!(
+            !s.url.contains(PLANTED),
+            "the token rode a request line: {:?}",
+            s.url
+        );
+        assert!(
+            !s.accept.as_ref().is_some_and(|a| a.contains(PLANTED)),
+            "the token rode the accept"
+        );
+        for (k, v) in &s.headers {
+            assert!(
+                !(k.contains(PLANTED) || v.contains(PLANTED)),
+                "the token rode a header of {k}"
+            );
+        }
+        assert!(
+            !s.credential.as_ref().is_some_and(|c| c.contains(PLANTED)),
+            "the token rode a credential"
+        );
+    }
+    let written = std::fs::read(&file).expect("the file stands");
+    let stands = PLANTED.len() <= written.len()
+        && written
+            .windows(PLANTED.len())
+            .any(|w| w == PLANTED.as_bytes());
+    assert!(
+        !stands,
+        "the token bytes stand in the file the caller wrote"
+    );
+    let _ = std::fs::remove_file(&file);
+}
+
+/// The slow-site law: a site that sends nothing ends the fetch with the
+/// host's refusal words, in the program's word of the failure, and never
+/// with a bound of the caller's own. The 120 seconds of curl are gone
+/// from this path; what binds it is the host's `limits` alone.
+#[test]
+fn a_site_that_sends_slowly_ends_with_the_host_s_words() {
+    let Some(dir) = pinworld() else { return };
+    let (file, code, why, _seen) = bring_down(&dir, VecDeque::new(), 1 << 20, true);
+    assert_eq!(code, 1, "a site that sends slowly is no success");
+    assert!(
+        !why.is_empty(),
+        "the program ends with the host's refusal words, not a timeout of its own"
+    );
+    let _ = std::fs::remove_file(&file);
 }

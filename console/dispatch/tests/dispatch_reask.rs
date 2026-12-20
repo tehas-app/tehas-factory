@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{bot_by_login, has, no_pinned_tool_ran, said_of, served_world, World};
+use common::{bot_by_login, has, no_pinned_tool_ran, said_of, Stand, World};
 use serde_json::json;
 use std::fs;
 use tehas_core::question::{q_text, question_marker, superseded};
@@ -105,16 +105,9 @@ fn posted(w: &World, n: u64) -> u64 {
 
 /// The upgraded home, asking #21 and #22, their old comments in place: the
 /// site as the upgrade found it, and the store made by v1.4.0 and migrated.
-/// The fake is one world under its clones: keep the returned site to ask
-/// what it took.
-fn asking(
-    name: &str,
-    park: &str,
-) -> (
-    World,
-    tehas_adapter_api::serve::Served,
-    tehas_ports::fake::World,
-) {
+/// The site answers from the ports' fake on the shared serve seam: keep the
+/// returned stand to ask what it was asked and what it took.
+fn asking(name: &str, park: &str) -> (World, Stand) {
     // #7 and #8 are the issues the v1.4.0 rows of the store name: their reads
     // must answer, as the stubs answered every number in the world of gh.
     let world = tehas_ports::fake::World::new()
@@ -138,7 +131,8 @@ fn asking(
                     &old_plan(),
                 )
         });
-    let (w, served) = served_world(&world, name, 1);
+    let w = World::new(name);
+    let s = w.serve(world);
     bot_by_login(&w);
     // The served fake hands the factory's own account to the bot's writes,
     // and only that account may edit a comment. The bot's login is set to
@@ -150,7 +144,7 @@ fn asking(
     .unwrap();
     upgraded(&w);
     w.clear_calls();
-    (w, served, world)
+    (w, s)
 }
 
 /// The home's store made by v1.4.0, with a retry ticked and the two
@@ -199,14 +193,14 @@ fn upgraded(w: &World) {
 #[test]
 fn a_stop_that_offered_no_retry_is_closed_and_not_asked_again() {
     let park = old_park().replace("- [ ] Retry with the issue text only\n", "");
-    let (w, served, world) = asking("reask-none", &park);
+    let (w, s) = asking("reask-none", &park);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     // 2.0 asks nothing of it: no new question was posted.
     assert_eq!(questions(&w, 21), 0, "{:?}", w.writes_of(21));
     // The site took the one edit that says it is closed; the gh stub's
     // PATCH lines become the edit the fake kept.
-    let told = edited_of(&world, 2101);
+    let told = edited_of(&s.world, 2101);
     assert_eq!(told.len(), 1, "{told:?}");
     has(&told[0], &format!("\n\n{}", superseded(None)));
     assert_eq!(
@@ -227,10 +221,10 @@ fn a_stop_that_offered_no_retry_is_closed_and_not_asked_again() {
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.notes(21), 0, "{:?}", w.writes_of(21));
-    assert_eq!(edited_of(&world, 2101).len(), 1, "it was told again");
+    assert_eq!(edited_of(&s.world, 2101).len(), 1, "it was told again");
     assert!(w.writes_of(21).is_empty(), "{:?}", w.writes_of(21));
     no_pinned_tool_ran(&w);
-    drop(served);
+    drop(s);
 }
 
 /// The old question goes off the record before its comment is edited: a
@@ -240,7 +234,7 @@ fn a_stop_that_offered_no_retry_is_closed_and_not_asked_again() {
 #[test]
 fn a_withdrawal_that_fails_edits_nothing_and_a_closed_comment_is_not_edited_again() {
     let park = old_park().replace("- [ ] Retry with the issue text only\n", "");
-    let (w, served, world) = asking("reask-withdraw", &park);
+    let (w, s) = asking("reask-withdraw", &park);
     w.store_answers("question-answered 21", 1, "store: busy the database", 0);
     for _ in 0..2 {
         w.clear_calls();
@@ -250,17 +244,17 @@ fn a_withdrawal_that_fails_edits_nothing_and_a_closed_comment_is_not_edited_agai
             "WARN: the old question of #21 could not be taken off the record",
         );
         // Nothing of the comment was edited, on the site or in the journal.
-        assert!(edited_of(&world, 2101).is_empty(), "the site was edited");
+        assert!(edited_of(&s.world, 2101).is_empty(), "the site was edited");
         assert_eq!(edits(&w, 21), []);
         no_pinned_tool_ran(&w);
     }
-    drop(served);
+    drop(s);
     let closed = format!("{park}\n\n{}", superseded(None));
-    let (w, served, world) = asking("reask-closed", &closed);
+    let (w, s) = asking("reask-closed", &closed);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     assert!(
-        edited_of(&world, 2101).is_empty(),
+        edited_of(&s.world, 2101).is_empty(),
         "the closed comment was edited"
     );
     assert_eq!(
@@ -268,12 +262,12 @@ fn a_withdrawal_that_fails_edits_nothing_and_a_closed_comment_is_not_edited_agai
         json!(false)
     );
     no_pinned_tool_ran(&w);
-    drop(served);
+    drop(s);
 }
 
 #[test]
 fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment() {
-    let (w, served, world) = asking("reask", &old_park());
+    let (w, s) = asking("reask", &old_park());
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
     for (n, old) in [(21u64, 2101u64), (22, 2201)] {
@@ -287,7 +281,7 @@ fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment()
             &format!("asked #{n}'s question again in the words of 2.0 (comment {old} superseded)"),
         );
         // The old comment, as it was, with the one line that says where it went.
-        let told = edited_of(&world, old);
+        let told = edited_of(&s.world, old);
         assert_eq!(told.len(), 1, "{told:?}");
         has(&told[0], &format!("\n\n{}", superseded(Some(new))));
         // Through the code host, at the revision read, its markers kept.
@@ -308,7 +302,7 @@ fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment()
         let k = w.row(&["question-known", &n.to_string(), "--id", &old.to_string()]);
         assert_eq!(k["recorded"], json!(false), "{k}");
     }
-    let said = |n: u64, text: &str| said_of(&world, n).iter().any(|b| b.contains(text));
+    let said = |n: u64, text: &str| said_of(&s.world, n).iter().any(|b| b.contains(text));
     assert!(said(
         21,
         "Reply in a comment with the word of one of these:"
@@ -342,13 +336,13 @@ fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment()
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.notes(21) + w.notes(22), 0);
     assert_eq!(
-        edited_of(&world, 2101).len() + edited_of(&world, 2201).len(),
+        edited_of(&s.world, 2101).len() + edited_of(&s.world, 2201).len(),
         2,
         "an old comment was told again"
     );
     assert!(!r.out.contains("asked #"), "{}", r.out);
     no_pinned_tool_ran(&w);
-    drop(served);
+    drop(s);
 }
 
 /// An old comment changed since the poll read it is a conflict: it is not
@@ -365,9 +359,9 @@ fn an_old_comment_changed_since_the_read_is_not_edited_and_the_decision_stands()
     // it now reads with the sum the poll sent and refuses it as changed,
     // which is the production adapter's compare-then-write.
     let changed = old_park().replace("Leave it parked", "Leave it parked, please");
-    let (w, served, world) = asking("reask-stale", &old_park());
+    let (w, s) = asking("reask-stale", &old_park());
     let racer = {
-        let world = world.clone();
+        let world = s.world.clone();
         let changed = changed.clone();
         std::thread::spawn(move || {
             use std::time::{Duration, Instant};
@@ -415,11 +409,11 @@ fn an_old_comment_changed_since_the_read_is_not_edited_and_the_decision_stands()
     // lines become the edits the fake took, and the move of the racer is
     // not that tell.
     assert!(
-        edited_of(&world, 2101)
+        edited_of(&s.world, 2101)
             .iter()
             .all(|b| !b.contains(&superseded(Some(new21)))),
         "{:?}",
-        edited_of(&world, 2101)
+        edited_of(&s.world, 2101)
     );
     assert_eq!(
         w.row(&["question-known", "21", "--id", "2101"])["recorded"],
@@ -432,5 +426,5 @@ fn an_old_comment_changed_since_the_read_is_not_edited_and_the_decision_stands()
     // #22's comment, unchanged, is told.
     assert_eq!(edits(&w, 22).len(), 1);
     no_pinned_tool_ran(&w);
-    drop(served);
+    drop(s);
 }

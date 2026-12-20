@@ -20,8 +20,11 @@ pub const ROUTES: &str = "dist/routes.json";
 /// Where the package holds its persisted documents.
 pub const OPERATIONS: &str = "dist/operations.json";
 
-/// The folder of the kit, when the package carries one.
-pub const KIT: &str = "kit/";
+/// The folder of the kit, when the package carries one: the plugin's
+/// pack lays the kit under `dist/`, beside the table and the component,
+/// so the vet and the fetch read this one constant for it
+/// (tehas-app/tehas-factory#5586).
+pub const KIT: &str = "dist/kit/";
 
 /// Where the package holds its components.
 pub const WASM: &str = "dist/wasm/";
@@ -62,8 +65,8 @@ impl Asset {
             .collect()
     }
 
-    /// The kit files with the `kit/` taken off their names, empty when
-    /// the package carries no kit.
+    /// The kit files with the kit folder taken off their names, empty
+    /// when the package carries no kit.
     pub fn kit_files(&self) -> Vec<(String, Vec<u8>)> {
         self.files
             .iter()

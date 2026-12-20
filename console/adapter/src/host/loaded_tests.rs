@@ -688,7 +688,7 @@ fn an_entry_of_no_routes_hash_holds_the_adapter() {
     // what the reader of the defaults takes for a plugin that is no
     // adapter. The entry the release ships names container hosts, its
     // label, its operations, its reach and its git root, which belong to
-    // an adapter only, beside its docs word and its token shapes, so
+    // an adapter only, beside its docs word, its token shapes and its kit, so
     // the plugin's world reads those null beside the routes hash and
     // origins: the refusal is the missing hash, not a field an ordinary
     // plugin's entry never carries. The policy word is
@@ -706,6 +706,8 @@ fn an_entry_of_no_routes_hash_holds_the_adapter() {
             "git_root",
             "docs",
             "token_shapes",
+            "kit_sha256",
+            "kit_names",
         ],
     );
     let pinned = tehas_core::features::AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");

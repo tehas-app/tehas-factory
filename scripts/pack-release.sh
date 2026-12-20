@@ -35,7 +35,8 @@
 #                               [--dispatch <path>] [--cycle <path>]
 #                               [--plugin-gate <path>]
 #                               [--adapter <path> --component <path>
-#                                --routes <path> --operations <path>]
+#                                --routes <path> --operations <path>
+#                                [--kit <dir>]]
 #                               [--front <path>]
 #                               [--engine <path> --engine-wit <path>]
 #                               [--vipune <path> --oo <path>]
@@ -91,6 +92,13 @@
 #                table to libexec/adapter/dist/operations.json, where the
 #                host reads them. They are read as the host reads them: a
 #                list it refuses, the pack refuses
+#   --kit        the kit folder of the plugin package, staged beside the
+#                component at libexec/adapter/kit: kit.json with the programs
+#                it names under bin/. It needs --component. Its own law is
+#                thin: the folder must stand and hold a kit.json. The pack
+#                holds it to the kit the default entry of the pinned component
+#                names (console/xtask/src/pack.rs), and the install holds the
+#                host's folder to it before its first write
 #   --vipune, --oo  vipune and oo, built once by base.Dockerfile's stage
 #                cargo-tools-out, copied to libexec/tools/. The sandbox base
 #                and bootstrap.sh take them from there instead of compiling
@@ -136,6 +144,7 @@
 #       architecture, --console is missing, is not a file or is the tree's own
 #       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate or --adapter names no program,
 #       --adapter or --component is given without the other, --component names no file,
+#       --kit is given without --component or names no standing folder with a kit.json,
 #       --front names no program, --engine or --engine-wit is given without the
 #       other or names no file,
 #       --rukas-digest is given without --rukas-commit, the tree does not answer to TEHAS_PACK_ROOT, or an

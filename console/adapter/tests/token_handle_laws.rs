@@ -349,6 +349,12 @@ impl Site for Probe {
     fn mark_name(&self, mark: &p::Mark) -> String {
         self.fake.mark_name(mark)
     }
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        self.fake.read_names(text)
+    }
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        self.fake.read_page(page)
+    }
     fn until(&self, _until: At) -> Arc<dyn Site> {
         // The laws' calls carry no deadline; a view would be a probe
         // without the connection's desk.

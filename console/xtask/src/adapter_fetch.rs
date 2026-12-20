@@ -22,6 +22,7 @@
 //! write failed, the reason on stderr; 64 usage; 78 a pin that is
 //! missing or is not a pin, before anything is fetched.
 
+use crate::adapter_vet::asset::KIT;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,9 +43,11 @@ const PIN: &str = "api/adapter/component.pin";
 /// Where the fetched folder lands, beside the other programs.
 const LIBEXEC: &str = "libexec";
 
-/// The kit folder beside the component, taken when the package carries
-/// one.
-const KIT: &str = "kit";
+/// The folder the kit takes beside the component, taken when the package
+/// carries one: the place the host reads it back from. The package side
+/// is the one constant [`KIT`] the vet reads too
+/// (tehas-app/tehas-factory#5586).
+const KIT_LANDED: &str = "kit";
 
 /// What lands: each member of the checked package, the place it takes
 /// under `libexec/` where the host reads it (the places owned by
@@ -140,8 +143,6 @@ fn fetch(root: &Path, pin: &AdapterPin, asset: &str, work: &Path) -> Result<Stri
         }
         copies.push((from, root.join(LIBEXEC).join(place), shown));
     }
-    let kit = staging.join(KIT);
-    let has_kit = kit.is_dir();
     let folder = root.join(LIBEXEC).join(
         Path::new(ADAPTER_COMPONENT)
             .parent()
@@ -160,15 +161,28 @@ fn fetch(root: &Path, pin: &AdapterPin, asset: &str, work: &Path) -> Result<Stri
         fs::copy(&from, &to).map_err(|e| (1, format!("cannot write {}: {e}", to.display())))?;
         landed.push(shown);
     }
-    if has_kit {
-        copy_tree(&kit, &folder.join(KIT))?;
-        landed.push(KIT);
+    if land_kit(&staging, &folder)? {
+        landed.push(KIT_LANDED);
     }
     Ok(format!(
         "fetched {asset} into {LIBEXEC}/{}: {}",
         folder.file_name().unwrap_or_default().to_string_lossy(),
         landed.join(", ")
     ))
+}
+
+/// The kit, when the package carries one: read from the one folder
+/// [`KIT`] as the plugin's pack lays it, and laid beside the component
+/// under [`KIT_LANDED`] whole. Whether anything landed is the answer,
+/// the word the summary gives
+/// (tehas-app/tehas-factory#5586).
+fn land_kit(staging: &Path, folder: &Path) -> Result<bool, (u8, String)> {
+    let kit = staging.join(KIT);
+    if !kit.is_dir() {
+        return Ok(false);
+    }
+    copy_tree(&kit, &folder.join(KIT_LANDED))?;
+    Ok(true)
 }
 
 /// The pin as the release keeps it: read whole, parsed by the one owner
@@ -352,6 +366,46 @@ mod tests {
         for (_, place, shown) in FILES {
             assert!(place.ends_with(shown), "{place} is not shown as {shown}");
         }
-        assert_eq!(KIT, "kit");
+        assert_eq!(KIT, "dist/kit/");
+        assert_eq!(KIT_LANDED, "kit");
+    }
+
+    #[test]
+    fn the_kit_of_the_package_lands_beside_the_component_whole() {
+        // The staging as the plugin's pack lays the kit: its file and a
+        // program under `bin/`, both under the one kit folder of the
+        // package (tehas-app/tehas-factory#5586).
+        let work = std::env::temp_dir().join(format!("xtask-fetch-kit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        let staging = work.join("staged");
+        fs::create_dir_all(staging.join(KIT).join("bin")).expect("staged");
+        fs::write(
+            staging.join(KIT).join("kit.json"),
+            br#"{"kit":1,"env_prefixes":[]}"#,
+        )
+        .expect("the kit file");
+        fs::write(staging.join(KIT).join("bin").join("forge"), b"#!/bin/sh\n")
+            .expect("the program");
+        let folder = work.join("libexec").join("adapter");
+        assert!(
+            land_kit(&staging, &folder).expect("the kit lands"),
+            "a kit says so"
+        );
+        assert!(
+            folder.join(KIT_LANDED).join("kit.json").is_file(),
+            "the kit file lands"
+        );
+        assert!(
+            folder.join(KIT_LANDED).join("bin").join("forge").is_file(),
+            "the program lands under bin"
+        );
+        // A package without a kit lands nothing and says so.
+        let bare = work.join("bare");
+        fs::create_dir_all(&bare).expect("bare");
+        assert!(
+            !land_kit(&bare, &folder).expect("no kit, nothing to land"),
+            "no kit, no word"
+        );
+        let _ = fs::remove_dir_all(&work);
     }
 }

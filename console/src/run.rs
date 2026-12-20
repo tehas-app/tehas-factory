@@ -90,6 +90,13 @@ fn dispatch(bash: &str, libexec: &str, rest: &[String]) -> Result<u8, u8> {
         eprintln!("tehas: {poll} is not installed (run install.sh)");
         return Ok(78);
     }
+    // The project pin an upstream setup owed when no adapter host
+    // answered is recorded here, once one does: before the poll's first
+    // mint. A record that refuses its id stops the start.
+    if let Err(line) = tehas_ops::setup::record_the_owed_pin() {
+        eprintln!("tehas: {line}");
+        return Ok(78);
+    }
     let failed = Command::new(bash)
         .args(["-c", POLL, &poll, "poll"])
         .args(rest)

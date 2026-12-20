@@ -2025,7 +2025,8 @@ api`](/api#tehas-api) names it `millwright`.
   `state/github/login`, and it gives the bot and the millwright
   ([adapter-upstream](/contract#adapter-upstream)). `tehas adapter
   check` prints it (`acting as <slug>[bot]`), and so does
-  `tehasbot adapter-token --login`. GitHub's REST API names an App with
+  `tehasbot adapter-token --check`, which is the one ask that prints the
+  account. GitHub's REST API names an App with
   `[bot]` and its GraphQL API without, so tehas takes the two as one account,
   and no other. Because every agent posts as the bot, a `tehas:ready` from
   the bot is never a person's approval. A `tehas:ready`, `tehas:plan` or

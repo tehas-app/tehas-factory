@@ -217,7 +217,15 @@ named stops every command with exit 78; take them out too.
 
 - `tehasbot adapter-token` signs a short JSON Web Token with the key, exchanges
   it for an installation token, and keeps that in `~/tehas/state/github/token`
-  (mode 600) until fewer than 10 minutes are left.
+  (mode 600) until fewer than 10 minutes are left. Each mint holds the
+  project's id against the id on record in the state store: an answer that
+  names the token's repository is held by that id; a narrowing's answer
+  that names none is refused and kept by no hand; and the host's own bare
+  ask, where GitHub names no repository, reads the repository's id with the
+  new token itself before anything is kept, only where a record stands. A
+  token answered for another project is dropped with exit 78 and the
+  project-made-again words, and nothing is kept; with nothing on record a
+  mint is held by no refusal.
 - `env.sh` puts `~/tehas/shim` first on `PATH`. Its `gh` asks for the token at
   every call, so a command that runs for hours never holds an expired one;
   git's github.com credential helper asks the same `gh`. The dispatcher's poll is the one caller

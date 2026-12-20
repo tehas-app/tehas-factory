@@ -1758,7 +1758,7 @@ fn history_world(w: &World, name: &str) {
         7,
         HISTORY_END + 300,
         &format!(
-            r#"{{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["https://github.com/acme/widget/issues/41"],"auto":true}}"#
+            r#"{{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["41=https://fake.test/acme/widget/t/41"],"auto":true}}"#
         ),
     );
 }
@@ -1768,6 +1768,10 @@ fn history_world(w: &World, name: &str) {
 /// whose name the load of the instance would drop.
 fn history_run(w: &World, name: &str) -> String {
     history_world(w, name);
+    // The command reads the line's addresses through the site: its reading
+    // of an address names a filed issue, and its cites give the pull
+    // request's own address. The world is named as the sample is.
+    w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
     let r = w.tehas("history", &["--json"]);
     assert!(!r.out.trim().is_empty(), "history printed nothing");
     jq_checked(&["."], &r.out)
@@ -1822,6 +1826,8 @@ fn console_run(w: &World, name: &str) -> String {
 /// repository the links name is given.
 fn export_run(w: &World, name: &str) -> String {
     history_world(w, name);
+    // The export's runs are history's runs, read through the site.
+    w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
     let dir = w.t().join("archive");
     let r = w.sh(&format!(
         "TEHAS_REPO=acme/widget '{}' tehas export --json --after {}-1 '{}'",

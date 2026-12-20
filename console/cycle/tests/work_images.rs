@@ -6,7 +6,7 @@ mod work;
 use std::fs;
 use std::path::Path;
 use tehas_core::testing::{install_gh_shim, DOCKER_BIN};
-use tehas_ports::fake::{Fault, Op, TicketsOp};
+use tehas_ports::fake::{BlueprintsOp, Fault, Op, TicketsOp};
 use work::{
     count_of, has, lacks, security_of, unknown_options, World, A, DOCKER_OPTS, F, GIF, JPG, PNG,
     RUNNER, WANT, WEBP,
@@ -250,17 +250,26 @@ fn another_type_is_left_out_and_said_and_one_known_by_its_name_is_not_fetched() 
 }
 
 /// On the served path the start holds no app token: the fetch runs with
-/// none, a named limit until it moves to the ports (cycle/src/main.rs,
-/// `served`). What the start still holds to is that no token of any kind
-/// rides the fetch's command line; the going of a token on standard input
+/// none and a named limit, and it crosses the console socket now, not a
+/// curl of its own (cycle/src/main.rs, `served`). What the start still
+/// holds to is that no token of any kind rides the fetch, nothing on the
+/// roads the run can see names one; the going of a token on standard input
 /// is the fetch's own law (attach, the token and github.com alone).
 #[test]
 fn no_token_rides_the_image_fetch_of_a_served_start() {
     let w = many("images-token");
-    has(&w.calls("curl"), &format!("{A}/1111"));
+    // The fetch went over the sockets: the five files the issue links that
+    // the checker could not know by name were each asked of the site by
+    // the id the site gave for its link.
+    assert_eq!(
+        w.site_calls(Op::Blueprints(BlueprintsOp::Fetch)),
+        5,
+        "the image fetches crossed the console socket"
+    );
+    // The claim the curl days wrote stands: no token rides the fetch. No
+    // curl call the host can see names one, and none rode a header.
     lacks(&w.calls("curl"), "ghs_app");
     lacks(&w.calls("curl"), "ghs_cycle");
-    // No call carried a token on its standard input.
     lacks(&w.calls("curl-headers"), "Authorization");
 }
 
@@ -280,14 +289,13 @@ fn the_issue_is_told_how_many_images_the_cycle_was_given_and_what_was_left_out()
 #[test]
 fn the_limit_counts_all_images_together_each_fetch_may_take_what_is_left() {
     let w = many("images-limit");
-    let re = regex::Regex::new(r"--max-filesize [0-9]*").unwrap();
-    let got: String = re
-        .find_iter(&w.calls("curl"))
-        .map(|m| format!("{} ", m.as_str()))
-        .collect();
+    // The same ladder the curl --max-filesize flags once carried, read
+    // where the cap now stands: each fetch is asked over the socket with
+    // the `most` the limit leaves, the taken bytes spend it and an unknown
+    // left out leaves its turn whole.
     assert_eq!(
-        got,
-        "--max-filesize 10485760 --max-filesize 10485745 --max-filesize 10485734 --max-filesize 10485734 --max-filesize 10485721 "
+        w.site_fetch_caps(),
+        vec![10_485_760, 10_485_745, 10_485_734, 10_485_734, 10_485_721],
     );
 }
 
@@ -494,8 +502,11 @@ fn at_most_eight_images_the_ninth_is_left_out_and_not_fetched() {
 fn an_image_over_what_is_left_of_the_limit_is_left_out_and_the_cycle_starts() {
     let w = world("images-big");
     w.images_on(&[]);
-    w.net(&format!("{A}/1111"), PNG);
-    w.net_rc(&format!("{A}/1111"), 63);
+    // One byte over the 10 MB the issue may give: the store hands nothing
+    // past the `most` the fetch is asked with, so the row is left out with
+    // the limit's word, the truth the curl `--max-filesize` of 63 once
+    // carried, told at the socket now.
+    w.net(&format!("{A}/1111"), vec![0x42u8; 10 * 1024 * 1024 + 1]);
     w.issue_is(&format!("![big]({A}/1111)"), "", "");
     w.writes_to_site();
     let r = w.work7();
@@ -522,9 +533,11 @@ fn an_image_that_cannot_be_fetched_curl_rc_starts_no_cycle_exit_4_said_on_the_is
         w.writes_to_site();
         let r = w.work7();
         assert_eq!(r.rc, 4, "curl {rc}: {}", r.out);
+        // The store cannot hand the link out: the fetch ends with the
+        // host's word and the start is held with it.
         has(
             &r.out,
-            &format!("tehas work: {A}/2222 could not be fetched, not starting a cycle"),
+            &format!("tehas work: {A}/2222 could not be fetched: the site could not be reached, not starting a cycle"),
         );
         assert_eq!(docker_runs(&w), 0);
         assert!(!w.imgs.exists() && !w.ws.exists());

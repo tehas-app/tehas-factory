@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp};
 use tehas_ports::Refusal;
 
-const PR9: &str = "https://github.com/acme/widget/pull/9";
+const PR9: &str = "https://fake.test/acme/widget/c/9";
 
 fn pr9(w: &World) {
     w.fx("pr.txt", &format!("{PR9}\n"));
@@ -108,7 +108,7 @@ fn a_comment_github_answered_with_a_5xx_and_took_is_not_posted_again() {
 #[test]
 fn when_the_label_cannot_be_changed_the_comment_says_so() {
     let (_, applied, _) = through("st-label-said", handed_off, refuse_unmark);
-    has(&applied, "Pull request waiting for a human: https://github.com/acme/widget/pull/9 The label of this issue could not be changed");
+    has(&applied, "Pull request waiting for a human: https://fake.test/acme/widget/c/9 The label of this issue could not be changed");
 }
 
 #[test]

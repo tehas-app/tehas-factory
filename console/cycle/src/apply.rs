@@ -157,7 +157,10 @@ impl Ask for Tried<'_> {
                         };
                         let created = tehas_core::time::iso(d.created.secs());
                         let (body, head) = (d.body.unwrap_or_default(), d.head.as_str());
-                        serde_json::json!({"url": d.link.as_str(), "state": state, "body": body,
+                        // The digest carries the change's own number: the
+                        // report's end keeps it and asks the site for none.
+                        serde_json::json!({"url": d.link.as_str(), "number": d.no.get(),
+                            "state": state, "body": body,
                             "headRefName": head, "isDraft": d.draft, "createdAt": created})
                     });
                     return Some(list.collect());
@@ -1062,15 +1065,6 @@ pub struct Reported {
     pub refused: bool,
 }
 
-/// The number of a pull request's URL, `.../pull/<n>`.
-fn pull_number(url: &str) -> Option<u64> {
-    let (rest, n) = url.trim_end_matches('/').rsplit_once('/')?;
-    if !rest.ends_with("/pull") || n.is_empty() || n.starts_with('0') || n.len() > 10 {
-        return None;
-    }
-    n.parse().ok()
-}
-
 /// [`run`], and what the hooks need of the report.
 pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     let issue = s.issue;
@@ -1161,24 +1155,18 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     after::after(home, &a);
     Reported {
         rc: if on_record && fault_kept { 0 } else { 70 },
-        pr: pull_number(&r.after.ended.pr),
+        // The digest of the change carries its own number: the report
+        // carries it and asks the site nothing, so one failed call cannot
+        // lose the number in silence.
+        pr: r.pr_number,
         refused: !r.refused_why.is_empty(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{carries_handoff, pull_number};
+    use super::carries_handoff;
     use serde_json::json;
-
-    #[test]
-    fn the_number_of_a_pull_request_is_read_off_its_url() {
-        assert_eq!(pull_number("https://github.com/a/b/pull/12"), Some(12));
-        assert_eq!(pull_number("https://github.com/a/b/pull/12/"), Some(12));
-        assert_eq!(pull_number("https://github.com/a/b/issues/12"), None);
-        assert_eq!(pull_number("https://github.com/a/b/pull/012"), None);
-        assert_eq!(pull_number(""), None);
-    }
 
     #[test]
     fn a_handoff_counts_only_by_its_marker_on_the_first_line() {
@@ -1823,7 +1811,12 @@ esac
         let path = format!("{}/tests/fixtures/{suite}.json", env!("CARGO_MANIFEST_DIR"));
         let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let c = &cases[n];
-        let facts = Facts::from_json(&c["facts"]).unwrap();
+        let mut facts = Facts::from_json(&c["facts"]).unwrap();
+        // The report reads its addresses back on a site of the fixture's
+        // project.
+        facts.site = crate::facts::ReportSite(Some(std::sync::Arc::new(
+            tehas_ports::fake::FakeSite::new(&tehas_ports::fake::World::new().named("acme/widget")),
+        )));
         let mut ask = crate::report::Given(c["facts"]["github"].clone());
         let mut r = report(&facts, &mut ask);
         let how = How {

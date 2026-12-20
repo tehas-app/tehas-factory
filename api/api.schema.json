@@ -28,6 +28,7 @@
     },
     "millwright": {"type": ["string", "null"], "minLength": 1},
     "store": {"description": "The id of the state store, made once when it was first laid and kept by pack, unpack and load; a cycle id is unique within one store. null when the store cannot answer.", "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$"},
+    "project": {"description": "Whether the project's id is on record in the state store, asked the way the poll and the store id are. The id itself is never printed. recorded is true when the store answers an id and false when it answers none; the whole project is null when the store answers nothing at all (#5226).", "type": ["object", "null"], "required": ["recorded"], "additionalProperties": false, "properties": {"recorded": {"type": "boolean"}}},
     "poll": {
       "type": ["object", "null"],
       "required": ["last", "hour"],

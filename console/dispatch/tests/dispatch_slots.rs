@@ -8,9 +8,10 @@
 mod common;
 
 use common::{
-    credited_mark, has, no_pinned_tool_ran, patched_of, pin_ready, ready_mark, served_world,
-    slot_lines, World, MINIMAL, READY_PIN,
+    credited_mark, has, no_pinned_tool_ran, patched_of, pin_ready, ready_mark, slot_lines, World,
+    MINIMAL, READY_PIN,
 };
+use tehas_ports::fake::{BoardOp, Op};
 use tehas_ports::{Mark, State};
 
 /// A mark of the journal as the served branch writes it: the typed mark,
@@ -56,6 +57,18 @@ fn running_ticket(n: u64, t: tehas_ports::fake::TicketSpec) -> tehas_ports::fake
         .mark(Mark::State(State::Running))
 }
 
+/// The host of a slots law: `world` served on the shared seam to a fresh
+/// host of `slots` slots, whose instance names the site's project and
+/// checkout. Keep the stand while the case polls.
+fn served(world: tehas_ports::fake::World, name: &str, slots: u32) -> (World, common::Stand) {
+    let w = World::new(name);
+    let s = w.serve(world);
+    let lines = slot_lines(&s.world, &w);
+    let words: Vec<&str> = lines.iter().map(String::as_str).collect();
+    w.slots(slots, &words);
+    (w, s)
+}
+
 /// The instance words of the served site: a minimal instance without its
 /// own repository, the site's project and checkout, and `more` beside them.
 fn instance_words(world: &tehas_ports::fake::World, w: &World, more: &[&str]) -> Vec<String> {
@@ -76,10 +89,10 @@ fn the_index_is_refreshed_once_before_the_first_start() {
     let world = site
         .ticket(7, |t| ready_ticket(7, &ready, &asked, t))
         .ticket(8, |t| ready_ticket(8, &ready, &asked, t));
-    let (w, served) = served_world(&world, "slots-index", 2);
+    let (w, s) = served(world, "slots-index", 2);
     pin_ready(&w);
     let r = w.poll();
-    drop(served);
+    drop(s);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "7 8 ");
     assert_eq!(w.calls("fake-index").trim_end(), "--before-cycle");
@@ -100,15 +113,15 @@ fn the_ceiling_defaults_to_the_stubbed_hosts_cpus_minus_one_seven() {
         world = world.ticket(n, |t| running_ticket(n, t));
     }
     // No TEHAS_MAX_CYCLES: the ceiling comes from the host, not the slots.
-    let (w, served) = served_world(&world, "slots-ceiling", 1);
+    let (w, s) = served(world, "slots-ceiling", 1);
     pin_ready(&w);
-    let words = instance_words(&world, &w, &[]);
+    let words = instance_words(&s.world, &w, &[]);
     w.instance(&words.iter().map(String::as_str).collect::<Vec<_>>());
     for n in 20..=26 {
         w.hold(n);
     }
     let r = w.poll();
-    drop(served);
+    drop(s);
     assert_eq!(w.calls("fake-start"), "");
     has(&r.out, "holding: 7 cycles are running (limit 7)");
 }
@@ -120,11 +133,11 @@ fn the_start_order_on_the_store_puts_an_issue_first() {
     let world = site
         .ticket(3, |t| ready_ticket(3, &ready, &asked, t))
         .ticket(8, |t| ready_ticket(8, &ready, &asked, t));
-    let (w, served) = served_world(&world, "slots-order", 2);
+    let (w, s) = served(world, "slots-order", 2);
     pin_ready(&w);
     w.store_ok(&["order-set", "--issues", "8"]);
     let r = w.poll();
-    drop(served);
+    drop(s);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "8 3 ");
 }
@@ -136,11 +149,11 @@ fn with_only_a_ready_issue_outside_the_start_order_on_the_store_waits() {
     let world = site
         .ticket(3, |t| ready_ticket(3, &ready, &asked, t))
         .ticket(8, |t| ready_ticket(8, &ready, &asked, t));
-    let (w, served) = served_world(&world, "slots-only", 2);
+    let (w, s) = served(world, "slots-only", 2);
     pin_ready(&w);
     w.store_ok(&["order-set", "--issues", "8", "--only"]);
     let r = w.poll();
-    drop(served);
+    drop(s);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "8 ");
     has(&r.out, "wait #3: not in the start order (--only)");
@@ -153,11 +166,11 @@ fn a_start_order_that_expired_orders_nothing() {
     let world = site
         .ticket(3, |t| ready_ticket(3, &ready, &asked, t))
         .ticket(8, |t| ready_ticket(8, &ready, &asked, t));
-    let (w, served) = served_world(&world, "slots-expired", 2);
+    let (w, s) = served(world, "slots-expired", 2);
     pin_ready(&w);
     w.store_ok(&["order-set", "--issues", "8", "--only", "--until", "1000"]);
     let r = w.poll();
-    drop(served);
+    drop(s);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "3 8 ");
     has(
@@ -178,14 +191,14 @@ fn with_every_slot_taken_nothing_is_started_and_no_ready_issue_is_looked_at() {
     for n in [9, 10] {
         world = world.ticket(n, |t| running_ticket(n, t));
     }
-    let (w, served) = served_world(&world, "slots-full", 2);
+    let (w, s) = served(world, "slots-full", 2);
     pin_ready(&w);
     w.hold(9);
     w.hold(10);
     let r = w.poll();
-    // Nothing runs per issue: no gh runs at all on the served branch, and
-    // with every slot taken the poll never asks the site for the issues
-    // awaiting merge: its room reads as unknown, not as a figure read.
+    // Nothing runs per issue: no pinned tool runs, and with every slot
+    // taken the poll read the open work once and asked nothing per issue:
+    // its room reads as unknown, not as a figure read.
     no_pinned_tool_ran(&w);
     assert_eq!(
         w.dispatch_state()["awaitRoom"],
@@ -195,8 +208,14 @@ fn with_every_slot_taken_nothing_is_started_and_no_ready_issue_is_looked_at() {
     );
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.calls("fake-start"), "");
+    assert_eq!(
+        s.calls(Op::Board(BoardOp::OpenWork)),
+        1,
+        "the full poll did not read the open work just once: {:?}",
+        s.asked()
+    );
     let d = w.dispatch(&["--dry-run"]);
-    drop(served);
+    drop(s);
     has(&d.out, "holding: 2 cycles are running (limit 2)");
 }
 
@@ -217,9 +236,9 @@ fn at_the_cap_nothing_is_started_whatever_slots_are_free() {
         t.title("Five").mark(Mark::State(State::AwaitingMerge))
     });
     world = world.ticket(9, |t| running_ticket(9, t));
-    let (w, served) = served_world(&world, "slots-cap", 1);
+    let (w, s) = served(world, "slots-cap", 1);
     pin_ready(&w);
-    let lines = slot_lines(&world, &w);
+    let lines = slot_lines(&s.world, &w);
     let mut more: Vec<&str> = vec!["TEHAS_MAX_AWAITING=2"];
     more.extend(lines.iter().map(String::as_str));
     w.slots(3, &more);
@@ -228,7 +247,7 @@ fn at_the_cap_nothing_is_started_whatever_slots_are_free() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.calls("fake-start"), "");
     let d = w.dispatch(&["--dry-run"]);
-    drop(served);
+    drop(s);
     has(
         &d.out,
         "holding: 1 issues await merge and 1 cycles are running (limit 2)",
@@ -242,11 +261,11 @@ fn the_index_is_not_refreshed_under_a_running_cycle() {
     let world = site
         .ticket(7, |t| ready_ticket(7, &ready, &asked, t))
         .ticket(9, |t| running_ticket(9, t));
-    let (w, served) = served_world(&world, "slots-index-held", 2);
+    let (w, s) = served(world, "slots-index-held", 2);
     pin_ready(&w);
     w.hold(9);
     let r = w.poll();
-    drop(served);
+    drop(s);
     assert_eq!(w.calls("fake-start").trim_end(), "7");
     assert_eq!(w.calls("fake-index"), "");
     has(&r.out, "the code index stays as it is: a cycle is running");
@@ -259,7 +278,7 @@ fn a_cycle_that_does_not_start_does_not_stop_the_next_one_and_the_poll_ends_with
     let world = site
         .ticket(7, |t| ready_ticket(7, &ready, &asked, t))
         .ticket(8, |t| ready_ticket(8, &ready, &asked, t));
-    let (w, served) = served_world(&world, "slots-start-fails", 2);
+    let (w, s) = served(world, "slots-start-fails", 2);
     pin_ready(&w);
     // fake-start fails for issue 7 only.
     w.stub(
@@ -268,7 +287,6 @@ fn a_cycle_that_does_not_start_does_not_stop_the_next_one_and_the_poll_ends_with
 flock -w 5 "$T_CYCLES/$1.lock" "$T/store-bin" cycle-start "$1" >/dev/null"#,
     );
     let r = w.poll();
-    drop(served);
     assert_eq!(r.rc, 1, "{}", r.out);
     // The served branch keeps the change in the journal as the typed mark
     // the table names by its word.
@@ -288,9 +306,10 @@ flock -w 5 "$T_CYCLES/$1.lock" "$T/store-bin" cycle-start "$1" >/dev/null"#,
         w.writes_of(8)
     );
     assert!(
-        !w.on(8, word_mark("State::NeedsPerson")) && patched_of(&world, 8).is_empty(),
+        !w.on(8, word_mark("State::NeedsPerson")) && patched_of(&s.world, 8).is_empty(),
         "{:?}",
         w.writes_of(8)
     );
     assert_eq!(w.started(), "7 8 ");
+    drop(s);
 }

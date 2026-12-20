@@ -80,6 +80,21 @@ pub const ADAPTER_ROUTES: &str = "adapter/dist/routes.json";
 /// [`crate::plugin::dist::operations::OPERATIONS`].
 pub const ADAPTER_OPERATIONS: &str = "adapter/dist/operations.json";
 
+/// The folder of the release's kit, under the tree as under the home: the
+/// pack lays it beside the component when the pinned package carries one,
+/// the install holds it to the entry before its first write, and the sandbox
+/// build hands it to the image as a context of its own.
+pub const ADAPTER_KIT: &str = "libexec/adapter/kit";
+
+/// Where the release carries the adapter's pin, under the tree's `api/`:
+/// read by the pack, and by the install, which holds the kit folder to the
+/// entry of the component it pins.
+pub const ADAPTER_PIN_FILE: &str = "api/adapter/component.pin";
+
+/// Where the release carries the default vetted entries, under `api/`: the
+/// entry beside the pin, whose `kit_sha256` names the kit ([`ADAPTER_KIT`]).
+pub const PLUGINS_DEFAULT: &str = "api/plugins-default";
+
 /// What api/adapter/component.pin names of the adapter's plugin release:
 /// its tag, its commit, and the sha256 of its release asset and of the
 /// component inside it.
@@ -161,6 +176,41 @@ pub fn release_adapter_plugin(defaults: &[u8], pin: &str) -> Result<String, Stri
     let read = crate::plugin::vetted::parse_defaults(defaults)
         .map_err(|why| format!("the release's default entries do not read: {why}"))?;
     adapter_plugin(&read, &pinned)
+}
+
+/// The hosts of the release's default adapter entry, in the entry's order:
+/// what a caller on the direct path brings to the host it dials (spec
+/// 10.3). A pin, entries or entry that do not read, and an entry that
+/// names no origin, are each an Err naming why.
+pub(crate) fn entry_hosts(defaults: &[u8], pin: &str) -> Result<Vec<String>, String> {
+    let pinned = AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = crate::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+        .map_err(|why| format!("the release's adapter entry is held: {why}"))?;
+    let hosts: Vec<String> = one
+        .entry
+        .origins
+        .iter()
+        .flatten()
+        .map(|origin| origin.host.clone())
+        .collect();
+    if hosts.is_empty() {
+        return Err(format!(
+            "the default adapter entry of {} names no origin",
+            one.plugin
+        ));
+    }
+    Ok(hosts)
+}
+
+/// [`entry_hosts`] over the release's own pin and default entries.
+pub fn release_entry_hosts() -> Result<Vec<String>, String> {
+    entry_hosts(
+        include_bytes!("../../../api/plugins-default"),
+        include_str!("../../../api/adapter/component.pin"),
+    )
 }
 
 /// [`release_adapter_plugin`] over entries and a pin already read.
@@ -2265,5 +2315,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    const SHIPPED_PIN: &str = include_str!("../../../api/adapter/component.pin");
+    const SHIPPED_DEFAULTS: &[u8] = include_bytes!("../../../api/plugins-default");
+
+    /// The hosts a direct path caller brings are the origins of the
+    /// checked entry, in the entry's order: no list written by hand.
+    #[test]
+    fn the_entry_hosts_are_the_origins_of_the_checked_entry() {
+        let hosts = entry_hosts(SHIPPED_DEFAULTS, SHIPPED_PIN)
+            .expect("the release's entry names its origins");
+        let read =
+            crate::plugin::vetted::parse_defaults(SHIPPED_DEFAULTS).expect("the entries read");
+        let pinned = AdapterPin::parse(SHIPPED_PIN).expect("the pin reads");
+        let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+            .expect("the release's default entries name their adapter");
+        let origins = one
+            .entry
+            .origins
+            .clone()
+            .expect("an adapter entry names its origins");
+        let want: Vec<String> = origins.iter().map(|origin| origin.host.clone()).collect();
+        assert_eq!(hosts, want, "the hosts of the entry, in the entry's order");
+    }
+
+    /// An entry that names no origin is an Err saying so: its caller
+    /// says its own line rather than handing out a lender of no hosts.
+    #[test]
+    fn an_entry_that_names_no_origin_is_said() {
+        let mut all: serde_json::Value =
+            serde_json::from_slice(SHIPPED_DEFAULTS).expect("the entries read");
+        // Origins and the git root stand together: the read holds an
+        // entry whose root leaves no origin, so both go.
+        all["entries"][0]["entry"]["origins"] = serde_json::json!([]);
+        all["entries"][0]["entry"]["git_root"] = serde_json::Value::Null;
+        let why = entry_hosts(
+            &serde_json::to_vec(&all).expect("the table writes"),
+            SHIPPED_PIN,
+        )
+        .expect_err("an entry of no origins is no hosts");
+        assert!(why.contains("names no origin"), "{why}");
     }
 }

@@ -14,7 +14,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use tehas_core::testing::{copy_exe, GIT_BIN};
+use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
 
 /// The bare origin: a scratch path that ends in the repository's name, so
 /// the settings' origin check accepts it without a network.
@@ -164,6 +164,31 @@ fn init(w: &World, words: &[&str]) -> Run {
     w.sh(&snippet)
 }
 
+/// The token road answers the factory's git from its kept directories, one
+/// per ask: the clone's read and the push's contents write. The laws of the
+/// one host function (#5560) are tested in ops; here the road must answer
+/// offline, so both directories are planted with a fresh expiry, as `keep`
+/// leaves them.
+fn plant_road(w: &World) {
+    for push in [false, true] {
+        let dir = tehas_core::home::Home::new(&w.home).git_token_dir(push);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "x-access-token\n").unwrap();
+        fs::write(dir.join("token"), "ghs_factory\n").unwrap();
+        fs::write(
+            dir.join("token.expires"),
+            format!("{}\n", tehas_core::time::now() + 3600),
+        )
+        .unwrap();
+        // The keep names this App (the minimal instance's 1) and project.
+        fs::write(dir.join("token.app"), "1 acme/widget\n").unwrap();
+    }
+    // The helper the road asks for before it lends a token.
+    let helper = w.home.join("sandbox/tehas-git-credential");
+    fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    write_exe(helper, "#!/bin/sh\necho helper\n").unwrap();
+}
+
 /// A product on a scratch origin whose path ends in the repository's name,
 /// with these files committed (path=content), and the checkout the settings
 /// expect.
@@ -216,7 +241,16 @@ fn product(w: &World, files: &[&str]) {
         "GIT_COMMITTER_NAME=bot",
         "GIT_COMMITTER_EMAIL=bot@example.invalid",
     ]);
+    // The road's git: the host's own git, with `origin` rewritten to the
+    // scratch origin on the read and the push, the only two such asks.
+    w.stub(
+        GIT_BIN,
+        "a=(\"$@\")\ncase \" $* \" in\n  *\" ls-remote \"*|*\" push \"*)\n    for i in \"${!a[@]}\"; do\n      [ \"${a[$i]}\" = origin ] && a[$i]=\"$SCRATCH_ORIGIN\"\n    done ;;\nesac\nexec \"$REAL_GIT\" \"${a[@]}\"\n",
+    );
+    w.env("SCRATCH_ORIGIN", &origin(w).display().to_string());
+    w.env("REAL_GIT", &real_git());
     w.minimal(&[]);
+    plant_road(w);
 }
 
 /// The lines of a dry run between `header` and the next section.
@@ -650,27 +684,48 @@ fn golden_the_pull_requests_words_and_the_commit() {
 }
 
 #[test]
-fn the_push_asks_gh_for_the_credential_and_no_token_is_on_a_command_line() {
+fn the_push_carries_the_factory_s_own_helper_and_no_token_is_on_a_command_line() {
     let w = world();
     product(&w, &["go.mod=module x"]);
     open_site(&w);
-    let url = origin(&w).display().to_string();
-    g_ok(Some(&widget(&w)), &["config", "remote.origin.url", &url]);
-    w.stub(
-        GIT_BIN,
-        "if [ \"${1-}\" = -C ] && [ \"${3-}\" = -c ]; then printf \"%s\\n\" \"$*\" >>\"$T/calls/push\"; fi; exec \"$REAL_GIT\" \"$@\"",
-    );
-    w.env("REAL_GIT", &real_git());
     let r = init(&w, &[]);
-    let _ = fs::remove_file(w.t().join("bin/git"));
     assert_eq!(r.rc, 0);
+    // The road's git records every call, the push among them.
+    let said = cat(&w, "calls/git");
     has(
-        &cat(&w, "calls/push"),
+        &said,
         &format!(
-            "-c credential.helper= -c credential.helper={} push -q origin tehas/init-product",
-            tehas_core::sandbox::HELPER
+            "-c credential.helper= -c credential.helper=!{}/sandbox/tehas-git-credential https://github.com push -q origin tehas/init-product",
+            w.home.display()
         ),
     );
+    lacks(&said, "ghs_factory");
+}
+
+/// With no upstream named the direct road mints the factory's git from
+/// the App: without its name the run stops at 78 before making anything.
+#[test]
+fn the_direct_run_without_the_app_s_name_is_78_naming_the_setting() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    let keep = |l: &&str| !l.starts_with("TEHAS_ADAPTER_APP_ID");
+    w.instance(&MINIMAL.iter().copied().filter(keep).collect::<Vec<_>>());
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 78);
+    has(&r.out, "TEHAS_ADAPTER_APP_ID is not set");
+}
+
+/// A failed git read is not an absence: the run names the exit and pushes nothing.
+#[test]
+fn a_failed_read_of_origin_names_the_exit_and_pushes_nothing() {
+    let w = world();
+    product(&w, &["go.mod=module x"]);
+    let world = closed_site(&w);
+    fs::remove_dir_all(origin(&w)).unwrap();
+    let r = init(&w, &[]);
+    assert_eq!(r.rc, 1);
+    has(&r.out, "the read of origin failed, git exit 128");
+    asked_nothing(&world);
 }
 
 #[test]

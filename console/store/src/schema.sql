@@ -217,7 +217,10 @@ CREATE TABLE planning (
   turn_rc       INTEGER,
   opened_at     INTEGER NOT NULL,
   ended_at      INTEGER,
-  auto          INTEGER NOT NULL DEFAULT 0
+  auto          INTEGER NOT NULL DEFAULT 0,
+  -- waits (v37) counts the polls a waiting turn has waited on a reading
+  -- of the site; the plan ends the turn once the count reaches its own N.
+  waits         INTEGER NOT NULL DEFAULT 0
 );
 -- text (v2) is the reply the turn answers, as the person wrote it.
 -- millwright (v4) was named fixer; RENAME COLUMN keeps its rows and place.

@@ -5,7 +5,7 @@
 //! no session runs. Where a case reaches no GitHub, the denied recorder of
 //! the PATH names a run of gh and fails it; the cases of the issue's images
 //! read the issue and its label events through the ports' fake, fetch images
-//! through a stub curl, and run the real attachment checker of
+//! over the adapter host's socket, and run the real attachment checker of
 //! console/attach. What the container is given is pinned here as strictly as
 //! the shell pinned it (AGENTS.md rule 4): every mount, every variable and
 //! every option, against the literal of console/cycle/tests/docker_args/.
@@ -130,23 +130,6 @@ const ENV: &[&str] = &[
     "COLORTERM=truecolor",
     "SECRET_THING=leak",
 ];
-
-/// The curl of the image cases: a fetch of an address the case placed in
-/// `$T/fx/net` copies it to the `-o` file and names its type; any other
-/// address ends as curl's 22, for a file that is not there.
-const CURL_NET: &str = r#"out="" url=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) out=$2; shift ;;
-    -H | --max-filesize | --proto | --proto-redir | --max-redirs | --max-time | -w) shift ;;
-    https://*) url=$1 ;;
-  esac
-  shift
-done
-key=$(printf %s "$url" | tr -c "A-Za-z0-9" _)
-[ -f "$T/fx/net/$key" ] || exit 22
-cp "$T/fx/net/$key" "$out"
-printf application/octet-stream"#;
 
 /// As `docker`, but one call only, and it says whether its fd 9 is open: the
 /// lock of the session must not reach docker.
@@ -644,9 +627,9 @@ exit $?"#,
 
     /// The host an issue's images are read on: the instance gives images and
     /// names one of its own, the ports' fake answers the reads of issue 7
-    /// (the case seeds it with `issue_is` and `labelled_by`), curl serves
-    /// `$T/fx/net`, and the attachment checker is installed. No gh stands:
-    /// the denied recorder of the PATH records any run of it.
+    /// (the case seeds it with `issue_is` and `labelled_by`), and the
+    /// attachment checker is installed. No gh stands: the denied recorder of
+    /// the PATH records any run of it.
     fn attach_on(&self) {
         self.again();
         self.slice_good();
@@ -662,7 +645,6 @@ exit $?"#,
         let _ = fs::remove_dir_all(self.devs.join("main.images"));
         let _ = fs::remove_file(self.devs.join("main.author"));
         self.w.stub(DOCKER_BIN, &docker());
-        self.w.stub("curl", CURL_NET);
         self.attach_home();
         self.env(&["GH_TOKEN=test-token"]);
         self.w.minimal(&[
@@ -683,15 +665,16 @@ exit $?"#,
         write(self.w.at().state(State::AccountIds), &v.concat());
     }
 
-    /// The image at `link`, as the curl stub will serve it.
+    /// The image at `link`: the site's store is taught to hold it under the
+    /// link for the served fetch that crosses the sockets.
     fn net(&self, link: &str, bytes: &[u8]) {
-        let key: String = link
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let p = self.t().join(format!("fx/net/{key}"));
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, bytes).unwrap();
+        self.w.site_net(link, bytes);
+    }
+
+    /// The fetch of `link` ends with the host's word: the store cannot
+    /// hand that file out, and the start that asked for it is held.
+    fn net_gone(&self, link: &str) {
+        self.w.site_net_gone(link);
     }
 
     /// Issue 7's text, and who wrote it: as the site holds it, the read
@@ -1673,12 +1656,16 @@ fn an_image_that_cannot_be_fetched_starts_no_session() {
     let d = Dev::new("image-gone");
     d.attach_on();
     d.issue_is(&format!("Look ![shot]({ASSETS}/9999)"), "OWNER");
+    d.net_gone(&format!("{ASSETS}/9999"));
     let r = d.dev(&["--issue", "7"]);
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(d.containers(), 0);
     has(
         &r.out,
-        &format!("tehas dev: {ASSETS}/9999 could not be fetched, not starting a session"),
+        &format!(
+            "tehas dev: {ASSETS}/9999 could not be fetched: the site could not be reached, \
+             not starting a session"
+        ),
     );
     assert!(!d.images_dir().exists());
 }
@@ -1688,10 +1675,17 @@ fn an_issue_on_an_instance_that_gives_no_images_starts_nothing() {
     let d = Dev::new("no-images-instance");
     d.attach_on();
     d.w.minimal(&[]);
+    d.w.site_beside_gh();
     let r = d.dev(&["--issue", "7"]);
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(d.containers(), 0);
-    assert_eq!(d.w.calls("curl"), "");
+    assert_eq!(
+        d.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "the instance that gives no images asks the site for no file"
+    );
 }
 
 #[test]
@@ -1702,11 +1696,18 @@ fn a_fault_stops_before_github_is_called_and_before_anything_is_written() {
     fn nothing_fetched(d: &Dev, r: &Run, rc: i32) {
         assert_eq!(r.rc, rc, "{}", r.out);
         assert_eq!(d.containers(), 0);
-        assert_eq!(d.w.calls("curl"), "");
+        assert_eq!(
+            d.w.site_calls(tehas_ports::fake::Op::Blueprints(
+                tehas_ports::fake::BlueprintsOp::Fetch
+            )),
+            0,
+            "the fault that speaks before GitHub asks the site for nothing"
+        );
         assert_eq!(d.devs_with(".images"), Vec::<String>::new());
     }
     let d = Dev::new("fault-before-github");
     d.attach_on();
+    d.w.site_beside_gh();
     d.slice_show(&[
         "FragmentPath=",
         "ActiveState=inactive",
@@ -2418,4 +2419,769 @@ fn a_marker_that_is_not_a_regular_file_is_not_taken_and_not_followed() {
     assert_eq!(read(d.devs.join("p-rex/mine.txt")), "mine\n");
     assert!(d.devs.join("p-rex.disposable").is_dir());
     assert_eq!(d.containers(), 0);
+}
+
+/// The premise of the person's credential, proven over the shipped files
+/// alone before any of this head's code: the only row for `GET /user` in
+/// `api/plugins-default` carries the credential taken and stands under the
+/// credential port's own method, and its entry speaks its provider's name
+/// by its own label. A brought token is asked about with `identity.me` on
+/// a handle opened as the person, so the question crosses the served
+/// socket's table, the entry of the opened person and the person's law to
+/// the site's wire, and the token's bytes reach no line a person reads.
+/// Red while the verb stands down.
+#[test]
+fn a_lent_person_token_reaches_the_wire_through_the_shipped_files() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/plugins-default");
+    let bytes = fs::read(&path).expect("the release ships its default entries");
+    let defaults = tehas_core::plugin::vetted::parse_defaults(&bytes)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let github = defaults
+        .entries
+        .iter()
+        .find(|d| d.plugin == "github")
+        .expect("the defaults hold the github entry");
+    assert_eq!(
+        github.entry.label.as_deref(),
+        Some("GitHub"),
+        "the entry names its provider by its own label"
+    );
+    let reach = github
+        .entry
+        .reach
+        .as_ref()
+        .expect("the entry carries its reach");
+    let user: Vec<_> = reach
+        .exact
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == "/user")
+        .collect();
+    assert_eq!(user.len(), 1, "the only row for GET /user");
+    assert_eq!(
+        user[0].credential,
+        tehas_ports::reach::Class::Taken,
+        "its credential is the one taken from the answer"
+    );
+    assert_eq!(
+        user[0].methods,
+        ["credentials.signed_in"],
+        "and it stands under the credential port alone"
+    );
+
+    const TOKEN: &str = "ghu_proof0000000000000";
+    let d = Dev::new("token-proof");
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    d.w.serve(world.clone());
+    // A token is kept only while a session of its login runs: one stands,
+    // its lock held by another process.
+    let _held = d.open_as("alice");
+    let cmd = d.t().join("tree/bin/tehas");
+    let r = d.w.sh(&format!(
+        "printf '%s\\n' {} | {} dev token alice",
+        quote(TOKEN),
+        cmd.display()
+    ));
+    assert_eq!(read(d.t().join("denied")), "", "{}", r.out);
+    assert_eq!(r.rc, 0, "the kept token answers the law: {}", r.out);
+    lacks(&r.out, TOKEN);
+    assert!(
+        world.sent_by(&tehas_ports::Actor::Person(tehas_ports::PersonKey::new(
+            "alice"
+        ))) >= 1,
+        "the question of whose the token is went over the wire as the person"
+    );
+    let kept = d.handed("alice").join("token");
+    assert_eq!(
+        read(&kept),
+        format!("{TOKEN}\n"),
+        "kept in the one place, the folder the container has mounted"
+    );
+}
+
+/// The part of the proof that must not wait for the verb: the crossing of
+/// a brought token over the served fake world, with no command of the
+/// console in the way. A handle is opened as the person on the served
+/// console socket the way the landed credential work opens one, `me` of
+/// the identity port is asked with the brought token, and the answer says
+/// whose it is. The caller lends no factory token, the request reaches
+/// the world as the person's and nothing else's, and the token's bytes
+/// stand in no line. Red while the table, the entry or the gate refuses
+/// the crossing.
+#[test]
+fn the_brought_token_crosses_the_served_socket_as_the_person() {
+    use tehas_adapter_api::serve::Served;
+    use tehas_adapter_api::site::{AdapterSite, Lender};
+    use tehas_ports::{AccountId, Actor, At, Caller, PersonKey, PersonToken, Secret, Site, Token};
+
+    const TOKEN: &str = "ghu_brought00000000000";
+
+    /// The caller's desk of the law: it lends no factory token, and the
+    /// brought one for alice alone, which is what a handle opened as that
+    /// person asks with.
+    struct Brought {
+        token: Token,
+    }
+
+    impl Lender for Brought {
+        fn lend(&self) -> Option<Token> {
+            None
+        }
+
+        fn person(&self, key: &PersonKey) -> Option<PersonToken> {
+            (key.as_str() == "alice")
+                .then(|| PersonToken::new(self.token.clone(), AccountId::new("77")))
+        }
+    }
+
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    let served = Served::temp(std::sync::Arc::new(tehas_ports::fake::FakeSite::new(
+        &world,
+    )))
+    .expect("the sockets bind");
+    let site = AdapterSite::connect_lending(
+        served.dir(),
+        tehas_adapter_api::sockets::Socket::Console,
+        Ok(None),
+        std::sync::Arc::new(Brought {
+            token: Token::new(Secret::new(TOKEN), At::new(tehas_core::time::now() + 3600)),
+        }),
+    )
+    .expect("the served host answers its socket");
+    let mut identity = site
+        .identity(
+            &Actor::Person(PersonKey::new("alice")),
+            Caller::new("dev.token"),
+        )
+        .expect("a person's handle opens on the identity port");
+    let account = identity.me().expect("the answer says whose the token is");
+    assert_eq!(
+        account.login.as_str(),
+        "alice",
+        "the answer names the person the token was brought for"
+    );
+    let by = Actor::Person(PersonKey::new("alice"));
+    assert!(
+        world.sent_by(&by) >= 1,
+        "the question of whose the token is went over the wire as the person"
+    );
+    assert_eq!(
+        world.sent(),
+        world.sent_by(&by),
+        "no request of the factory's own went with it"
+    );
+    lacks(&format!("{account:?}"), TOKEN);
+    lacks(&world.held(), TOKEN);
+}
+
+// --- A session that acts as its caller (--login) -----------------------------
+
+fn mode_of(p: &Path) -> u32 {
+    fs::symlink_metadata(p).unwrap().mode() & 0o777
+}
+
+impl Dev {
+    /// The one place of `login`'s token: the folder the session's container
+    /// has mounted and the record of its caller's token.
+    fn handed(&self, login: &str) -> PathBuf {
+        self.w.at().login_token_dir(login)
+    }
+
+    /// The lock a session that acts as `login` holds.
+    fn login_lock(&self, login: &str) -> PathBuf {
+        self.w
+            .at()
+            .token_dir(TokenDir::Logins)
+            .join(format!("{login}.lock"))
+    }
+
+    /// The lock of the login's writes, which every hand takes.
+    fn write_lock(&self, login: &str) -> PathBuf {
+        self.w
+            .at()
+            .token_dir(TokenDir::Logins)
+            .join(format!("{login}.write.lock"))
+    }
+
+    /// The caller writes `token` for `login`, as the factory's user, on
+    /// standard input: the console's own verb, as the caller types it.
+    fn give(&self, login: &str, token: &str) -> Run {
+        let console = self.t().join("tree/libexec/console");
+        self.w.sh(&format!(
+            "printf '%s\\n' {} | {} dev token {}",
+            quote(token),
+            console.display(),
+            quote(login)
+        ))
+    }
+
+    /// A session that acts as `login` stands: its session lock is held by
+    /// another process, which is all that says a session of the login runs.
+    fn open_as(&self, login: &str) -> Holder {
+        hold(&self.login_lock(login))
+    }
+
+    /// tehas dev of the session `name` with these words as a host runs it,
+    /// and its caller giving the first token for `login` once the session
+    /// of the login waits on one: the sign is the one place standing empty,
+    /// which the start makes under the lock of the writes just before it
+    /// waits. The watcher never flocks the login's lock to look: a
+    /// momentary hold of its own, or the start's sweep holding it, would
+    /// answer for a session that does not wait. The giving asks again until
+    /// one is kept or the command has ended. What the giving printed is
+    /// `calls/give.out`, its status `calls/give.rc`; the command's own
+    /// status is `calls/dev.rc`.
+    fn dev_giving(&self, words: &[&str], login: &str, token: &str) -> Run {
+        let dir = quote(&self.handed(login).display().to_string());
+        let console = self.t().join("tree/libexec/console");
+        let giving = format!(
+            "printf '%s\\n' {} | '{}' dev token {} >\"$T/calls/give.out\" 2>&1; echo $? >\"$T/calls/give.rc\"",
+            quote(token),
+            console.display(),
+            quote(login)
+        );
+        let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
+        let cmd = self.t().join("tree/bin/tehas");
+        let r = self.w.sh(&format!(
+            "rm -f \"$T/calls/give.rc\" \"$T/calls/dev.rc\"\n\
+             ( i=0; while [ $i -lt 7500 ]; do \
+               if [ -d {dir} ] && [ ! -e {dir}/token ]; then \
+                 k=0; while [ $k -lt 200 ]; do {giving}; \
+                   [ \"$(cat \"$T/calls/give.rc\")\" = 0 ] && break; \
+                   [ -e \"$T/calls/dev.rc\" ] && break; sleep 0.05; k=$((k+1)); done; \
+                 break; \
+               fi; sleep 0.02; i=$((i+1)); \
+             done ) </dev/null >/dev/null 2>&1 &\n\
+             {{ {} dev {}; echo $? >\"$T/calls/dev.rc\"; }}\n\
+             rc=$(cat \"$T/calls/dev.rc\")\nwait\nexit $rc",
+            cmd.display(),
+            words.join(" ")
+        ));
+        assert_eq!(read(self.t().join("denied")), "", "{}", r.out);
+        r
+    }
+}
+
+fn person(login: &str) -> tehas_ports::Actor {
+    tehas_ports::Actor::Person(tehas_ports::PersonKey::new(login))
+}
+
+/// A token of the shapes the shipped entry names: ghu_ and word after it.
+const T_KEEP: &str = "ghu_while000000000000";
+const T_KEEP2: &str = "ghu_whilst00000000000";
+const T_TAKEN: &str = "ghu_notake00000000000";
+const T_ALONE: &str = "ghu_planted0000000000";
+const T_STALE: &str = "ghu_staleleft00000000";
+const T_FRESH: &str = "ghu_freshgive00000000";
+const T_FIRST: &str = "ghu_firstwrite0000000";
+const T_SECOND: &str = "ghu_secondwrit000000";
+const T_LATER: &str = "ghu_latergive0000000";
+
+#[test]
+fn a_callers_token_is_kept_only_while_a_session_of_its_login_runs() {
+    let d = Dev::new("caller-keep");
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    let _s = d.w.serve(world.clone());
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // No session of the login runs: the token has nowhere to be kept. The
+    // person reads that none runs, the exit is 3, and no file stands
+    // anywhere under dev/ or in the login's folder.
+    let r = d.give("alice", T_KEEP);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "no session of alice runs");
+    lacks(&r.out, T_KEEP);
+    assert!(
+        !d.devs.exists() || under(&d.devs) == 0,
+        "nothing under dev/"
+    );
+    assert!(!d.handed("alice").exists());
+    assert_eq!(
+        world.sent_by(&person("alice")),
+        0,
+        "no question is asked for a token nowhere to be kept"
+    );
+    // A session of the login runs: the same files stand in the one
+    // place, the directory the container reads, with the modes the mount
+    // needs.
+    let held = d.open_as("alice");
+    let r = d.give("alice", T_KEEP);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, T_KEEP);
+    assert_eq!(read(d.handed("alice").join("token")), format!("{T_KEEP}\n"));
+    assert!(d.handed("alice").join("token.expires").is_file());
+    assert_eq!(mode_of(&d.handed("alice").join("token")), 0o600);
+    assert_eq!(mode_of(&d.handed("alice")), 0o700);
+    drop(held);
+    // A whole session of the login, started by the command itself and
+    // ended: its end takes the token with it, the one place gone.
+    let r = d.dev_giving(&["--disposable", "--login", "alice"], "alice", T_KEEP2);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, T_KEEP2);
+    lacks(&read(d.t().join("calls/give.out")), T_KEEP2);
+    has(
+        &r.out,
+        "acts on GitHub as alice, with the token its caller keeps fresh",
+    );
+    has(&r.out, "removed the token of alice");
+    assert_eq!(d.containers(), 1);
+    assert_eq!(
+        d.exactly(&format!(
+            "{}:/run/tehas/github:ro",
+            d.handed("alice").display()
+        )),
+        1
+    );
+    assert!(!d.handed("alice").exists());
+    assert!(
+        world.sent_by(&person("alice")) >= 1,
+        "whose the token is went over the wire as the person"
+    );
+}
+
+#[test]
+fn a_token_the_provider_does_not_take_as_the_logins_is_not_kept() {
+    // The world answers nothing to the person's handle: no token kept.
+    // A session of the login runs in every case, so the refusal is the
+    // provider's, not the absence of a session to keep it for.
+    let d = Dev::new("not-taken");
+    let _s = d.w.serve(tehas_ports::fake::World::same_item());
+    let _held = d.open_as("alice");
+    let r = d.give("alice", T_TAKEN);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "does not take the token given for alice");
+    lacks(&r.out, T_TAKEN);
+    assert!(!d.handed("alice").exists());
+    // The answer says the token is another's.
+    let d = Dev::new("other-owner");
+    let _s =
+        d.w.serve(tehas_ports::fake::World::same_item().person("alice", "bob"));
+    let _held = d.open_as("alice");
+    let r = d.give("alice", T_TAKEN);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "the token is bob's, not alice's");
+    lacks(&r.out, T_TAKEN);
+    assert!(!d.handed("alice").exists());
+    // A world that cannot be reached is no refusal of the token: 1, and
+    // nothing is read from it. No served socket stands where the table
+    // says one, so the question itself cannot go.
+    let d = Dev::new("unaskable");
+    let _held = d.open_as("alice");
+    let r = d.give("alice", T_TAKEN);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "could not be asked whose the token is");
+    lacks(&r.out, T_TAKEN);
+    assert!(!d.handed("alice").exists());
+}
+
+#[test]
+fn a_session_with_a_login_reads_its_callers_token_from_its_directory_alone() {
+    let d = Dev::new("reads-alone");
+    let _s =
+        d.w.serve(tehas_ports::fake::World::same_item().person("alice", "alice"));
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "0");
+    // A token stands in the login's folder before the session is made:
+    // the session starts its one place empty, reads nothing there, and
+    // ends with nothing. The planted bytes reach no line and stay nowhere.
+    fs::create_dir_all(d.handed("alice")).unwrap();
+    write(d.handed("alice").join("token"), &format!("{T_ALONE}\n"));
+    write(d.handed("alice").join("token.expires"), "4102444800\n");
+    let r = d.dev(&["--disposable", "--login", "alice"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "no token of alice was given within 0 seconds");
+    lacks(&r.out, T_ALONE);
+    assert_eq!(d.containers(), 0);
+    assert!(!d.handed("alice").join("token").exists());
+}
+
+#[test]
+fn a_session_with_a_login_needs_disposable_and_its_callers_token_in_time() {
+    let d = Dev::new("login-check");
+    let _s =
+        d.w.serve(tehas_ports::fake::World::same_item().person("alice", "alice"));
+    // --login without --disposable: refused, nothing made.
+    let r = d.dev(&["--login", "alice"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "--login needs --disposable");
+    assert_eq!(d.containers(), 0);
+    assert!(!d.devs.exists());
+    // And no token within the wait: no container, the wait said first.
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "0");
+    let r = d.dev(&["--disposable", "--login", "alice"]);
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "waiting up to 0 seconds for the token of alice");
+    has(&r.out, "no token of alice was given within 0 seconds");
+    assert_eq!(d.containers(), 0);
+}
+
+#[test]
+fn a_second_session_acting_as_a_login_is_refused_while_one_is_open() {
+    let d = Dev::new("second-session");
+    let _s =
+        d.w.serve(tehas_ports::fake::World::same_item().person("alice", "alice"));
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    let held = d.open_as("alice");
+    let r = d.dev(&["--disposable", "--login", "alice"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "a session that acts as alice is open, not starting another",
+    );
+    assert_eq!(d.containers(), 0);
+    assert!(!d.handed("alice").exists());
+    drop(held);
+    // The login's lock given back, the session opens.
+    let r = d.dev_giving(&["--disposable", "--login", "alice"], "alice", T_KEEP);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+}
+
+#[test]
+fn a_session_with_a_login_first_removes_what_sessions_killed_before_their_end_left() {
+    let d = Dev::new("killed-left");
+    let _s =
+        d.w.serve(tehas_ports::fake::World::same_item().person("alice", "alice"));
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // What a session killed before its end left in the one place: the
+    // login's folder with its token, no one holding the login's lock.
+    fs::create_dir_all(d.handed("alice")).unwrap();
+    write(d.handed("alice").join("token"), &format!("{T_STALE}\n"));
+    let r = d.dev_giving(&["--disposable", "--login", "alice"], "alice", T_FRESH);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "a caller's token no session holds");
+    has(&r.out, &d.handed("alice").display().to_string());
+    lacks(&r.out, T_STALE);
+    // The given token stands while the session runs, and none of the
+    // stale bytes stayed anywhere.
+    assert_eq!(read(d.t().join("calls/give.rc")).trim(), "0");
+    assert_eq!(d.containers(), 1);
+    assert!(!d.handed("alice").exists());
+}
+
+#[test]
+fn of_two_writers_neither_takes_the_others_question_for_a_session() {
+    let d = Dev::new("two-writers");
+    let world = tehas_ports::fake::World::same_item()
+        .person("alice", "alice")
+        .person("bob", "bob");
+    let _s = d.w.serve(world.clone());
+    // Only alice has a session open. Both writers write at once, each
+    // asking its own question under the lock of its own login's writes.
+    let held = d.open_as("alice");
+    let console = d.t().join("tree/libexec/console");
+    let one = format!(
+        "( printf '%s\\n' {} | '{}' dev token alice >\"$T/calls/a.out\" 2>&1; echo $? >\"$T/calls/a.rc\" ) &",
+        quote(T_FIRST),
+        console.display()
+    );
+    let two = format!(
+        "( printf '%s\\n' {} | '{}' dev token bob >\"$T/calls/b.out\" 2>&1; echo $? >\"$T/calls/b.rc\" ) &",
+        quote(T_SECOND),
+        console.display()
+    );
+    let r = d.w.sh(&format!("{one} {two} wait\ntrue"));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/a.rc")).trim(), "0");
+    assert_eq!(read(d.t().join("calls/b.rc")).trim(), "3");
+    lacks(&read(d.t().join("calls/a.out")), T_FIRST);
+    lacks(&read(d.t().join("calls/b.out")), T_SECOND);
+    has(&read(d.t().join("calls/b.out")), "no session of bob runs");
+    // Alice's writer asked about its token, as its own person; bob's ends
+    // before any question, his having no session to keep it for.
+    assert_eq!(world.sent_by(&person("alice")), 1);
+    assert_eq!(world.sent_by(&person("bob")), 0);
+    // Alice's stands in the one place, where its session and its
+    // container read the same files; bob's is kept nowhere: no writer
+    // took the other's question for a session, and none kept for a
+    // session that does not run.
+    assert_eq!(
+        read(d.handed("alice").join("token")),
+        format!("{T_FIRST}\n")
+    );
+    assert!(!d.handed("bob").exists());
+    drop(held);
+}
+
+/// A line shorter than a token shape must be refused as no token, never
+/// crash the console: the rest of a line is taken only where the prefix
+/// matches. Across the shapes the release ships, the first characters of
+/// each prefix and the empty line all answer 64 with the provider's words,
+/// and no line says `panicked`.
+#[test]
+fn a_line_shorter_than_a_token_shape_is_refused_never_a_panic() {
+    let d = Dev::new("short-shape");
+    let _s =
+        d.w.serve(tehas_ports::fake::World::same_item().person("alice", "alice"));
+    // A session of the login runs, so the refusal is the shape's, not the
+    // absence of a session.
+    let held = d.open_as("alice");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/plugins-default");
+    let bytes = fs::read(&path).expect("the release ships its default entries");
+    let defaults = tehas_core::plugin::vetted::parse_defaults(&bytes)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let github = defaults
+        .entries
+        .iter()
+        .find(|d| d.plugin == "github")
+        .expect("the defaults hold the github entry");
+    let shapes = github
+        .entry
+        .token_shapes
+        .clone()
+        .expect("the entry speaks its token shapes");
+    assert!(!shapes.is_empty());
+    // Shorter than every prefix, and one byte shy of each of them.
+    let shortest = shapes.iter().map(|s| s.prefix.len()).min().unwrap();
+    let mut lines: Vec<String> = (1..shortest).map(|n| "g".repeat(n)).collect();
+    lines.extend(
+        shapes
+            .iter()
+            .map(|s| s.prefix[..s.prefix.len() - 1].to_string()),
+    );
+    for line in lines {
+        let r = d.give("alice", &line);
+        assert_eq!(r.rc, 64, "{line:?}: {}", r.out);
+        has(&r.out, "not a GitHub token");
+        assert!(!r.out.contains("panicked"), "{line:?}: {}", r.out);
+    }
+    // The empty line: the same refusal of no token, and no panic.
+    let r = d.give("alice", "");
+    assert_eq!(r.rc, 64, "{}", r.out);
+    has(&r.out, "no token on standard input");
+    assert!(!r.out.contains("panicked"), "{}", r.out);
+    assert!(!d.handed("alice").join("token").exists());
+    drop(held);
+}
+
+/// A token given while no session of its login runs is kept nowhere: the
+/// person reads that none runs, the exit is 3 (the token with nowhere to
+/// be kept), and no file stands anywhere under `dev/` or in the login's
+/// folder. The provider is never asked for a token that has nowhere to go.
+#[test]
+fn a_token_given_with_no_session_running_keeps_nothing_anywhere() {
+    let d = Dev::new("no-session-keeps");
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    let _s = d.w.serve(world.clone());
+    let r = d.give("alice", T_KEEP);
+    assert_eq!(r.rc, 3, "{}", r.out);
+    has(&r.out, "no session of alice runs");
+    lacks(&r.out, T_KEEP);
+    assert!(
+        !d.devs.exists() || under(&d.devs) == 0,
+        "no file anywhere under dev/"
+    );
+    assert!(!d.handed("alice").join("token").exists());
+    assert_eq!(
+        world.sent_by(&person("alice")),
+        0,
+        "no question goes to the provider for a token nowhere to be kept"
+    );
+    // The person's line names no session: with one running, the same
+    // token is kept in the login's folder.
+    let held = d.open_as("alice");
+    let r = d.give("alice", T_KEEP);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.handed("alice").join("token")), format!("{T_KEEP}\n"));
+    drop(held);
+}
+
+/// A session that ends after its caller's token was read and before the
+/// keep answers: the give ends 3 with the person's word, and no token
+/// file stands in the dead session's folder. The session is asked again
+/// under the lock of the writes, and the keep obeys that second answer.
+#[test]
+fn a_session_that_ends_before_the_keep_leaves_no_token_in_its_folder() {
+    let d = Dev::new("ends-before-keep");
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    let _s = d.w.serve(world.clone());
+    // The session of alice stands: its lock held by another process, the
+    // login's folder made as its session makes it before the first token.
+    let held = d.open_as("alice");
+    fs::create_dir_all(d.handed("alice")).unwrap();
+    let spid = held.pid;
+    let console = d.t().join("tree/libexec/console");
+    let wlock = quote(&d.write_lock("alice").display().to_string());
+    // The give starts and stops at its standard input; while it waits
+    // there, the lock of alice's writes is taken, the session is killed
+    // outright, and only then the token is given: the give reads it, asks
+    // the provider, and then comes for a lock its dead session was
+    // holding when it asked the first time.
+    // A spare writer holds the pipe open so the give can start and ask
+    // its first question while the session stands: the console blocks at
+    // its standard input, not at opening it. When the token is finally
+    // given, the spare goes too and the read sees its end.
+    let r = d.w.sh(&format!(
+        "mkfifo \"$T/fifo\"\n\
+         ( exec 7>\"$T/fifo\"; exec sleep 60 ) &\n\
+         wp=$!\n\
+         '{}' dev token alice <\"$T/fifo\" >\"$T/calls/give.out\" 2>&1 &\n\
+         gp=$!\n\
+         sleep 2\n\
+         ( exec 8>{wlock}; flock 8\n\
+           kill -9 {spid}\n\
+           printf '%s\\n' {} >\"$T/fifo\"\n\
+           kill -9 $wp\n\
+           sleep 1 ) &\n\
+         wait $gp; rc=$?\n\
+         printf '%s\\n' $rc >\"$T/calls/give.rc\"\n\
+         true",
+        console.display(),
+        quote(T_KEEP)
+    ));
+    assert_eq!(read(d.t().join("denied")), "", "{}", r.out);
+    assert_eq!(read(d.t().join("calls/give.rc")).trim(), "3");
+    let out = read(d.t().join("calls/give.out"));
+    has(&out, "no session of alice runs");
+    lacks(&out, T_KEEP);
+    assert!(
+        world.sent_by(&person("alice")) >= 1,
+        "the token was read and the provider asked before the end"
+    );
+    assert!(
+        !d.handed("alice").join("token").exists(),
+        "the dead session's folder holds no token"
+    );
+    drop(held);
+}
+
+/// A session killed outright under name a left its login's folder in the
+/// one place, its token standing where no session reads it; the live
+/// session of alice runs under name b. The start removes what the killed
+/// one left, so the dead name cannot shadow the live one and leave it
+/// waiting without a token: the give goes to b and reaches its container.
+#[test]
+fn a_killed_session_under_another_name_does_not_shadow_the_live_one() {
+    let d = Dev::new("dead-name-shadow");
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    let _s = d.w.serve(world.clone());
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "6");
+    // Killed outright under name a: its state on the host and its login's
+    // folder in the one place, no one holding the login's lock.
+    fs::create_dir_all(d.devs.join("a.state")).unwrap();
+    fs::create_dir_all(d.handed("alice")).unwrap();
+    write(d.handed("alice").join("token"), &format!("{T_STALE}\n"));
+    let r = d.dev_giving(&["b", "--disposable", "--login", "alice"], "alice", T_FRESH);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(read(d.t().join("calls/give.rc")).trim(), "0");
+    let gave = read(d.t().join("calls/give.out"));
+    lacks(&gave, T_FRESH);
+    lacks(&gave, T_STALE);
+    lacks(&gave, "a.state");
+    has(&gave, &d.handed("alice").display().to_string());
+    // The kept line names the one place, and the stale folder went with
+    // the start.
+    has(&r.out, "a caller's token no session holds");
+    lacks(&r.out, T_STALE);
+    assert!(!d.handed("alice").join("token").exists());
+    // The live session got its token and reached its container.
+    assert_eq!(d.containers(), 1);
+    assert_eq!(
+        d.exactly(&format!(
+            "{}:/run/tehas/github:ro",
+            d.handed("alice").display()
+        )),
+        1
+    );
+}
+
+/// A start of the command's own, with the stub container standing: the
+/// caller's first token let the session through to its container, and a
+/// SECOND give while that container runs ends 0 with the new token in the
+/// folder the container has mounted. The session is started as the
+/// command starts one, not made by hand beside a held lock: what tells a
+/// give where the session waits belongs to the start, and a start that
+/// loses it leaves the container alone with its first token while every
+/// later give reads that no session runs.
+#[test]
+fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_folder() {
+    let d = Dev::new("second-give");
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    let _s = d.w.serve(world.clone());
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "8");
+    // The stub container records its words and stands until the case lets
+    // it go: the session is truly running when the second give comes. The
+    // helper question of the start answers at once, as in every stub.
+    d.w.stub(
+        DOCKER_BIN,
+        &format!(
+            "{}\nwhile [ ! -e \"$T/fx/letgo\" ]; do sleep 0.05; done",
+            docker()
+        ),
+    );
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    // The session of the command itself, and its caller giving the first
+    // token once the session of the login waits on one: the sign is the
+    // one place standing empty, which the start makes under the lock of
+    // the writes just before it waits. The watcher never flocks the
+    // login's lock to look: a momentary hold of its own, or the start's
+    // sweep holding it, would answer for a session that does not wait.
+    let dir = quote(&d.handed("alice").display().to_string());
+    let console = d.t().join("tree/libexec/console");
+    let cmd = d.t().join("tree/bin/tehas");
+    let giving = format!(
+        "printf '%s\\n' {} | '{}' dev token alice >\"$T/calls/give.out\" 2>&1; echo $? >\"$T/calls/give.rc\"",
+        quote(T_FIRST),
+        console.display()
+    );
+    let r = d.w.sh(&format!(
+        "rm -f \"$T/calls/give.rc\"\n\
+         ( i=0; while [ $i -lt 7500 ]; do \
+           if [ -d {dir} ] && [ ! -e {dir}/token ]; then \
+             k=0; while [ $k -lt 200 ]; do {giving}; \
+               [ \"$(cat \"$T/calls/give.rc\")\" = 0 ] && break; sleep 0.05; k=$((k+1)); done; \
+             break; \
+           fi; sleep 0.02; i=$((i+1)); \
+         done ) </dev/null >/dev/null 2>&1 &\n\
+         {{ '{}' dev main --disposable --login alice; \
+            echo $? >\"$T/calls/dev.rc\"; }} \
+            </dev/null >\"$T/calls/dev.out\" 2>&1 &\n\
+         n=0; while [ $n -lt 7500 ]; do \
+           grep -qs -- '/run/tehas/github' \"$T\"/calls/docker.args.* && \
+             [ \"$(cat \"$T/calls/give.rc\" 2>/dev/null)\" = 0 ] && break; \
+           sleep 0.02; n=$((n+1)); \
+         done; \
+         grep -qs -- '/run/tehas/github' \"$T\"/calls/docker.args.*",
+        cmd.display()
+    ));
+    assert_eq!(r.rc, 0, "the container never stood: {}", r.out);
+    assert_eq!(read(d.t().join("calls/give.rc")).trim(), "0", "first give");
+    let mount = format!("{}:/run/tehas/github:ro", d.handed("alice").display());
+    assert_eq!(d.exactly(&mount), 1, "the one place is the mount source");
+    // The container runs and the session of the login holds its lock: the
+    // second give comes now, from the caller, and must be kept.
+    let r2 = d.give("alice", T_LATER);
+    assert_eq!(
+        r2.rc, 0,
+        "the second give reaches the running session: {}",
+        r2.out
+    );
+    lacks(&r2.out, T_LATER);
+    assert_eq!(
+        read(d.handed("alice").join("token")),
+        format!("{T_LATER}\n"),
+        "the new token stands in the folder the container has mounted"
+    );
+    assert!(d.handed("alice").join("token.expires").is_file());
+    // Let the container go: the session ends and the end takes the token.
+    write(d.t().join("fx/letgo"), "go\n");
+    let mut ended = false;
+    for _ in 0..300 {
+        if d.t().join("calls/dev.rc").is_file() {
+            ended = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        ended,
+        "the session did not end when its container was let go"
+    );
+    assert_eq!(read(d.t().join("calls/dev.rc")).trim(), "0");
+    assert!(!d.handed("alice").join("token").exists());
+    has(
+        &read(d.t().join("calls/dev.out")),
+        "removed the token of alice",
+    );
+    assert!(
+        world.sent_by(&person("alice")) >= 2,
+        "both gives asked whose the token is, as the person"
+    );
 }
