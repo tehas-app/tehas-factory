@@ -10,10 +10,13 @@
 - The host ends a cycle's issue write before the container stops waiting for
   it. When it is not known whether the write was made, the answer says so and
   asks the agent to read the issue first.
-- The stop of a cycle ends within about 282 seconds also when docker and GitHub
-  hang at once, inside the 300 seconds systemd gives it. It could take longer,
-  and the cycle was then killed without its report. One case can still pass the
-  300 seconds: docker hangs, and it was already pausing or resuming the
-  container when the stop came.
+- The stop of a cycle whose container runs ends within about 282 seconds also
+  when docker and GitHub hang at once, inside the 300 seconds systemd gives it.
+  It could take longer, and the cycle was then killed without its report. Two
+  stops can still pass the 300 seconds: one during the start of a cycle, which
+  waits for the step it is in, such as the product's install, and one that comes
+  while docker hangs in a pause or a resume of the container.
+- The calls to GitHub in the report of a stopped cycle share 80 seconds. Each
+  one after that has 2 seconds.
 - The adapter host leaves one line on its log when it refuses an App or token
-  call by itself, without asking its upstream.
+  call for its scope or its project by itself, without asking its upstream.
