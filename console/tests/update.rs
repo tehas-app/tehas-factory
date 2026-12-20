@@ -1814,13 +1814,16 @@ fn release_arch() -> Option<&'static str> {
 /// MINIMAL, the release line, the release repository read, and `extra`:
 /// the instance of a host that updates from releases. The update loads the
 /// settings over the process environment, so a release read sees what the
-/// instance names and nothing the run's own environment added.
+/// instance names and nothing the run's own environment added. The App is
+/// not installed on the repository, so the read goes out as nobody, as
+/// the home's token command says (#5622).
 fn instance_from_release(h: &mut Host, extra: &[&str]) {
     let mut lines = MINIMAL.to_vec();
     lines.push("TEHAS_UPDATE_FROM=release");
     lines.push("TEHAS_RELEASE_REPO=acme/widget");
     lines.extend(extra);
     h.instance_with(&lines);
+    h.stand_token_command(ReleaseToken::NotInstalled);
 }
 
 /// A home running the release `tag`: its tree beside the others, current
@@ -2189,21 +2192,21 @@ fn a_release_repository_that_is_not_public_changes_nothing_and_says_why() {
             &r.out,
             "could not list the releases of acme/widget: not found, or not visible to this actor",
         );
-        // Both readings of the one answer, and neither as the known one.
+        // Both readings of the one answer, and the cures named (#5622).
         has(
             &r.out,
-            "there is no public repository acme/widget: the name is wrong, or the repository is private",
+            "there is no release to read from acme/widget: the name is wrong, or the repository is private",
         );
         has(&r.out, "GitHub answers the same for both");
-        has(
-            &r.out,
-            "tehas 2.2 cannot read releases from a private repository yet",
-        );
+        has(&r.out, "install the app on acme/widget");
+        has(&r.out, "make acme/widget public");
+        has(&r.out, "take TEHAS_RELEASE_REPO out of instance.env");
         has(
             &r.out,
             "the version installed and the settings stand as they were; nothing was changed",
         );
         lacks(&r.out, "gh signed in");
+        lacks(&r.out, "cannot read releases from a private repository yet");
         stands_on_v2_0_0(&h, &settings);
     }
 }
@@ -2458,7 +2461,10 @@ fn an_update_from_a_tagged_checkout_at_the_newest_release_still_downloads_and_sw
 }
 
 #[test]
-fn the_help_and_the_manual_promise_no_private_release_repository() {
+fn the_help_and_the_manual_say_a_private_repository_rides_the_apps_token() {
+    // #5622: the known issue is gone; what the pages say instead is the
+    // road and its shape, and no page promises the update a road it does
+    // not have.
     let docs = root().join("host/docs");
     for (name, page) in [
         ("the help", root().join("console/src/usage/update.txt")),
@@ -2466,13 +2472,33 @@ fn the_help_and_the_manual_promise_no_private_release_repository() {
         ("tools.md", docs.join("tools.md")),
     ] {
         let text = flat(&fs::read_to_string(page).unwrap().replace('`', ""));
-        assert!(
-            text.contains("2.2 cannot read releases from a private repository yet"),
-            "{name} does not say it"
-        );
-        for gone in ["reaches a private repository", "gh when it is signed in"] {
+        for gone in [
+            "2.2 cannot read releases from a private repository",
+            "reaches a private repository",
+            "gh when it is signed in",
+        ] {
             assert!(!text.contains(gone), "{name} still promises: {gone}");
         }
+        assert!(
+            text.contains("the app is installed on") || text.contains("the App is installed on"),
+            "{name} does not say when the token rides"
+        );
+    }
+    let text = flat(
+        &fs::read_to_string(docs.join("tools-update.md"))
+            .unwrap()
+            .replace('`', ""),
+    );
+    for words in [
+        "token goes to GitHub's API host alone",
+        "does not carry it",
+        "ends the read with its cause",
+        "Behind an industry",
+    ] {
+        assert!(
+            text.contains(words),
+            "tools-update.md does not say: {words}"
+        );
     }
 }
 

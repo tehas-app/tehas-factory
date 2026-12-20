@@ -322,10 +322,13 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
 
 /// A first update that was cut between its copies: the home has the console
 /// of the release and `more` of its programs, and still the adapter and the
-/// database of 2.1. The token 2.1 kept has five minutes left.
+/// database of 2.1. The token 2.1 kept has five minutes left. The token
+/// command of the home says the App is not installed on the release
+/// repository, so the release read goes out as nobody (#5622).
 fn cut(name: &str, more: &[&str]) -> (Host, Serve) {
     static STORE: Once = Once::new();
     let (h, site) = from_2_1(name, &["TEHAS_RELEASE_REPO=acme/widget"]);
+    h.stand_token_command(ReleaseToken::NotInstalled);
     let th = &h.home;
     let store = th.join("current/libexec/store");
     link_exe(built::built("store", &STORE), &store).unwrap();

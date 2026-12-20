@@ -119,7 +119,8 @@ use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Sent, Unread};
 
-const USAGE: &str = "usage: tehasbot adapter-token [--cycle | --session | --read] [--check]";
+const USAGE: &str =
+    "usage: tehasbot adapter-token [--cycle | --session | --read | --release] [--check]";
 const CREDENTIAL_USAGE: &str = "usage: tehasbot git-credential get|store|erase";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
@@ -337,7 +338,14 @@ impl App {
     /// None, with the repo and the link to install the app said on standard
     /// error, when the app is not installed there.
     pub fn installation(&self, repo: &str, dir: &Path) -> Option<String> {
-        let (owner, _) = repo.split_once('/')?;
+        self.installation_of(repo, dir).ok()
+    }
+
+    /// [`App::installation`], with its failure told apart: GitHub's 404
+    /// says the app is not installed on `repo`, and anything else is a
+    /// lookup that failed (tehas-app/tehas-factory#5622).
+    fn installation_of(&self, repo: &str, dir: &Path) -> Result<String, Lookup> {
+        let (owner, _) = repo.split_once('/').ok_or(Lookup::Failed)?;
         let file = dir.join("installation");
         if let Some(id) = text(&file)
             .as_deref()
@@ -346,9 +354,9 @@ impl App {
                 (kept_owner == owner && digits(id)).then(|| id.to_string())
             })
         {
-            return Some(id);
+            return Ok(id);
         }
-        let jwt = self.jwt()?;
+        let jwt = self.jwt().ok_or(Lookup::Failed)?;
         let found = curl_why(&jwt, &[], &installation_place(repo)).and_then(|answer| {
             serde_json::from_slice::<Value>(&answer)
                 .ok()
@@ -363,7 +371,11 @@ impl App {
                     .flatten()
                     .map(|l| l.trim_end_matches("[bot]").to_string());
                 eprintln!("{}", not_found(repo, slug.as_deref(), &why));
-                return None;
+                return Err(if why == Outcome::NotFound {
+                    Lookup::NotInstalled
+                } else {
+                    Lookup::Failed
+                });
             }
         };
         if !keep_line(dir, "installation", &format!("{owner} {id}")) {
@@ -372,7 +384,7 @@ impl App {
                 dir.display()
             );
         }
-        Some(id.to_string())
+        Ok(id.to_string())
     }
 
     /// The login of the app, `<slug>[bot]`, kept in `dir/login` for the
@@ -498,6 +510,29 @@ impl tehas_ports::CredentialHolder for App {
 
 fn digits(word: &str) -> bool {
     !word.is_empty() && word.len() <= 20 && word.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// Why the app's installation on a repository was not had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lookup {
+    /// GitHub answered 404: the app is not installed there.
+    NotInstalled,
+    /// Any other failure of the lookup.
+    Failed,
+}
+
+impl Lookup {
+    /// The token command's status for it: [`NOT_INSTALLED`] for an app
+    /// not installed, 1 for the rest. `main` says 1 for both on every row
+    /// but `--release`.
+    ///
+    /// [`NOT_INSTALLED`]: tehas_core::token_ask::NOT_INSTALLED
+    fn status(self) -> u8 {
+        match self {
+            Lookup::NotInstalled => tehas_core::token_ask::NOT_INSTALLED,
+            Lookup::Failed => 1,
+        }
+    }
 }
 
 /// What is said when the installation on `repo` was not found: that the app
@@ -1006,6 +1041,25 @@ fn minted_id(answer: &[u8]) -> Option<String> {
     }
 }
 
+/// The name GitHub gives the mint's repository: the answer's
+/// `repositories[0].full_name`. None when the answer names none.
+fn minted_name(answer: &[u8]) -> Option<String> {
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    let name = answer["repositories"].get(0)?.get("full_name")?.as_str()?;
+    Some(name.to_string())
+}
+
+/// What a fresh mint is held to: the project on record of a home's state
+/// store (#5226), or, for the release row, the release repository the
+/// instance names, which is none of the instance's projects (#5622).
+#[derive(Clone, Copy)]
+enum HeldTo<'a> {
+    /// The id on record of the state store of this home.
+    Project(&'a Path),
+    /// GitHub's answer names this repository.
+    Repository(&'a str),
+}
+
 /// The words of a mint answered for another project: both ids, and the
 /// two ways a name comes to answer another project's id (#5226).
 pub(crate) fn made_again_words(id: &str, pin: &str) -> String {
@@ -1306,6 +1360,25 @@ fn port_mint(app: &App, narrowing: &Narrowing, pin_home: &Path) -> PortMinted {
     }
 }
 
+/// Whether the release row's mint is for the repository the instance names
+/// (#5622): GitHub's answer names the repository the token was given, and
+/// it must be `named`. Another name, or none, drops the token with 78.
+fn holds_the_named_repository(answer: &[u8], named: &str) -> Result<(), u8> {
+    match minted_name(answer) {
+        Some(name) if name.eq_ignore_ascii_case(named) => Ok(()),
+        Some(name) => {
+            eprintln!("tehas: GitHub answers the token for {name}, not for {named}");
+            Err(78)
+        }
+        None => {
+            eprintln!(
+                "tehas: GitHub's answer for the token of {named} named no repository: the token is kept by no hand"
+            );
+            Err(78)
+        }
+    }
+}
+
 /// A token with at least 10 minutes left, or the exit status whose reason
 /// was already said on standard error: no key, the exchange failed or
 /// answered no token, or the mint was not for the project on record.
@@ -1321,6 +1394,25 @@ fn token(
     narrowing: &Narrowing,
     ident: Option<&str>,
     pin_home: &Path,
+) -> Result<String, u8> {
+    token_held(
+        app,
+        dir,
+        lookup,
+        narrowing,
+        ident,
+        HeldTo::Project(pin_home),
+    )
+}
+
+/// [`token`], with the fresh mint held to `held`.
+fn token_held(
+    app: &App,
+    dir: &Path,
+    lookup: &Path,
+    narrowing: &Narrowing,
+    ident: Option<&str>,
+    held: HeldTo<'_>,
 ) -> Result<String, u8> {
     let read_only = narrowing.mark();
     if ident_agrees(dir, ident) {
@@ -1392,11 +1484,17 @@ fn token(
     // The adapter host's credential port mints first, the App its holder
     // (tehas-app/tehas-factory#5226). Only where no host takes the call
     // does the App mint in this process, as before the port: a host
-    // updated from 2.1 may have no adapter host yet.
-    let (token, until) = match port_mint(app, narrowing, pin_home) {
-        PortMinted::Token(token, until) => (token, until),
-        PortMinted::Failed(rc) => return Err(rc),
-        PortMinted::Unreached => app_mint(app, lookup, narrowing, pin_home)?,
+    // updated from 2.1 may have no adapter host yet. The release row's
+    // repository is none of the instance's projects, and the port mints
+    // for the project alone: that row is minted by the App in this
+    // process, held to the repository it names (#5622).
+    let (token, until) = match held {
+        HeldTo::Project(pin_home) => match port_mint(app, narrowing, pin_home) {
+            PortMinted::Token(token, until) => (token, until),
+            PortMinted::Failed(rc) => return Err(rc),
+            PortMinted::Unreached => app_mint(app, lookup, narrowing, held)?,
+        },
+        HeldTo::Repository(_) => app_mint(app, lookup, narrowing, held)?,
     };
     // The token about to be kept is the App's. Only a kept token of the
     // other path goes before it, under the lock, with its expiry and
@@ -1465,23 +1563,24 @@ fn token(
 
 /// The App's own mint in this process, for a direct road whose adapter
 /// host takes no credential call: the installation looked up and kept in
-/// `lookup`, the token minted, and the project's id held to the record of
-/// `pin_home` before anything is kept or printed.
+/// `lookup`, the token minted, and the mint held to `held` before
+/// anything is kept or printed: the project's id to the record of a
+/// home, or the release row's answer to the repository it names (#5622).
 fn app_mint(
     app: &App,
     lookup: &Path,
     narrowing: &Narrowing,
-    pin_home: &Path,
+    held: HeldTo<'_>,
 ) -> Result<(String, i64), u8> {
     let repo = narrowing.repo();
     let had_one = lookup.join("installation").exists();
-    let installation = app.installation(repo, lookup).ok_or(1)?;
+    let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
     let answer = match app.mint(&installation, narrowing) {
         Some(answer) => answer,
         None if had_one => {
             // The kept installation may be an old one: look it up once more.
             let _ = fs::remove_file(lookup.join("installation"));
-            let installation = app.installation(repo, lookup).ok_or(1)?;
+            let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
             app.mint(&installation, narrowing).ok_or(1)?
         }
         None => return Err(1),
@@ -1500,26 +1599,31 @@ fn app_mint(
     // id does, kept by no hand; and the bare ask of a home whose record
     // stands reads the id of the repository with the token itself,
     // before any keep or print. The bare ask with nothing on record
-    // goes on: no record refuses nothing.
-    match minted_id(&answer) {
-        Some(id) => holds_the_recorded_project(pin_home, &id)?,
-        None if narrowing.body() != "{}" => {
-            eprintln!(
-                "tehas: GitHub's answer for the narrowed mint named no repository: the token is kept by no hand"
-            );
-            return Err(78);
-        }
-        None if recorded_project(pin_home)?.is_some() => {
-            let id = app.repository_of(&token, narrowing.repo()).ok_or_else(|| {
+    // goes on: no record refuses nothing. The release row's repository is
+    // none of the instance's projects, so no record is asked of it: its
+    // answer must name the release repository itself (#5622).
+    match held {
+        HeldTo::Repository(named) => holds_the_named_repository(&answer, named)?,
+        HeldTo::Project(pin_home) => match minted_id(&answer) {
+            Some(id) => holds_the_recorded_project(pin_home, &id)?,
+            None if narrowing.body() != "{}" => {
                 eprintln!(
-                    "tehas: GitHub named no repository for the token and would not answer the id of {}",
-                    narrowing.repo()
+                    "tehas: GitHub's answer for the narrowed mint named no repository: the token is kept by no hand"
                 );
-                1
-            })?;
-            holds_the_recorded_project(pin_home, &id)?;
-        }
-        None => {}
+                return Err(78);
+            }
+            None if recorded_project(pin_home)?.is_some() => {
+                let id = app.repository_of(&token, narrowing.repo()).ok_or_else(|| {
+                    eprintln!(
+                        "tehas: GitHub named no repository for the token and would not answer the id of {}",
+                        narrowing.repo()
+                    );
+                    1
+                })?;
+                holds_the_recorded_project(pin_home, &id)?;
+            }
+            None => {}
+        },
     }
     Ok((token, until))
 }
@@ -2317,12 +2421,16 @@ pub struct Ask {
     pub cycle: bool,
     pub session: bool,
     pub read: bool,
+    /// The release row: the update's read of the instance's release
+    /// repository, narrowed to that repository alone
+    /// (tehas-app/tehas-factory#5622).
+    pub release: bool,
 }
 
 impl Ask {
     /// How many of the flags that name a token were given: at most one.
     fn tokens(&self) -> usize {
-        [self.cycle, self.session, self.read]
+        [self.cycle, self.session, self.read, self.release]
             .iter()
             .filter(|on| **on)
             .count()
@@ -2335,9 +2443,6 @@ fn leaving(word: &str) -> Option<&'static str> {
     Some(match word {
         "--access" => {
             "--access goes out: the gate's reads are --read, the reads scope on TEHAS_REPO"
-        }
-        "--release" => {
-            "--release goes out: nothing replaces it; tehas update needs no token to read releases"
         }
         "--login" => "--login goes out: --check prints the account",
         _ => return None,
@@ -2360,6 +2465,7 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
             "--cycle" => std::mem::replace(&mut ask.cycle, true) || ask.tokens() > 1,
             "--session" => std::mem::replace(&mut ask.session, true) || ask.tokens() > 1,
             "--read" => std::mem::replace(&mut ask.read, true) || ask.tokens() > 1,
+            "--release" => std::mem::replace(&mut ask.release, true) || ask.tokens() > 1,
             _ => true,
         };
         if seen {
@@ -2470,14 +2576,33 @@ fn kept_in(cycle: bool) -> PathBuf {
 /// one law holds it (`one_table_laws_each_ask_its_scope_body_and_folder`):
 /// `--cycle` mints with the session scope, and the cycle of a read-only
 /// instance with the read scope; `--session` with session, `--read` with
-/// read, and the bare ask with full. `repo` is
+/// read, `--release` with files on `release` (TEHAS_RELEASE_REPO), and the
+/// bare ask with full. `repo` is
 /// TEHAS_REPO. Pure: the caller reads the settings. Err is the line to say
 /// when a repository is not `<owner>/<name>`.
 fn chosen(
     ask: &Ask,
     repo: &str,
+    release: &str,
     read_only: bool,
 ) -> Result<(Narrowing, TokenDir, TokenDir), String> {
+    if ask.release {
+        // The release row asks of the repository instance.env names, never
+        // of the product's, and never of the built-in one: its releases are
+        // public and read without an account (#5622). The token and the
+        // installation and login it is minted on stand in the release
+        // folder, apart from the host's own.
+        let narrowing = Narrowing::of(release, tehas_ports::Scope::Files, false)
+            .ok_or_else(|| format!("TEHAS_RELEASE_REPO ({release}) is not <owner>/<name>"))?;
+        if release.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
+            return Err(
+                "TEHAS_RELEASE_REPO names the repository built into tehas: its releases \
+                 are read without an account"
+                    .to_string(),
+            );
+        }
+        return Ok((narrowing, TokenDir::Release, TokenDir::Release));
+    }
     let (dir, narrowing) = if ask.read {
         (
             TokenDir::Access,
@@ -2801,6 +2926,131 @@ pub fn read_ask_lender(
     Some(std::sync::Arc::new(Minted::asked(ask)))
 }
 
+/// The lender of the release reads of `TEHAS_RELEASE_REPO`, the one road
+/// the update rides when the instance takes its releases from a private
+/// repository of its own (tehas-app/tehas-factory#5622): the token
+/// command's `--release` row, asked with the home's own asker, its end
+/// read from the expiry the command kept beside the token in the release
+/// folder. It lends the App's token for that repository alone: the host
+/// sends it on the API's own host and nowhere else, it enters no argument
+/// of a program and no kept file but the release token of mode 600, and a
+/// refusal or a token past its end ends the read rather than ask it again
+/// as nobody. [`ReleaseLender::first`] says which road the read takes.
+///
+/// None where the read goes out as nobody and needs no lender: with an
+/// industry named, whose gateway mints its own repository alone so a
+/// token for another has no route there; where the settings name no App
+/// to ask one of; where `TEHAS_RELEASE_REPO` names no repository of its
+/// own, reads wrong, or names the built-in one, which is public and asked
+/// without an account. The built-in repository gets no token on any road.
+pub fn release_ask_lender(lookup: &dyn Fn(&str) -> Option<String>) -> Option<ReleaseLender> {
+    let set = |name: &str| lookup(name).filter(|v| !v.is_empty());
+    if names_upstream_with(lookup) {
+        return None;
+    }
+    if NEEDS.iter().any(|name| set(name).is_none()) {
+        return None;
+    }
+    let named = set("TEHAS_RELEASE_REPO")?;
+    if !tehas_core::release::repo_ok(&named) {
+        return None;
+    }
+    if named.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
+        return None;
+    }
+    let home = PathBuf::from(set("TEHAS_HOME")?);
+    let dir = Home::new(home.clone()).token_dir(TokenDir::Release);
+    let refused: std::sync::Arc<std::sync::Mutex<Option<tehas_core::token_ask::Refused>>> =
+        Default::default();
+    let said = refused.clone();
+    let ask: Box<dyn Fn() -> Option<(String, i64)> + Send + Sync> = Box::new(move || {
+        let keep = |why: tehas_core::token_ask::Refused| {
+            *said.lock().unwrap_or_else(|e| e.into_inner()) = Some(why)
+        };
+        let token = match tehas_core::token_ask::token_or_refused(
+            &tehas_core::token_ask::Program::Home(home.clone()),
+            tehas_core::token_ask::Row::Release,
+            None,
+        ) {
+            Ok(token) => token,
+            Err(why) => {
+                keep(why);
+                return None;
+            }
+        };
+        // The end is the command's kept answer, never a time made here.
+        let Some(until) = text(&dir.join("token.expires")).and_then(|t| t.parse::<i64>().ok())
+        else {
+            keep(tehas_core::token_ask::Refused::Failed(
+                "the end of the release token the token command kept could not be read".to_string(),
+            ));
+            return None;
+        };
+        Some((token.expose().to_string(), until))
+    });
+    Some(ReleaseLender {
+        lender: std::sync::Arc::new(Minted::asked(ask)),
+        refused,
+    })
+}
+
+/// The release read's lender before its first ask, with the token
+/// command's last refusal beside it.
+pub struct ReleaseLender {
+    lender: std::sync::Arc<Minted>,
+    refused: std::sync::Arc<std::sync::Mutex<Option<tehas_core::token_ask::Refused>>>,
+}
+
+impl ReleaseLender {
+    /// The road of the release read, from the first ask of the token
+    /// command (#5622): the lender where it gave a token; None where it
+    /// said the App is not installed on the repository, and the read goes
+    /// out as nobody; Err with the command's own line for any other
+    /// failure, kept for [`release_token_failure`]: the read then goes
+    /// out as nobody once, and the cause is said beside it.
+    pub fn first(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String> {
+        use tehas_adapter_api::site::Lender;
+        if self.lender.lend().is_some() {
+            return Ok(Some(self.lender.clone()));
+        }
+        let refused = self
+            .refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match refused {
+            Some(tehas_core::token_ask::Refused::NotInstalled(_)) => Ok(None),
+            Some(tehas_core::token_ask::Refused::Failed(why)) => Err(failed(why)),
+            None => Err(failed("the token command gave no token".to_string())),
+        }
+    }
+}
+
+/// The cause the release token of this run could not be had for, once a
+/// lender's first ask failed for another cause than the App's absence.
+static RELEASE_TOKEN_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// `why`, kept as the run's release token failure.
+fn failed(why: String) -> String {
+    *RELEASE_TOKEN_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
+    why
+}
+
+/// Why the release token of this run could not be had, where a lender's
+/// first ask failed for another cause than the App's absence (#5622): the
+/// release read then went out as nobody, and a refusal of that read names
+/// this cause, not an App that is not installed.
+pub fn release_token_failure() -> Option<String> {
+    RELEASE_TOKEN_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 // The settle lives in the neutral module `crate::operator`. The
 // re-export keeps this path working for the callers that repoint in
 // their own units.
@@ -2836,10 +3086,15 @@ pub fn main(given: &[String]) -> u8 {
         // With an upstream named the port answers --cycle, --session and
         // the no flag ask; the asks the App answers alone refuse: never
         // the App path with an upstream named.
+        // --release is among them: the gateway mints its own repository
+        // alone, so a token for another repository has no route there
+        // (tehas-app/tehas-factory#5622).
         let what = if ask.check {
             "--check"
         } else if ask.read {
             "--read"
+        } else if ask.release {
+            "--release"
         } else {
             ""
         };
@@ -2852,7 +3107,8 @@ pub fn main(given: &[String]) -> u8 {
         return rc;
     }
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let (narrowing, dir, lookup) = match chosen(&ask, &repo, read_only::on()) {
+    let release = env::var("TEHAS_RELEASE_REPO").unwrap_or_default();
+    let (narrowing, dir, lookup) = match chosen(&ask, &repo, &release, read_only::on()) {
         Ok(chosen) => chosen,
         Err(line) => {
             eprintln!("tehas adapter-token: {line}");
@@ -2886,8 +3142,19 @@ pub fn main(given: &[String]) -> u8 {
         return check(&app, &lookup, narrowing.repo());
     }
     let home = PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default());
-    let token = match token(&app, &dir, &lookup, &narrowing, None, &home) {
+    // The release repository is none of the instance's projects: its mint
+    // is held to the repository the instance names, not to the project on
+    // record, whose id is TEHAS_REPO's (#5622).
+    let held = if ask.release {
+        HeldTo::Repository(&release)
+    } else {
+        HeldTo::Project(&home)
+    };
+    let token = match token_held(&app, &dir, &lookup, &narrowing, None, held) {
         Ok(token) => token,
+        // The App not installed is told apart on the release row alone
+        // (#5622): every other row answers 1 for it, as before.
+        Err(rc) if rc == tehas_core::token_ask::NOT_INSTALLED && !ask.release => return 1,
         Err(rc) => return rc,
     };
     say(&token);
@@ -4323,6 +4590,186 @@ mod tests {
         );
     }
 
+    /// The road of #5622: a release lender stands only where the read can
+    /// ride the App's token on a repository of the instance's own naming;
+    /// everywhere the read goes out as nobody none is made, and the
+    /// built-in repository gets no token on any road.
+    #[test]
+    fn the_release_lender_stands_only_where_the_app_can_ask() {
+        let base = |upstream: bool, release: String, app: bool| {
+            let app_id = "77".to_string();
+            move |name: &str| match name {
+                "TEHAS_HOME" => Some("/tmp/tehas-release-lender".to_string()),
+                "TEHAS_REPO" => Some("acme/widget".to_string()),
+                "TEHAS_ADAPTER_APP_ID" if app => Some(app_id.clone()),
+                "TEHAS_RELEASE_REPO" => Some(release.clone()),
+                "TEHAS_ADAPTER_UPSTREAM" => {
+                    upstream.then(|| "https://adapter.example.org".to_string())
+                }
+                _ => None,
+            }
+        };
+        assert!(
+            super::release_ask_lender(&base(false, "acme/releases".to_string(), true)).is_some()
+        );
+        assert!(
+            super::release_ask_lender(&base(true, "acme/releases".to_string(), true)).is_none(),
+            "behind an industry the gateway mints its own repository alone"
+        );
+        assert!(
+            super::release_ask_lender(&base(false, "acme/releases".to_string(), false)).is_none(),
+            "no App to ask one of"
+        );
+        assert!(
+            super::release_ask_lender(&base(false, "".to_string(), true)).is_none(),
+            "no repository named"
+        );
+        assert!(
+            super::release_ask_lender(&base(false, "releases".to_string(), true)).is_none(),
+            "a name that is not owner/name"
+        );
+        assert!(
+            super::release_ask_lender(&base(
+                false,
+                tehas_core::release::pinned_repo().to_string(),
+                true
+            ))
+            .is_none(),
+            "the built-in repository gets no token"
+        );
+    }
+
+    /// The first ask of the release road tells its three answers apart
+    /// (#5622): a token rides; the App not installed sends the read out as
+    /// nobody; any other failure ends the read with the command's own line.
+    #[test]
+    fn the_release_lenders_first_ask_tells_not_installed_from_other_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("release-first");
+        let home = d.path().display().to_string();
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+            "TEHAS_RELEASE_REPO" => Some("acme/releases".to_string()),
+            _ => None,
+        };
+        let kept = Home::new(d.path().to_path_buf()).token_dir(TokenDir::Release);
+        let bin = d.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let answer = |body: &str| {
+            let part = bin.join("tehasbot.part");
+            fs::write(&part, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::rename(&part, bin.join("tehasbot")).unwrap();
+        };
+        answer(&format!(
+            "mkdir -p '{0}' && echo 4102444800 >'{0}/token.expires' && echo ghs_release",
+            kept.display()
+        ));
+        let lent = release_ask_lender(&lookup).unwrap().first().unwrap();
+        let token = lent.expect("a token rides").lend().unwrap();
+        assert_eq!(token.secret.expose(), "ghs_release");
+        answer(&format!(
+            "echo 'tehas: the GitHub App is not installed on acme/releases' >&2; exit {}",
+            tehas_core::token_ask::NOT_INSTALLED
+        ));
+        assert!(
+            release_ask_lender(&lookup)
+                .unwrap()
+                .first()
+                .unwrap()
+                .is_none(),
+            "the App not installed: the read goes out as nobody"
+        );
+        answer("echo 'tehas: GitHub could not be reached: MINT-CAUSE' >&2; exit 1");
+        let why = release_ask_lender(&lookup)
+            .unwrap()
+            .first()
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.contains("MINT-CAUSE"), "{why}");
+        assert!(!why.contains("not installed"), "{why}");
+    }
+
+    /// The token command tells a release repository the App is not on
+    /// from a lookup that failed: GitHub's 404 is [`NOT_INSTALLED`], and
+    /// a server that fails is 1 (#5622).
+    ///
+    /// [`NOT_INSTALLED`]: tehas_core::token_ask::NOT_INSTALLED
+    #[test]
+    fn a_release_ask_the_app_is_not_installed_for_answers_its_own_status() {
+        let release = || Narrowing::of("acme/releases", tehas_ports::Scope::Files, false).unwrap();
+        let d = dir("release-absent");
+        let app = app_of(&d);
+        let f = fake(&[SLUG]);
+        let tokens = d.join("tokens");
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &release(), None, d.path())
+        });
+        assert_eq!(got, Err(tehas_core::token_ask::NOT_INSTALLED));
+        assert_eq!(f.count("GET /repos/acme/releases/installation"), 1);
+        let d = dir("release-down");
+        let app = app_of(&d);
+        let f = fake(&[SLUG, ("GET /repos/acme/releases/installation", 502, "")]);
+        let tokens = d.join("tokens");
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &release(), None, d.path())
+        });
+        assert_eq!(got, Err(1));
+    }
+
+    /// The release row's mint is held to the repository the instance
+    /// names, not to the project on record (#5622): an answer for that
+    /// repository gives the token, one that names another or none drops
+    /// it with 78 before anything is kept.
+    #[test]
+    fn a_release_mint_is_held_to_the_release_repository() {
+        let release = || Narrowing::of("acme/releases", tehas_ports::Scope::Files, false).unwrap();
+        let answered = |repos: &str| {
+            format!(r#"{{"token":"ghs_rel","expires_at":"2099-01-01T00:00:00Z"{repos}}}"#)
+        };
+        for (name, repos, want) in [
+            (
+                "own",
+                r#","repositories":[{"id":654321,"full_name":"Acme/Releases"}]"#,
+                Ok("ghs_rel".to_string()),
+            ),
+            (
+                "other",
+                r#","repositories":[{"id":123456,"full_name":"acme/widget"}]"#,
+                Err(78),
+            ),
+            ("none", "", Err(78)),
+        ] {
+            let d = dir(&format!("release-held-{name}"));
+            let app = app_of(&d);
+            fs::write(d.join("login"), "acme-factory[bot]\n").unwrap();
+            let body = answered(repos);
+            let f = fake(&[
+                (
+                    "GET /repos/acme/releases/installation",
+                    200,
+                    r#"{"id":77,"account":{"login":"acme"}}"#,
+                ),
+                ("POST /app/installations/77/access_tokens", 201, &body),
+            ]);
+            let tokens = d.join("tokens");
+            let got = against(&f, || {
+                token_held(
+                    &app,
+                    &tokens,
+                    d.path(),
+                    &release(),
+                    None,
+                    HeldTo::Repository("acme/releases"),
+                )
+            });
+            assert_eq!(got, want, "{name}");
+            assert_eq!(tokens.join("token").exists(), want.is_ok(), "{name}");
+        }
+    }
+
     /// The gate's stamp choice and its read ask read the one `lookup`:
     /// with no upstream named the same settings make the ask of the
     /// read row, and no stamping lender answers on the direct path. The
@@ -4736,7 +5183,7 @@ mod tests {
     /// The body a caller's flags choose, with the directories its token is
     /// kept and looked up in.
     fn chosen_of(given: &[&str], read_only: bool) -> (String, TokenDir, TokenDir) {
-        let (n, dir, lookup) = chosen(&asked(given), "acme/widget", read_only).unwrap();
+        let (n, dir, lookup) = chosen(&asked(given), "acme/widget", "", read_only).unwrap();
         (n.body(), dir, lookup)
     }
 
@@ -4775,7 +5222,7 @@ mod tests {
 
     #[test]
     fn a_repository_that_is_not_owner_and_name_mints_nothing() {
-        let bad = |given: &[&str], repo| chosen(&asked(given), repo, false).unwrap_err();
+        let bad = |given: &[&str], repo| chosen(&asked(given), repo, "", false).unwrap_err();
         assert!(bad(&[], "widget").starts_with("TEHAS_REPO (widget)"));
         assert!(bad(&["--read"], "").starts_with("TEHAS_REPO ()"));
     }
@@ -4970,20 +5417,56 @@ mod tests {
             ),
         ];
         for (given, read_only, ask, body, kept, lookup) in rows {
-            let (n, dir, look) = chosen(&asked(given), "acme/widget", *read_only)
+            let (n, dir, look) = chosen(&asked(given), "acme/widget", "", *read_only)
                 .unwrap_or_else(|line| panic!("{given:?} read_only {read_only}: {line}"));
             assert_eq!(n.ask, *ask, "{given:?} read_only {read_only}");
             assert_eq!(n.body(), *body, "{given:?} read_only {read_only}");
             assert_eq!((dir, look), (*kept, *lookup), "{given:?}");
         }
         // The two kept tokens stay apart, though the table is one.
-        let cycle = chosen(&asked(&["--cycle"]), "acme/widget", false).unwrap();
-        let session = chosen(&asked(&["--session"]), "acme/widget", false).unwrap();
+        let cycle = chosen(&asked(&["--cycle"]), "acme/widget", "", false).unwrap();
+        let session = chosen(&asked(&["--session"]), "acme/widget", "", false).unwrap();
         assert_eq!(cycle.0, session.0, "one table");
         assert_ne!(
             cycle.1, session.1,
             "the cycles folder and the sessions, apart"
         );
+    }
+
+    /// The release ask (#5622): the Files body on the named release
+    /// repository alone, kept in its own directory apart from the other
+    /// tokens; the built-in repository is refused, since its releases are
+    /// read as nobody and its name must never reach a mint.
+    #[test]
+    fn the_release_ask_narrows_to_the_release_repository_and_is_kept_apart() {
+        let (n, dir, lookup) = chosen(
+            &asked(&["--release"]),
+            "acme/widget",
+            "acme/releases",
+            false,
+        )
+        .unwrap();
+        assert_eq!(n.ask, Narrow::Scope(tehas_ports::Scope::Files));
+        let body: Value = serde_json::from_str(&n.body()).unwrap();
+        // The name alone, as the table's rows give it: the mint is the
+        // installation's, and its repositories are named within it.
+        assert_eq!(body["repositories"], serde_json::json!(["releases"]));
+        assert_eq!(
+            body["permissions"],
+            serde_json::json!({"contents": "read"}),
+            "the release read asks file reads alone"
+        );
+        assert_eq!((dir, lookup), (TokenDir::Release, TokenDir::Release));
+        // The built-in repository never gets a token: its releases are
+        // public and read as nobody.
+        let pinned = tehas_core::release::pinned_repo().to_string();
+        let line = chosen(&asked(&["--release"]), "acme/widget", &pinned, false).unwrap_err();
+        assert!(line.contains("built into tehas"), "{line}");
+        // A name that is not owner/name is refused before anything is minted.
+        let line = chosen(&asked(&["--release"]), "acme/widget", "releases", false).unwrap_err();
+        assert!(line.starts_with("TEHAS_RELEASE_REPO (releases)"), "{line}");
+        let line = chosen(&asked(&["--release"]), "acme/widget", "", false).unwrap_err();
+        assert!(line.starts_with("TEHAS_RELEASE_REPO ()"), "{line}");
     }
 
     /// The cycle and the cycle-merge scopes are refused: a mint of the
@@ -5032,18 +5515,22 @@ mod tests {
         );
     }
 
-    /// `--access`, `--release` and `--login` go out: each answers its
-    /// one line and exits 64. `--read` comes in, and still
-    /// one token is named at a time.
+    /// `--access` and `--login` go out: each answers its
+    /// one line and exits 64. `--read` and `--release` are arguments —
+    /// `--release` returns with the private release repository (#5622) —
+    /// and still one token is named at a time.
     #[test]
     fn the_leaving_flags_answer_sixtyfour_and_the_coming_flags_are_arguments() {
         let words_of =
             |given: &[&str]| words(&given.iter().map(|w| w.to_string()).collect::<Vec<_>>());
-        for leaving in ["--access", "--release", "--login"] {
+        for leaving in ["--access", "--login"] {
             assert_eq!(words_of(&[leaving]), Err(64), "{leaving} goes out");
         }
-        assert!(words_of(&["--read"]).is_ok(), "--read is an argument");
+        for coming in ["--read", "--release"] {
+            assert!(words_of(&[coming]).is_ok(), "{coming} is an argument");
+        }
         assert_eq!(words_of(&["--cycle", "--read"]), Err(64));
+        assert_eq!(words_of(&["--cycle", "--release"]), Err(64));
     }
 
     /// The shipped entry row for the mint carries contents write, pull

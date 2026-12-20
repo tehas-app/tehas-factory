@@ -17,7 +17,7 @@
 //! in state/platform-newest is what the file shows when no child answers.
 
 use crate::jq::{obj, J};
-use crate::update::release::{older, prerelease, stale, tag_ok};
+use crate::update::release::{anonymous_instead, older, prerelease, stale, tag_ok};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -26,7 +26,7 @@ use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::time;
-use tehas_ports::{Actor, CodeHost, Got, Outcome, Passing, Release, Scope, Sent};
+use tehas_ports::{Actor, CodeHost, Got, Release, Scope};
 
 const FETCH_EVERY: i64 = 3600;
 const FETCH_LIMIT: u64 = 60;
@@ -87,22 +87,6 @@ fn newest_of(list: &[Release]) -> Option<String> {
     newest.map(str::to_string)
 }
 
-/// Whether the factory's answer, to the handle's making or to its call,
-/// sends the read to the anonymous handle: no credential to lend or no
-/// child to run, nothing sent. The rule `tehas update`'s release reads use
-/// (console/ops/src/update/release.rs), here for the host's own read.
-fn anonymous_instead(o: &Outcome) -> bool {
-    matches!(
-        o,
-        Outcome::SignedOut
-            | Outcome::Forbidden
-            | Outcome::Unavailable {
-                why: Passing::Unreachable,
-                sent: Sent::No,
-            }
-    )
-}
-
 /// The newest published release, or nothing when no child answers or
 /// names none. The factory's handle at read scope asks first, and the
 /// anonymous one answers when that says so: the read goes out as nobody
@@ -116,6 +100,10 @@ fn newest_read(site: Releases<'_>) -> Option<String> {
     };
     match ask(Actor::Ours(Scope::Read)) {
         Ok(list) => newest_of(&list),
+        // The rule of `tehas update`'s release reads: no token to lend,
+        // or one that could not be had, reads as nobody once; a token
+        // GitHub refuses ends the read and is not asked again as nobody
+        // (#5622).
         Err(o) if anonymous_instead(&o) => {
             ask(Actor::Anonymous).ok().and_then(|list| newest_of(&list))
         }
@@ -313,6 +301,7 @@ fn checkout(home: &Path, live: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_ports::{Outcome, Passing, Sent};
 
     #[test]
     fn the_stamp_holds_two_numbers_or_says_nothing() {
@@ -471,6 +460,44 @@ mod tests {
             })
         };
         assert_eq!(newest_read(&site), None);
+    }
+
+    /// A refused or expired token ends the read: it is not asked again as
+    /// nobody, which would hide its cause (#5622).
+    #[test]
+    fn a_refused_token_ends_the_read_without_a_try_as_nobody() {
+        for refused in [Outcome::SignedOut, Outcome::Forbidden] {
+            let site = |by: &Actor, _: &str, _: Duration| {
+                if *by == Actor::Anonymous {
+                    panic!("{refused:?} was followed by a try as nobody")
+                }
+                Err(refused.clone())
+            };
+            assert_eq!(newest_read(&site), None, "{refused:?}");
+        }
+    }
+
+    /// A release token that could not be had for another cause than the
+    /// App's absence reads the newest as nobody, once: the factory's try
+    /// answers as the run's wiring answers it on that road (#5622).
+    #[test]
+    fn a_token_that_could_not_be_had_reads_the_newest_as_nobody_once() {
+        use tehas_ports::Site;
+        let world = tehas_ports::fake::World::new().release("v0.10.0", &[]);
+        let anonymous = std::cell::Cell::new(0);
+        let failed: crate::wiring::Road = Err("GitHub could not be reached".to_string());
+        let site = |by: &Actor, _: &str, _: Duration| {
+            if *by != Actor::Anonymous {
+                crate::wiring::factory_road(&failed)?;
+                panic!("the factory's read stood with no token");
+            }
+            anonymous.set(anonymous.get() + 1);
+            tehas_ports::fake::FakeSite::new(&world)
+                .code_host(by, tehas_ports::Caller::new("platform"))
+                .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
+        };
+        assert_eq!(newest_read(&site).as_deref(), Some("v0.10.0"));
+        assert_eq!(anonymous.get(), 1);
     }
 
     /// A child that answers nothing keeps the cached newest: the file

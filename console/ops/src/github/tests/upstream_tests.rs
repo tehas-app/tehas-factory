@@ -507,6 +507,7 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [
         &["--read"][..],
         &["--check"][..],
+        &["--release"][..],
         &["--cycle", "--check"][..],
         &["--session", "--check"][..],
     ] {
@@ -727,7 +728,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             "--check mints nothing: {err}"
         );
     });
-    // The leaving flags answer before the path is read: a one-line
+    // A leaving flag answers before the path is read: a one-line
     // what-to-use and 64, on the upstream path and the direct one alike.
     let d = law_dir("leaving-login");
     let (_rig, sock) = rig_with(vec![yes()]);
@@ -741,14 +742,20 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             "{err}"
         );
     });
-    let d = law_dir("leaving-release");
+    let d = law_dir("no-route-release");
     let (_rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
+        // --release is a token word again (#5622): with an industry named
+        // it has no route, because the gateway mints its own repository
+        // alone; it is not a leaving flag and answers no 64.
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, _out, err) = ask_in_child(&["--release"]);
-        assert_eq!(rc, 64);
+        assert_eq!(rc, 78);
         let err = String::from_utf8_lossy(&err);
-        assert!(err.contains("nothing replaces it"), "{err}");
+        assert!(
+            err.starts_with("tehas: --release has no route through an upstream"),
+            "{err}"
+        );
     });
 }
 

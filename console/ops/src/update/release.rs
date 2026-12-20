@@ -408,21 +408,22 @@ fn repo() -> Result<String, u8> {
 const READS: Actor = Actor::Ours(Scope::Read);
 
 /// Whether the factory's answer, to the handle's making or to its first
-/// call, sends the update to the anonymous handle: a gh with no
-/// credential or one no longer good (`SignedOut`), one that may not read
-/// the project (`Forbidden`), or no gh to run, nothing sent
-/// (`Unavailable { Unreachable, No }`). Never a failure of the site's or
-/// one that may have been sent: those fail the update as they are
-/// (the merge train, 2026-11-25).
-fn anonymous_instead(o: &Outcome) -> bool {
+/// call, sends the update to the anonymous handle: no child host to reach,
+/// nothing sent (`Unavailable { Unreachable, No }`) — the road where the
+/// instance names no release repository of its own, the App is not on it,
+/// or its token could not be had (the cause said beside it). A token that
+/// was had and that GitHub refuses (`SignedOut`, `Forbidden`) ends the read
+/// instead: a second try as nobody would hide its cause (#5622). Never a
+/// failure of the site's or one that may have been sent: those fail the
+/// update as they are (the merge train, 2026-11-25). The status platform
+/// read holds the same rule.
+pub fn anonymous_instead(o: &Outcome) -> bool {
     matches!(
         o,
-        Outcome::SignedOut
-            | Outcome::Forbidden
-            | Outcome::Unavailable {
-                why: Passing::Unreachable,
-                sent: Sent::No,
-            }
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        }
     )
 }
 
@@ -438,6 +439,41 @@ impl Stopped {
     /// handle refuses a private project and one that is not there alike.
     fn not_public(&self) -> bool {
         self.anonymous && matches!(self.why, Outcome::Refused(_) | Outcome::NotFound)
+    }
+}
+
+/// What is said when even the anonymous read finds no repository to read:
+/// the name is wrong, or the repository is private, and GitHub answers the
+/// same for both. The words name the cures that are true. Behind an
+/// industry the gateway mints a token for its own repository alone, so
+/// there the only road is a public release repository; where the App's
+/// token could not be had for another cause than its absence, that cause
+/// is named and the App is not said to be missing (#5622).
+fn not_public_words(repo: &str) -> String {
+    not_public_words_for(
+        repo,
+        crate::github::names_upstream(),
+        crate::github::release_token_failure().as_deref(),
+    )
+}
+
+/// The same with the question of the industry answered by `upstream`, and
+/// the failure of the App's token by `failed`, so the words are testable
+/// without the settings.
+fn not_public_words_for(repo: &str, upstream: bool, failed: Option<&str>) -> String {
+    let common = "the version installed and the settings stand as they were; nothing was changed";
+    let found = format!("release: there is no release to read from {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both");
+    let away = "take TEHAS_RELEASE_REPO out of instance.env and update from tehas's own releases";
+    match (upstream, failed) {
+        (true, _) => format!(
+            "{found}; behind an industry the gateway mints a token for its own repository alone, so behind one the release repository has to be public, or TEHAS_RELEASE_REPO has to be taken out of instance.env and the update taken from tehas's own releases; {common}"
+        ),
+        (false, Some(why)) => format!(
+            "{found}; the app's token for it could not be had ({why}), so tehas read as nobody; the cures are: put right what kept the token back and update again, or make {repo} public, or {away}; {common}"
+        ),
+        (false, None) => format!(
+            "{found}, and the app is not installed on it, so tehas read as nobody; the cures are: install the app on {repo}, or make {repo} public, or {away}; {common}"
+        ),
     }
 }
 
@@ -483,9 +519,7 @@ pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
                 stopped.why.line()
             ));
             if stopped.not_public() {
-                tell(&format!(
-                    "release: there is no public repository {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both; tehas 2.2 cannot read releases from a private repository yet; without TEHAS_RELEASE_REPO in instance.env the update takes tehas's own releases; the version installed and the settings stand as they were; nothing was changed"
-                ));
+                tell(&not_public_words(&repo));
             }
             Err(1)
         }
@@ -2326,9 +2360,9 @@ mod tests {
 
     mod the_fallback {
         //! The anonymous handle in the factory's place, on the ports' fake:
-        //! when the factory's read handle, made or asked first, is signed out,
-        //! forbidden or has no gh to run, and never on a failure of the
-        //! site's (the merge train, 2026-11-25).
+        //! only when the factory's read handle finds no child host to reach,
+        //! and never on a failure of the site's (the merge train, 2026-11-25)
+        //! or on a refused token (#5622).
 
         use super::*;
         use std::cell::RefCell;
@@ -2395,41 +2429,110 @@ mod tests {
         }
 
         #[test]
-        fn a_signed_out_factory_handle_reads_and_downloads_anonymously() {
-            let d = dir("release-fallback-signed-out");
-            let asked = RefCell::new(Vec::new());
-            let site = maker(Ours::Made(Outcome::SignedOut), &asked);
-            assert!(download(&site, "o/r", "v1.2.0", &d.0, &names()));
-            assert!(written(&d.0));
-            // Absolute, not via READS: this is the claim itself, so a flip
-            // of READS to another actor fails here.
-            assert_eq!(
-                *asked.borrow(),
-                [
-                    Actor::Ours(Scope::Read),
-                    Actor::Anonymous,
-                    Actor::Anonymous,
-                    Actor::Anonymous
-                ],
-                "the update must ask as the factory's account at read scope, then anonymously"
-            );
-            // The list too, when its first call answers signed out.
-            let asked = RefCell::new(Vec::new());
-            let site = maker(Ours::Asked(CodeHostOp::Releases, Fault::SignedOut), &asked);
-            let got = first(&site, "o/r", Duration::ZERO, |h| h.releases(ALL_MAX));
-            assert!(got.is_ok());
-            assert_eq!(*asked.borrow(), [READS, Actor::Anonymous]);
+        fn a_refused_or_expired_token_ends_the_read_without_an_anonymous_try() {
+            // The token the release road lent is refused or no longer good:
+            // the read ends with its cause; a second try as nobody would
+            // hide it (#5622). The downloads: the making or the file itself
+            // refuses, and no anonymous handle is made.
+            for (name, ours) in [
+                ("made-signed-out", Ours::Made(Outcome::SignedOut)),
+                ("made-forbidden", Ours::Made(Outcome::Forbidden)),
+                (
+                    "file-signed-out",
+                    Ours::Asked(CodeHostOp::Download, Fault::SignedOut),
+                ),
+            ] {
+                let d = dir(&format!("release-refused-{name}"));
+                let asked = RefCell::new(Vec::new());
+                let site = maker(ours, &asked);
+                assert!(!download(&site, "o/r", "v1.2.0", &d.0, &names()), "{name}");
+                assert!(!written(&d.0), "{name}");
+                assert_eq!(*asked.borrow(), [READS], "{name}");
+            }
+            // The list, asked first and refused: the read ends with its
+            // cause, not with an anonymous try that could answer NotFound
+            // and be read as a project that is not public.
+            for (name, ours, why) in [
+                (
+                    "list-signed-out",
+                    Ours::Asked(CodeHostOp::Releases, Fault::SignedOut),
+                    Outcome::SignedOut,
+                ),
+                (
+                    "list-forbidden",
+                    Ours::Asked(CodeHostOp::Releases, Fault::Forbidden),
+                    Outcome::Forbidden,
+                ),
+            ] {
+                let asked = RefCell::new(Vec::new());
+                let site = maker(ours, &asked);
+                let Err(stopped) = first(&site, "o/r", Duration::ZERO, |h| h.releases(ALL_MAX))
+                else {
+                    panic!("{name}: the list answered after a refused token");
+                };
+                assert_eq!(stopped.why, why, "{name}");
+                assert!(!stopped.not_public(), "{name}");
+                assert_eq!(*asked.borrow(), [READS], "{name}");
+            }
         }
 
         #[test]
-        fn a_forbidden_first_call_downloads_every_file_anonymously() {
-            let d = dir("release-fallback-forbidden");
+        fn the_refusal_of_a_private_release_repository_names_the_cures() {
+            // Without an industry: the app on it, its being made public, or
+            // taking the setting out (#5622). Behind one: only the public
+            // road, because the gateway mints its own repository alone.
+            let plain = not_public_words_for("acme/widget", false, None);
+            for words in [
+                "install the app on acme/widget",
+                "make acme/widget public",
+                "take TEHAS_RELEASE_REPO out of instance.env",
+                "nothing was changed",
+            ] {
+                assert!(plain.contains(words), "{words} missing from: {plain}");
+            }
+            assert!(!plain.contains("industry"));
+            let industry = not_public_words_for("acme/widget", true, None);
+            for words in [
+                "behind an industry the gateway mints a token for its own repository alone",
+                "the release repository has to be public",
+                "taken out of instance.env",
+                "nothing was changed",
+            ] {
+                assert!(industry.contains(words), "{words} missing from: {industry}");
+            }
+            // The App's token could not be had for another cause: that
+            // cause is named, and the App is not said to be missing.
+            let failed = not_public_words_for("acme/widget", false, Some("MINT-CAUSE"));
+            for words in [
+                "the app's token for it could not be had (MINT-CAUSE)",
+                "make acme/widget public",
+                "take TEHAS_RELEASE_REPO out of instance.env",
+                "nothing was changed",
+            ] {
+                assert!(failed.contains(words), "{words} missing from: {failed}");
+            }
+            for words in ["is not installed", "install the app on"] {
+                assert!(!failed.contains(words), "{words} in: {failed}");
+            }
+        }
+
+        #[test]
+        fn the_factory_handle_downloads_every_file_at_read_scope() {
+            // Where the road lends a token that answers, the whole update
+            // rides the factory's handle at read scope: nobody is never
+            // asked (#5622). Absolute actors, not via READS: a flip of
+            // READS to another actor fails here.
+            let d = dir("release-read-scope");
             let asked = RefCell::new(Vec::new());
-            let site = maker(Ours::Asked(CodeHostOp::Download, Fault::Forbidden), &asked);
+            let fake = FakeSite::new(&world());
+            let site = |by: &Actor, repo: &str, _: Duration| {
+                assert_eq!(repo, "o/r");
+                asked.borrow_mut().push(by.clone());
+                fake.code_host(by, Caller::new("update"))
+            };
             assert!(download(&site, "o/r", "v1.2.0", &d.0, &names()));
             assert!(written(&d.0));
-            // An anonymous handle of its own for each of the three files.
-            assert_eq!(*asked.borrow(), [READS, ANON, ANON, ANON]);
+            assert_eq!(*asked.borrow(), [Actor::Ours(Scope::Read)]);
         }
 
         #[test]
@@ -2502,8 +2605,13 @@ mod tests {
         #[test]
         fn only_an_anonymous_refusal_is_read_as_a_project_that_is_not_public() {
             let private = World::new().release("v1.2.0", &[]).private();
+            // The road off: no child host to reach, so the read asks as
+            // nobody and the private project answers like an absent one.
             let asked = |by: &Actor, _: &str, _: Duration| match by {
-                &READS => Err(Outcome::SignedOut),
+                &READS => Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                }),
                 by => FakeSite::new(&private).code_host(by, Caller::new("update")),
             };
             let Err(stopped) = first(&asked, "o/r", Duration::ZERO, |h| h.releases(ALL_MAX)) else {
@@ -2663,7 +2771,12 @@ mod tests {
             let site = |by: &Actor, repo: &str, limit: Duration| -> Got<Box<dyn CodeHost + Send>> {
                 assert_eq!(repo, "o/r");
                 if *by != Actor::Anonymous {
-                    return Err(Outcome::SignedOut);
+                    // The road off: no child host to reach, nothing sent.
+                    // (A refused token would end the read, #5622.)
+                    return Err(Outcome::Unavailable {
+                        why: Passing::Unreachable,
+                        sent: Sent::No,
+                    });
                 }
                 let secs = i64::try_from(limit.as_secs()).unwrap();
                 let until = slow.now.load(Order::SeqCst) + secs;

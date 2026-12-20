@@ -181,18 +181,34 @@ update, `--check` included, says `release: the repository tehas-app/tehas
 is now tehas-app/tehas-factory`: remove the line or name the new one. An
 update from the checkout says the same of its `origin`, as "From the
 checkout" says.
-The list and the download read GitHub's API without an account, so the
-repository has to be public.
+The list and the download ride the App's own token when the instance names
+`TEHAS_RELEASE_REPO` and the app is installed on that repository. Otherwise
+the reads go out as nobody, so a repository the app is not installed on has
+to be public. The token goes to GitHub's API host alone: a redirect to the
+store of the file does not carry it, it stands in no program argument, no
+log line and no file but the kept release token of mode 600, and a refused
+or expired token ends the read with its cause: when GitHub refuses the
+token the update does not try again as nobody and hide the reason
+(tehas-app/tehas-factory#5622). The token command says when the app is not
+installed on the repository, and then the read goes out as nobody. A token
+that cannot be had for any other cause, such as GitHub not reached, a key
+that cannot be read, another command holding the token's lock, or a token
+command that cannot be run, is said on a `tehas: warning:` line with the
+command's own words, and the read goes out as nobody once: a public
+repository still updates. `tehas status` reads the newest release the same
+way.
+Behind an industry the gateway mints a token for its own repository alone,
+so behind one the release repository has to be public.
 
-**Known issue.** tehas 2.2 cannot read releases from a private repository yet
-(tehas-app/tehas-factory#5622). An instance whose `TEHAS_RELEASE_REPO` names
-one cannot be updated from it. `tehas update`, with `--check` or `--to` too,
-then says `there is no public repository <owner/name>` and exits 1. GitHub
-gives the same answer for a private repository and for one that is not there,
-so the line names both and the update cannot say which it is. Nothing is
-changed: the version installed and the settings stand as they were. Take the
-line out of `instance.env` to update from tehas's own releases. With the line
-in place a host that runs 2.2 cannot go back with `--to` either.
+Where even the read as nobody finds nothing, the name is wrong or the
+repository is private, and GitHub answers the same for both; `tehas update`
+then exits 1 and names the cures: install the app on the repository, make
+it public, or take the line out of `instance.env` and update from tehas's
+own releases. Where the token could not be had for another cause, it names
+that cause again in place of the app's absence: put that right, make the
+repository public, or take the line out. Nothing is changed: the version installed and the settings
+stand as they were. The sha256 and the signature are checked the same on
+every road.
 
 A failure of GitHub's fails the update as it is.
 The list reads every release, and each of the three files is
