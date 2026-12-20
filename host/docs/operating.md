@@ -1067,8 +1067,8 @@ workspace, with no ask:
   the one before, 3 tries at most, all within an hour of the failure.
 - A try that opens the draft removes the record and comments
   `<!-- tehas:finish issue=<n> result=opened by=poll -->` with its URL. The
-  issue keeps `needs-human-attention`, as after an ask: the draft's gate did
-  not pass.
+  issue keeps `needs-human-attention`, as after an ask: the draft's branch,
+  rebased onto the default branch, has not been through the cycle's gate.
 - A try that does not end within 600 seconds is counted. A refusal, whatever
   its words, the third try failed, or the hour over, stops the tries. The
   issue is told once, with
