@@ -136,15 +136,6 @@ fn moved_on(repo: &str, holder: Holder, hosts: &[&str]) -> Option<String> {
     })
 }
 
-/// owner/name of a remote on a host the release names, as git writes
-/// its URL. The parser of this reading now stands in the hosts file's
-/// reader (tehas-app/tehas-factory#5087): what is left here is the
-/// release's own word for it, and the release's tests of remote
-/// readings keep their run through this wrapper.
-pub fn on_github(url: &str) -> Option<String> {
-    crate::plugin::hosts::shipped().project_of(url)
-}
-
 /// The repository releases are read from on this run: TEHAS_RELEASE_REPO, else
 /// the built-in one. None when the setting is not owner/name.
 pub fn repo() -> Option<String> {
@@ -289,38 +280,6 @@ mod tests {
                 comment: "tehas-factory v2.3.0 tehas-factory-v2.3.0-linux-x86_64.tar.gz".into(),
             }
         );
-    }
-
-    #[test]
-    fn a_remote_on_github_is_read_as_owner_and_name() {
-        for (url, repo) in [
-            ("https://github.com/o/n.git", "o/n"),
-            ("https://github.com/o/n", "o/n"),
-            ("https://github.com/o/n/", "o/n"),
-            ("https://x-access-token:t@GitHub.com/o/n.git", "o/n"),
-            ("http://github.com/o/n.git", "o/n"),
-            ("git@github.com:o/n.git", "o/n"),
-            ("git@github.com:/o/n.git", "o/n"),
-            ("github.com:o/n", "o/n"),
-            ("ssh://git@github.com/o/n.git", "o/n"),
-            ("ssh://git@github.com:22/o/n", "o/n"),
-            ("git://github.com/o/n.git\n", "o/n"),
-        ] {
-            assert_eq!(on_github(url).as_deref(), Some(repo), "{url}");
-        }
-        for url in [
-            "",
-            "/srv/git/o/n.git",
-            "../origin",
-            "file:///srv/o/n.git",
-            "https://gitlab.com/o/n.git",
-            "https://github.com.evil/o/n.git",
-            "git@example.org:o/n.git",
-            "https://github.com/o/n/x",
-            "https://github.com/o",
-        ] {
-            assert_eq!(on_github(url), None, "{url}");
-        }
     }
 
     #[test]
