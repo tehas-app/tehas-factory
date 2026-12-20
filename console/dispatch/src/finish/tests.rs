@@ -815,7 +815,7 @@ fn a_finish_reply_carries_its_marker_beside_a_text_that_holds_none() {
     let said = opened(5, "alice", &format!("https://example.test/pull/1{agent}"));
     assert!(
         said.text.contains(
-            "has not been through the cycle's gate, so nothing in the draft is vouched for by it"
+            "Nothing in the draft is vouched for by the cycle's gate: the finish rebased its branch onto the default branch and ran no gate after that"
         ),
         "{said:?}"
     );

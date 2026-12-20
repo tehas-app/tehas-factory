@@ -210,8 +210,8 @@ pub fn title(issue: u64) -> String {
 }
 
 /// What the draft says. The reason is the asker's words; the rest is the
-/// factory's, and says in one line that this branch, rebased onto the default
-/// branch, has not been through the cycle's gate, so no reviewer is told a
+/// factory's, and says in one line that the finish rebased this branch onto the
+/// default branch and ran no gate after that, so no reviewer is told a
 /// finished pull request was a green one. The cap and the failing checks are
 /// what CI and a reviewer answer for this pull request: what the asker reads
 /// from `factory_park` and writes into the reason.
@@ -219,8 +219,8 @@ pub fn body(issue: u64, reason: &str, default: &str) -> String {
     format!(
         "Fixes #{issue}.\n\n\
          The factory opened this pull request from a cycle that stopped: {}\n\n\
-         This branch, rebased onto `{default}`, has not been through the \
-         cycle's gate, so nothing here is vouched for by it. What is here is \
+         Nothing here is vouched for by the cycle's gate: the finish rebased \
+         this branch onto `{default}` and ran no gate after that. What is here is \
          the branch the stopped cycle left, rebased and pushed as it stood, so \
          the cap, the failing checks and the review decide on it as they would \
          on any other pull request. Nothing here merged on its own.\n\n\

@@ -595,7 +595,7 @@ fn the_work_a_stopped_cycle_left_is_pushed_and_opened_as_a_draft() {
     );
     assert!(
         body.contains(
-            "has not been through the cycle's gate, so nothing here is vouched for by it"
+            "Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"
         ),
         "{body}"
     );
@@ -1525,7 +1525,7 @@ fn the_draft_s_words_name_the_issue_the_stopped_cycle_and_the_gate() {
     assert!(b.starts_with("Fixes #7."), "{b}");
     assert!(b.contains("a flaky test"), "{b}");
     assert!(
-        b.contains("has not been through the cycle's gate, so nothing here is vouched for by it"),
+        b.contains("Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"),
         "{b}"
     );
     assert!(!b.contains("did not pass"), "{b}");
