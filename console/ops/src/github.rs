@@ -2654,7 +2654,8 @@ fn asks_for(asked: &str, origin: &str) -> bool {
 
 /// What the helper prints for git's question: the name and the token for
 /// `origin`, None for any other, whose ask makes no token. Err is the exit
-/// status, the reason already said by `token`.
+/// status, the reason already said by `token`: a host that was not reached
+/// is no token, as it is to the bare ask.
 fn credential(
     asked: &str,
     origin: &str,
@@ -2663,7 +2664,7 @@ fn credential(
     if !asks_for(asked, origin) {
         return Ok(None);
     }
-    let token = token()?;
+    let token = token().map_err(|rc| if rc == MINT_NO_HOST { 1 } else { rc })?;
     if !is_token(&token) {
         eprintln!("tehasbot git-credential: the token kept for git cannot be read");
         return Err(1);
@@ -3442,6 +3443,7 @@ mod tests {
         let asked = "protocol=https\nhost=git.example.org:8443\n";
         assert_eq!(credential(asked, ORIGIN, || Err(1)), Err(1));
         assert_eq!(credential(asked, ORIGIN, || Err(78)), Err(78));
+        assert_eq!(credential(asked, ORIGIN, || Err(MINT_NO_HOST)), Err(1));
         for bad in ["", "ghs_a\nhost=evil.example", "ghs a"] {
             assert_eq!(
                 credential(asked, ORIGIN, || Ok(bad.to_string())),
