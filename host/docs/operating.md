@@ -911,7 +911,9 @@ next poll that reads GitHub finds the issue still marked as running and tells it
 the end from that record: the status, the last step, the exit and the cap. When
 the cycle parked, the comment is the park's question, and an answer to it
 counts like any other. While the store cannot say how the cycle ended, the
-issue keeps `tehas:running` and the next poll looks again. What the cycle's
+issue keeps `tehas:running` and the next poll looks again. A question that
+GitHub may have taken without an answer is looked for among the issue's
+comments before it is posted again, so it is posted once. What the cycle's
 own report would have added, such as the handoff of pi-rukas, is in the run
 log that the comment names.
 

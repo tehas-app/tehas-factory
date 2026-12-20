@@ -384,7 +384,7 @@ impl Poll<'_> {
                         .put_on(&[ATTENTION, super::retry::ASKS[0]])
                         .reread(RUNNING, Some(line)),
                 ),
-                Some(_) => ended::ask(n, line, &said, end.comments),
+                Some(_) => ended::ask(n, line, &said, end.comments, end.line.at),
                 None => Action::Label(
                     change
                         .put_on(&[ATTENTION])

@@ -23,8 +23,9 @@ pub(super) fn said(e: &EndLine, host: &str) -> String {
 }
 
 /// The question of a park on record that was never asked. The text is made of
-/// the record alone, so the next poll makes the same one again.
-pub(super) fn ask(n: u64, first: String, said: &str, comments: bool) -> Action {
+/// the record alone, so the next poll makes the same one again. `since`: the
+/// time of the end.
+pub(super) fn ask(n: u64, first: String, said: &str, comments: bool, since: i64) -> Action {
     let out = json!({"text": said, "retry": true, "comments": comments});
     let offers: Vec<&str> = park_offers(true, comments)
         .iter()
@@ -35,5 +36,6 @@ pub(super) fn ask(n: u64, first: String, said: &str, comments: bool) -> Action {
         first,
         body: q_render(Kind::Park, n, 1, &out, ""),
         offers: offers.join(","),
+        since,
     }
 }

@@ -449,6 +449,7 @@ impl Writer {
                 first: text(a, "first"),
                 body: text(a, "body"),
                 offers: text(a, "offers"),
+                since: a.get("since").and_then(Value::as_i64).unwrap_or_default(),
             };
             self.park_ask(n, &ask, log);
         } else if let Some(pr) = a.get("pr").and_then(Value::as_u64) {

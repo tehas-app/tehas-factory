@@ -172,3 +172,47 @@ fn an_end_behind_records_that_could_not_be_read_is_told_by_the_next_poll() {
     lacks(&notes[0], UNKNOWN);
     assert_ne!(w.park_q(8), "none");
 }
+
+/// #8 whose first post of the question GitHub took without an answer.
+fn site_that_took_it_unanswered(w: &World) -> Stand {
+    let note = Op::Tickets(TicketsOp::Note);
+    w.serve_with(site(600), |f: Faulty<_>| {
+        f.on(note, Fault::TimeoutMaybe { applied: true }).times(1)
+    })
+}
+
+#[test]
+fn a_question_the_site_took_without_an_answer_is_found_not_asked_again() {
+    let w = World::new("ended-maybe");
+    parked_end(&w);
+    let s = site_that_took_it_unanswered(&w);
+    let r = w.poll();
+    has(&r.out, "may have been posted");
+    assert_eq!(s.marks_of(8), [RUNNING, ATTENTION], "{}", r.out);
+    for _ in 0..2 {
+        let r = w.poll();
+        assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
+        assert_eq!(s.notes_on(8).len(), 1, "{}", r.out);
+    }
+    assert_ne!(w.park_q(8), "none");
+}
+
+#[test]
+fn a_question_the_site_took_is_not_asked_again_after_a_poll_that_could_not_read_the_end() {
+    let w = World::new("ended-maybe-unread");
+    parked_end(&w);
+    let s = site_that_took_it_unanswered(&w);
+    w.poll();
+    w.store_answers(
+        "history-show 8",
+        1,
+        "busy history-show: database is locked",
+        1,
+    );
+    let r = w.poll();
+    has(&r.out, "skip #8: how its cycle ended could not be read");
+    let r = w.poll();
+    assert_eq!(s.notes_on(8).len(), 1, "{}", r.out);
+    assert_eq!(s.marks_of(8), [ATTENTION, QUESTION], "{}", r.out);
+    assert_ne!(w.park_q(8), "none");
+}

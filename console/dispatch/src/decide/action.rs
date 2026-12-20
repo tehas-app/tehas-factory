@@ -63,12 +63,14 @@ pub enum Action {
     /// The question of a cycle that parked and could not ask it: `body`
     /// posted and recorded with `offers`, and the marks of a park put on in
     /// place of the running one, which comes off last. `first` is the line
-    /// logged once a read says the running mark is still there.
+    /// logged once a read says the running mark is still there. `since`, the
+    /// end's time: a question made since then is this one, not asked again.
     ParkAsk {
         issue: u64,
         first: String,
         body: String,
         offers: String,
+        since: i64,
     },
     /// The question `id` on record of `issue`, whose sum is of before T4.7,
     /// takes `sum`, the sum of its visible text, when `posted`, the sum of
@@ -535,11 +537,13 @@ impl From<&Action> for Value {
                 first,
                 body,
                 offers,
+                since,
             } => {
                 put("park_ask", json!(issue));
                 put("first", json!(first));
                 put("body", json!(body));
                 put("offers", json!(offers));
+                put("since", json!(since));
             }
             Action::Adopt {
                 issue,
