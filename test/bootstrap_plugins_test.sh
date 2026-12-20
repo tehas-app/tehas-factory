@@ -14,7 +14,7 @@ T_ENV=(BOOTSTRAP_ETC="$etc" BOOTSTRAP_VAR="$var" BOOTSTRAP_PROC="$T/proc" PATH="
 
 # The accounts and groups in /etc-shaped files; the owner and mode of a path
 # in $db/own, one file a path, "<uid> <gid> <mode>", root's 755 when none.
-t_stub id 'case "$*" in -u) cat "$T/db/uid" ;; *) grep -q "^$1:" "$T/db/passwd" ;; esac'
+t_stub id 'case "$*" in -u) cat "$T/db/uid" ;; -un) echo alice ;; *) grep -q "^$1:" "$T/db/passwd" ;; esac'
 t_stub getent 'line=$(grep "^$2:" "$T/db/$1") || exit 2; printf "%s\n" "$line"'
 t_stub groupadd 'n=$(($(wc -l <"$T/db/group") + 900)); echo "${!#}:x:$n:" >>"$T/db/group"'
 t_stub useradd 'n=$(($(wc -l <"$T/db/group") + 900)); c=""; while [ $# -gt 1 ]; do [ "$1" != --comment ] || c=$2; shift; done
@@ -692,7 +692,7 @@ t_eq "$(printf '%s\n' zzz-lxc-service.conf zzzz-tehas.conf | sort | paste -sd,)"
 t_case "a_unit_for_a_container_says_its_credentials_and_fences_twice"
 upfresh
 t_run "$bootstrap plugins alice --repo acme/widget $up"
-t_eq "$t_rc" 0
+t_eq "$t_rc:$(env T="$T" "${T_ENV[@]}" bash -c "$bootstrap adapter-unit $a $T/srv/a acme/widget $up")" "0:$(cat "$unit")" # what install.sh compares with
 t_eq "$(sed "1s|^# Written by bootstrap.sh for the instance $a .*|mark|" "$(drop "$a")")" "$(printf 'mark\n[Service]\nLoadCredential=upstream-cert:%s\nLoadCredential=upstream-key:%s\nNoNewPrivileges=yes\nProtectProc=invisible\nProtectKernelTunables=yes\nProtectControlGroups=yes' "$c" "$k")"
 fences() { grep -E '^(LoadCredential=upstream-|NoNewPrivileges=|ProtectProc=|ProtectKernelTunables=|ProtectControlGroups=)' -- "$1" | sort; }
 t_eq "$(fences "$(drop "$a")")" "$(fences "$unit")"

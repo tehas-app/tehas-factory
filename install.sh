@@ -1547,8 +1547,10 @@ report_login() {
 # session is older than its group, and says the cure itself. After a restart that
 # failed it asks once, so what else is missing is said too. Where sudo refused the
 # restart, the rule is what is missing, and root's step writes it.
+# A unit that is not the one this version's root step writes is owed that step
+# too, and nothing waits for it: the console compares the two (root-unit).
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog why rc bound said owed=0 note="" refused="" lib=$HOME/tehas/libexec
+  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog why rc bound said owed=0 note="" refused="" stale="" lib=$HOME/tehas/libexec
   plugin_rid
   for unit in ad:tehas-adapter op:tehas-operator; do
     prog=${unit#*:}
@@ -1582,10 +1584,11 @@ plugin_units() {
       78) owed=1 note=" ($why)" ;;
       *) [ "$bound" = 0 ] || echo "later: restart $unit through the instance's sudo rule   (${why:-the adapter host was not asked})" ;;
     esac
+    stale=$( (export "${!TEHAS_@}"; exec "$loaded_console" update root-unit "$root" "$etc/systemd/system/$unit" "$rid" "${instance%/}") 2>/dev/null) || stale=""
   done
-  [ "$owed$refused" != 0 ] || return 0
+  [ "$owed$refused$stale" != 0 ] || return 0
   why="until that run goes, no call of the factory reaches GitHub and the factory starts nothing$note"
-  [ "$owed" = 1 ] || why=""
+  [ "$owed" = 1 ] || why=$stale
   [ -z "$refused" ] || why+="${why:+; }the sudo rule that lets this account restart$refused is missing and comes with that run; run ./install.sh again after it, for the restart"
   echo "later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; $why. Root's step:"
   root_step

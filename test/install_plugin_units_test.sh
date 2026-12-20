@@ -59,7 +59,8 @@ t_stub sudo "$at"
 t_run "$waiting WAIT_RC=0 '$install'"
 t_eq "$t_rc:$(t_calls order)" $'0:sudo held\nwaiting held'
 t_contains "$(t_calls waiting)" "update adapter wait $th 30"
-t_lacks "$t_out" "later: restart"
+t_eq "$(grep -o "^later: restart\|[^ ]* is not the one of this version\|Root's step:\|plugins $(id -un) --repo .*" <<<"$t_out")" "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service is not the one of this version"$'\n'"Root's step:"$'\n'"plugins $(id -un) --repo acme/widget"
+"$fixture/bootstrap.sh" adapter-unit 0a1b2c3d "${TEHAS_INSTANCE_DIR%/}" acme/widget >"$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service"
 rm "$T/calls/order"
 # The second run finds nothing to change, and its host stays silent: a later
 # line with the reason, not a failed install.
@@ -70,7 +71,7 @@ t_contains "$t_out" "later: restart tehas-ad-0a1b2c3d.service through the instan
 # A session older than its group: the wait says the cure, and it is no restart.
 t_run "$waiting WAIT_RC=77 '$install'"
 t_contains "$t_out" "later: the socket is silent"
-t_lacks "$t_out" "later: restart"
+t_eq "$(grep "^later: restart\|Root's step:" <<<"$t_out")" ""
 t_stub sudo
 
 t_case "with no program installed, nothing is restarted and nothing is said"
@@ -102,7 +103,7 @@ t_contains "$(t_calls waiting)" "update adapter wait $th 0"
 t_contains "$t_out" "starts nothing (the socket is silent). Root's step:"
 t_stub sudo 'echo "sudo: a password is required" >&2; exit 1'
 t_run "$waiting WAIT_RC=1 '$install'"
-t_contains "$t_rc:$(grep "Root's step:" <<<"$t_out")" "0:later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; the sudo rule that lets this account restart tehas-ad-0a1b2c3d.service is missing"
+t_contains "$t_rc:$(grep "Root's step:" <<<"$t_out")" "0:later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; $dev_etc/systemd/system/tehas-ad-0a1b2c3d.service is not the one of this version, and the adapter host stays on it until that run goes; the sudo rule that lets this account restart tehas-ad-0a1b2c3d.service is missing"
 t_lacks "$t_out" "later: restart"
 
 t_case "a TEHAS_HOME elsewhere restarts nothing and says the units run the programs in ~/tehas/libexec"

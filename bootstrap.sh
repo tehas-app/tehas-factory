@@ -55,6 +55,13 @@
 #   sudo ./bootstrap.sh clock         keep the clock right on a restored VM:
 #                                     qemu-guest-agent on a VM, and chrony set
 #                                     to step the clock at any time after boot
+#   ./bootstrap.sh adapter-unit <id> <instance directory> <owner/name>
+#                           [<upstream options>]
+#                                     change nothing; print the adapter host's
+#                                     unit as the plugins part writes it from
+#                                     these values for the account that asks,
+#                                     so install.sh can compare it with the
+#                                     one that stands
 #   ./bootstrap.sh check              change nothing; one line per tool with
 #                                     the version found and the one expected,
 #                                     and one each for the slice, its rule and
@@ -1509,6 +1516,29 @@ do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream op
   plugin_apply "$user"
 }
 
+# The adapter host's unit on standard output, as plugin_apply writes it for the
+# account that asks. Any account may: it reads the template and the passwd.
+do_adapter_unit() { # <id> <instance directory> <owner/name> [<upstream options>]
+  local id=${1:-} path=${2:-} project=${3:-} user uid home
+  local usage="usage: ./bootstrap.sh adapter-unit <id> <instance directory> <owner/name> $up_usage"
+  [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key) ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+    if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi
+    shift 2
+  done
+  upstream_given
+  [[ $id =~ ^[0-9a-f]{8}$ ]] || die "not an instance id: $id"
+  user=$(id -un)
+  IFS=: read -r _ _ uid _ _ home _ <<<"$(passwd_of "$user")"
+  if ! plain_path "$path" || ! plain_path "$home"; then die "not two plain paths: $path and $home"; fi
+  plugin_unit_text "$plugin_templates/tehas-ad.service" "$id" "$path" "$user" "$home" "$uid" "$project"
+}
+
 # --- shared -------------------------------------------------------------------
 home_paths() {
   [ -f "$root/lib/paths.sh" ] || die "lib/paths.sh is missing from this checkout"
@@ -1969,6 +1999,7 @@ do_user() {
 case "${1:-}" in
   root) shift; do_root "$@" ;;
   plugins) shift; do_plugins "$@" ;;
+  adapter-unit) shift; do_adapter_unit "$@" ;;
   slice) shift; do_slice "$@" ;;
   user) do_user ;;
   dev) shift; do_dev "$@" ;;
@@ -1976,7 +2007,7 @@ case "${1:-}" in
   check) do_check ;;
   *)
     # the header's usage block, from its first line to the check line
-    sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac

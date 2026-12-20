@@ -196,7 +196,7 @@ From then on the record counts, not the hash. For each instance it makes:
   only: an adapter host that fails, restarts or is not there holds back
   neither the manager nor a login. A host whose unit has no such line, from
   2.2.0-beta.1 or before, works on as it did and gets it from the next
-  `plugins` run;
+  `plugins` run, which `tehas update` and `./install.sh` name;
   [Limit and drain](/operating#limit-and-drain) says what a shutdown leaves.
   The operator has no network. The timer is enabled only where the
   instance names an upstream: the fetch it starts has a job only there,
@@ -344,6 +344,13 @@ instance's settings, `direct` and no line counting as no upstream. Its
 message names the line that differs and the `plugins` run with the
 instance's values. It reads the unit text, never the files; an instance
 with no record or no adapter host unit is not checked.
+
+When it is done it compares the whole unit with the one its own version
+writes, and where they differ it names the `plugins` run in a `later:` line.
+The text comes from `./bootstrap.sh adapter-unit <id> <instance directory>
+<owner/name>`, which any account may run and which changes nothing. A drop in
+of root's is no difference. After `tehas update --to` an older version nothing
+is said: the unit of the newer one stays.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
