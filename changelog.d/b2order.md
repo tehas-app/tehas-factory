@@ -14,7 +14,5 @@ the `plugins` run that 2.2 asks for anyway brings it. Coming from
 2.2.0-beta.1, bring root's copy of tehas to this version and run
 `sudo /opt/tehas/bootstrap.sh plugins <user>` once for each instance; "Root
 runs its own copy" in the manual has the commands. It restarts the adapter
-host and needs no new login. If it ends on `runs with NoNewPrivs 0`, run it
-again: it looked at the new process before systemd had set it up.
-`tehas update` does not ask for this run. Without it the factory works as
-before, and so does a shutdown.
+host and needs no new login. Without it the factory works as before, and so does
+a shutdown.

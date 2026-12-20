@@ -20,6 +20,7 @@
 //!   console update units
 //!   console update login <root> <login command> <marker>
 //!   console update root-step <root>
+//!   console update root-unit <root> <unit file> <id> <instance>
 //!   console update pi <instance> <generic settings> <provider> <model> <out>
 //!   console update programs <home> release|build|lab <tree> <program>...
 //!   console update programs stamp <installed program> release|<source sum>
@@ -49,7 +50,8 @@
 //! wrong with the instance before it changes anything, see
 //! src/update/findings.rs. `keeps`, `units` and `login` are three questions
 //! about the host, see src/update/host.rs. `root-step` words what a person does
-//! as root, see src/update/root.rs. `pi` makes Pi's settings and model list from the
+//! as root and `root-unit` says whether the adapter host's unit owes it, see
+//! src/update/root.rs. `pi` makes Pi's settings and model list from the
 //! instance, see src/update/pi.rs. `retired` names the files an older tehas
 //! installed, `report` is the --check report and `notes` what a real run says
 //! about the slice and the sandbox image, see src/update/report.rs. `sandbox`
@@ -718,6 +720,7 @@ pub fn main(
         Some((verb, rest)) if verb == "featured" => host::featured_verb(rest),
         Some((verb, rest)) if verb == "login" => host::login_verb(rest),
         Some((verb, rest)) if verb == "root-step" => root::verb(rest),
+        Some((verb, rest)) if verb == "root-unit" => root::unit_verb(rest),
         Some((verb, rest)) if verb == "pi" => pi::verb(rest),
         Some((verb, rest)) if verb == "programs" => programs::verb(rest),
         Some((verb, rest)) if verb == "retired" => report::retired_verb(rest),
@@ -730,7 +733,7 @@ pub fn main(
         Some((verb, rest)) if verb == "wait" => wait::verb(rest),
         Some((verb, rest)) if verb == "adapter" => adapter::verb(rest),
         _ => {
-            tell("console update: usage: run <console> <arguments> | api | adapter wait <home> <seconds> | carry | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | root-step <root> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
+            tell("console update: usage: run <console> <arguments> | api | adapter wait <home> <seconds> | carry | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | root-step <root> | root-unit <root> <unit file> <id> <instance> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
             64
         }
     }

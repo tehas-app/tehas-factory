@@ -197,7 +197,7 @@ From then on the record counts, not the hash. For each instance it makes:
   manager nor a login. A login that comes while the host is being stopped
   waits for its end, 5 seconds at most. A host whose unit has no such line, from
   2.2.0-beta.1 or before, works on as it did and gets it from the next
-  `plugins` run;
+  `plugins` run, which `tehas update` and `./install.sh` name;
   [Limit and drain](/operating#limit-and-drain) says what a shutdown leaves.
   The operator has no network. The timer is enabled only where the
   instance names an upstream: the fetch it starts has a job only there,
@@ -327,8 +327,10 @@ never disagree. A unit or a drop in with some of the four lines, or a
 value out of its form, stops the run with no change, and the message
 names the `plugins` run with the instance's upstream settings, which
 names the upstream again and writes the drop in. Where the run proves the
-adapter host up it reads `NoNewPrivs` of the running process too, and
-stops when it is 0. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
+adapter host up it reads `NoNewPrivs` of the running process too. systemd sets
+it some moments after the process begins, so the run looks again for about 5
+seconds, at the process that is the main one then, and goes on at the first 1.
+It stops when the value stays 0 or cannot be read. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
 for good, with no
 restart, on 78 and on 243, systemd's exit when it cannot load a
 credential.
@@ -352,6 +354,13 @@ instance's settings, `direct` and no line counting as no upstream. Its
 message names the line that differs and the `plugins` run with the
 instance's values. It reads the unit text, never the files; an instance
 with no record or no adapter host unit is not checked.
+
+When it is done it compares the whole unit with the one its own version
+writes, and where they differ it names the `plugins` run in a `later:` line.
+The text comes from `./bootstrap.sh adapter-unit <id> <instance directory>
+<owner/name>`, which any account may run and which changes nothing. A drop in
+of root's is no difference. After `tehas update --to` an older version nothing
+is said: the unit of the newer one stays.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings

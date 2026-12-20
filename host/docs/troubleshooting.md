@@ -1306,9 +1306,13 @@ run it, and it is not recorded as owed. Run the command it names yourself:
   nothing names its socket directory to this account, as on a factory without an
   upstream where root ran the plugins part of 2.1, and where only some of the
   files are missing; the reason, with the missing files, is then in brackets.
-  Where it says that sudo did not let this account restart a unit, the words of
-  sudo are in brackets. When they ask for a password, the rule is missing: root's
-  commands write it, and `./install.sh` after them makes the restart.
+  Where it says that the unit `is not the one of this version`, the factory goes
+  on and only what the new unit brings is missing: root's commands write it and
+  restart the adapter host, and an account that has the group already needs no
+  new login. Where it says that sudo did not let this account restart a unit, the
+  words of sudo are in brackets. When they ask for a password, the rule is
+  missing: root's commands write it, and `./install.sh` after them makes the
+  restart.
 - `later: restart tehas-ad-<id>.service ...`: the restart failed, or the adapter
   host did not answer within 30 seconds of it. The reason is in brackets.
   After a restart that failed the host is asked once, and what else is missing
