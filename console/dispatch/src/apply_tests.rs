@@ -2823,21 +2823,67 @@ fn a_comments_retry_records_the_text_of_the_issue_and_its_pull_requests() {
     assert_eq!(ctx[5]["pr"], 32);
     // No record names the links of comments.
     assert!(input.get("comment_links").is_none());
-    // A list that cannot be read starts nothing.
-    for op in [
-        tehas_ports::fake::CodeHostOp::Changes,
-        tehas_ports::fake::CodeHostOp::Reviews,
-        tehas_ports::fake::CodeHostOp::ReviewComments,
+    // A list that cannot be read starts nothing, and the line names it.
+    let comments = "ERROR: the comments on the pull request of #7 could not be read";
+    let list = "ERROR: the list of the bot's pull requests for #7 could not be read: \
+                the site could not be reached";
+    for (op, line) in [
+        (tehas_ports::fake::CodeHostOp::Changes, list),
+        (tehas_ports::fake::CodeHostOp::Reviews, comments),
+        (tehas_ports::fake::CodeHostOp::ReviewComments, comments),
     ] {
         let mut t = world();
         let w = open_issues().change(30, "feature/issue-7-x", |c| c.body(""));
         reads_faulty_ops(&mut t, &w, &[tehas_ports::fake::Op::CodeHost(op)]);
         let r = t.apply(json!([comments_retry()]));
-        assert_eq!(
-            r.log[1], "ERROR: the comments on the pull request of #7 could not be read",
-            "{op:?}"
-        );
+        assert_eq!(r.log[1], line, "{op:?}");
     }
+}
+
+/// The bot's pull requests are asked from the creation of the issue on: one
+/// nobody touched since is left out of the question, and one made before the
+/// issue and touched after it is not lost.
+#[test]
+fn a_comments_retry_asks_the_pull_requests_touched_since_the_issue_was_made() {
+    let mut t = world();
+    let at = fake_at("2026-10-26T08:00:00Z");
+    let start = tehas_ports::fake::World::new()
+        .change(40, "old", |c| {
+            c.body("Fixes #7").review(1, "alice", at, "long ago")
+        })
+        .change(41, "older-but-used", |c| c.body("Fixes #7"));
+    start.advance(60);
+    let w = start.ticket(7, |i| i.title("an issue")).with_account(
+        "alice",
+        tehas_ports::AccountKind::Person,
+        tehas_ports::Standing::Write,
+    );
+    w.advance(60);
+    let w = w.change(42, "feature/issue-7-x", |c| c.review(3, "alice", at, "new"));
+    let touched = tehas_ports::fake::FakeSite::new(&w);
+    tehas_ports::Site::code_host_writes(
+        &touched,
+        &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+        tehas_ports::Caller::new("test"),
+    )
+    .unwrap()
+    .mark_change(
+        tehas_ports::ChangeNo::new(41).unwrap(),
+        &tehas_ports::Mark::Epic,
+    )
+    .unwrap();
+    let site = reads_watch(&mut t, &w);
+    t.apply(json!([comments_retry()]));
+    let asked: Vec<u64> = site
+        .asked()
+        .iter()
+        .filter(|c| c.op == tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Reviews))
+        .filter_map(|c| match c.item {
+            Some(tehas_ports::Item::Change(no)) => Some(no.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [41, 42]);
 }
 
 #[test]

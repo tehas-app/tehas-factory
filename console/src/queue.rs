@@ -201,6 +201,38 @@ fn attempt<T>(
     }
 }
 
+/// The open tickets that carry a mark of `marks`, each once, by number: one
+/// list a mark, so one request a mark where each list fits a page. The site
+/// narrows a list by one mark itself; a list of several it can only give by
+/// walking every open ticket, which a large project cuts. A ticket on two
+/// lists stands as the read that saw it last moved gave it. The bound is one
+/// list's and the joined one's: past it the read is cut, never a part.
+fn open_with_any(t: &mut dyn Tickets, marks: &[Mark], bound: Bound) -> Got<Vec<TicketDigest>> {
+    let mut all: Vec<TicketDigest> = Vec::new();
+    for mark in marks {
+        let one = Filter {
+            open: Some(true),
+            carrying: vec![mark.clone()],
+            ..Default::default()
+        };
+        for item in t.list(&one, bound)?.into_items() {
+            match all.iter_mut().find(|held| held.key == item.key) {
+                Some(held) if held.updated < item.updated => *held = item,
+                Some(_) => {}
+                None => all.push(item),
+            }
+        }
+    }
+    if all.len() > bound.get() as usize {
+        return Err(Outcome::Unread(tehas_ports::Unread::Cut));
+    }
+    all.sort_by_key(|item| match &item.key {
+        TicketKey::Number(n) => n.get(),
+        _ => u64::MAX,
+    });
+    Ok(all)
+}
+
 /// Puts the shipped mark on each ticket of `lacking`, in order, each asked
 /// once: a mark that could not be put on is left for the next run, which
 /// decides it again while the ticket is in its read.
@@ -900,16 +932,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         Some("queue"),
         &mut *reads,
         &mut budget,
-        |t| {
-            t.list(
-                &Filter {
-                    open: Some(true),
-                    carrying_any: watched.clone(),
-                    ..Default::default()
-                },
-                Bound::from(MOST),
-            )
-        },
+        |t| open_with_any(t, &watched, Bound::from(MOST)),
     );
     if stopped() {
         return;
@@ -1041,7 +1064,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let snapshot = snapshot(&Facts {
         repo,
         now: at.clone(),
-        issues: open.as_ref().map(|t| t.items()).unwrap_or_default(),
+        issues: open.as_deref().unwrap_or_default(),
         shipped: nodes.clone().unwrap_or_default(),
         count: completed,
         links,
@@ -2105,11 +2128,6 @@ mod tests {
         let d = temp("queue-most");
         let h = d.path();
         fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
-        let filter = Filter {
-            open: Some(true),
-            carrying_any: WATCHED.to_vec(),
-            ..Default::default()
-        };
         let got = attempt(
             h,
             Instant::now(),
@@ -2117,7 +2135,7 @@ mod tests {
             Some("queue"),
             &mut *t,
             &mut Budget::new(),
-            |t| t.list(&filter, Bound::from(MOST)),
+            |t| open_with_any(t, &WATCHED, Bound::from(MOST)),
         );
         assert_eq!(got, None);
         let text = fs::read_to_string(github_fails::path(h)).unwrap();
@@ -2126,8 +2144,8 @@ mod tests {
 
     /// A watched issue keeps its place in the lists though it is older
     /// than the newest `QUEUE_MOST` issues: the read is bounded by the
-    /// watched issues it names, not by the issues that moved last. The
-    /// watched set fits one page, so the poll asks once.
+    /// watched issues it names, not by the issues that moved last. Each
+    /// mark's list fits one page, so the poll asks once a mark.
     #[test]
     fn an_older_watched_ticket_is_listed_though_newer_issues_fill_the_window() {
         let running = Mark::State(State::Running);
@@ -2139,11 +2157,6 @@ mod tests {
             .tickets(&Actor::Operator, Caller::new("status"))
             .unwrap();
         let d = temp("older-watched");
-        let filter = Filter {
-            open: Some(true),
-            carrying_any: WATCHED.to_vec(),
-            ..Default::default()
-        };
         let took = attempt(
             d.path(),
             Instant::now(),
@@ -2151,23 +2164,52 @@ mod tests {
             Some("queue"),
             &mut *t,
             &mut Budget::new(),
-            |t| t.list(&filter, Bound::from(MOST)),
+            |t| open_with_any(t, &WATCHED, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");
-        let s = snapshot(&facts(took.items(), Vec::new()));
+        let s = snapshot(&facts(&took, Vec::new()));
         let nums = numbers(&s, "running")
             .iter()
             .map(|n| n.dump())
             .collect::<Vec<_>>();
         assert_eq!(nums, ["2", "3", "4"]);
-        assert_eq!(site.requests(), 1);
+        assert_eq!(site.requests(), WATCHED.len() as u32);
     }
 
-    /// Parity with the reads before the bound: when the watched set fits
-    /// one page, the open read and the closed window together are the
-    /// same two requests they were.
+    /// The open tickets are asked one mark at a time, never as a list of
+    /// several marks, which a site may have to walk every open ticket for. A
+    /// ticket on two of the lists is there once, all of them by number, and
+    /// more than the bound on the lists together is a cut read.
     #[test]
-    fn the_open_list_and_the_closed_window_are_two_requests_when_the_set_fits() {
+    fn the_open_tickets_are_asked_by_one_mark_and_joined_by_number() {
+        let w = World::new()
+            .ticket(2, |t| t.mark(Mark::State(State::Planning)))
+            .ticket(3, |t| {
+                t.mark(Mark::State(State::Running))
+                    .mark(Mark::Act(Act::Approve))
+            })
+            .ticket(4, |t| t)
+            .ticket(5, |t| t.mark(Mark::Act(Act::Approve)));
+        let site = Faulty::new(FakeSite::new(&w));
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let bound = |n| Bound::new(n).unwrap();
+        let got = open_with_any(&mut *t, &WATCHED, bound(3)).unwrap();
+        let keys: Vec<TicketKey> = got.into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, [key(2), key(3), key(5)]);
+        assert_eq!(site.calls(Op::Tickets(TicketsOp::List)), 6);
+        // Two fit each list and three are on the lists together.
+        assert_eq!(
+            open_with_any(&mut *t, &WATCHED, bound(2)),
+            Err(Outcome::Unread(tehas_ports::Unread::Cut))
+        );
+    }
+
+    /// When each mark's list fits one page, the open read is one request a
+    /// mark and the closed window is one more.
+    #[test]
+    fn the_open_lists_and_the_closed_window_are_seven_requests_when_they_fit() {
         let running = Mark::State(State::Running);
         let w = (5..=7u64).fold(closed_world(), |w, n| {
             w.ticket(n, |t| t.mark(running.clone()))
@@ -2177,11 +2219,6 @@ mod tests {
         let mut t = site
             .tickets(&Actor::Operator, Caller::new("status"))
             .unwrap();
-        let filter = Filter {
-            open: Some(true),
-            carrying_any: WATCHED.to_vec(),
-            ..Default::default()
-        };
         let open = attempt(
             d.path(),
             Instant::now(),
@@ -2189,14 +2226,14 @@ mod tests {
             Some("queue"),
             &mut *t,
             &mut Budget::new(),
-            |t| t.list(&filter, Bound::from(MOST)),
+            |t| open_with_any(t, &WATCHED, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");
-        assert_eq!(open.items().len(), 3);
+        assert_eq!(open.len(), 3);
         let (events, shipped) = read_closed(&site, d.path(), At::new(0), At::new(0));
         assert_eq!(keys_of(&events.unwrap()), [key(4), key(3)]);
         assert!(shipped.is_some());
-        assert_eq!(site.requests(), 2);
+        assert_eq!(site.requests(), 7);
     }
 
     /// A window read cut at `CLOSED_MOST` does not silence the closed

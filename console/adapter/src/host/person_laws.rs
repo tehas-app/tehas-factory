@@ -62,6 +62,11 @@ pub(super) mod laws {
                 self.answers
                     .get(&format!("{m} {}", path.replace("%3A", ":")))
             });
+            // A law may answer one document by its name, and no other.
+            let got = got.or_else(|| {
+                let body: serde_json::Value = serde_json::from_slice(out.body?).ok()?;
+                self.answers.get(body["operationName"].as_str()?)
+            });
             let answer =
                 got.unwrap_or_else(|| panic!("the law was asked an unscripted request: {key}"));
             let headers = vec![("content-type".to_string(), "application/json".to_string())];
@@ -85,8 +90,19 @@ pub(super) mod laws {
         lend: bool,
         ask: impl FnOnce(&Adapter<Data>),
     ) -> Out {
+        run_at(dir, REPO, answers, reach, lend, ask)
+    }
+    /// [`run`] for an instance of the repository `repo`.
+    pub(in super::super) fn run_at(
+        dir: &Path,
+        repo: &str,
+        answers: &[A],
+        reach: p::Reach,
+        lend: bool,
+        ask: impl FnOnce(&Adapter<Data>),
+    ) -> Out {
         let mut code = Code {
-            answers: Script::whole().table_at(REPO),
+            answers: Script::whole().table_at(repo),
             seen: Arc::new(Mutex::new(Vec::new())),
         };
         for (s, c, b) in answers {
@@ -98,7 +114,7 @@ pub(super) mod laws {
             &dir.join("adapter.wasm"),
             "i",
             &[],
-            Some(REPO),
+            Some(repo),
             Held::Rig {
                 reach: Box::new(reach),
             },

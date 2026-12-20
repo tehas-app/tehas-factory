@@ -2296,6 +2296,8 @@ push to it. The dispatcher applies it before it marks the issue, and a start
 whose label change fails starts nothing. `tehasbot cycle` takes it off when the
 cycle ends, whatever the outcome. The dispatcher takes it off a pull request
 whose issue has no cycle running, and one applied by any account but the bot.
+Where it cannot read who applied it, the label stays, the log says so, and the
+poll goes on.
 It looks for such marks while a refresh of this host is on record, runs or
 waits as a request; a host that never refreshed reads no list of them.
 Both directions go through GitHub's REST issues endpoint, not `gh pr edit`,

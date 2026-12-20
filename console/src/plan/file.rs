@@ -22,8 +22,8 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
 use tehas_ports::{
-    AccountKind, BlueprintWrites, Blueprints, Body, Depth, NewBlueprint, Outcome, Sent, WebLink,
-    Within,
+    AccountKind, BlueprintHit, BlueprintWrites, Blueprints, Body, Depth, Got, NewBlueprint,
+    Outcome, Refusal, Sent, Took, WebLink, Within,
 };
 
 /// The record of a try that may have filed the plan.
@@ -131,7 +131,7 @@ enum Look {
 /// blueprint.
 fn look(read: &mut dyn Blueprints, title: &str, line: &str) -> Look {
     let first = NonZeroU32::new(LOOKED).expect("20 is no zero");
-    let took = match read.search(title, Within::Titles, None, first) {
+    let took = match search(read, title, first) {
         Ok(took) => took,
         Err(o) => return Look::Unknown(format!("the search failed ({})", o.line())),
     };
@@ -154,6 +154,43 @@ fn look(read: &mut dyn Blueprints, title: &str, line: &str) -> Look {
         return Look::Unknown("the search holds more than it gave".into());
     }
     Look::NotThere
+}
+
+/// The titles that hold the words of `title`, the caller comparing each whole.
+/// The whole title is asked first. The site's search may refuse a word with a
+/// sign or an accented letter, and more words than it has room for: only then
+/// are the plain words asked, and half of them again while it refuses. Fewer
+/// words find more, never less.
+fn search(read: &mut dyn Blueprints, title: &str, first: NonZeroU32) -> Got<Took<BlueprintHit>> {
+    let whole = read.search(title, Within::Titles, None, first);
+    let mut words = plain_words(title);
+    if !matches!(whole, Err(Outcome::Refused(Refusal::Invalid))) || words.is_empty() {
+        return whole;
+    }
+    loop {
+        match read.search(&words.join(" "), Within::Titles, None, first) {
+            Err(Outcome::Refused(Refusal::Invalid)) if words.len() > 1 => {
+                words.truncate(words.len() / 2);
+            }
+            got => return got,
+        }
+    }
+}
+
+/// The words of a title made of letters, digits and signs that every search
+/// takes, less the words it reads as OR, AND and NOT.
+fn plain_words(title: &str) -> Vec<&str> {
+    let takes = |c: char| c.is_ascii_alphanumeric() || "-_.,:;!?/".contains(c);
+    let joins = |w: &str| {
+        ["OR", "AND", "NOT"]
+            .iter()
+            .any(|j| w.eq_ignore_ascii_case(j))
+    };
+    title
+        .split_whitespace()
+        .filter(|w| w.chars().all(takes) && w.contains(|c: char| c.is_ascii_alphanumeric()))
+        .filter(|w| !joins(w))
+        .collect()
 }
 
 #[cfg(test)]
@@ -287,6 +324,71 @@ mod tests {
         assert!(why.contains("the search failed"), "{why}");
         assert!(filed(&w).is_empty());
         assert!(k.join(FILING).exists());
+    }
+
+    /// The search is asked for the words every search takes.
+    #[test]
+    fn the_look_asks_for_the_plain_words_of_the_title() {
+        let asked = |title| plain_words(title).join(" ");
+        assert_eq!(
+            asked("Caf\u{e9} menu: don't count [old] parts, twice \u{2014} or 50%"),
+            "menu: count parts, twice"
+        );
+        assert_eq!(
+            asked("Status does not show (all) items AND tasks"),
+            "Status does show items tasks"
+        );
+        assert_eq!(asked(TITLE), TITLE);
+        assert_eq!(asked("\u{e9}t\u{e9} - [x]"), "");
+    }
+
+    /// The earlier filing is found by its whole title: one that shares the
+    /// plain words is not it. A search the site refuses as too long is asked
+    /// again with fewer words.
+    #[test]
+    fn a_filing_is_found_under_a_title_the_search_cannot_take_whole() {
+        let title = "Count the caf\u{e9}'s parts";
+        let k = keep("odd-title");
+        let draft = serde_json::json!({"shown": {"title": title, "body": spec()}});
+        fs::write(k.join("draft.json"), draft.to_string()).unwrap();
+        fs::write(k.join(FILING), SESSION).unwrap();
+        let w = world()
+            .blueprint(8, |b| b.title("Count the other parts").body(&spec()))
+            .blueprint(9, |b| b.title(title).body(&spec()));
+        let site = Faulty::new(FakeSite::new(&w))
+            .on(
+                Op::Blueprints(BlueprintsOp::Search),
+                Fault::Refused(Refusal::Invalid),
+            )
+            .times(1);
+        let Filed::At { link, .. } = file_on(&site, k.path()) else {
+            panic!("not found");
+        };
+        assert!(link.as_str().ends_with("/9"), "{}", link.as_str());
+        assert_eq!(site.calls(Op::Blueprints(BlueprintsOp::Search)), 2);
+        assert_eq!(site.calls(Op::Blueprints(BlueprintsOp::Open)), 0);
+    }
+
+    /// A title the search takes whole is asked whole: its plain words alone
+    /// would find more titles than one look reads.
+    #[test]
+    fn a_title_the_search_takes_is_asked_whole() {
+        let title = "Add `--json` to status";
+        let k = keep("whole-title");
+        let draft = serde_json::json!({"shown": {"title": title, "body": spec()}});
+        fs::write(k.join("draft.json"), draft.to_string()).unwrap();
+        fs::write(k.join(FILING), SESSION).unwrap();
+        let w = (0..21).fold(world(), |w, n| {
+            w.blueprint(10 + n, |b| {
+                b.title(&format!("Add item {n} to status")).body(&spec())
+            })
+        });
+        let w = w.blueprint(40, |b| b.title(title).body(&spec()));
+        let site = FakeSite::new(&w);
+        let Filed::At { link, .. } = file_on(&site, k.path()) else {
+            panic!("not found");
+        };
+        assert!(link.as_str().ends_with("/40"), "{}", link.as_str());
     }
 
     /// A person's copy of the plan, its line in it, is not the factory's

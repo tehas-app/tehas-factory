@@ -41,8 +41,10 @@ no gh. A plan the comment cut
 is not filed. The
 planner's container holds a token that reads issues alone, so it files
 nothing itself. A try that may have filed it leaves `filing` in the `--keep`
-directory, and the next try looks for that filing (a search of titles, each
-hit read whole: the factory's, with the session's line in its text)
+directory, and the next try looks for that filing (a search of titles for the
+plan's title, or for its plain words where the search refuses it, each hit
+of the same whole title read whole: the factory's, with the session's line
+in its text)
 before it files again; while the look cannot tell, nothing is filed. One
 that chose **Update this issue**
 runs no container: the turn reads the issue's title and body and hands the

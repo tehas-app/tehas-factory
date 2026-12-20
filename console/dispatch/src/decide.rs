@@ -835,9 +835,12 @@ impl<'a> Poll<'a> {
         self.events_of(n).map_err(|end| self.held(n, end))
     }
 
-    /// A pull request's label events, or the end of the poll.
-    pub(super) fn change_events(&mut self, pr: u64) -> Step<Vec<Event>> {
-        self.events_of(pr)
+    /// A pull request's label events, None when they were not read.
+    pub(super) fn change_events(&self, pr: u64) -> Option<Vec<Event>> {
+        match self.s.issues.get(&pr).map(|i| &i.events) {
+            Some(Events::Read(v)) => Some(v.clone()),
+            _ => None,
+        }
     }
 
     /// The label events of `n`, or the end of the poll.

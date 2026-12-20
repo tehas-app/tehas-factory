@@ -467,7 +467,12 @@ impl Poll<'_> {
                 Some(&o) if self.unread(o) => continue,
                 Some(&o) if !self.running(o) => format!("no cycle runs on #{o}"),
                 Some(_) => {
-                    let ev = self.change_events(pr)?;
+                    // A long pull request's events may not come whole: its
+                    // refresh runs, so its mark stays, and the poll goes on.
+                    let Some(ev) = self.change_events(pr) else {
+                        self.log(format!("WARN: the label events of #{pr} could not be read, so its mark of a refresh stays this poll"));
+                        continue;
+                    };
                     let (who, _) = label_actor(&ev, "tehas:refreshing");
                     if account(&who) == account(bot) {
                         continue;
