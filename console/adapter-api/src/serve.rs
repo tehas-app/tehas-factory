@@ -1231,6 +1231,7 @@ impl Peer<'_> {
         }
         self.in_call = Some((handle, port));
         let blobs = body.get("blobs");
+        let agent = self.socket == sockets::Serve::Agent;
         // The handle goes back on every way out; a panic is resumed
         // after the restore, and the wire bytes of a good call stand.
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1254,6 +1255,18 @@ impl Peer<'_> {
                     blueprint_writes(h.as_mut(), &method, &args, Some(&mut out))
                 }
                 Open::CodeHost(h) => code_host(h.as_mut(), &method, &args, Some(&mut out)),
+                // The agent's socket serves the writes of its closed list;
+                // any other word is asked of the reads alone.
+                Open::CodeHostWrites(h)
+                    if agent && !sockets::AGENT_CHANGE_WRITES.contains(&method.as_str()) =>
+                {
+                    match code_host(h.as_mut(), &method, &args, Some(&mut out)) {
+                        Err(p::Outcome::Refused(p::Refusal::Unsupported)) => {
+                            Err(p::Outcome::Forbidden)
+                        }
+                        read => read,
+                    }
+                }
                 Open::CodeHostWrites(h) => {
                     code_host_writes(h.as_mut(), &method, &args, blobs.as_ref(), Some(&mut out))
                 }
@@ -1422,7 +1435,11 @@ impl Peer<'_> {
             if word.is_some_and(|w| w != ours) {
                 return Err(p::Outcome::Forbidden);
             }
-            if ours == p::Scope::Read && matches!(port, Port::TicketWrites | Port::BlueprintWrites)
+            if ours == p::Scope::Read
+                && matches!(
+                    port,
+                    Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites
+                )
             {
                 return Err(p::Outcome::Forbidden);
             }
@@ -3053,7 +3070,7 @@ mod tests {
     }
 
     /// The socket decides the port set, never the frame: the agent's
-    /// socket serves the settled eight and no other port, and a call of
+    /// socket serves the settled nine and no other port, and a call of
     /// an unserved one ends Forbidden before the site sees aught. What
     /// it serves it answers whole: an open of a tickets handle comes
     /// back as a handle.
@@ -3068,6 +3085,7 @@ mod tests {
             "blueprints",
             "blueprint-writes",
             "code-host",
+            "code-host-writes",
             "identity",
             "board",
         ];
@@ -3250,18 +3268,26 @@ mod tests {
         );
     }
     fn agent_open_forbidden(word: Option<&str>, by: &p::Actor, port: &str) {
-        let site = FakeSite::new(&World::same_item());
-        let desk = Desk::new(RENEW);
-        let mut peer = agent_peer(&site, &desk);
-        let before = site.meter().len();
         let by_item = crate::typed::encode(by).expect("the actor crosses");
         let mut members = vec![("by".to_string(), by_item)];
         if let Some(w) = word {
             members.push(("scope".to_string(), Item::Text(w.to_string())));
         }
-        let (answer, _) = peer.lent(1, &agent_body(port, "open", members));
+        let desk = Desk::new(RENEW);
+        let site = FakeSite::new(&World::same_item());
+        let before = site.meter().len();
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body(port, "open", members.clone()));
         assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
         assert_eq!(site.meter().len(), before, "the refused open ran nothing");
+        // A site that answers every open in another way shows that the
+        // refusal is the host's own and no word of the site.
+        let site = operator::Unreached {
+            why: "the site is asked".to_string(),
+        };
+        let mut peer = agent_peer(&site, &desk);
+        let (answer, _) = peer.lent(1, &agent_body(port, "open", members));
+        assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
     }
 
     fn ours(scope: p::Scope) -> p::Actor {
@@ -3316,6 +3342,11 @@ mod tests {
     #[test]
     fn the_read_actor_opens_no_blueprint_writes() {
         agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "blueprint-writes");
+    }
+
+    #[test]
+    fn the_read_actor_opens_no_code_host_writes() {
+        agent_open_forbidden(Some("read"), &ours(p::Scope::Read), "code-host-writes");
     }
 
     /// A frame of no scope word is refused outside the realms preflight.
