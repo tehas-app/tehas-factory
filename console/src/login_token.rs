@@ -105,8 +105,7 @@ pub fn login_of(given: &str) -> Option<String> {
 fn shaped(text: &[u8], shapes: &[TokenShape]) -> bool {
     shapes.iter().any(|s| {
         text.strip_prefix(s.prefix.as_bytes()).is_some_and(|rest| {
-            u64::from(s.least) <= text.len() as u64
-                && rest.iter().all(|b| s.rest.holds(*b))
+            u64::from(s.least) <= text.len() as u64 && rest.iter().all(|b| s.rest.holds(*b))
         })
     })
 }
