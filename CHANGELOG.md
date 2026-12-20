@@ -19,6 +19,131 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-beta.1 (2026-12-20)
+
+The first beta of the 2.2 line. The factory's programs read and write issues, pull requests and releases through a program of its own on your host, the adapter host, and the GitHub plugin that comes with the release. A few things still ask GitHub directly; the known issues list them. From here on the public interfaces only gain, nothing is taken away or renamed. For test hosts only.
+
+### Changes
+
+For everyone who comes from 2.1:
+
+- The dispatcher, the cycles' supervisor, the status run and the planning turns read and write GitHub through the adapter host, and none of them falls back to `gh`. Where the adapter host does not run, no work starts, and the line says what to set up (tehas-app/tehas-factory#5448, tehas-app/tehas-factory#5224, tehas-app/tehas-factory#5522)
+- The release brings the GitHub plugin, v2.0.0-beta.1, and checks it before it installs anything. There is nothing to fetch by hand (tehas-app/tehas-factory#5102, tehas-app/tehas-factory#5531)
+- What was called github is called adapter: `tehas github check` is `tehas adapter check`, `tehasbot github-token` is `tehasbot adapter-token`, the settings `TEHAS_GITHUB_*` are `TEHAS_ADAPTER_*`, and the files `github-app.*` are `adapter-app.*`. The old names work until 2.3, with a notice that names the new one (tehas-app/tehas-factory#5183)
+- `tehas github writes` is gone. It ends with exit 1 and says why (tehas-app/tehas-factory#5183)
+- No container has a GitHub token in its environment any more. Git and `gh` read it from a folder that is mounted read-only (tehas-app/tehas-factory#5203)
+- `gh issue create`, `edit` and `comment` in the container of a cycle go to the host, which writes for the agent. What the host cannot carry, a label for example, is refused in one line that names `tehas-ask` (tehas-app/tehas-factory#5569)
+- What an account may do on the project is read by the factory itself. The plugin's word can lower the answer and never raise it, so a mistake in a plugin cannot let a stranger start work (tehas-app/tehas-factory#5243)
+- An issue is no longer held because one of its comments was edited, or because it has more than 100 comments: the edits are read, and of a long thread the newest 100 comments count. Seen on a real host for an edited comment, in tests alone for a long thread (tehas-app/tehas-factory#5100)
+- The files attached to an issue come down through the adapter host. GitHub is asked which files the issue holds, only those are fetched, and the program that hands them to the agent holds no token (tehas-app/tehas-factory#5486, tehas-app/tehas-factory#5578)
+- `tehas setup --new-app` makes the App through the adapter host. Its key and secret are kept only as files for your account alone and are never printed. When the making fails, it says whether the code can be used again (tehas-app/tehas-factory#5240)
+- `tehas setup` and `tehas init-product` use nothing of your own git settings and no token of your environment (tehas-app/tehas-factory#5560)
+- The way back to a 2.1 release names the step that root owes after it, with the commands for your host, when it is refused and again at its end, and the manual has it: root's copy on the older version, its `plugins` part, and a new login. Without it the older version's poll ends with 78 and `the adapter host serves no realm`
+- When `instance.env` names the App twice, in `TEHAS_ADAPTER_APP_ID` and `TEHAS_GITHUB_APP_ID`, with two ids that differ, each command says so and which one it uses. v2.1.3 read the old name alone
+- A first install from a release that stopped before it installed anything leaves no line in the release history and no files of that version
+- When a sandbox could not push, the next start is tried again after ten minutes by itself (tehas-app/tehas-factory#5231)
+- Updating an issue from a drafted plan keeps the whole old text in its comment (tehas-app/tehas-factory#5577)
+- A failed call is told by its kind: a limit and until when, a refusal, or a site that does not answer. It is never shown as an empty list (tehas-app/tehas-factory#5232, tehas-app/tehas-factory#5585)
+- `tehas status` asks once more when GitHub does not answer for a moment, and shows the calls of the last poll as `calls` (tehas-app/tehas-factory#5176, tehas-app/tehas-factory#5251)
+- The links in `tehas status`, `tehas history` and the plans come from what GitHub answers. A link that could not be read is left out (tehas-app/tehas-factory#5236)
+- The release files have a second name, `tehas-factory-<version>-linux-x86_64.tar.gz`. The name of 2.1 stays beside it through 2.2 (tehas-app/tehas-factory#5399)
+- The update from 2.1 is refused while a cycle or a planning turn runs, names the issue that still runs and installs nothing. From this version on, `tehas update` asks the version it goes to, before it switches, whether that version reads this host's store: it says first when there is no way back on the same data, and on the way down it names the copy to go back on (tehas-app/tehas-factory#5088)
+- The step that root owes after an update or a setup is printed once, as commands you can type as they stand, from root's own copy in `/opt/tehas`. A copy there that is not root's alone, or that was cloned from elsewhere, is named with what is wrong, and no command is printed for it (tehas-app/tehas-factory#5617)
+- Everything of v2.1.1, v2.1.2 and v2.1.3 is in this release, `TEHAS_ADAPTER=off` read as unset among it (tehas-app/tehas-factory#5110). Of v2.1.4 it has wasmtime 51.0.2, which fixes RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693, but not the whole guard of a read-only instance, see the known issues
+- The update from 2.1 goes through. It asked the adapter program of 2.1 a question that one does not know, and stopped. One that a full disk or a power cut stopped in the middle is finished by the next `tehas update`, except on a host that names an upstream, see below (tehas-app/tehas-factory#5625)
+- A command waits for the adapter host as long as the host may work on its call, about half a minute at most. It gave up after five seconds before, so a slow answer of GitHub ended as a timeout. A stop still ends a start or a poll at once (tehas-app/tehas-factory#5621)
+- After a stop, each call of a cycle's report ends at its own bound again, 20 seconds (`TEHAS_CYCLE_STOP_GH_WAIT`), and is tried once (tehas-app/tehas-factory#5621)
+- This version takes no pi-rukas from 1.1 on, since it cannot build its sandbox image on one. An instance that sets `PI_RUKAS_FOLLOW=release`, `release:1`, or `release:1.1` or later is refused with 78 and the line to set, by the update before it switches, and by `install.sh`, `tehas setup` and the sandbox build, which now refuse a line before 0.17 as well. A factory that runs is not stopped. `branch:` and `commit:` pass, and one from v1.1.0 on then does not build (tehas-app/tehas-factory#5626)
+
+New since v2.2.0-alpha.16:
+
+- A factory that stands alone runs its cycles to the end. A cycle and a planning turn run from a copy of the programs and did not find their token there, and the supervisor of a cycle could not change a label or comment. With `TEHAS_WORK_IMAGES=on` an issue with a picture starts a cycle again, see the known issues for private repositories. A command that finds no token kept for it says so and names the folder
+- An open issue with a sub-issue in another repository no longer stops the dispatcher. The title of that sub-issue is taken out of the answer, its number, state, link and repository stay. The issue itself starts once its sub-issues are closed, as before
+- Two commands that each start a small helper of their own to ask GitHub, as `tehas update` and the status run do to read the releases, no longer get in each other's way
+- A program that asks the board for the open issues with a given label, as an industry does, gets its answer again
+- A read-only instance (`TEHAS_READ_ONLY=on`) writes nothing to GitHub, as in 2.1; it still reads. In the alphas the tidy of a poll, the status run, `tehas labels`, `tehas stop`, setup, a planning turn and the preview still wrote
+- The dispatcher reads its queue again, and work starts by itself. Single tickets, their blockers and parts, checks and searches are read too (tehas-app/tehas-factory#5608, tehas-app/tehas-factory#5604)
+- A project of any size is read to its end (tehas-app/tehas-plugin-github#300, tehas-app/tehas-plugin-github#301)
+- A pull request can be opened with its files (tehas-app/tehas-factory#5609, tehas-app/tehas-plugin-github#304)
+- A factory without an industry gets its token, so its dispatcher, its cycles, `tehas labels` and `tehas epics` reach GitHub (tehas-app/tehas-factory#5237, tehas-app/tehas-factory#5244)
+- `TEHAS_PLUGIN_ACCESS=read` and `triage` let people into the pages of a plugin again (tehas-app/tehas-factory#5603)
+- The MCP server gives links to issues and pull requests again, after the root step below (tehas-app/tehas-factory#5606)
+- What is done as a person goes out under that person's own token, and only on the project of the factory (tehas-app/tehas-factory#5591)
+- An App that is not installed and an App that is not allowed to do something are told apart when an ordinary call is refused. The calls for a token, for the facts of the App and for the sign-in still say that the site could not be reached (tehas-app/tehas-factory#5495)
+- A project with a long owner and name can be served (tehas-app/tehas-factory#5615)
+- A secret that is cut in two while a file is passed on is still held back (tehas-app/tehas-factory#5436)
+- On a new host `tehas setup` ends with the root step that is owed, and starts no dispatcher before it was run (tehas-app/tehas-factory#5605)
+- An install restarts the adapter host and waits up to half a minute for its answer. One that does not answer is a line that begins with `later:`, with the reason, and not a failed install (tehas-app/tehas-factory#5088)
+- A program that asks for the newest issues, or for their number, by what blocks them, by their parent or by an issue they mention is told that this cannot be asked. Before, it got more issues than it asked for. No tehas program asks so
+- On a busy machine, moving the state of a factory waits up to twenty seconds for the user's services before it refuses (tehas-app/tehas-factory#5580)
+- People can sign in to the plugins' views of a factory that stands behind an industry. The industry's gateway holds the App's client secret and trades the code. The adapter host of the industry's settings repository can ask for a token that reads files and nothing more (tehas-app/tehas-factory#5620)
+
+### Known issues
+
+- On a real host, the update from v2.1.4, root's step, the first polls and the way back to v2.1.4 were seen working against GitHub. On a second host, set up new, a product proposal, an issue with a picture taken to a merged pull request, two more cycles to a pull request and a finish were seen too. Of two plans one was filed as a new issue and one became the text of its issue, with a stand-in for the planner's text, since the pi-rukas of this release cannot write one that tehas takes, see below. Not seen on a host: a refresh that resolves a conflict, a preview that is built, and a blocked issue that starts when its blocker closes. The package was put on both hosts by hand, so the download of this release was not part of it.
+- These still ask GitHub directly and not through the adapter host:
+  - `gh` in the container of a cycle, with the token from the mounted folder: what the agent reads with it, and the pull request at the end of the cycle (tehas-app/tehas-factory#5181).
+  - A factory that stands alone gets its App's token, and looks up where the App is installed, by calls of `tehasbot adapter-token` itself. Behind an industry the token comes from the industry's gateway (tehas-app/tehas-factory#5226).
+  - `tehas setup` waits for the App to be installed and checks that it reaches your repository (tehas-app/tehas-factory#5240).
+  - An install from a checkout of the source, where no adapter program stands yet, asks for the user ids of the accounts through `gh`. An install from a release does not (tehas-app/tehas-factory#5522).
+  - Git fetches and pushes as before, and so does the build of the sandbox image.
+- `tehas setup` sees that root's step is owed by the files of your account, not by the adapter host's unit. When the unit alone is gone, setup says nothing and starts the dispatcher, whose polls then fail; `./install.sh` names the step (tehas-app/tehas-factory#5605).
+- Signing in on the page of the plugin gate was run against recorded answers of GitHub alone, so please try it on a test host first (tehas-app/tehas-factory#5533).
+- An instance whose own release repository (`TEHAS_RELEASE_REPO`) is private cannot be updated with this release, nor sent back with `--to`: the releases are read without an account. `tehas update` says so and installs nothing. Stay on the version you run, or take the line out of `instance.env` to update from the releases of tehas itself. It comes back with a later beta (tehas-app/tehas-factory#5622)
+- On a read-only instance, a `gh api` read can be taken for a write when the word `mutation` stands in it, in the name of a project or a branch for example. It is not sent. A graphql query then ends with exit 0 and a line on standard error, any other call with exit 64. tehas v2.1.4 has the cure, this line gets it before the first release candidate.
+- When the adapter host does not answer as a cycle ends, for example when the computer is shut down while a cycle runs, or when a cycle is stopped while the computer's name lookups are very slow, the cycle's end may not be recorded. The next poll marks the issue `needs-human-attention` and says so in a comment; what the cycle had come to is in its log. Look for a pull request it may have opened, and apply `tehas:ready` to run it again. `tehas drain --wait 3600` before a shutdown avoids it; no work starts after a drain until you run `tehas limit clear`. A later beta makes this rarer; before a shutdown the drain stays the safe way, since the system gives a cycle only a few seconds to end.
+- Root's step, `bootstrap.sh plugins`, can end with the words that the adapter host runs with `NoNewPrivs 0` although all is well, because it looks too early. Run the same command once more: it looks again each time. If it ends without an error, go on, and `tehas adapter check` shows whether the host answers. If it says the same a second time, the fence is missing: do what the message says before you go on.
+- After root's step `systemctl --failed` lists `tehas-op-<id>.service`, the program for start hooks of plugins. It has no socket yet and ends at once. Nothing else needs it, and you can leave it as it is.
+- An open issue with a very long history of label changes stops the dispatcher: each poll ends with `the open work of the queue could not be read: refused: an input is not valid`, and nothing starts. The line does not name the issue. Close that issue, and open a new one for its work, and the next poll goes on. This comes right before the first release candidate. Run this beta on a test repository only.
+- A planning session does not end by itself when you take `tehas:question` off an issue with more than 100 label changes. The poll says so and names the issue. Close the issue, or put the label back and reply `End this planning session`.
+- A planning session shows its plan, but with pi-rukas 1.0 tehas cannot make it the text of the issue or file it as a new one, since the plan still carries the planner's own form. Copy the plan by hand. If you make a new issue of it, close the original yourself: tehas leaves it open, and would also do so after filing such a plan itself, with the label `tehas:refined`. It is the same in 2.1.
+- Pictures and attached files of an issue in a private repository do not arrive. With `TEHAS_WORK_IMAGES=on` such an issue starts no cycle, and the line says why: leave the setting off there. Those of a public repository arrive.
+- With `TEHAS_WORK_IMAGES=on`, an issue whose pictures come to more than 10 MB starts no cycle. 2.1 left out the pictures over the limit and started. Make the pictures smaller, take a link out, or turn the setting off. This comes right before the first release candidate.
+- A project whose name begins with a dot or ends in `.lock` gets no token (tehas-app/tehas-plugin-github#310). 2.1 could serve such a project, so do not update a host that has one.
+- A host that reaches GitHub through a proxy alone cannot take this release. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 asked `gh`, which does. The update stops before it changes anything.
+- On a host that runs v2.2.0-alpha.13 to alpha.16, `tehas update` cannot list the releases, with `--to` too (tehas-app/tehas-plugin-github#301). Set such a host up anew, see below.
+
+### Adopter action
+
+- Upgrade a test host only. `latest` never points at a pre-release, so name the version.
+- If `instance.env` sets `PI_RUKAS_FOLLOW=release`, `release:1`, or a line from 1.1 on, set it to `release:1.0` before the update, or take the line out to follow the pin of the release (tehas-app/tehas-factory#5626).
+- From v2.1, as the tehas user. End your development sessions first, and any `tehas plan` you started by hand: neither the drain nor the update waits for them:
+
+  ```
+  tehas drain --wait 3600
+  tehas update --to v2.2.0-beta.1
+  ```
+
+  The update may warn that this version does not know `TEHAS_GITHUB_APP_KEY`. That is not so: the old name is read until 2.3. Leave the line in, or rename it to `TEHAS_ADAPTER_APP_KEY` after the update.
+
+  The first command waits up to an hour. When it still names running cycles, run it again. The update itself is refused while a cycle or a planning turn runs, and says which; a planning turn ends by itself, `tehas status` shows it.
+- There is no way back on the same data when you come from 2.1: the store moves to a new version, which 2.1 refuses to open. The update does not say so on this first step, since the updater that runs is still that of 2.1. It leaves a copy of the store as 2.1 had it, `state/backup/tehas-35-<time>.db`. Keep that copy if you may want to return: `tehas update --to` with your 2.1 version then stops, changes nothing and names the copy, and "Backups and restore" in the manual has the rest, root's step and a new login among it. What was recorded after the copy was made is not in it.
+- Root has one step to run after the update, and after `tehas setup` on a new host. Until then no call reaches GitHub and no work starts:
+
+  ```
+  sudo git clone https://github.com/tehas-app/tehas-factory /opt/tehas
+  sudo git -C /opt/tehas checkout --detach v2.2.0-beta.1 && sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>
+  ```
+
+  If `/opt/tehas` is there already, run `sudo git -C /opt/tehas fetch --tags origin` in place of the first one. Do not leave the checkout out: a copy of an older version takes the files of the adapter host away again. Clone without a token in the address: every account on the host can read it there. Then reboot, or end every session of that user with `sudo loginctl terminate-user <user>` and log in again. Either one ends the cycles that run. On a new host run `tehas setup` once more after that, which starts the dispatcher. `tehas update` prints these lines with the names of your host filled in.
+- When the update prints a line that begins with `later:` and names `bootstrap.sh user`, run that command as the tehas user once the update has finished. The way back can print it too.
+- Then run `tehas adapter check`, and `tehas limit clear` to let work start again after the drain.
+- On a host with `TEHAS_ADAPTER_UPSTREAM` set, an update from 2.1 that was cut in the middle ends each time with `no token was minted through the upstream`, and a `GH_TOKEN` in the shell does not help. Put the new adapter in place by hand, with the instance's id, the name of its file in `/etc/tehas/instances`, for `ID`, and update again (tehas-app/tehas-factory#5625):
+
+  ```
+  cp -R --remove-destination ~/tehas/current/libexec/tehas-adapter ~/tehas/current/libexec/adapter ~/tehas/libexec/
+  sudo /usr/bin/systemctl restart tehas-ad-ID.service
+  tehas update --to v2.2.0-beta.1
+  ```
+- From v2.2.0-alpha.13 to alpha.16: the update to this release was not tried. Set the test host up anew with this version.
+- A factory behind an industry stays where it is for now. It needs tehas-industry v2.2.0-beta.1, which comes after this release. Upgrade the industry first, once it is out.
+- When a sign-in behind an industry fails, the log of the adapter host names the cause: `sign-in: upstream request unformed` means that the industry is too old, `sign-in: upstream does not serve it` that it holds no sign-in client: set `INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET` with `industry secrets set`.
+- Where plugins are on, `~/.config/tehas` has to be a folder of the tehas user with mode 700, and the App's client id and secret in it plain files with mode 600. The plugin gate refuses anything wider (tehas-app/tehas-factory#5473).
+- Nothing has to be renamed now. Rename the settings and the files when it suits you, before 2.3.
+- A script that calls `tehasbot github-token` or `adapter-token` with `--access` uses `--read`.
+- A sandbox image of your own needs the helper `tehas-git-credential`.
+- If you write a plugin or a site of your own, the plugin port has changed: see `host/docs/contract.md`.
+
 ## v2.2.0-alpha.16 (2026-12-20)
 
 The sixteenth and last alpha of the 2.2 line. From here on the interfaces stay as they are. A factory without an industry gets its way to GitHub, the factory itself judges who may start work, and one program asks for tokens. For test hosts only.
@@ -426,6 +551,19 @@ The third alpha of the 2.2 line. The GitHub code moves out of the factory into t
 ### Adopter action
 
 - Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.3), since latest never points at a pre-release.
+
+## v2.1.4 (2026-12-20)
+
+A patch of tehas 2.1 with two changes: a fix for instances that run read-only, and an update of wasmtime, the component that runs plugins. It pairs with tehas-industry v2.1.3.
+
+### Changes
+
+- The guard of a read-only instance (`TEHAS_READ_ONLY=on`) reads the arguments of `gh api` more strictly, on the host and in a cycle's container. An `api` call that is not known to write, and that the guard cannot account for word by word, is not run and ends with exit 64 and a line that says why: one with a flag the guard does not know, for example, or with a header that carries a login. A call known to write is refused as before, with exit 0, unless it carries a header that does not pass: then it ends with exit 64 too. The ordinary reads run as before. A graphql query that is no mutation and has the word `mutation` in its own text, as in `repository(name: "mutation-lab")`, is not run and ends with exit 64: give such a name as a field, `-F name=...`, and the query runs. Three more kinds of read end so: a graphql query sent with `-X GET`, where `-X POST` or no method runs; a word `mutation` that the guard cannot place, as in the name of an `--input` file, in the name of a field, in the value of a field with a name like `a[]`, in a field `query` of a call that is not graphql, or as the whole endpoint; and a path of `graphql` itself with that word behind it. A read that names a preview (`-p`, `--preview`) now runs too. An instance that is not read-only is unchanged.
+- wasmtime, the component that runs plugins, moves from 51.0.1 to 51.0.2, which fixes three published advisories: RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+
+### Adopter action
+
+None.
 
 ## v2.1.3 (2026-12-17)
 
