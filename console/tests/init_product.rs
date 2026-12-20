@@ -92,7 +92,6 @@ fn world() -> World {
     if !tehas.exists() {
         copy_exe(root().join("bin/tehas"), &tehas).unwrap();
     }
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w
 }
 

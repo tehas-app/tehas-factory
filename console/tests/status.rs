@@ -327,8 +327,8 @@ fn a_site_down_on_its_reads_never_ends_the_status_run() {
 fn status_with_a_setting_not_given_stops_with_78_before_github_and_before_a_write_however_it_is_started(
 ) {
     let w = World::new("unset");
-    // No gh stub stands on this host: a run that reached for it would be
-    // recorded as denied, and the site was asked nothing before the 78.
+    // A run that reached for gh would be recorded as denied, and the site
+    // was asked nothing before the 78.
     let st = w.serve(tehas_ports::fake::World::new());
     let home = format!("TEHAS_HOME={}", w.home.display());
     let all = [
@@ -1391,8 +1391,8 @@ fn a_snapshot_of_nine_minutes_passes_and_a_failed_cycle_is_still_said_first() {
 fn status_with_invalid_settings_writes_nothing_exit_78() {
     let w = World::new("invalid");
     w.instance(&["TEHAS_REPO=bad"]);
-    // No gh stub stands on this host: the denial record answers for the
-    // run that must not reach GitHub, and the site was asked nothing.
+    // The denial record answers for the run that must not reach GitHub, and
+    // the site was asked nothing.
     let st = w.serve(tehas_ports::fake::World::new());
     let r = w.status();
     assert_eq!(r.rc, 78, "{}", r.out);

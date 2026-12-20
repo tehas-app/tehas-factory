@@ -235,7 +235,7 @@ fn summary_reads_nothing_but_the_health_file_no_settings_no_gh_no_write() {
     let r = w.summary(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "settings were read");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
     assert_eq!(sums(&w.live), before);
 }
 
@@ -539,6 +539,6 @@ fn status_json_reads_nothing_but_the_health_file_no_settings_no_gh_no_write() {
     let r = w.summary(&["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "settings were read");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
     assert_eq!(sums(&w.live), before);
 }

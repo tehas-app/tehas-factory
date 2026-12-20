@@ -28,7 +28,6 @@ const SCHEMA: u64 = store::SCHEMA_VERSION as u64;
 /// systemctl that lists `$T/units`, and git a stub that does nothing.
 fn host(name: &str) -> World {
     let w = World::new(&format!("state-{name}"));
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.stub("git", ":");
     w.stub("systemctl", r#"[ ! -f "$T/units" ] || cat "$T/units""#);
     make_home(&w, &w.home, "v0.17.0");

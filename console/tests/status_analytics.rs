@@ -32,28 +32,9 @@ fn world(name: &str) -> World {
     w.fx("sessions.jsonl", SESSIONS);
     w.fx("outcomes.jsonl", OUTCOMES);
     // The status asks the operator's site for the queue: an empty
-    // repository answers, and the stub gh of the PATH stays for the reads
-    // the ports do not answer (the epics graphql).
+    // repository answers.
     let _st = w.serve_keeping_gh(served_world());
     w
-}
-
-/// `serve_with`, keeping the stub gh of the PATH for the epics read the
-/// ports do not yet answer, with `faults` armed on the way to the sockets.
-fn serve_faults(
-    w: &World,
-    site: tehas_ports::fake::World,
-    faults: impl FnOnce(
-        tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
-    ) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>,
-) -> Stand {
-    let st = w.serve_with(site, faults);
-    w.gh_stub(
-        r#"case "$*" in
-  *subIssues*) cat "$T/epics-page.json" ;;
-esac"#,
-    );
-    st
 }
 
 fn snap(w: &World) -> PathBuf {
@@ -143,7 +124,7 @@ fn a_run_that_ends_early_because_github_does_not_answer_still_writes_the_snapsho
     let w = world("down");
     // The site answers nothing: every read of the run fails, and the
     // snapshot still goes out.
-    let _st = serve_faults(&w, served_world(), |f| {
+    let _st = w.serve_with(served_world(), |f| {
         let down = tehas_ports::fake::Fault::Server { applied: false };
         f.on(
             tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::List),
@@ -172,7 +153,7 @@ fn a_run_that_is_told_to_stop_starts_no_read_and_still_writes_the_snapshot() {
     // snapshot still goes out.
     let gate = tehas_ports::fake::Gate::new();
     let held = gate;
-    let _st = serve_faults(&w, served_world(), move |f| {
+    let _st = w.serve_with(served_world(), move |f| {
         f.on(
             tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::List),
             tehas_ports::fake::Fault::Held(held),

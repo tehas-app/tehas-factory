@@ -18,7 +18,6 @@ use tehas_ports::{Act, Mark};
 fn host(name: &str) -> World {
     let w = World::new(&format!("pause-{name}"));
     // No gh on the path: the denied recorder records and fails any call.
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w
 }
 

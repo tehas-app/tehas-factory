@@ -124,9 +124,7 @@ impl Ev {
     }
 
     /// The served reads: a fresh fake answers the queue and the closed
-    /// tickets, the closed ones with the times their nodes carry, and the
-    /// stub gh of the PATH stays for the reads the ports do not answer
-    /// (the epics graphql).
+    /// tickets, the closed ones with the times their nodes carry.
     fn serve(&self) {
         let world = served_world();
         for node in parse_nodes(&self.open_nodes) {
