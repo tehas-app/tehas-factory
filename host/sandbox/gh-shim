@@ -143,8 +143,29 @@ if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
       # What shapes the answer, or names its host, says nothing of the call.
       if [ "$kind" = shape ]; then continue; fi
       # A mutation word speaks against a GET and a graphql ask wherever else it
-      # stands.
-      case $a in *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*) mutation=1 speak=1 ;; esac
+      # stands, but not in the value of a field with a plain name other than
+      # query: gh sends that as a variable or a parameter, or as the name of one
+      # operation of the query, which is read here itself.
+      z=$a
+      case $kind in
+      field | filled | typed)
+        z=$v
+        case ${v%%=*} in
+        query | '' | *[!A-Za-z0-9_-]*) ;;
+        *) case $v in *=*) z=${v%%=*} ;; esac ;;
+        esac
+        ;;
+      esac
+      case $z in
+      *[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]*)
+        # In another field, or in the name of a file, it is a word this rule
+        # cannot account for.
+        case $kind:$v in
+        :* | field:query=[!@]* | filled:query=[!@]* | typed:query=[!@]*) mutation=1 speak=1 ;;
+        *) unk=1 ;;
+        esac
+        ;;
+      esac
       if [ -n "$want" ]; then continue; fi
       case $kind in
       # An empty method is no method this rule can read.

@@ -485,6 +485,25 @@ reads "api graphql -f query=query { viewer { login } }" \
   "api graphql -f query=query { viewer { login } } --paginate" \
   "api graphql -f query=@evil.graphql -f query=query { viewer { login } }"
 
+t_case "read-only: a project, a branch, a check or a search is read whatever its name"
+reads "api graphql -F owner=acme -F name=mutation-lab -F number=7 -f 'query=query{x}'" \
+  "api graphql --raw-field=name=Mutation --field head=fix-mutation -f 'query=query{x}'" \
+  "api graphql -iiFname=mutation-lab -f=head=mutation=x -f 'query=query{x}'" \
+  "api graphql -F name=@mutation.txt -F 'head={branch}-mutation' -f 'query=query{x}'" \
+  "api graphql -f operationName=mutationTypes -f 'query=query{x}'" \
+  "api -X GET repos/acme/widget/pulls -f head=acme:fix-mutation" "api -X GET search/issues -f q=mutation" \
+  "api -X GET repos/acme/widget/commits/x/check-runs -f check_name=mutation-tests"
+refused "api graphql -F name=mutation-lab -f 'query=mutation{x}'" "api graphql -F name=mutation-lab -F 'query=mutation{x}'" \
+  "api repos/acme/widget/issues -f title=mutation-lab"
+
+t_case "read-only: a field or a file the guard cannot account for is held back and says so, whatever its name"
+unread "api graphql -f 'names[]=mutation-lab' -f 'query=query{x}'" "api graphql -f 'a[query]=mutation-lab' -f 'query=query{x}'" \
+  "api graphql -f =name=mutation-lab -f 'query=query{x}'" "api graphql -f mutation-lab -f 'query=query{x}'" \
+  "api graphql -f mutation-lab=x -f 'query=query{x}'" "api graphql -f query=@mutation.graphql" \
+  "api graphql --input mutation.json" "api graphql -F name=mutation-lab -f query=@q.graphql" \
+  "api graphql -F name=mutation-lab -f 'query=query{x}' --verbose" "api -X GET repos/acme/widget/pulls -f 'heads[]=mutation-lab'" \
+  "api -X GET repos/acme/widget/pulls -f query=mutation-lab"
+
 t_case "without read-only a write goes to gh as before"
 stub_reset
 answer 1 "done" "" 0
