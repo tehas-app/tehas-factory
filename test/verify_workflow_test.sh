@@ -11,13 +11,13 @@ workflow=$T_ROOT/.github/workflows/verify.yml
 # The on: block, from its line to the next top-level key.
 triggers=$(awk '/^on:$/ {s = 1; next} s && /^[^ ]/ {exit} s {print}' "$workflow")
 
-t_case "pull requests run the gate only when they are into main, a release/ branch, the v2 branch, v2.1 or v22_riphub"
+t_case "pull requests run the gate only when they are into main, a release/ branch, the v2 branch, a minor's branch or v22_riphub"
 t_eq "$(grep -A1 '^  pull_request:' <<<"$triggers")" "  pull_request:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1, v22_riphub]"
+    branches: [main, 'release/**', refactor/coding-standard-v2, 'v[0-9]+.[0-9]+', v22_riphub]"
 
-t_case "pushes run the gate only on main, the release/ branches, the v2 branch, v2.1 and v22_riphub"
+t_case "pushes run the gate only on main, the release/ branches, the v2 branch, a minor's branch and v22_riphub"
 t_eq "$(grep -A1 '^  push:' <<<"$triggers")" "  push:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1, v22_riphub]"
+    branches: [main, 'release/**', refactor/coding-standard-v2, 'v[0-9]+.[0-9]+', v22_riphub]"
 
 t_case "a train is not a release/ branch, so it runs no gate"
 t_lacks "$triggers" 'train'
