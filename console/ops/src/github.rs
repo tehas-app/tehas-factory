@@ -99,7 +99,8 @@ use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Sent, Unread};
 
-const USAGE: &str = "usage: tehasbot adapter-token [--cycle | --session | --read] [--check]";
+const USAGE: &str =
+    "usage: tehasbot adapter-token [--cycle | --session | --read | --release] [--check]";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
 /// The seconds a token 2.1 kept has left for the record of the ids.
@@ -2012,12 +2013,16 @@ pub struct Ask {
     pub cycle: bool,
     pub session: bool,
     pub read: bool,
+    /// The release row: the update's read of the instance's release
+    /// repository, narrowed to that repository alone
+    /// (tehas-app/tehas-factory#5622).
+    pub release: bool,
 }
 
 impl Ask {
     /// How many of the flags that name a token were given: at most one.
     fn tokens(&self) -> usize {
-        [self.cycle, self.session, self.read]
+        [self.cycle, self.session, self.read, self.release]
             .iter()
             .filter(|on| **on)
             .count()
@@ -2030,9 +2035,6 @@ fn leaving(word: &str) -> Option<&'static str> {
     Some(match word {
         "--access" => {
             "--access goes out: the gate's reads are --read, the reads scope on TEHAS_REPO"
-        }
-        "--release" => {
-            "--release goes out: nothing replaces it; tehas update needs no token to read releases"
         }
         "--login" => "--login goes out: --check prints the account",
         _ => return None,
@@ -2055,6 +2057,7 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
             "--cycle" => std::mem::replace(&mut ask.cycle, true) || ask.tokens() > 1,
             "--session" => std::mem::replace(&mut ask.session, true) || ask.tokens() > 1,
             "--read" => std::mem::replace(&mut ask.read, true) || ask.tokens() > 1,
+            "--release" => std::mem::replace(&mut ask.release, true) || ask.tokens() > 1,
             _ => true,
         };
         if seen {
@@ -2165,14 +2168,33 @@ fn kept_in(cycle: bool) -> PathBuf {
 /// one law holds it (`one_table_laws_each_ask_its_scope_body_and_folder`):
 /// `--cycle` mints with the session scope, and the cycle of a read-only
 /// instance with the read scope; `--session` with session, `--read` with
-/// read, and the bare ask with full. `repo` is
+/// read, `--release` with files on `release` (TEHAS_RELEASE_REPO), and the
+/// bare ask with full. `repo` is
 /// TEHAS_REPO. Pure: the caller reads the settings. Err is the line to say
 /// when a repository is not `<owner>/<name>`.
 fn chosen(
     ask: &Ask,
     repo: &str,
+    release: &str,
     read_only: bool,
 ) -> Result<(Narrowing, TokenDir, TokenDir), String> {
+    if ask.release {
+        // The release row asks of the repository instance.env names, never
+        // of the product's, and never of the built-in one: its releases are
+        // public and read without an account (#5622). The token and the
+        // installation and login it is minted on stand in the release
+        // folder, apart from the host's own.
+        let narrowing = Narrowing::of(release, tehas_ports::Scope::Files, false)
+            .ok_or_else(|| format!("TEHAS_RELEASE_REPO ({release}) is not <owner>/<name>"))?;
+        if release.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
+            return Err(
+                "TEHAS_RELEASE_REPO names the repository built into tehas: its releases \
+                 are read without an account"
+                    .to_string(),
+            );
+        }
+        return Ok((narrowing, TokenDir::Release, TokenDir::Release));
+    }
     let (dir, narrowing) = if ask.read {
         (
             TokenDir::Access,
@@ -2496,6 +2518,56 @@ pub fn read_ask_lender(
     Some(std::sync::Arc::new(Minted::asked(ask)))
 }
 
+/// The lender of the release reads of `TEHAS_RELEASE_REPO`, the one road
+/// the update rides when the instance takes its releases from a private
+/// repository of its own (tehas-app/tehas-factory#5622): the token
+/// command's `--release` row, asked with the home's own asker, its end
+/// read from the expiry the command kept beside the token in the release
+/// folder. It lends the App's token for that repository alone: the host
+/// sends it on the API's own host and nowhere else, it enters no argument
+/// of a program and no kept file but the release token of mode 600, and a
+/// refusal or a token past its end ends the read rather than ask it again
+/// as nobody.
+///
+/// None where the read goes out as nobody and needs no lender: with an
+/// industry named, whose gateway mints its own repository alone so a
+/// token for another has no route there; where the settings name no App
+/// to ask one of; where `TEHAS_RELEASE_REPO` names no repository of its
+/// own, reads wrong, or names the built-in one, which is public and asked
+/// without an account. The built-in repository gets no token on any road.
+pub fn release_ask_lender(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    let set = |name: &str| lookup(name).filter(|v| !v.is_empty());
+    if names_upstream_with(lookup) {
+        return None;
+    }
+    if NEEDS.iter().any(|name| set(name).is_none()) {
+        return None;
+    }
+    let named = set("TEHAS_RELEASE_REPO")?;
+    if !tehas_core::release::repo_ok(&named) {
+        return None;
+    }
+    if named.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
+        return None;
+    }
+    let home = PathBuf::from(set("TEHAS_HOME")?);
+    let dir = Home::new(home.clone()).token_dir(TokenDir::Release);
+    let ask: Box<dyn Fn() -> Option<(String, i64)> + Send + Sync> = Box::new(move || {
+        let token = tehas_core::token_ask::token_of_the_command(
+            &tehas_core::token_ask::Program::Home(home.clone()),
+            tehas_core::token_ask::Row::Release,
+            None,
+        )
+        .ok()?;
+        // The end is the command's kept answer, never a time made here.
+        let until = text(&dir.join("token.expires"))?.parse::<i64>().ok()?;
+        Some((token.expose().to_string(), until))
+    });
+    Some(std::sync::Arc::new(Minted::asked(ask)))
+}
+
 // The settle lives in the neutral module `crate::operator`. The
 // re-export keeps this path working for the callers that repoint in
 // their own units.
@@ -2531,10 +2603,15 @@ pub fn main(given: &[String]) -> u8 {
         // With an upstream named the port answers --cycle, --session and
         // the no flag ask; the asks the App answers alone refuse: never
         // the App path with an upstream named.
+        // --release is among them: the gateway mints its own repository
+        // alone, so a token for another repository has no route there
+        // (tehas-app/tehas-factory#5622).
         let what = if ask.check {
             "--check"
         } else if ask.read {
             "--read"
+        } else if ask.release {
+            "--release"
         } else {
             ""
         };
@@ -2547,7 +2624,8 @@ pub fn main(given: &[String]) -> u8 {
         return rc;
     }
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let (narrowing, dir, lookup) = match chosen(&ask, &repo, read_only::on()) {
+    let release = env::var("TEHAS_RELEASE_REPO").unwrap_or_default();
+    let (narrowing, dir, lookup) = match chosen(&ask, &repo, &release, read_only::on()) {
         Ok(chosen) => chosen,
         Err(line) => {
             eprintln!("tehas adapter-token: {line}");
@@ -3860,6 +3938,55 @@ mod tests {
         );
     }
 
+    /// The road of #5622: a release lender stands only where the read can
+    /// ride the App's token on a repository of the instance's own naming;
+    /// everywhere the read goes out as nobody none is made, and the
+    /// built-in repository gets no token on any road.
+    #[test]
+    fn the_release_lender_stands_only_where_the_app_can_ask() {
+        let base = |upstream: bool, release: String, app: bool| {
+            let app_id = "77".to_string();
+            move |name: &str| match name {
+                "TEHAS_HOME" => Some("/tmp/tehas-release-lender".to_string()),
+                "TEHAS_REPO" => Some("acme/widget".to_string()),
+                "TEHAS_ADAPTER_APP_ID" if app => Some(app_id.clone()),
+                "TEHAS_RELEASE_REPO" => Some(release.clone()),
+                "TEHAS_ADAPTER_UPSTREAM" => {
+                    upstream.then(|| "https://adapter.example.org".to_string())
+                }
+                _ => None,
+            }
+        };
+        assert!(
+            super::release_ask_lender(&base(false, "acme/releases".to_string(), true)).is_some()
+        );
+        assert!(
+            super::release_ask_lender(&base(true, "acme/releases".to_string(), true)).is_none(),
+            "behind an industry the gateway mints its own repository alone"
+        );
+        assert!(
+            super::release_ask_lender(&base(false, "acme/releases".to_string(), false)).is_none(),
+            "no App to ask one of"
+        );
+        assert!(
+            super::release_ask_lender(&base(false, "".to_string(), true)).is_none(),
+            "no repository named"
+        );
+        assert!(
+            super::release_ask_lender(&base(false, "releases".to_string(), true)).is_none(),
+            "a name that is not owner/name"
+        );
+        assert!(
+            super::release_ask_lender(&base(
+                false,
+                tehas_core::release::pinned_repo().to_string(),
+                true
+            ))
+            .is_none(),
+            "the built-in repository gets no token"
+        );
+    }
+
     /// The gate's stamp choice and its read ask read the one `lookup`:
     /// with no upstream named the same settings make the ask of the
     /// read row, and no stamping lender answers on the direct path. The
@@ -4273,7 +4400,7 @@ mod tests {
     /// The body a caller's flags choose, with the directories its token is
     /// kept and looked up in.
     fn chosen_of(given: &[&str], read_only: bool) -> (String, TokenDir, TokenDir) {
-        let (n, dir, lookup) = chosen(&asked(given), "acme/widget", read_only).unwrap();
+        let (n, dir, lookup) = chosen(&asked(given), "acme/widget", "", read_only).unwrap();
         (n.body(), dir, lookup)
     }
 
@@ -4312,7 +4439,7 @@ mod tests {
 
     #[test]
     fn a_repository_that_is_not_owner_and_name_mints_nothing() {
-        let bad = |given: &[&str], repo| chosen(&asked(given), repo, false).unwrap_err();
+        let bad = |given: &[&str], repo| chosen(&asked(given), repo, "", false).unwrap_err();
         assert!(bad(&[], "widget").starts_with("TEHAS_REPO (widget)"));
         assert!(bad(&["--read"], "").starts_with("TEHAS_REPO ()"));
     }
@@ -4507,20 +4634,56 @@ mod tests {
             ),
         ];
         for (given, read_only, ask, body, kept, lookup) in rows {
-            let (n, dir, look) = chosen(&asked(given), "acme/widget", *read_only)
+            let (n, dir, look) = chosen(&asked(given), "acme/widget", "", *read_only)
                 .unwrap_or_else(|line| panic!("{given:?} read_only {read_only}: {line}"));
             assert_eq!(n.ask, *ask, "{given:?} read_only {read_only}");
             assert_eq!(n.body(), *body, "{given:?} read_only {read_only}");
             assert_eq!((dir, look), (*kept, *lookup), "{given:?}");
         }
         // The two kept tokens stay apart, though the table is one.
-        let cycle = chosen(&asked(&["--cycle"]), "acme/widget", false).unwrap();
-        let session = chosen(&asked(&["--session"]), "acme/widget", false).unwrap();
+        let cycle = chosen(&asked(&["--cycle"]), "acme/widget", "", false).unwrap();
+        let session = chosen(&asked(&["--session"]), "acme/widget", "", false).unwrap();
         assert_eq!(cycle.0, session.0, "one table");
         assert_ne!(
             cycle.1, session.1,
             "the cycles folder and the sessions, apart"
         );
+    }
+
+    /// The release ask (#5622): the Files body on the named release
+    /// repository alone, kept in its own directory apart from the other
+    /// tokens; the built-in repository is refused, since its releases are
+    /// read as nobody and its name must never reach a mint.
+    #[test]
+    fn the_release_ask_narrows_to_the_release_repository_and_is_kept_apart() {
+        let (n, dir, lookup) = chosen(
+            &asked(&["--release"]),
+            "acme/widget",
+            "acme/releases",
+            false,
+        )
+        .unwrap();
+        assert_eq!(n.ask, Narrow::Scope(tehas_ports::Scope::Files));
+        let body: Value = serde_json::from_str(&n.body()).unwrap();
+        // The name alone, as the table's rows give it: the mint is the
+        // installation's, and its repositories are named within it.
+        assert_eq!(body["repositories"], serde_json::json!(["releases"]));
+        assert_eq!(
+            body["permissions"],
+            serde_json::json!({"contents": "read"}),
+            "the release read asks file reads alone"
+        );
+        assert_eq!((dir, lookup), (TokenDir::Release, TokenDir::Release));
+        // The built-in repository never gets a token: its releases are
+        // public and read as nobody.
+        let pinned = tehas_core::release::pinned_repo().to_string();
+        let line = chosen(&asked(&["--release"]), "acme/widget", &pinned, false).unwrap_err();
+        assert!(line.contains("built into tehas"), "{line}");
+        // A name that is not owner/name is refused before anything is minted.
+        let line = chosen(&asked(&["--release"]), "acme/widget", "releases", false).unwrap_err();
+        assert!(line.starts_with("TEHAS_RELEASE_REPO (releases)"), "{line}");
+        let line = chosen(&asked(&["--release"]), "acme/widget", "", false).unwrap_err();
+        assert!(line.starts_with("TEHAS_RELEASE_REPO ()"), "{line}");
     }
 
     /// The cycle and the cycle-merge scopes are refused: a mint of the
@@ -4569,18 +4732,22 @@ mod tests {
         );
     }
 
-    /// `--access`, `--release` and `--login` go out: each answers its
-    /// one line and exits 64. `--read` comes in, and still
-    /// one token is named at a time.
+    /// `--access` and `--login` go out: each answers its
+    /// one line and exits 64. `--read` and `--release` are arguments —
+    /// `--release` returns with the private release repository (#5622) —
+    /// and still one token is named at a time.
     #[test]
     fn the_leaving_flags_answer_sixtyfour_and_the_coming_flags_are_arguments() {
         let words_of =
             |given: &[&str]| words(&given.iter().map(|w| w.to_string()).collect::<Vec<_>>());
-        for leaving in ["--access", "--release", "--login"] {
+        for leaving in ["--access", "--login"] {
             assert_eq!(words_of(&[leaving]), Err(64), "{leaving} goes out");
         }
-        assert!(words_of(&["--read"]).is_ok(), "--read is an argument");
+        for coming in ["--read", "--release"] {
+            assert!(words_of(&[coming]).is_ok(), "{coming} is an argument");
+        }
         assert_eq!(words_of(&["--cycle", "--read"]), Err(64));
+        assert_eq!(words_of(&["--cycle", "--release"]), Err(64));
     }
 
     /// The shipped entry row for the mint carries contents write, pull

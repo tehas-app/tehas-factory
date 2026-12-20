@@ -30,7 +30,7 @@
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
-//!   console tehasbot adapter-token [--cycle | --session | --read] [--check]
+//!   console tehasbot adapter-token [--cycle | --session | --read | --release] [--check]
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
 //! rest run under `console run` (src/run.rs), which first asks [`check`] with the
@@ -268,7 +268,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --read] [--check]"
+                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --read | --release] [--check]"
             );
             64
         }
@@ -1072,7 +1072,7 @@ mod tests {
         );
         assert_eq!(
             check(&words(&["tehasbot", "adapter-token", "--release"])),
-            64
+            0
         );
         assert_eq!(check(&words(&["tehasbot", "adapter-token", "--login"])), 64);
         assert_eq!(check(&words(&["tehasbot", "adapter-token", "--print"])), 64);

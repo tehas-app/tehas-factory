@@ -86,6 +86,10 @@ pub enum Row {
     Session,
     /// `--read`: the read row the plugin gate asks.
     Read,
+    /// `--release`: the update's read of the instance's release repository,
+    /// narrowed to that repository alone and never asked of the built-in
+    /// one (tehas-app/tehas-factory#5622).
+    Release,
 }
 
 impl Row {
@@ -96,6 +100,7 @@ impl Row {
             Row::Cycle => Some("--cycle"),
             Row::Session => Some("--session"),
             Row::Read => Some("--read"),
+            Row::Release => Some("--release"),
         }
     }
 
@@ -106,6 +111,7 @@ impl Row {
             Row::Cycle => TokenDir::Cycle,
             Row::Session => TokenDir::Session,
             Row::Read => TokenDir::Access,
+            Row::Release => TokenDir::Release,
         }
     }
 }

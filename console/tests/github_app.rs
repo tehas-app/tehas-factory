@@ -654,13 +654,25 @@ fn the_leaving_flags_answer_what_to_use_and_exit_64() {
     let w = host("leaving");
     for (words, needle) in [
         ("--access", "--read"),
-        ("--release", "nothing replaces it"),
         ("--login", "--check prints the account"),
     ] {
         let r = token(&w, words);
         assert_eq!(r.rc, 64, "{words}");
         has(&r.out, needle);
     }
+    assert_eq!(mints(&w), 0);
+    assert_eq!(w.calls("curl"), "");
+}
+
+/// `--release` is a token word again (#5622): with no release repository
+/// named it stops with 78 before anything is minted or asked; the update's
+/// read of such a repository rides this ask.
+#[test]
+fn the_release_ask_without_a_release_repository_stops_with_78() {
+    let w = host("release-no-setting");
+    let r = token(&w, "--release");
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "TEHAS_RELEASE_REPO () is not <owner>/<name>");
     assert_eq!(mints(&w), 0);
     assert_eq!(w.calls("curl"), "");
 }
