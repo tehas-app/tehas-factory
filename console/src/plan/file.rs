@@ -181,7 +181,11 @@ fn search(read: &mut dyn Blueprints, title: &str, first: NonZeroU32) -> Got<Took
 /// takes, less the words it reads as OR, AND and NOT.
 fn plain_words(title: &str) -> Vec<&str> {
     let takes = |c: char| c.is_ascii_alphanumeric() || "-_.,:;!?/".contains(c);
-    let joins = |w: &str| ["OR", "AND", "NOT"].iter().any(|j| w.eq_ignore_ascii_case(j));
+    let joins = |w: &str| {
+        ["OR", "AND", "NOT"]
+            .iter()
+            .any(|j| w.eq_ignore_ascii_case(j))
+    };
     title
         .split_whitespace()
         .filter(|w| w.chars().all(takes) && w.contains(|c: char| c.is_ascii_alphanumeric()))
