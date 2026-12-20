@@ -404,18 +404,22 @@ impl Writer<'_> {
         rules::read(write, self.ports(), At::new(since), bound)
     }
 
-    /// A write of the ports tried as the bash tried it, `warn` logged when
-    /// all tries fail. One the site may have taken is read before it is sent
-    /// again, and its row settled by what the read found: Some(true) when it
-    /// is there, None when no read could tell (#1754). `n` is the item it
-    /// writes to, for the log.
+    /// A write of the ports tried as the bash tried it, `warn` logged with
+    /// why the last try failed when all of them do. One the site may have
+    /// taken is read before it is sent again, and its row settled by what the
+    /// read found: Some(true) when it is there, None when no read could tell
+    /// (#1754). `n` is the item it writes to, for the log.
     fn tried_send(&mut self, warn: &str, n: u64, write: &Write) -> (Option<bool>, Option<Receipt>) {
         let home = self.home;
+        let mut last = "";
         for t in 1..=self.gh.tries {
             let since = tehas_core::time::now();
             match self.send(write) {
                 Sent::Done(r) => return (Some(true), Some(r)),
-                Sent::Failed(why) => self.last_failed = Some(Failure::Answered(why)),
+                Sent::Failed(why) => {
+                    last = why.line();
+                    self.last_failed = Some(Failure::Answered(why));
+                }
                 Sent::Unknown(why, row) => {
                     let said = format!(": {}", why.line());
                     self.last_failed = Some(Failure::Answered(why));
@@ -433,6 +437,7 @@ impl Writer<'_> {
                     if landed {
                         return (Some(true), None);
                     }
+                    last = "a read shows that it was not made";
                     continue;
                 }
             }
@@ -440,7 +445,7 @@ impl Writer<'_> {
                 std::thread::sleep(self.gh.retry_wait);
             }
         }
-        log(warn);
+        log(&format!("{warn}: {last}"));
         (Some(false), None)
     }
 
@@ -2169,6 +2174,28 @@ esac
         park(&h, &unread(&w, TicketsOp::Mark, false), 1);
         assert_eq!(marks_of_7(&w), vec![running()]);
         assert_eq!(h.count("write unmark"), 0);
+    }
+
+    #[test]
+    fn a_label_change_that_failed_says_why() {
+        let said = |op, fault| {
+            let h = Host::new("marks-why");
+            let site = Faulty::new(FakeSite::new(&world())).on(Op::Tickets(op), fault);
+            let mut writer = h.writer(&site);
+            after::holding(|| assert!(!writer.relabel(&[running()], &[attention()]))).1
+        };
+        let head = "WARN: label change on #7 failed: off State(Running), on State(NeedsPerson)";
+        let late = said(TicketsOp::Unmark, Fault::Timeout);
+        assert!(
+            late.contains(&format!("{head}: timed out before sending")),
+            "{late}"
+        );
+        // One that went out, and that the read after it did not find.
+        let lost = said(TicketsOp::Unmark, Fault::TimeoutMaybe { applied: false });
+        assert!(
+            lost.contains(&format!("{head}: a read shows that it was not made")),
+            "{lost}"
+        );
     }
 
     #[test]
