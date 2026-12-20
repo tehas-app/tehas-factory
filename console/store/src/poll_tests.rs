@@ -4,6 +4,7 @@ use crate::poll::{self, secs, started, Record};
 use crate::verbs_tests::*;
 use serde_json::{json, Value};
 use std::path::Path;
+use tehas_core::home::State;
 
 /// The CPU of every poll these tests record.
 const CPU_MS: i64 = 1500;
@@ -695,11 +696,9 @@ fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
 /// the old write log of the gh shim is an older tehas's that nothing reads.
 #[test]
 fn the_manual_names_no_write_log_as_the_source_of_the_count() {
+    let log = State::GithubWrites.relative();
     let app = include_str!("../../../host/docs/adapter-app.md");
-    let named: Vec<&str> = app
-        .split("\n\n")
-        .filter(|p| p.contains("state/adapter-writes.log"))
-        .collect();
+    let named: Vec<&str> = app.split("\n\n").filter(|p| p.contains(log)).collect();
     assert_eq!(named.len(), 1, "{named:?}");
     for words in ["(/operating#what-a-poll-costs)", "an older tehas's"] {
         assert!(named[0].contains(words), "{words}: {}", named[0]);
@@ -707,5 +706,5 @@ fn the_manual_names_no_write_log_as_the_source_of_the_count() {
     let operating = include_str!("../../../host/docs/operating.md");
     let (_, rest) = operating.split_once("\n## Read-only\n").unwrap();
     let (section, _) = rest.split_once("\n## ").unwrap();
-    assert!(!section.contains("adapter-writes.log"), "{section}");
+    assert!(!section.contains(log), "{section}");
 }
