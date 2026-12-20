@@ -1548,7 +1548,7 @@ report_login() {
 # failed it asks once, so what else is missing is said too. Where sudo refused the
 # restart, the rule is what is missing, and root's step writes it.
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog why rc bound said owed=0 note="" refused="" lib=$HOME/tehas/libexec
+  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog why rc bound said failed words="" owed=0 note="" refused="" lib=$HOME/tehas/libexec
   plugin_rid
   for unit in ad:tehas-adapter op:tehas-operator; do
     prog=${unit#*:}
@@ -1563,15 +1563,15 @@ plugin_units() {
       owed=1
       break
     fi
-    bound=30
+    bound=30 failed=""
     if ! said=$(LC_ALL=C sudo -n /usr/bin/systemctl restart "$unit" 2>&1 >/dev/null); then
       bound=0
       # The words of the restart itself: the rule let it run.
       case $said in
-        *"Job for "* | *"Failed to "*) ;;
-        *"Sorry, user "* | *sudo*) refused+=" $unit" ;;
+        *[Jj]"ob for "* | *"Failed to "*) failed=": $(grep -m 1 -e 'ob for ' -e 'Failed to ' <<<"$said")" ;;
+        *"Sorry, user "* | *sudo*) refused+=" $unit" words=${said##*$'\n'} ;;
       esac
-      [[ $refused == *" $unit" ]] || echo "later: restart $unit through the instance's sudo rule   (the restart failed)"
+      [[ $refused == *" $unit" ]] || echo "later: restart $unit through the instance's sudo rule   (the restart failed$failed)"
     fi
     [ "$prog" = tehas-adapter ] || continue
     rc=0
@@ -1586,7 +1586,7 @@ plugin_units() {
   [ "$owed$refused" != 0 ] || return 0
   why="until that run goes, no call of the factory reaches GitHub and the factory starts nothing$note"
   [ "$owed" = 1 ] || why=""
-  [ -z "$refused" ] || why+="${why:+; }the sudo rule that lets this account restart$refused is missing and comes with that run; run ./install.sh again after it, for the restart"
+  [ -z "$refused" ] || why+="${why:+; }sudo did not let this account restart$refused ($words): the rule for it comes with that run; run ./install.sh again after it, for the restart"
   echo "later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; $why. Root's step:"
   root_step
 }

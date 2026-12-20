@@ -653,9 +653,6 @@ mod tests {
         assert_eq!(judge(" "), (String::from("?"), None));
     }
 
-    /// The law of the 2.1 home: the old words answer with the notice, the
-    /// new wins where both stand, writes go to the new alone, the upgrade
-    /// removes the old token dirs.
     /// An update, of this version and of the ones before it, warns of a
     /// setting that no file of these parts of the release names
     /// (`unknown_keys` in release.rs). A name that is still read is named in
@@ -674,6 +671,9 @@ mod tests {
         }
     }
 
+    /// The law of the 2.1 home: the old words answer with the notice, the
+    /// new wins where both stand, writes go to the new alone, the upgrade
+    /// removes the old token dirs.
     #[test]
     fn a_home_as_2_1_laid_it_answers_under_the_old_words_until_the_upgrade_removes_them() {
         let d = tehas_core::testdir::TestDir::new("carry-2-1-home");

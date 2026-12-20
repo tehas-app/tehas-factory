@@ -620,14 +620,14 @@ t_eq "$(ls -A "$T/home/tehas/state" 2>/dev/null)" "$before"
 t_eq "$(TEHAS_HOME="$T/home/tehas" "$T/home/tehas/libexec/store" project-pin --show | jq -r .id)" "null" # the run recorded no id
 t_lacks "$(t_calls gh)" "issue create"
 
-t_case "a repository the releases come from has to be public, and setup asks for no app there"
-fresh
-mkdir -p "$cfg"
-printf 'TEHAS_RELEASE_REPO=acme/reviews\n' >"$cfg/instance.env"
-run_setup "${app_args[@]}" --no-build
-t_eq "$t_rc" 0
-t_contains "$t_out" "TEHAS_RELEASE_REPO names acme/reviews: releases are read without an account, so it has to be public; the app is not needed there"
-t_lacks "$t_out" "the app does not reach"
+t_case "a repository the releases come from has to be public, and setup asks for no app there; of the factory's own it says nothing"
+for named in Acme/Widget acme/reviews; do
+  fresh
+  mkdir -p "$cfg" && printf 'TEHAS_RELEASE_REPO=%s\n' "$named" >"$cfg/instance.env"
+  run_setup "${app_args[@]}" --no-build
+  t_eq "$t_rc:$(grep -o "TEHAS_RELEASE_REPO names .*" <<<"$t_out")" "0:$([ "$named" = Acme/Widget ] ||
+    echo "TEHAS_RELEASE_REPO names acme/reviews: releases are read without an account, so it has to be public; the app is not needed there")"
+done
 
 t_case "an installation without write on contents, issues or pull requests stops with 1 and writes nothing"
 for p in contents issues pull_requests; do

@@ -1048,9 +1048,10 @@ const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 const INSTALL_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What is said of the repository instance.env takes its releases from: they
-/// are read without an account, so the app has no part in it.
-fn release_repo_words(named: &str) -> Option<String> {
-    is_repo(named).then(|| {
+/// are read without an account, so the app has no part in it. Nothing is said
+/// where it is the factory's own repository `repo`: the app is needed there.
+fn release_repo_words(named: &str, repo: &str) -> Option<String> {
+    (is_repo(named) && !named.eq_ignore_ascii_case(repo)).then(|| {
         format!("TEHAS_RELEASE_REPO names {named}: releases are read without an account, so it has to be public; the app is not needed there")
     })
 }
@@ -1099,7 +1100,7 @@ fn check_app(
     say(&format!(
         "the app {slug} is installed on {repo} and may write to it"
     ));
-    if let Some(words) = release_repo_words(&value_in(inst, "TEHAS_RELEASE_REPO")) {
+    if let Some(words) = release_repo_words(&value_in(inst, "TEHAS_RELEASE_REPO"), repo) {
         say(&words);
     }
     // The bot's own id rides the credential port with the App's facts:
