@@ -17,7 +17,8 @@
 //!
 //! Whether a failure is outside the change is the asker's judgement, and the
 //! reason is theirs; it goes into the draft's body. Whether the gate passed is
-//! not the asker's to say, and the draft says it did not.
+//! not the asker's to say, and the draft says its branch, rebased onto the
+//! default branch, has not been through the cycle's gate.
 //!
 //! The command is given its words, reads no settings of its own, and asks nothing
 //! of the state store. Part 2's poll step is its caller.
