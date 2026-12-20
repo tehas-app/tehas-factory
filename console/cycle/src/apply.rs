@@ -1241,7 +1241,9 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 
 #[cfg(test)]
 mod tests {
-    use super::carries_handoff;
+    use super::{
+        carries_handoff, fs, reported, world, Duration, Handles, Home, Mark, Path, Start, State,
+    };
     use serde_json::json;
 
     #[test]
@@ -1376,6 +1378,140 @@ mod tests {
             down.requests(),
             4,
             "three tries of the marks and one of the text"
+        );
+    }
+
+    /// What the calls of a stopped report are given, `spent` after the
+    /// first began: their own bound until four of it together are spent,
+    /// two seconds apiece after that. The calls share four bounds, whatever
+    /// their number, so the report of a stopped cycle cannot hang for
+    /// seven of them.
+    #[test]
+    fn the_calls_of_a_stopped_report_share_four_of_their_bound() {
+        use super::stopped_left;
+        let s = Duration::from_secs;
+        let bound = s(3);
+        let mut spent = Duration::ZERO;
+        let mut given = Vec::new();
+        for _ in 0..6 {
+            let left = stopped_left(bound, spent);
+            given.push(left);
+            spent += left;
+        }
+        assert_eq!(&given[..4], &[bound, bound, bound, bound]);
+        assert!(given[4] <= s(2) && given[5] <= s(2), "{given:?}");
+        let total: Duration = given.into_iter().sum();
+        assert!(total <= s(16), "{total:?}");
+    }
+
+    thread_local! {
+        /// The bound each handles call of the case below was given.
+        static GIVEN: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Whether the one call that hangs has hung yet.
+        static HUNG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The bounds the report gave its calls, then `world::handles`; the
+    /// first call hangs past three bounds of a stopped report, as a call
+    /// the host answers never would.
+    fn timed(home: &Path, repo: &str, left: Duration) -> tehas_ports::Got<Handles> {
+        GIVEN.with(|g| g.borrow_mut().push(left));
+        if !HUNG.with(|h| h.get()) {
+            HUNG.with(|h| h.set(true));
+            std::thread::sleep(Duration::from_millis(9200));
+        }
+        world::handles(home, repo, left)
+    }
+
+    /// The report of a stopped cycle shares the time through the sharing:
+    /// after a first call that hangs past three bounds, the calls that
+    /// follow are given less than a bound of their own, not the whole of
+    /// it. Dropping `stopped_left` from `reported` makes this red.
+    #[test]
+    fn a_stopped_report_shares_the_time_after_a_call_that_hangs() {
+        let _env = crate::testenv::handle()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let d = tehas_core::testdir::TestDir::new("apply-shared-bounds");
+        let home = Home::new(d.path());
+        for dir in ["libexec", "logs"] {
+            fs::create_dir_all(d.join(dir)).unwrap();
+        }
+        fs::create_dir_all(home.cycles_dir()).unwrap();
+        fs::create_dir_all(home.state_dir()).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("libexec/store"),
+            "#!/bin/sh\ncase $1 in\n  poll-begin) echo '{\"api\":1,\"ok\":true,\"at\":100}' ;;\n  cycle-show) echo '{\"api\":1,\"ok\":true,\"cycle\":null}' ;;\n  approval-current) echo '{\"api\":1,\"ok\":true,\"current\":null}' ;;\n  history-show) echo '{\"api\":1,\"ok\":true,\"rows\":[]}' ;;\n  *) echo \"{\\\"api\\\":1,\\\"verb\\\":\\\"$1\\\",\\\"ok\\\":true}\" ;;\nesac\n",
+        )
+        .unwrap();
+        for (name, text) in [
+            (
+                "result.json",
+                r#"{"schemaVersion":5,"issues":[{"issue":7,"status":"aborted","failedStep":"develop","branch":"","cap":""}]}"#,
+            ),
+            (
+                "progress.json",
+                r#"{"roles":[],"reason":"","reviewHeld":false}"#,
+            ),
+        ] {
+            let p = home.cycle_note(7, name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, text).unwrap();
+        }
+        let w = tehas_ports::fake::World::new()
+            .ticket(7, |t| t.title("T").mark(Mark::State(State::Running)));
+        world::set(&w);
+        GIVEN.with(|g| g.borrow_mut().clear());
+        HUNG.with(|h| h.set(false));
+        for (k, v) in [
+            ("TEHAS_REPO", "acme/widget"),
+            ("TEHAS_ANALYTICS", "off"),
+            ("TEHAS_CYCLE_RETRY_WAIT", "0"),
+            ("TEHAS_CYCLE_STOP_GH_WAIT", "3"),
+        ] {
+            std::env::set_var(k, v);
+        }
+        std::env::set_var("TEHAS_WORK_DIR", d.join("work/widget"));
+        let s = Start {
+            issue: 7,
+            attempt: 1,
+            rc: 10,
+            started: 1000,
+            signalled: true,
+            by: "alice".into(),
+            how: "approved".into(),
+            approval_at: "900".into(),
+            requeued: false,
+            now: Some(1060),
+            console: "true".into(),
+            status_cmd: "true".into(),
+            status_args: vec![],
+        };
+        let r = reported(d.path(), &s, timed);
+        for k in [
+            "TEHAS_REPO",
+            "TEHAS_WORK_DIR",
+            "TEHAS_ANALYTICS",
+            "TEHAS_CYCLE_RETRY_WAIT",
+            "TEHAS_CYCLE_STOP_GH_WAIT",
+        ] {
+            std::env::remove_var(k);
+        }
+        let given = GIVEN.with(|g| g.borrow().clone());
+        assert!(r.rc == 0 || r.rc == 70, "the report ended: {}", r.rc);
+        assert!(
+            given.len() > 1,
+            "the report made more than one call: {given:?}"
+        );
+        assert_eq!(
+            given[0],
+            Duration::from_secs(3),
+            "the first call has its bound"
+        );
+        assert!(
+            given[1..].iter().any(|l| *l < Duration::from_secs(3)),
+            "after a call that hung past three bounds the rest share the time, \
+             each still given a bound of its own: {given:?}"
         );
     }
 }

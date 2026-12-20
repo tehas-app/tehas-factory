@@ -624,6 +624,58 @@ fn past_its_deadline_a_code_host_call_sends_nothing() {
     assert!(w.wrote().is_empty());
 }
 
+/// A download whose deadline goes while its request is asked hands on
+/// nothing and counts no request: the sink answers the timeout, writes
+/// no bytes, and leaves no call of its own on the meter, while the same
+/// download before its deadline counts the one it carries itself.
+#[test]
+fn a_download_past_its_deadline_counts_no_request() {
+    let w = with_release(World::split());
+    let ends = probe::Ends::default();
+    let gives = probe::HostGives {
+        slow: Some(Arc::clone(&ends)),
+        ..probe::HostGives::new(Arc::new(SameItem))
+    };
+    let adapter = probe::made_linked(
+        FakeSite::new(&w),
+        Lie::Sink(200, b"ab  tehas.tar.gz\n".to_vec()),
+        Arc::default(),
+        probe::MEMORY,
+        probe::Kind::Forward,
+        gives,
+    )
+    .expect("the probe answers the world");
+    let calls = |a: &Adapter| -> u32 { a.meter().iter().map(|r| r.calls).sum() };
+    // The same download in its time: sent and counted by the sink.
+    let mut live = adapter.code_host_writes(&full(), C).unwrap();
+    let before = calls(&adapter);
+    let mut into = Vec::new();
+    live.download(&tag("v2.0.0"), &file_name("SUMS"), 1 << 20, &mut into)
+        .expect("the file is handed on");
+    let sent = calls(&adapter) - before;
+    assert!(!into.is_empty(), "the bytes came through");
+    // One whose deadline goes while its request is asked: the sink gives
+    // the timeout, hands on nothing, and counts nothing.
+    let view = adapter.until(crate::blueprints::soon());
+    let mut late = view.code_host_writes(&full(), C).unwrap();
+    ends.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    let before = calls(&adapter);
+    let mut into = Vec::new();
+    assert_eq!(
+        late.download(&tag("v2.0.0"), &file_name("SUMS"), 1 << 20, &mut into),
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No,
+        })
+    );
+    assert!(into.is_empty(), "nothing was handed on: {into:?}");
+    assert_eq!(
+        calls(&adapter) - before,
+        sent - 1,
+        "the read asked counts its own call; the sink that never went out counts none"
+    );
+}
+
 /// `remote` crosses as its URL alone: the fake's credential never leaves
 /// the probe's host, so the remote the shim answers holds none, and the
 /// host fills it (10.2). A push the actor may not make is the adapter's

@@ -613,12 +613,14 @@ fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut Scope) -> (Stri
                         scope.created.insert(n);
                         Ok(link)
                     }
-                    Some(None) => Err(e),
-                    None => {
+                    // A list that answers without ours settles nothing
+                    // either: the index lags a write the site may have
+                    // taken, as a read that cannot tell does.
+                    Some(None) | None => {
                         return failed(&format!(
-                            "may have created the issue but could not read it back: {}. List this cycle's issues before you create it again",
+                            "may have opened the issue, and its end is not known: {}. Look through the open issues for its title before you ask again",
                             e.line()
-                        ))
+                        ));
                     }
                 },
                 Err(e) => Err(e),
@@ -692,11 +694,13 @@ fn maybe_sent(e: &Outcome) -> bool {
 /// Whether an open the site may have taken is there: an open issue with
 /// `title` and `body`, made since `since` and not one this cycle has already
 /// (the ports spec, "How a row left unknown is settled", `OpenBlueprint`).
-/// Some(Some) is the factory's own, with its link; Some(None) is none, or only
-/// a person's copy, so it was not made; None is a read that cannot tell: a
-/// match by an account that could be ours but is not vouched for among them,
-/// or a hit list with nothing in it, the index lagging a write the site may
-/// have taken.
+/// Some(Some) is the factory's own, with its link; Some(None) is none found,
+/// or only a person's copy, with no more hits, which that rule reads as not
+/// sent; None is a read that cannot tell: a match by an account that could be
+/// ours but is not vouched for among them, a hit list with nothing in it, the
+/// index lagging a write the site may have taken, or one with more hits. The
+/// relay answers both alike, as the spec's "A relay open that may have
+/// landed" asks: read so soon after the write, the index may lag it.
 fn opened(
     writes: &mut dyn BlueprintWrites,
     title: &str,
@@ -1790,11 +1794,13 @@ mod tests {
     }
 
     #[test]
-    fn an_open_that_may_have_been_made_and_was_not_says_it_failed() {
+    fn an_open_whose_search_gives_other_hits_says_it_may_have_been_opened() {
         use tehas_ports::fake::{BlueprintsOp, Fault, Op};
-        // A list that answers: its one hit shares words with the title and
-        // is none of ours with this text, so the open was not made. An
-        // empty list settles nothing, the test below.
+        // A list that answers without ours: its one hit shares words with
+        // the title and is none of ours with this text. The index lags a
+        // write the site may have taken, so this settles nothing either:
+        // the agent is sent to look, not to a failure that says it could
+        // not open. An empty list settles nothing, the test below.
         let w = world().blueprint(70, |b| {
             b.title("A new issue too")
                 .body("Another text.")
@@ -1805,6 +1811,29 @@ mod tests {
             &w,
             Op::Blueprints(BlueprintsOp::Open),
             Fault::TimeoutMaybe { applied: false },
+        );
+        let (out, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((out.as_str(), rc), ("", 1));
+        assert!(
+            err.contains("may have opened the issue")
+                && err.contains("its end is not known")
+                && err.contains("Look through the open issues for its title before you ask again"),
+            "{err}"
+        );
+        assert!(scope.created.is_empty());
+    }
+
+    /// An open the site surely did not take keeps the plain failure.
+    #[test]
+    fn an_open_the_site_refuses_says_it_could_not_open() {
+        use tehas_ports::fake::{BlueprintsOp, Fault, Op};
+        use tehas_ports::Refusal;
+        let w = world();
+        let mut scope = Scope::new(3);
+        let mut writes = faulty_handle(
+            &w,
+            Op::Blueprints(BlueprintsOp::Open),
+            Fault::Refused(Refusal::Unsupported),
         );
         let (out, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!((out.as_str(), rc), ("", 1));
@@ -1831,8 +1860,9 @@ mod tests {
         let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!(rc, 1);
         assert!(
-            err.contains("may have created the issue but could not read it back")
-                && err.contains("before you create it again"),
+            err.contains("may have opened the issue")
+                && err.contains("its end is not known")
+                && err.contains("Look through the open issues for its title before you ask again"),
             "{err}"
         );
         assert!(scope.created.is_empty());
@@ -1861,7 +1891,11 @@ mod tests {
         );
         let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!(rc, 1);
-        assert!(err.contains("may have created the issue"), "{err}");
+        assert!(
+            err.contains("may have opened the issue")
+                && err.contains("Look through the open issues for its title before you ask again"),
+            "{err}"
+        );
         assert!(scope.created.is_empty());
     }
 
@@ -1884,8 +1918,9 @@ mod tests {
         let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!(rc, 1);
         assert!(
-            err.contains("may have created the issue but could not read it back")
-                && err.contains("before you create it again"),
+            err.contains("may have opened the issue")
+                && err.contains("its end is not known")
+                && err.contains("Look through the open issues for its title before you ask again"),
             "{err}"
         );
         assert!(scope.created.is_empty());
