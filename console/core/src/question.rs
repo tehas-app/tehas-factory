@@ -122,7 +122,9 @@ pub struct Offered {
 
 /// The choices of a planning question whose turn offered `options`, in the
 /// order its comment lists them: each option up to [`MAX_OPTIONS`] (the
-/// planner's [`crate::plan::UPDATE`] as `update`), then the end of the session.
+/// planner's [`crate::plan::UPDATE`] as `update`), and the end of the session
+/// after them; a refine draft's answer that files and closes stands after the
+/// end, as `option:4`.
 pub fn plan_choices(options: &[String]) -> Vec<Offered> {
     let n = options.len().min(MAX_OPTIONS);
     let mut out: Vec<Offered> = options
