@@ -511,6 +511,54 @@ reads them there. A candidate or a final without those lines is not tagged.
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it
 through a plain `tehas update` until a newer release is out.
 
+### Withdrawing a plugin version
+
+A bad version of the adapter's plugin, the github plugin the release pins in
+`api/adapter/component.pin`, is withdrawn by a patch release of tehas. The
+steps:
+
+1. **The plugin.** A fixed release is tagged, or an earlier good release
+   that fits the same core is chosen. The bad release stays published:
+   `tehas update` first fetches the package of the release that is running,
+   so deleting it would stop the update that replaces it. A published
+   release cannot be changed, so a fix is always a new version, tagged on
+   the plugin's main. It is published before the factory is tagged, since
+   the factory's release job downloads it.
+2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
+   move together in one pull request, with the release law's constants in
+   `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
+   are gate files, approved by a maintainer. Write the new `tag`, `commit`
+   and `asset-sha256` into `component.pin` by hand. Then
+   `cargo xtask adapter-vet --package <tgz> --write` checks the package
+   against them and writes the rest of the pin and the entry. The constants
+   in `lane.rs` are changed by hand. A patch never waits for the tool.
+   - **By hand:** download the release. Check its provenance (the plugin's
+     release workflow, the tag, the commit), that the commit is on the
+     plugin's main, and every file against the package's index. Stop if the
+     origins, the grants or the world differ from the vetted entry: a
+     person decides. Then write the values and run the laws of the pin, the
+     entry, the adapter host and the update.
+   - **A second read:** a second person or session works out the values
+     again. A change that the tool does not call `same`, a return to an
+     earlier plugin and every change made by hand also get a security read.
+3. **The checks.** The full release gate, then a green chain run on the
+   signed candidate ([Prereleases](#prereleases)).
+4. **The tag.** A maintainer cuts the candidate. The owner tags the
+   final patch.
+5. **Industry.** It always needs a patch of its own, since its hosts run the
+   same plugin. Its adapter pin and its vendored tehas move together, then
+   it is tagged.
+6. **The hosts.** Industry first, then its factories: industry reads a
+   factory's release through its own plugin, so it cannot fetch the fixed
+   one while the bad plugin is still in it. Industry's own upgrade needs no
+   plugin. A factory alone runs `tehas update`.
+7. **A factory alone whose plugin cannot read releases.** As root, run the
+   first install's script for that version, without its bootstrap:
+   `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- --version <fixed> --no-bootstrap <user>`.
+   It puts the release in `~<user>/tehas/versions/<fixed>` and points
+   `~<user>/tehas/current` at it. Then, as the user, run
+   `~/tehas/current/install.sh`: until it has run, the bad plugin stays in use.
+
 ### The installer
 
 `host/release/get` is the first install of a host, a POSIX shell script

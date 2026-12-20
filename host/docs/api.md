@@ -698,27 +698,24 @@ Approves an open issue for a start, from the host, in place of a
 needs no GitHub login of its own: the approval is a row of the state store of
 its own kind, `host`. It reads the issue on the tickets port, the way the
 poll's reads ask, to refuse a number that is no open issue, and to bind the
-title and text the approval covers. Without the adapter host the read is at
-least three calls one after another, each held to 20 seconds, and a call
-that runs over its 20 seconds is given 5 more to stop, so a read where
-GitHub hangs can take 75 seconds or more before the command says it had no
-answer. Where the instance has an adapter host, the read goes to the
-operator's host, as the poll's reads do; each call there is held to the
-operator host's own limit for one request, 20 seconds by default, not to
-the bound of the direct path. The command takes the adapter host's socket
-directory from `TEHAS_ADAPTER_SOCK_DIR` in its environment when it names
-one, and otherwise from the drop in the plugin part leaves for the
-dispatcher's unit,
+title and text the approval covers. The read goes to the operator site of
+the instance's adapter host, as the poll's reads do, and the host holds each
+call to its own limit for one request, 20 seconds. The command takes the adapter
+host's socket directory from `TEHAS_ADAPTER_SOCK_DIR` in its environment
+when it names one, and otherwise from the drop in the plugin part leaves
+for the dispatcher's unit,
 `~/.config/systemd/user/tehas-dispatch.service.d/tehas-adapter.conf`;
 where that drop in is there and names no usable directory the command
 refuses by name and records nothing. The operator's road is taken only
 where the adapter host is installed and on for the instance's home, the
-half the poll's callers gate on too: without the installed program the
-read goes to GitHub directly whatever the drop in names. A host that has
-neither reads GitHub directly, as the poll does: `libexec/tehas-adapter`
-is in every release install and is no evidence of an adapter host on its own.
-Where the read has no site, the command names that and records nothing; it
-never asks GitHub another way.
+half the poll's callers gate on too. `libexec/tehas-adapter` is in every
+release install and is no evidence of an adapter host on its own: the drop
+in is the witness. Where the read has no site, the command
+names that, records nothing and ends 1; it never asks GitHub another way.
+The cure is a run of `bootstrap.sh plugins` by root, which stands up the
+adapter host and writes the callers' drop ins; the first run names the
+repository with `--repo`, and a factory behind an upstream gives the options
+of the upstream too (see [the plugins part](/bootstrap)).
 
 Nothing starts at once and nothing passes a hold. The next poll starts the
 issue under the rules every start passes: the slots and the limit, a pause or
