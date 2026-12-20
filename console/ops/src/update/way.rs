@@ -7,7 +7,7 @@
 //! copy, and an update asks the same of the target before it moves current. No
 //! version below 2.2 is judged, so the way back to one stays open.
 
-use super::{release, timed};
+use super::{release, root, timed};
 use std::fs;
 use std::path::Path;
 use tehas_core::{features, sum, version};
@@ -117,8 +117,9 @@ pub(super) fn back(to: &str) -> Option<String> {
     }
     Some(format!(
         "{head}tehas update: 1. on the host of the industry: take adapter_client_cert and adapter_client_key out of factories/<project>/factory.toml and commit that, then run: industry factory upgrade <project> --tag {to}\n\
-         tehas update: 2. that run gives the factory its App key and stops. On the factory's machine, as root: sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct (without the last two words the unit keeps its upstream); and put the copy of the state store back that the stop names\n\
-         tehas update: 3. run the command of the industry again. While the two settings are still there it ends here too, and leaves the factory drained"
+         tehas update: 2. that run gives the factory its App key and stops. On the factory's machine, root runs these lines, which take the upstream off root's unit with the bootstrap.sh of {to} (without --upstream direct the unit keeps it); then put the copy of the state store back that the stop names:\n{}\n\
+         tehas update: 3. commit the change of factories/<project>/factory.toml that the first run left, which names {to}: the command refuses a checkout with it uncommitted. Then run the command of the industry again. While the two settings are still there it ends here too, and leaves the factory drained",
+        root::upstream_off(to)
     ))
 }
 

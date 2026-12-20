@@ -41,18 +41,48 @@ pub fn verb(given: &[String]) -> u8 {
 /// The plugins part for `user`, with the repository and the upstream of the
 /// settings `get` reads.
 pub(crate) fn plugins(root: &Path, user: &str, get: &dyn Fn(&str) -> String) -> String {
-    let (user, repo) = (account(user), get("TEHAS_REPO"));
-    let repo = match repo.as_str() {
-        "" => String::new(),
-        r if rules::is_repo(r) => format!(" --repo {r}"),
-        _ => " --repo TEHAS_REPO".to_string(),
-    };
-    let part = format!("plugins {user}{repo}{}", upstream(get));
+    let user = account(user);
+    let part = plugins_part(user, get, &upstream(get));
     let after = format!(
         "then {}: what runs as {user} now does not have the group this puts it in",
         login_again(user)
     );
     step(root, get, &part, Some(after))
+}
+
+/// The plugins part for `user`, with the repository the settings `get` reads
+/// and the upstream's options `upstream`.
+fn plugins_part(user: &str, get: &dyn Fn(&str) -> String, upstream: &str) -> String {
+    let repo = match get("TEHAS_REPO").as_str() {
+        "" => String::new(),
+        r if rules::is_repo(r) => format!(" --repo {r}"),
+        _ => " --repo TEHAS_REPO".to_string(),
+    };
+    format!("plugins {user}{repo}{upstream}")
+}
+
+/// Root's step on the way back below 2.2 of a factory behind an upstream:
+/// root's copy brought to `to`, and the plugins part of that version with
+/// the upstream taken off root's unit. Without `--upstream direct` the
+/// bootstrap.sh of a 2.1 keeps the upstream the unit names.
+pub(crate) fn upstream_off(to: &str) -> String {
+    let get = |name: &str| std::env::var(name).unwrap_or_default();
+    let setting = get("TEHAS_RELEASE_REPO");
+    let project = release::repo_of(&setting);
+    let stands = copy_of(Path::new("/"), Path::new(PLACE), 0, project);
+    let address = hosts::shipped().address_of(project);
+    upstream_off_at(&stands, address, to, &crate::account::name(), &get)
+}
+
+fn upstream_off_at(
+    stands: &Stands,
+    address: Option<String>,
+    to: &str,
+    user: &str,
+    get: &dyn Fn(&str) -> String,
+) -> String {
+    let part = plugins_part(account(user), get, " --upstream direct");
+    worded(stands, address, Some(to.to_string()), &part, None)
 }
 
 /// Root's step on the way back to a 2.1: what the plugins part of this version
@@ -310,6 +340,33 @@ mod tests {
             Some("after".into()),
         );
         said.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn the_step_that_takes_the_upstream_off_is_the_part_of_the_version_gone_back_to() {
+        let get = |name: &str| match name {
+            "TEHAS_REPO" => "acme/widget".to_string(),
+            _ => String::new(),
+        };
+        // The copy's lines are worded's, held by the laws below; the part is
+        // the plugins part of the version gone back to, with the upstream off.
+        let part = "plugins boss --repo acme/widget --upstream direct";
+        for stands in [Stands::Nothing, Stands::Copy] {
+            let address = Some("https://git.example/acme/tehas".to_string());
+            assert_eq!(
+                upstream_off_at(&stands, address.clone(), "v2.1.4", "boss", &get),
+                worded(&stands, address, Some("v2.1.4".into()), part, None),
+                "{stands:?}"
+            );
+        }
+        let said = upstream_off_at(&Stands::Nothing, None, "v2.1.4", "Not A Name", &get);
+        assert_eq!(said.lines().count(), 2, "{said}");
+        assert!(
+            said.ends_with(
+                " checkout --detach v2.1.4 && sudo /opt/tehas/bootstrap.sh plugins ACCOUNT_NAME --repo acme/widget --upstream direct"
+            ),
+            "{said}"
+        );
     }
 
     #[test]

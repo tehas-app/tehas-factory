@@ -309,12 +309,16 @@ back, in three steps:
    out of `factories/<project>/factory.toml` and commit that, then run
    `industry factory upgrade <project> --tag <version>`. It gives the factory
    its App key, runs this same update on it and stops.
-2. On the factory's machine, as root, run
-   `sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct`: the older
-   version installs nothing while root's unit names an upstream that
-   `instance.env` does not, and without `--upstream direct` the unit keeps it. And put back the copy of the state store that the
-   stop named (see [Backups and restore](/operating#backups-and-restore)).
-3. Run the industry's command again.
+2. On the factory's machine, root runs the lines the refusal prints: they
+   clone root's copy, or fetch it, bring it to that version and run its
+   `bootstrap.sh plugins <user> --upstream direct` (see
+   [Root runs its own copy](/bootstrap#root-runs-its-own-copy)). The older version installs nothing while root's unit names an
+   upstream that `instance.env` does not, and without `--upstream direct` the
+   unit keeps it. Then put back the copy of the state store that the stop
+   named (see [Backups and restore](/operating#backups-and-restore)).
+3. Commit the change of `factories/<project>/factory.toml` that the first run
+   left, which names the version: the command refuses a checkout with it
+   uncommitted. Then run the industry's command again.
 
 While the two settings are still there the command pushes the upstream's lines
 first, so it ends with the same 78 and leaves the factory drained. No industry

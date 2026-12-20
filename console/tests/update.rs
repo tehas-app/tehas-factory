@@ -2054,12 +2054,26 @@ fn the_way_back_that_the_refusal_names_is_open_when_its_steps_are_followed() {
     let command = r
         .out
         .find("industry factory upgrade <project> --tag v2.1.4");
+    // Root's lines, worded where root's words are: its copy first, then the
+    // part of the version gone back to.
+    let step = r.out.find("tehas update: 2. ");
+    let copy = step.and_then(|at| {
+        let line = r.out[at..].lines().nth(1)?;
+        let made = line.starts_with("  sudo ") && line.contains(" clone ");
+        let fetched = line.ends_with(" /opt/tehas fetch --tags origin");
+        (made || fetched).then(|| at + r.out[at..].find(line).unwrap())
+    });
     let root = r
         .out
-        .find("sudo /opt/tehas/bootstrap.sh plugins <user> --upstream direct");
+        .find(" /opt/tehas checkout --detach v2.1.4 && sudo /opt/tehas/bootstrap.sh plugins ");
+    let direct = r.out.find(" --upstream direct\n");
+    let commit = r
+        .out
+        .find("3. commit the change of factories/<project>/factory.toml");
     let again = r.out.find("run the command of the industry again");
     assert!(pair.is_some() && pair < command, "{}", r.out);
-    assert!(command < root && root < again, "{}", r.out);
+    assert!(command < copy && copy < root && root < direct, "{}", r.out);
+    assert!(direct < commit && commit < again, "{}", r.out);
     // With the pair out, the industry pushes an instance without the lines;
     // root's unit names the upstream still, and the older version stops.
     instance_from_release(&mut h, &[]);
