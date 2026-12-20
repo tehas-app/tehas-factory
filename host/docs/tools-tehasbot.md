@@ -30,6 +30,7 @@ tehasbot adapter-token         # the GitHub App's token for the product reposito
 tehasbot adapter-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot adapter-token --session [--check]  # the same body, for a planning turn or a manual session
 tehasbot adapter-token --read [--check]  # the plugin gate's reads: the product repository, read only
+tehasbot git-credential get|store|erase  # git's credential helper on the host; what git itself runs
 tehasbot github-token --check  # tehas adapter check, under the name 1.0 had, read with a notice
 tehasbot github-writes         # refused with exit 1: the operator adapter makes the writes
 tehasbot adapter-writes        # refused with exit 1: no command keeps a list of the writes of the day

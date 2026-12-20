@@ -31,6 +31,7 @@
 //!   console tehasbot health
 //!   console tehasbot status
 //!   console tehasbot adapter-token [--cycle | --session | --read] [--check]
+//!   console tehasbot git-credential get|store|erase
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
 //! rest run under `console run` (src/run.rs), which first asks [`check`] with the
@@ -262,13 +263,14 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
         Some("adapter-token") => github::main(&given[1..]),
+        Some("git-credential") => github::git_credential(&given[1..]),
         // The 2.1 word answers as the new verb does; the route said its notice (front.rs).
         Some("github-token") => github::main(&given[1..]),
         // The dead writes verb keeps its frozen answer: the plain words, 1.
         Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --read] [--check]"
+                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --read] [--check] | git-credential get|store|erase"
             );
             64
         }
@@ -403,6 +405,12 @@ pub fn check(given: &[String]) -> u8 {
         ["tehasbot", "dispatch"] => dispatch_words(rest),
         ["tehasbot", "adapter-token"] => github::words(rest).map(|_| ()),
         ["tehasbot", "github-token"] => github::words(rest).map(|_| ()),
+        // git stores and erases after most calls: both end here, with no settings.
+        ["tehasbot", "git-credential"] => match github::credential_words(rest) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ANSWERED),
+            Err(rc) => Err(rc),
+        },
         ["tehasbot", "preview"] => preview_words(rest),
         _ => Ok(()),
     };
@@ -1078,6 +1086,10 @@ mod tests {
         assert_eq!(check(&words(&["tehasbot", "adapter-token", "--print"])), 64);
         assert_eq!(check(&words(&["tehasbot", "github-token", "--print"])), 64);
         assert_eq!(check(&words(&["tehasbot", "github-token", "--check"])), 0);
+        for (op, rc) in [("get", 0), ("store", ANSWERED), ("erase", ANSWERED)] {
+            assert_eq!(check(&words(&["tehasbot", "git-credential", op])), rc);
+        }
+        assert_eq!(check(&words(&["tehasbot", "git-credential"])), 64);
         assert_eq!(
             check(&words(&["tehasbot", "adapter-token", "--cycle", "--check"])),
             0

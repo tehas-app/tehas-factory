@@ -10,8 +10,9 @@
 //! run` (src/run.rs) where it needs them. Nothing here loads the settings.
 //!
 //! `tehasbot adapter-token` is what host/shim/gh and the poll run for the app's
-//! token, and `console tehas dev-login` is what the sudo rule of `bootstrap.sh
-//! dev` names: neither has a script of its own.
+//! token, `tehasbot git-credential` is what the host's git asks for it
+//! (lib/adapter-app.sh), and `console tehas dev-login` is what the sudo rule of `bootstrap.sh
+//! dev` names: none has a script of its own.
 //!
 //! A word that is no command of `tehas` is a part's when the program
 //! `tehas-<word>` is on `PATH`: it is run by exec with the remaining words,
@@ -157,7 +158,7 @@ fn tehasbot(words: &[String]) -> Go {
         None | Some("help" | "-h" | "--help") => Go::Usage,
         Some(
             "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "adapter-token"
-            | "cycle" | "plugin-gate",
+            | "git-credential" | "cycle" | "plugin-gate",
         ) => Go::Run,
         Some("mcp") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
         // The 2.1 verb words answer as the new verbs do, on stderr (carry.rs).
@@ -466,6 +467,7 @@ mod tests {
             "preview",
             "dispatch",
             "adapter-token",
+            "git-credential",
             "cycle",
         ] {
             assert_eq!(b(&[c]), Go::Run, "{c}");

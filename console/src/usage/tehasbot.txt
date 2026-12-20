@@ -17,7 +17,10 @@ Usage:
                                 --cycle the cycle's (the reads on a
                                 read-only instance), --session the agent
                                 session's, --read the gate's reads; the gh
-                                shim and git ask bare, with the host's own;
+                                shim asks bare, for the host's own;
                                 --check is tehas adapter check; the old name
                                 tehasbot github-token --check stays as an internal alias
+  tehasbot git-credential get|store|erase
+                                git's credential helper on the host: the
+                                host's own token, for the project's site alone
   tehasbot help                 this text
