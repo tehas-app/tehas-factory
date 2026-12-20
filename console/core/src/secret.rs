@@ -434,7 +434,8 @@ fn entry_token(
 /// `ghs_<app id>_<JWT>`, and the entry's word for the rest describes the older
 /// form, letters and digits. So a JWT in the run, or behind the `_` that ends
 /// it, goes whole over its dots, also one cut off in any of its parts. A full
-/// stop behind it stays.
+/// stop behind it stays, unless the JWT's own shape takes it: the dot behind
+/// a payload with no signature yet.
 fn entry_token_end(
     read: &Read,
     i: usize,
@@ -447,7 +448,7 @@ fn entry_token_end(
     let mut end = run;
     let jwt = read.jwt[at(from)];
     if jwt < b.len() && jwt <= joined {
-        return read.worded[at(jwt)];
+        end = end.max(read.worded[at(jwt)]);
     }
     let mut j = i + 1;
     while j < end {
@@ -717,13 +718,22 @@ mod tests {
     fn an_installation_token_cut_off_anywhere_shows_none_of_its_parts() {
         let token = format!("ghs_1234567_{JWT}");
         for cut in "ghs_1234567_eyJh".len()..=token.len() {
-            // A cut just behind a dot leaves the dot, as a full stop.
-            let stop = if token[..cut].ends_with('.') { "." } else { "" };
+            // A cut just behind the header's dot leaves the dot, as a full
+            // stop. The dot behind the payload is the JWT's, whose signature
+            // is not there yet, and goes with it as the host's shape has it.
+            let cut = &token[..cut];
+            let stop = if cut.ends_with('.') && cut.matches('.').count() == 1 {
+                "."
+            } else {
+                ""
+            };
             assert_eq!(
-                hide(&format!("log {}", &token[..cut])),
+                hide(&format!("log {cut}")),
                 format!("log ghs_***{stop}")
             );
         }
+        let text = "log ghs_1234567_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0. end";
+        assert_eq!(hide(text), "log ghs_*** end");
     }
 
     #[test]
