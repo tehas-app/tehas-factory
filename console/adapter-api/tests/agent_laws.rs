@@ -1,6 +1,7 @@
 //! The laws of the agent's socket over the wire: which methods of the
 //! ports it answers, which scope words, and the site a caller makes of
-//! it. The methods are walked from `api/adapter/adapter.wit`, not listed
+//! it; and, on the sockets of the other callers, what each actor's scope
+//! gives it. The methods are walked from `api/adapter/adapter.wit`, not listed
 //! here, so one added to a port meets these laws with no line changed.
 
 use std::path::PathBuf;
@@ -360,4 +361,386 @@ fn a_lenders_wider_word_opens_nothing_on_the_agents_socket() {
             assert_eq!(end, Err(Outcome::Forbidden), "{scope:?} as {by:?}");
         }
     }
+}
+
+/// A site that answers every actor as the factory's own account at full
+/// scope: what holds an actor to its scope behind it is the host alone.
+struct Wide(FakeSite);
+
+const FULL: Actor = Actor::Ours(Scope::Full);
+
+impl Site for Wide {
+    fn realms(&self) -> &[Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, _: &Actor, c: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.0.tickets(&FULL, c)
+    }
+    fn ticket_writes(&self, _: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.0.ticket_writes(&FULL, c)
+    }
+    fn blueprints(&self, _: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.0.blueprints(&FULL, c)
+    }
+    fn blueprint_writes(&self, _: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.0.blueprint_writes(&FULL, c)
+    }
+    fn code_host(&self, _: &Actor, c: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.0.code_host(&FULL, c)
+    }
+    fn code_host_writes(&self, _: &Actor, c: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.0.code_host_writes(&FULL, c)
+    }
+    fn identity(&self, _: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.0.identity(&FULL, c)
+    }
+    fn board(&self, _: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
+        self.0.board(&FULL, c)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        self.0.until(until)
+    }
+}
+
+/// The sockets that serve writes to a caller.
+const WRITERS: [Socket; 3] = [Socket::Dispatch, Socket::Cycle, Socket::Console];
+
+fn wide(w: &World) -> Served {
+    Served::temp(Arc::new(Wide(FakeSite::new(w)))).expect("the sockets bind")
+}
+
+#[track_caller]
+fn ok(law: laws::Law) {
+    if let Err(e) = law {
+        panic!("{}: {}", e.law, e.what);
+    }
+}
+
+fn no(n: u64) -> ChangeNo {
+    ChangeNo::new(n).expect("a number")
+}
+
+/// Change 50 the factory opened, with a mark, and change 51 alice opened.
+fn scope_world() -> World {
+    let w = World::new()
+        .ticket(1, |t| t.title("work").mark(Mark::State(State::Running)))
+        .change(50, "work", |c| {
+            c.title("work").mark(Mark::State(State::Refreshing))
+        })
+        .change(51, "theirs", |c| c.title("theirs").author("alice"));
+    let main = w.head("main").expect("a head");
+    w.tag("v1.0.0", &main)
+        .release("v1.0.0", &[("a.tar.gz", b"bytes")])
+}
+
+/// Every write of every port, one that comes later too, is refused under a
+/// scope whose list does not name it, on each socket that serves writes,
+/// and each that the list names is let through to the port.
+#[test]
+fn a_scope_gets_its_own_writes_on_every_socket() {
+    use Port::{BlueprintWrites as B, CodeHostWrites as C, TicketWrites as T};
+    let changes = |more: &[&'static str]| -> Vec<(Port, &'static str)> {
+        ["open-change", "edit-change", "comment-change", "propose"]
+            .iter()
+            .chain(more)
+            .map(|m| (C, *m))
+            .collect()
+    };
+    let talk = [
+        (T, "file"),
+        (T, "note"),
+        (T, "edit"),
+        (B, "open-blueprint"),
+        (B, "edit"),
+        (B, "comment"),
+    ];
+    let of_cycle = |more: &[&'static str]| [changes(more), talk.to_vec()].concat();
+    let table: [(&str, Vec<(Port, &str)>); 5] = [
+        ("cycle", of_cycle(&[])),
+        ("cycle-merge", of_cycle(&["merge"])),
+        ("session", changes(&[])),
+        ("read", Vec::new()),
+        ("files", Vec::new()),
+    ];
+    let served = wide(&scope_world());
+    let writes: Vec<(Port, String)> = methods()
+        .into_iter()
+        .filter(|(port, m)| [T, B, C].contains(port) && !["open", "take-reports"].contains(&&**m))
+        .collect();
+    for socket in WRITERS {
+        for (scope, may) in &table {
+            let mut conn = Connection::connect(served.dir(), socket).expect("the host is up");
+            let handles = open(&mut conn, Some(scope));
+            for (port, method) in &writes {
+                let handle = handle_of(&handles, *port);
+                let end = match handle {
+                    Some(_) => ask(&mut conn, *port, method, handle, Some(scope)),
+                    None => Err(Outcome::Forbidden),
+                };
+                assert_eq!(
+                    end != Err(Outcome::Forbidden),
+                    may.contains(&(*port, method.as_str())),
+                    "{socket:?} {scope} {port:?} {method}: {end:?}"
+                );
+            }
+            let word = "a-write-of-tomorrow";
+            for (port, n) in handles.iter().filter(|(p, _)| [T, B, C].contains(p)) {
+                let end = ask(&mut conn, *port, word, Some(*n), Some(scope));
+                assert_eq!(end, Err(Outcome::Forbidden), "{scope} {port:?}");
+            }
+        }
+    }
+}
+
+/// Each actor opens over a socket the handles that the ports' own fake
+/// gives it, and no others.
+#[test]
+fn an_actor_opens_what_the_ports_say() {
+    let key = || PersonKey::new("key");
+    let token = Token::new(Secret::new("handed in"), At::new(i64::from(u32::MAX)));
+    let w = scope_world().given("key", Scope::Full, token);
+    let fake = FakeSite::new(&w);
+    let served = wide(&w);
+    let scopes = [
+        Scope::Full,
+        Scope::Cycle,
+        Scope::CycleMerge,
+        Scope::Session,
+        Scope::Read,
+        Scope::Files,
+        Scope::Agent,
+        Scope::Unknown,
+    ];
+    let actors = scopes.map(Actor::Ours).into_iter().chain([
+        Actor::Anonymous,
+        Actor::Operator,
+        Actor::Given(key()),
+    ]);
+    let opened = |s: &dyn Site, by: &Actor| {
+        [
+            s.tickets(by, C).map(drop),
+            s.ticket_writes(by, C).map(drop),
+            s.blueprints(by, C).map(drop),
+            s.blueprint_writes(by, C).map(drop),
+            s.code_host(by, C).map(drop),
+            s.code_host_writes(by, C).map(drop),
+            s.identity(by, C).map(drop),
+            s.board(by, C).map(drop),
+        ]
+    };
+    for by in actors {
+        for socket in WRITERS {
+            let site = served.site(socket);
+            let got = opened(site.as_ref(), &by);
+            assert_eq!(got, opened(&fake, &by), "{socket:?} {by:?}");
+        }
+    }
+}
+
+/// The ports' laws of the scopes and of `Anonymous`, over each socket that
+/// serves writes, with a site behind it that refuses nothing.
+#[test]
+fn the_laws_of_the_scopes_hold_on_every_socket() {
+    use laws::scopes as s;
+    let v2 = TagName::new("v2.0.0").expect("a tag's name");
+    let (on, off) = (
+        Mark::State(State::Refreshing),
+        Mark::State(State::AwaitingMerge),
+    );
+    for socket in WRITERS {
+        let w = scope_world();
+        let served = wide(&w);
+        let site = served.site(socket);
+        let writes = |scope| {
+            site.code_host_writes(&Actor::Ours(scope), C)
+                .expect("the handle opens")
+        };
+        let (own, other) = (
+            w.head("work").expect("a head"),
+            w.head("theirs").expect("a head"),
+        );
+        ok(s::an_agent_makes_no_file_write_and_no_push(
+            writes(Scope::Agent).as_mut(),
+            &proposal(&w),
+            &NoFiles,
+        ));
+        ok(s::an_agent_merges_and_tags_nothing(
+            writes(Scope::Agent).as_mut(),
+            no(50),
+            &own,
+            &v2,
+        ));
+        for scope in [Scope::Cycle, Scope::Session] {
+            let mut h = writes(scope);
+            ok(s::a_cycle_merges_and_tags_nothing(
+                h.as_mut(),
+                no(50),
+                &own,
+                &v2,
+            ));
+        }
+        for scope in [Scope::Cycle, Scope::CycleMerge, Scope::Session] {
+            let refused = s::Refusals {
+                no: no(50),
+                on: &on,
+                off: &off,
+            };
+            ok(s::a_cycle_marks_and_closes_nothing(
+                writes(scope).as_mut(),
+                &refused,
+            ));
+        }
+        for scope in [Scope::Cycle, Scope::CycleMerge] {
+            let mut h = site
+                .ticket_writes(&Actor::Ours(scope), C)
+                .expect("the handle opens");
+            ok(s::a_cycle_marks_and_closes_no_ticket(
+                h.as_mut(),
+                &w.key(1),
+                &Mark::State(State::Running),
+                &off,
+                &NewTicket {
+                    marks: vec![off.clone()],
+                    ..ticket()
+                },
+            ));
+        }
+        ok(s::read_scope_fetches_and_writes_nothing(site.as_ref(), C));
+        let main = w.head("main").expect("a head");
+        ok(laws::anonymous::reads_public_releases_and_writes_nothing(
+            site.as_ref(),
+            C,
+            &TagName::new("v1.0.0").expect("a tag's name"),
+            &FileName::new("a.tar.gz").expect("a file's name"),
+            &main,
+            1 << 20,
+        ));
+        ok(s::a_cycle_with_the_merge_grant_merges_its_own_change(
+            writes(Scope::CycleMerge).as_mut(),
+            (no(50), &own),
+            (no(51), &other),
+            &v2,
+        ));
+    }
+}
+
+struct NoFiles;
+
+impl Blobs for NoFiles {
+    fn open(&self, _: &Sum) -> Option<Box<dyn std::io::Read + '_>> {
+        None
+    }
+}
+
+fn branch(name: &str) -> Branch {
+    Branch::new(name).expect("a branch")
+}
+
+fn change(head: &str) -> NewChange {
+    NewChange {
+        head: branch(head),
+        base: branch("main"),
+        title: "a change".to_string(),
+        body: Body::Text("what it does".to_string()),
+        draft: false,
+        closes: Vec::new(),
+    }
+}
+
+fn proposal(w: &World) -> Proposal {
+    Proposal {
+        base: w.head("main").expect("a head"),
+        branch: branch("bump"),
+        files: Vec::new(),
+        message: "a change".to_string(),
+        change: change("bump"),
+        takeover: Takeover::Never,
+    }
+}
+
+/// A ticket of text alone.
+fn ticket() -> NewTicket {
+    NewTicket {
+        title: "a ticket".to_string(),
+        text: Body::Text("what is wrong".to_string()),
+        markers: Vec::new(),
+        marks: Vec::new(),
+        kind: None,
+        priority: Priority::Normal,
+        target: None,
+        parent: None,
+    }
+}
+
+/// What a cycle's relay writes goes through under the cycle's scope: text
+/// on tickets, blueprints and changes, and a remote to push to. The same
+/// with a marker beside the text is refused and writes nothing.
+#[test]
+fn a_cycle_writes_text_and_no_marker() {
+    let w = scope_world();
+    let served = wide(&w);
+    let site = served.site(Socket::Console);
+    let by = Actor::Ours(Scope::Cycle);
+    let mut t = site.ticket_writes(&by, C).expect("the handle opens");
+    let mut b = site.blueprint_writes(&by, C).expect("the handle opens");
+    let mut c = site.code_host_writes(&by, C).expect("the handle opens");
+    let marker = [Marker::HoldCleared];
+    let marked = MarkerEdit {
+        set: marker.to_vec(),
+        drop: Vec::new(),
+    };
+    let key = t.file(&ticket()).expect("a ticket is filed").id;
+    t.note(&key, "a note", &[]).expect("a note is made");
+    let mut new = NewBlueprint {
+        title: "a blueprint".to_string(),
+        body: Body::Text("what to do".to_string()),
+        markers: Vec::new(),
+    };
+    let blueprint = b.open(&new).expect("a blueprint is opened").id;
+    b.comment(blueprint, "a comment", &[])
+        .expect("a comment is made");
+    c.comment_change(no(50), "a comment", &[])
+        .expect("a comment is made");
+    c.remote(Access::Push).expect("a remote to push to");
+
+    let wrote = w.wrote().len();
+    let forbidden = Some(Outcome::Forbidden);
+    let since = Revision::new("any");
+    assert_eq!(t.note(&key, "a note", &marker).err(), forbidden);
+    let edit = t.edit(&key, Some("new"), None, &marked, &since);
+    assert_eq!(edit.err(), forbidden);
+    for ticket in [
+        NewTicket {
+            markers: marker.to_vec(),
+            ..ticket()
+        },
+        NewTicket {
+            parent: Some(key.clone()),
+            ..ticket()
+        },
+        NewTicket {
+            priority: Priority::Urgent,
+            ..ticket()
+        },
+    ] {
+        assert_eq!(t.file(&ticket).err(), forbidden, "{ticket:?}");
+    }
+    new.markers = marker.to_vec();
+    assert_eq!(b.open(&new).err(), forbidden);
+    assert_eq!(b.comment(blueprint, "more", &marker).err(), forbidden);
+    let edit = b.edit(blueprint, Some("new"), None, &marked, &since);
+    assert_eq!(edit.err(), forbidden);
+    assert_eq!(w.wrote().len(), wrote, "a refused write left something");
 }

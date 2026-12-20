@@ -80,6 +80,7 @@ pub mod imports;
 pub mod lend;
 pub mod operator;
 pub mod record;
+mod scopes;
 pub mod serve;
 #[cfg(feature = "component")]
 pub mod shim;
