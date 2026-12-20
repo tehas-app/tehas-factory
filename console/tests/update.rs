@@ -1814,13 +1814,16 @@ fn release_arch() -> Option<&'static str> {
 /// MINIMAL, the release line, the release repository read, and `extra`:
 /// the instance of a host that updates from releases. The update loads the
 /// settings over the process environment, so a release read sees what the
-/// instance names and nothing the run's own environment added.
+/// instance names and nothing the run's own environment added. The App is
+/// not installed on the repository, so the read goes out as nobody, as
+/// the home's token command says (#5622).
 fn instance_from_release(h: &mut Host, extra: &[&str]) {
     let mut lines = MINIMAL.to_vec();
     lines.push("TEHAS_UPDATE_FROM=release");
     lines.push("TEHAS_RELEASE_REPO=acme/widget");
     lines.extend(extra);
     h.instance_with(&lines);
+    h.stand_token_command(ReleaseToken::NotInstalled);
 }
 
 /// A home running the release `tag`: its tree beside the others, current

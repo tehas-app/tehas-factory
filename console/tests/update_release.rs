@@ -17,10 +17,6 @@ use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testing::write_exe;
 use tehas_ports::fake::{CodeHostOp, Fault, Op, World};
 
-/// The token the stand-in answers with: one line of printable ASCII, and
-/// the word that may stand in no file but the kept token of mode 600.
-const SENTINEL: &str = "ghs_release_sentinel_0123456789abcdef";
-
 /// The kept files of the release read, as the token command keeps them.
 fn kept_release(h: &Host) -> (PathBuf, PathBuf) {
     let dir = Home::new(&h.home).token_dir(TokenDir::Release);
@@ -36,42 +32,6 @@ fn instance_from_release(h: &mut Host, extra: &[&str]) {
     lines.push("TEHAS_RELEASE_REPO=acme/widget");
     lines.extend(extra);
     h.instance_with(&lines);
-}
-
-/// The token command of the home, answering `adapter-token --release` with
-/// the sentinel and keeping the sentinel beside its end, mode 600. Every
-/// ask stands in the calls file, so a law sees whether it was asked at all;
-/// `refuses` says the App is not on the repository and answers nothing.
-fn stand_token_command(h: &Host, refuses: bool) {
-    // The kept folder comes from the home layout's one owner, as the
-    // command's own answer does: the stub writes where the road reads.
-    let (token, _) = kept_release(h);
-    let dir = token.parent().unwrap().display();
-    let answer = if refuses {
-        "echo \"the app is not installed on the repository\" >&2\nexit 1\n".to_string()
-    } else {
-        format!(
-            "\
-mkdir -p '{dir}'
-printf '%s\\n' '{SENTINEL}' >'{dir}/token'
-printf '%s\\n' \"$(( $(date +%s) + 3600 ))\" >'{dir}/token.expires'
-chmod 600 '{dir}/token' '{dir}/token.expires'
-printf '%s\\n' '{SENTINEL}'
-"
-        )
-    };
-    fs::create_dir_all(h.home.join("bin")).unwrap();
-    write_exe(
-        h.home.join("bin/tehasbot"),
-        format!(
-            "#!/usr/bin/env bash\n\
-             printf '%s\\n' \"$*\" >>\"$T/calls/token\"\n\
-             if [ \"$1 $2\" != \"adapter-token --release\" ]; then\n\
-             \x20 echo \"token stub: $*\" >&2; exit 64\nfi\n\
-             {answer}"
-        ),
-    )
-    .unwrap();
 }
 
 /// Every file under `dir` that holds `needle` in its bytes.
@@ -221,6 +181,37 @@ fn token_asked(h: &Host) -> bool {
     h.calls("token").contains("adapter-token --release")
 }
 
+/// The release reads that went out, each with the token its frame
+/// carried: every one carried the sentinel, the list and the three files
+/// of `tag` among them (#5622).
+fn the_sentinel_rode_every_read(site: &Serve, files: usize) {
+    let carried = site.carried();
+    let of = |op: CodeHostOp| carried.iter().filter(move |(o, _)| *o == Op::CodeHost(op));
+    assert!(
+        of(CodeHostOp::Releases).count() >= 1,
+        "no list went out: {carried:?}"
+    );
+    assert!(
+        of(CodeHostOp::Download).count() >= files,
+        "fewer than {files} downloads went out: {carried:?}"
+    );
+    for (op, token) in &carried {
+        assert_eq!(
+            token.as_deref(),
+            Some(SENTINEL),
+            "{op:?} went out without the App's token"
+        );
+    }
+}
+
+/// No release read that went out carried a token.
+fn no_token_rode(site: &Serve) {
+    let carried = site.carried();
+    for (op, token) in &carried {
+        assert_eq!(token.as_deref(), None, "{op:?} carried a token");
+    }
+}
+
 /// The App stands on the private repository: the list and the download ride
 /// the App's token, the host switches, and nobody was ever asked (the
 /// private world answers nobody like a repository that is not there).
@@ -232,15 +223,16 @@ fn a_private_release_repository_with_the_app_on_it_updates_on_the_apps_token() {
         return;
     };
     let mut h = host_at("private-with-app", "v2.2.0");
-    stand_token_command(&h, false);
+    h.stand_token_command(ReleaseToken::Sentinel);
     let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes).private();
-    let _site = h.serve_site(&world);
+    let site = h.serve_site(&world);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.2.1");
     has(&h.calls("install"), "install v2.2.1");
     assert!(token_asked(&h), "the token command was not asked");
+    the_sentinel_rode_every_read(&site, 3);
     // Not in a log line, not in a calls file, not in any file of the home
     // save the kept token of the release road.
     let (token, expires) = kept_release(&h);
@@ -271,7 +263,7 @@ fn a_private_release_repository_rolls_back_on_the_apps_token() {
         return;
     };
     let mut h = host_at("private-rollback", "v2.2.1");
-    stand_token_command(&h, false);
+    h.stand_token_command(ReleaseToken::Sentinel);
     let (t0, b0) = pack_release(&h, "v2.2.0", arch);
     let (t1, b1) = pack_release(&h, "v2.2.1", arch);
     let world = published(
@@ -281,12 +273,13 @@ fn a_private_release_repository_rolls_back_on_the_apps_token() {
         &b1,
     )
     .private();
-    let _site = h.serve_site(&world);
+    let site = h.serve_site(&world);
     let r = h.update(&["--to", "v2.2.0"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.2.0");
     has(&h.calls("install"), "install v2.2.0");
     assert!(token_asked(&h), "the token command was not asked");
+    the_sentinel_rode_every_read(&site, 3);
 }
 
 /// The token command is there but says no: the App is not installed on the
@@ -296,10 +289,10 @@ fn a_private_release_repository_rolls_back_on_the_apps_token() {
 #[test]
 fn a_private_release_repository_the_app_is_not_on_names_the_cures_and_changes_nothing() {
     let mut h = host_at("private-no-app", "v2.2.0");
-    stand_token_command(&h, true);
+    h.stand_token_command(ReleaseToken::NotInstalled);
     let settings = fs::read(h.instance_dir().join("instance.env")).unwrap();
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", "t", b"t").private();
-    let _site = h.serve_site(&world);
+    let site = h.serve_site(&world);
     for args in [&[][..], &["--to", "v2.2.1"], &["--check"]] {
         let r = h.update(args);
         assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
@@ -316,10 +309,16 @@ fn a_private_release_repository_the_app_is_not_on_names_the_cures_and_changes_no
     }
     // The kept release token of a refusal that was never minted stands nowhere.
     assert!(!kept_release(&h).0.exists());
+    assert!(
+        !site.carried().is_empty(),
+        "the read never went out as nobody"
+    );
+    no_token_rode(&site);
 }
 
-/// The public road stays as it was: no App on the repository, no token
-/// asked, the read goes out as nobody, and the switch happens.
+/// The public road stays as it was: the App is not on the repository,
+/// the read goes out as nobody, no frame carries a token, and the switch
+/// happens.
 #[test]
 fn a_public_release_repository_without_the_app_goes_out_as_nobody() {
     let Some(arch) = release_arch() else {
@@ -327,15 +326,77 @@ fn a_public_release_repository_without_the_app_goes_out_as_nobody() {
         return;
     };
     let mut h = host_at("public-no-app", "v2.2.0");
+    h.stand_token_command(ReleaseToken::NotInstalled);
     let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
-    let _site = h.serve_site(&world);
+    let site = h.serve_site(&world);
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(current_of(&h), "versions/v2.2.1");
     has(&h.calls("install"), "install v2.2.1");
-    assert_eq!(h.calls("token"), "", "nobody asked a token");
+    lacks(&r.out, "is not installed");
+    assert!(token_asked(&h), "the road did not ask");
     assert!(!kept_release(&h).0.exists());
+    assert!(site.carried().len() >= 4, "{:?}", site.carried());
+    no_token_rode(&site);
+}
+
+/// The repository built into tehas never gets a token, though the
+/// instance names it and the App would give one: the read goes out as
+/// nobody, and the token command is not asked (#5622).
+#[test]
+fn the_built_in_release_repository_gets_no_token() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let pinned = tehas_core::release::pinned_repo();
+    let mut h = host_at("built-in", "v2.2.0");
+    let mut lines = MINIMAL.to_vec();
+    let named = format!("TEHAS_RELEASE_REPO={pinned}");
+    lines.extend(["TEHAS_UPDATE_FROM=release", named.as_str()]);
+    h.instance_with(&lines);
+    h.stand_token_command(ReleaseToken::Sentinel);
+    let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+    let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
+    let site = h.serve_site(&world);
+    site.answer_for(pinned);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.2.1");
+    assert_eq!(h.calls("token"), "", "the token command was asked");
+    assert!(site.carried().len() >= 4, "{:?}", site.carried());
+    no_token_rode(&site);
+}
+
+/// A token command that fails for another cause than the App's absence
+/// ends the read with that cause: the read is not asked as nobody, and
+/// the words of an App that is not installed, or of a repository to make
+/// public, are not said, for they are not known to be true (#5622).
+#[test]
+fn a_mint_that_fails_for_another_cause_ends_the_read_with_it() {
+    let mut h = host_at("mint-fails", "v2.2.0");
+    h.stand_token_command(ReleaseToken::Fails(
+        "tehas: GitHub could not be reached: MINT-CAUSE",
+    ));
+    let world = published(world_with_installed("v2.2.0"), "v2.2.1", "t", b"t").private();
+    let site = h.serve_site(&world);
+    for args in [&[][..], &["--to", "v2.2.1"], &["--check"]] {
+        let r = h.update(args);
+        assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
+        has(&r.out, "GitHub could not be reached: MINT-CAUSE");
+        lacks(&r.out, "is not installed");
+        lacks(&r.out, "install the app on");
+        lacks(&r.out, "make acme/widget public");
+        assert!(token_asked(&h), "{args:?}: the road did not ask");
+        assert_eq!(current_of(&h), "versions/v2.2.0", "{args:?}");
+        assert_eq!(h.calls("install"), "");
+    }
+    assert!(
+        site.carried().is_empty(),
+        "a read went out: {:?}",
+        site.carried()
+    );
 }
 
 /// A token the site refuses ends the read: the update says its cause and
@@ -349,7 +410,7 @@ fn a_refused_token_ends_the_read_without_a_try_as_nobody() {
         return;
     };
     let mut h = host_at("refused-token", "v2.2.0");
-    stand_token_command(&h, false);
+    h.stand_token_command(ReleaseToken::Sentinel);
     let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
     let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
     let _site = h.serve_site_faulted(&world, |f| {

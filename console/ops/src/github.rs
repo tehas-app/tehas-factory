@@ -2561,7 +2561,7 @@ pub fn read_ask_lender(
 /// sends it on the API's own host and nowhere else, it enters no argument
 /// of a program and no kept file but the release token of mode 600, and a
 /// refusal or a token past its end ends the read rather than ask it again
-/// as nobody.
+/// as nobody. [`ReleaseLender::first`] says which road the read takes.
 ///
 /// None where the read goes out as nobody and needs no lender: with an
 /// industry named, whose gateway mints its own repository alone so a
@@ -2569,9 +2569,7 @@ pub fn read_ask_lender(
 /// to ask one of; where `TEHAS_RELEASE_REPO` names no repository of its
 /// own, reads wrong, or names the built-in one, which is public and asked
 /// without an account. The built-in repository gets no token on any road.
-pub fn release_ask_lender(
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+pub fn release_ask_lender(lookup: &dyn Fn(&str) -> Option<String>) -> Option<ReleaseLender> {
     let set = |name: &str| lookup(name).filter(|v| !v.is_empty());
     if names_upstream_with(lookup) {
         return None;
@@ -2588,18 +2586,71 @@ pub fn release_ask_lender(
     }
     let home = PathBuf::from(set("TEHAS_HOME")?);
     let dir = Home::new(home.clone()).token_dir(TokenDir::Release);
+    let refused: std::sync::Arc<std::sync::Mutex<Option<tehas_core::token_ask::Refused>>> =
+        Default::default();
+    let said = refused.clone();
     let ask: Box<dyn Fn() -> Option<(String, i64)> + Send + Sync> = Box::new(move || {
-        let token = tehas_core::token_ask::token_of_the_command(
+        let keep = |why: tehas_core::token_ask::Refused| {
+            *said.lock().unwrap_or_else(|e| e.into_inner()) = Some(why)
+        };
+        let token = match tehas_core::token_ask::token_or_refused(
             &tehas_core::token_ask::Program::Home(home.clone()),
             tehas_core::token_ask::Row::Release,
             None,
-        )
-        .ok()?;
+        ) {
+            Ok(token) => token,
+            Err(why) => {
+                keep(why);
+                return None;
+            }
+        };
         // The end is the command's kept answer, never a time made here.
-        let until = text(&dir.join("token.expires"))?.parse::<i64>().ok()?;
+        let Some(until) = text(&dir.join("token.expires")).and_then(|t| t.parse::<i64>().ok())
+        else {
+            keep(tehas_core::token_ask::Refused::Failed(
+                "the end of the release token the token command kept could not be read".to_string(),
+            ));
+            return None;
+        };
         Some((token.expose().to_string(), until))
     });
-    Some(std::sync::Arc::new(Minted::asked(ask)))
+    Some(ReleaseLender {
+        lender: std::sync::Arc::new(Minted::asked(ask)),
+        refused,
+    })
+}
+
+/// The release read's lender before its first ask, with the token
+/// command's last refusal beside it.
+pub struct ReleaseLender {
+    lender: std::sync::Arc<Minted>,
+    refused: std::sync::Arc<std::sync::Mutex<Option<tehas_core::token_ask::Refused>>>,
+}
+
+impl ReleaseLender {
+    /// The road of the release read, from the first ask of the token
+    /// command (#5622): the lender where it gave a token; None where it
+    /// said the App is not installed on the repository, and the read goes
+    /// out as nobody; Err with the command's own line for any other
+    /// failure, which ends the read with its cause and no try as nobody.
+    pub fn first(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String> {
+        use tehas_adapter_api::site::Lender;
+        if self.lender.lend().is_some() {
+            return Ok(Some(self.lender.clone()));
+        }
+        let refused = self
+            .refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match refused {
+            Some(tehas_core::token_ask::Refused::NotInstalled(_)) => Ok(None),
+            Some(tehas_core::token_ask::Refused::Failed(why)) => Err(why),
+            None => Err("the token command gave no token".to_string()),
+        }
+    }
 }
 
 // The settle lives in the neutral module `crate::operator`. The
@@ -4022,6 +4073,59 @@ mod tests {
             .is_none(),
             "the built-in repository gets no token"
         );
+    }
+
+    /// The first ask of the release road tells its three answers apart
+    /// (#5622): a token rides; the App not installed sends the read out as
+    /// nobody; any other failure ends the read with the command's own line.
+    #[test]
+    fn the_release_lenders_first_ask_tells_not_installed_from_other_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("release-first");
+        let home = d.path().display().to_string();
+        let lookup = |name: &str| match name {
+            "TEHAS_HOME" => Some(home.clone()),
+            "TEHAS_REPO" => Some("acme/widget".to_string()),
+            "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+            "TEHAS_RELEASE_REPO" => Some("acme/releases".to_string()),
+            _ => None,
+        };
+        let kept = Home::new(d.path().to_path_buf()).token_dir(TokenDir::Release);
+        let bin = d.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let answer = |body: &str| {
+            let part = bin.join("tehasbot.part");
+            fs::write(&part, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::rename(&part, bin.join("tehasbot")).unwrap();
+        };
+        answer(&format!(
+            "mkdir -p '{0}' && echo 4102444800 >'{0}/token.expires' && echo ghs_release",
+            kept.display()
+        ));
+        let lent = release_ask_lender(&lookup).unwrap().first().unwrap();
+        let token = lent.expect("a token rides").lend().unwrap();
+        assert_eq!(token.secret.expose(), "ghs_release");
+        answer(&format!(
+            "echo 'tehas: the GitHub App is not installed on acme/releases' >&2; exit {}",
+            tehas_core::token_ask::NOT_INSTALLED
+        ));
+        assert!(
+            release_ask_lender(&lookup)
+                .unwrap()
+                .first()
+                .unwrap()
+                .is_none(),
+            "the App not installed: the read goes out as nobody"
+        );
+        answer("echo 'tehas: GitHub could not be reached: MINT-CAUSE' >&2; exit 1");
+        let why = release_ask_lender(&lookup)
+            .unwrap()
+            .first()
+            .map(|_| ())
+            .unwrap_err();
+        assert!(why.contains("MINT-CAUSE"), "{why}");
+        assert!(!why.contains("not installed"), "{why}");
     }
 
     /// The token command tells a release repository the App is not on

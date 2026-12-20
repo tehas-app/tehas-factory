@@ -188,7 +188,11 @@ to be public. The token goes to GitHub's API host alone: a redirect to the
 store of the file does not carry it, it stands in no program argument, no
 log line and no file but the kept release token of mode 600, and a refused
 or expired token ends the read with its cause: the update does not try
-again as nobody and hide the reason (tehas-app/tehas-factory#5622).
+again as nobody and hide the reason (tehas-app/tehas-factory#5622). The
+token command says when the app is not installed on the repository, and
+only then is the read asked as nobody. A token that cannot be had for any
+other cause, such as GitHub not reached or a key that cannot be read, ends
+the read too, and the update says the command's own line.
 Behind an industry the gateway mints a token for its own repository alone,
 so behind one the release repository has to be public.
 
