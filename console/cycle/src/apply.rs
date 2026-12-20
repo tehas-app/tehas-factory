@@ -456,8 +456,9 @@ impl Writer<'_> {
     /// The issue's marks, each taken off then each put on, a row each. One
     /// that fails all its tries stops the rest. The person's mark goes on
     /// before the running one comes off: a stop between, or a write whose end
-    /// no read can tell, leaves the issue with one of the two, and the poll
-    /// parks one that still says running.
+    /// no read can tell, leaves the issue with one of the two. The poll
+    /// parks one that still says running, and `tehas stop` puts the person's
+    /// mark on a parked one before it takes the running mark off.
     fn relabel(&mut self, remove: &[Mark], add: &[Mark]) -> bool {
         let warn = format!(
             "WARN: label change on #{} failed: {}",
