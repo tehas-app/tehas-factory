@@ -413,7 +413,8 @@ pub enum Verb {
         cpu_ms: String,
         calls: String,
         adapter: String,
-        writes_log: String,
+        /// The writes by kind, as `poll_cost::Writes` spells them.
+        writes: String,
         starts: String,
     },
     /// `sweep-locks`: the unused cycle locks go, or, dry, the list.
@@ -973,14 +974,14 @@ impl Verb {
                 cpu_ms,
                 calls,
                 adapter,
-                writes_log,
+                writes,
                 starts,
             } => {
                 a.flag("--started", started);
                 a.flag("--cpu-ms", cpu_ms);
                 a.flag("--calls", calls);
                 a.flag("--adapter", adapter);
-                a.flag("--writes-log", writes_log);
+                a.flag("--writes", writes);
                 a.flag("--starts", starts);
             }
             Verb::SweepLocks { dry_run } => a.switch("--dry-run", *dry_run),

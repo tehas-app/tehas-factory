@@ -493,9 +493,9 @@ fn a_cycle_that_left_a_pull_request_leaves_no_park_on_record_and_an_earlier_one_
 fn a_cycle_that_stops_asks_what_to_do_next_with_boxes() {
     let w = World::new("park-boxes");
     let said = w.report_said();
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
+    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
     // The question's mark is a write of its own, after the park's.
-    has(&said, "mark State(NeedsPerson)\nnote: ");
+    has(&said, "unmark State(Running)\nnote: ");
     has(&said, "\nmark State(Question)");
     assert_eq!(count_lines(&said, "mark State(Question)"), 1);
     has(&said, "- retry-text: Retry with the issue text only");

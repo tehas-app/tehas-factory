@@ -23,7 +23,11 @@
 //! O_NOFOLLOW, and read only when it is a regular file of at most 1 MiB, so a
 //! link to a file of the host is never read. The answer directory is made
 //! here, after whatever stood at its name is removed, and its files are made
-//! with O_EXCL inside it, so nothing is written outside the directory. A
+//! with O_EXCL inside it, so nothing is written outside the directory.
+//! The client waits 120 seconds for its answer, and an agent that got none may
+//! file again, so every call of a request ends inside that wait, counted from
+//! its `ready`. A request with too little of it left is refused unmade, and a
+//! write whose end is not known is answered as that. A
 //! request is read into an [`Ask`], tehas's own terms, and made through the
 //! blueprints port's write handle the program's wiring gives, so no word of
 //! the request reaches the site as an argument. The request is removed before
@@ -59,11 +63,9 @@
 //! account changed it in between. Its answer is then status 1 and one line
 //! asking the agent to read the issue again.
 //!
-//! The relay runs no gh on any branch: it asks no token of the host, and the
-//! runner it gives the write handle runs none. Where the operator's adapter
-//! serves the cycle's ports, its site answers the handle; a handle that would
-//! still ask the runner is refused, and the refusal names the operator's site
-//! as the cure.
+//! The relay runs no gh on any branch and asks no token of the host: the
+//! operator's adapter serves the cycle's ports, and its site answers the
+//! write handle.
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use std::collections::HashSet;
@@ -74,7 +76,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::approval::used_mark_of;
-use tehas_core::forge::GhRunner;
 use tehas_core::text::has_marker;
 use tehas_ports::{
     AccountKind, At, BlueprintNo, BlueprintWrites, Body, Depth, Got, Lost, MarkerEdit,
@@ -89,11 +90,24 @@ const MAX_WRITES: usize = 50;
 
 pub const MARKER: &str = "tehas: the relay refuses text with a tehas marker (<!-- tehas:)";
 
+/// How long the client waits for its answer: host/sandbox/tehas-ask's default.
+#[cfg(test)]
+const CLIENT_WAIT: Duration = Duration::from_secs(120);
+
+/// How long after its `ready` the calls of a request may run: the client's
+/// wait less what a last call's word, the answer's files and the client's own
+/// look take.
+const ANSWER_BY: Duration = Duration::from_secs(110);
+
+/// The least of that a write is begun with: the write and the look whether it
+/// was made, each at the adapter host's bound of a call.
+const LEAST: Duration = Duration::from_secs(60);
+
 /// How often the directory is read.
 const POLL: Duration = Duration::from_millis(500);
 
-/// How old an answer is when no one will read it: longer than the gh-shim
-/// waits, 120 s. It is removed then.
+/// How old an answer is when no one will read it: longer than its client,
+/// tehas-ask, waits, 120 s. It is removed then.
 const STALE: Duration = Duration::from_secs(300);
 
 fn no(why: &str) -> String {
@@ -278,26 +292,24 @@ impl Scope {
     }
 }
 
-/// A blueprints write handle whose requests go through the gh runner given.
-/// The program's wiring makes it, so the relay never names the adapter.
-pub type Writes = Box<dyn Fn(Box<dyn GhRunner>) -> Got<Box<dyn BlueprintWrites>> + Send + Sync>;
+/// Makes a blueprints write handle whose requests end by the time given. The
+/// program's wiring gives it, so the relay never names the adapter.
+pub type Writes = Box<dyn Fn(At) -> Got<Box<dyn BlueprintWrites>> + Send + Sync>;
 
-/// The program's wiring of [`Writes`]: the handle of repository `repo` over
-/// the gh runner given.
-pub type WritesOf =
-    fn(home: &Path, repo: &str, gh: Box<dyn GhRunner>) -> Got<Box<dyn BlueprintWrites>>;
+/// The program's wiring of [`Writes`]: the handle of repository `repo`, its
+/// calls ending by `until`.
+pub type WritesOf = fn(home: &Path, repo: &str, until: At) -> Got<Box<dyn BlueprintWrites>>;
 
 /// The handles of `repo` that `of` makes, for the factory of `home`. A
 /// handle that cannot be made is a write with no handle: its request is
 /// answered with the reason.
 pub fn writes_of(home: &Path, repo: &str, of: WritesOf) -> Writes {
     let (home, repo) = (home.to_path_buf(), repo.to_string());
-    Box::new(move |gh| of(&home, &repo, gh))
+    Box::new(move |until| of(&home, &repo, until))
 }
 
 /// What the relay runs: the handle its writes go through. The relay has no
-/// other side: it asks no token of the host and runs no gh, and the runner it
-/// gives the handle runs none.
+/// other side: it asks no token of the host and runs no gh.
 pub struct Via {
     pub writes: Writes,
     /// Whether the run writes nothing to the forge: the answer to the
@@ -426,9 +438,9 @@ pub fn answer_left(dir: &Path) {
     }
 }
 
-/// A request read and removed: its fields, or why it is refused. None when
-/// it is not complete or could not be removed.
-fn take(dir: &Path, top: &OwnedFd, pid: &str) -> Option<Result<Fields, String>> {
+/// A request read and removed: its fields, or why it is refused, and the time
+/// its calls end by. None when it is not complete or could not be removed.
+fn take(dir: &Path, top: &OwnedFd, pid: &str) -> Option<(Result<Fields, String>, At)> {
     let name = format!("req.{pid}");
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let Ok(req) = rustix::fs::openat(top, &name, flags, Mode::empty()) else {
@@ -440,6 +452,7 @@ fn take(dir: &Path, top: &OwnedFd, pid: &str) -> Option<Result<Fields, String>> 
         Ok(Some(_)) => {}
         _ => return None,
     }
+    let until = ends_by(&req);
     let fields = read_fields(&req);
     drop(req);
     if std::fs::remove_dir_all(dir.join(&name)).is_err() {
@@ -447,7 +460,17 @@ fn take(dir: &Path, top: &OwnedFd, pid: &str) -> Option<Result<Fields, String>> 
         answer(dir, top, pid, "", &no("could not take the request"), 1);
         return None;
     }
-    Some(fields)
+    Some((fields, until))
+}
+
+/// The time the calls of the request in `req` end by, from its `ready`. The
+/// container sets that file's time as it likes: one to come counts as now, so
+/// no request is given more than `ANSWER_BY`.
+fn ends_by(req: &OwnedFd) -> At {
+    let now = tehas_core::time::now();
+    let ready = rustix::fs::statat(req, "ready", AtFlags::SYMLINK_NOFOLLOW)
+        .map_or(now, |st| st.st_mtime.min(now));
+    At::new(ready.saturating_add(ANSWER_BY.as_secs() as i64))
 }
 
 /// The named files of a request, read under the size caps. A name off the
@@ -516,12 +539,12 @@ fn write_request(
     dir: &Path,
     top: &OwnedFd,
     pid: &str,
-    taken: Result<Fields, String>,
+    (taken, until): (Result<Fields, String>, At),
     repo: &str,
     via: &Via,
     scope: &mut Scope,
 ) {
-    let ran = taken.and_then(|f| answer_request(&f, repo, via, scope));
+    let ran = taken.and_then(|f| answer_request(&f, until, repo, via, scope));
     match ran {
         Ok((out, err, rc)) => answer(dir, top, pid, &out, &err, rc),
         Err(why) => {
@@ -535,6 +558,7 @@ fn write_request(
 /// error stream and status gh's would have, or why it is refused.
 fn answer_request(
     fields: &Fields,
+    until: At,
     project: &str,
     via: &Via,
     scope: &mut Scope,
@@ -548,11 +572,14 @@ fn answer_request(
         tehas_core::read_only::tell(&format!("{} a blueprint of {project}", ask.verb()));
         return Ok((String::new(), no("read-only: nothing was written"), 0));
     }
+    let left = until.secs().saturating_sub(tehas_core::time::now());
+    if left < LEAST.as_secs() as i64 {
+        return Err(no(
+            "did not run this: its time went while it waited. Nothing was written; ask again",
+        ));
+    }
     scope.run += 1;
-    // No branch asks the host for anything: the handle is given the runner
-    // that runs no gh, and a handle that would still ask it is refused with
-    // the operator's site named as the cure.
-    let (out, err, rc) = match (via.writes)(Box::new(NoGh)) {
+    let (out, err, rc) = match (via.writes)(until) {
         Ok(mut writes) => make(&mut *writes, &ask, scope),
         Err(e) => failed(&format!("could not {}: {}", ask.verb(), e.line())),
     };
@@ -633,6 +660,14 @@ fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut Scope) -> (Stri
     };
     match made {
         Ok(link) => (format!("{}\n", link.as_str()), String::new(), 0),
+        // An open was looked for above. Of these the site may have taken one,
+        // and an agent that reads a failure sends it again.
+        Err(e) if maybe_sent(&e) && ask.no().is_some() => failed(&format!(
+            "may have made the {} of #{n}, and its end is not known: {}. Read #{n} before you ask again",
+            ask.verb(),
+            e.line(),
+            n = ask.no().map_or(0, BlueprintNo::get),
+        )),
         Err(e) => failed(&format!(
             "could not {} {}: {}",
             ask.verb(),
@@ -728,18 +763,6 @@ fn regular(dir: &OwnedFd, name: &str, max: u64) -> Result<Option<Vec<u8>>, Strin
         return Err(no("takes fields of at most 1 MiB"));
     }
     Ok(Some(data))
-}
-
-/// The runner every handle is given: it runs no gh, and its refusal names the
-/// cure. The relay's writes go through the operator's site alone.
-struct NoGh;
-
-impl GhRunner for NoGh {
-    fn run(&mut self, _: &[&str]) -> Result<String, String> {
-        Err(no(
-            "runs no gh: the operator's adapter makes its writes; stand up the operator site of the adapter host for this instance",
-        ))
-    }
 }
 
 /// The answer to request `pid`: made in a directory made here, so the
@@ -1278,6 +1301,11 @@ mod tests {
         (relay, stop, t)
     }
 
+    /// The time of a request asked now.
+    fn in_time() -> At {
+        At::new(tehas_core::time::now() + ANSWER_BY.as_secs() as i64)
+    }
+
     fn read(p: PathBuf) -> String {
         fs::read_to_string(p).unwrap_or_default()
     }
@@ -1285,21 +1313,6 @@ mod tests {
     /// What the world was asked to write, in order.
     fn wrote(world: &World) -> Vec<Write> {
         world.wrote().into_iter().map(|w| w.what).collect()
-    }
-
-    #[test]
-    fn the_relay_gives_the_handle_a_runner_that_runs_no_gh_and_names_the_cure() {
-        // No branch of the relay runs gh: the runner every handle is given
-        // refuses, and its line names the operator's site as the cure.
-        let mut gh = NoGh;
-        let why = gh
-            .run(&["issue", "comment", "3", "--body", "hi"])
-            .expect_err("the relay runs no gh");
-        assert!(why.contains("runs no gh"), "{why}");
-        assert!(
-            why.contains("stand up the operator site of the adapter host"),
-            "{why}"
-        );
     }
 
     #[test]
@@ -1970,6 +1983,7 @@ mod tests {
         let mut scope = Scope::new(3);
         let why = answer_request(
             &fields("comment", Some("4"), None, Some("x")),
+            in_time(),
             REPO,
             &via,
             &mut scope,
@@ -1983,28 +1997,21 @@ mod tests {
         assert_eq!(wrote(&w), vec![]);
     }
 
-    /// The relay asks no token and runs no gh: the runner it hands the handle
-    /// refuses with the operator's site named, and the write goes through the
+    /// The relay asks no token and runs no gh: the write goes through the
     /// port alone.
     #[test]
     fn the_relay_asks_no_token_and_writes_through_the_port() {
         let d = TestDir::new("relay-served");
         let w = world();
         let site = FakeSite::new(&w);
-        let via = Via::new(Box::new(move |mut gh| {
-            let why = gh
-                .run(&["probe"])
-                .expect_err("no branch of the relay runs gh");
-            assert!(
-                why.contains("stand up the operator site of the adapter host"),
-                "{why}"
-            );
+        let via = Via::new(Box::new(move |_| {
             site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
                 .map(|w| w as Box<dyn BlueprintWrites>)
         }));
         let mut scope = Scope::new(3);
         let (out, err, rc) = answer_request(
             &fields("comment", Some("3"), None, Some("x")),
+            in_time(),
             REPO,
             &via,
             &mut scope,
@@ -2015,6 +2022,72 @@ mod tests {
         assert!(out.ends_with('\n') && out.len() > 1, "{out:?}");
         assert_eq!(wrote(&w).len(), 1, "the note went through the port");
         assert!(!d.join("gh.log").exists(), "{}", read(d.join("gh.log")));
+    }
+
+    /// The calls of a request end before its client gives it up, and one that
+    /// waited too long behind others is refused unmade.
+    #[test]
+    fn a_request_ends_inside_the_wait_of_its_client() {
+        let client = concat!(env!("CARGO_MANIFEST_DIR"), "/../../host/sandbox/tehas-ask");
+        let wait = format!("wait=${{TEHAS_RELAY_WAIT:-{}}}", CLIENT_WAIT.as_secs());
+        assert!(read(client.into()).contains(&wait), "{wait}");
+        assert!(ANSWER_BY + Duration::from_secs(10) <= CLIENT_WAIT);
+
+        let d = TestDir::new("relay-until");
+        let w = world();
+        let relay = d.join("relay");
+        fs::create_dir(&relay).unwrap();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (made, heard) = (writes_on(&w), Arc::clone(&asked));
+        let via = via(
+            &d,
+            Box::new(move |until| {
+                heard.lock().unwrap().push(until.secs());
+                made(until)
+            }),
+        );
+        let now = tehas_core::time::now();
+        // The age of each request's `ready`, one of them set to come.
+        for (pid, age) in [("1", 0), ("2", 30), ("3", 80), ("4", -900)] {
+            request(&relay, pid, &comment_files("3", "hi"));
+            let ready = fs::File::open(relay.join(format!("req.{pid}/ready"))).unwrap();
+            let at = std::time::UNIX_EPOCH + Duration::from_secs((now - age) as u64);
+            ready.set_modified(at).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        pass(&relay, REPO, &via, &mut Scope::new(3), &stop);
+        let left: Vec<i64> = asked.lock().unwrap().iter().map(|t| t - now).collect();
+        let near = |got: i64, want: i64| (want..want + 10).contains(&got);
+        assert_eq!(left.len(), 3, "the late one asks for no handle: {left:?}");
+        assert!(
+            near(left[0], 110) && near(left[1], 80) && near(left[2], 110),
+            "{left:?}"
+        );
+        assert_eq!(read(relay.join("res.3/rc")), "1\n");
+        let why = read(relay.join("res.3/err"));
+        assert!(why.contains("Nothing was written; ask again"), "{why}");
+        assert_eq!(wrote(&w).len(), 3);
+    }
+
+    #[test]
+    fn a_comment_whose_end_is_not_known_says_so() {
+        use tehas_ports::fake::{BlueprintsOp, Fault, Op};
+        let w = world();
+        let ask = Ask::Comment {
+            no: no(3),
+            body: "hi".to_string(),
+        };
+        let maybe = Fault::TimeoutMaybe { applied: false };
+        for (fault, unknown) in [(maybe, true), (Fault::Timeout, false)] {
+            let mut h = faulty_handle(&w, Op::Blueprints(BlueprintsOp::Comment), fault);
+            let (out, err, rc) = make(&mut *h, &ask, &mut Scope::new(3));
+            assert_eq!((out.as_str(), rc), ("", 1));
+            assert_eq!(
+                err.contains("its end is not known") && err.contains("Read #3 before"),
+                unknown,
+                "{err}"
+            );
+        }
     }
 
     /// On a read-only run the ask reaches no write: the run carries its own
@@ -2031,6 +2104,7 @@ mod tests {
         let mut scope = Scope::new(3);
         let (out, err, rc) = answer_request(
             &fields("comment", Some("3"), None, Some("x")),
+            in_time(),
             REPO,
             &via,
             &mut scope,
@@ -2090,31 +2164,26 @@ mod tests {
         assert!(outside.join("keep").exists());
     }
 
-    /// The container's gh (`host/sandbox/gh-shim`) for a relay directory: it finds `tehas-ask` first on the sandbox `PATH`, and its gh is false.
-    fn gh_of_the_container(relay: &Path) -> std::process::Command {
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let path = std::env::var("PATH").unwrap_or_default();
-        let mut cmd =
-            std::process::Command::new(PathBuf::from(dir).join("../../host/sandbox/gh-shim"));
-        cmd.env("TEHAS_RELAY_DIR", relay)
+    /// The ask client of the container (`host/sandbox/tehas-ask`) run to the end for a relay directory, answering 0: its standard output.
+    fn asks(relay: &Path, args: &[&str], body: &str) -> String {
+        let ask = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../host/sandbox/tehas-ask");
+        let mut child = std::process::Command::new(ask)
+            .env("TEHAS_RELAY_DIR", relay)
             .env("TEHAS_RELAY_WAIT", "20")
-            .env("TEHAS_GH_BIN", "/usr/bin/false")
-            .env("PATH", format!("{dir}/../../host/sandbox:{path}"));
-        cmd
-    }
-
-    /// The container's gh run to the end, answering 0: its standard output.
-    fn gh_ok(relay: &Path, args: &[&str]) -> String {
-        let out = gh_of_the_container(relay)
             .args(args)
-            .output()
-            .expect("the program of the container answers");
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the program of the container starts");
+        // An ask that reads no body leaves the pipe alone.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), body.as_bytes());
+        let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap()
     }
 
     /// One cycle's relay, served and stopped: what the world was asked to write, and what `run` left.
-    fn gh_served<T>(tag: &str, run: impl FnOnce(&Path) -> T) -> (Vec<Write>, T) {
+    fn ask_served<T>(tag: &str, run: impl FnOnce(&Path) -> T) -> (Vec<Write>, T) {
         let d = TestDir::new(tag);
         let w = world();
         let (relay, stop, t) = served(&d, &w);
@@ -2125,10 +2194,10 @@ mod tests {
     }
 
     #[test]
-    fn the_gh_of_the_container_creates_through_the_readers_of_the_relay() {
-        // The gh words become the named files, the readers take them into the port, and the link comes back.
-        let (writes, out) = gh_served("relay-gh-create", |r| {
-            gh_ok(r, &["issue", "create", "-t", "T", "-b", "B"])
+    fn tehas_ask_opens_through_the_readers_of_the_relay() {
+        // The words become the named files, the readers take them into the port, and the link comes back.
+        let (writes, out) = ask_served("relay-ask-create", |r| {
+            asks(r, &["open", "--title", "T", "--body-file", "-"], "B")
         });
         assert!(
             out.starts_with("https://fake.test/") && out.ends_with('\n'),
@@ -2139,10 +2208,10 @@ mod tests {
     }
 
     #[test]
-    fn the_gh_of_the_container_comments_on_its_cycle_issue() {
-        // A comment of the container's gh lands as one comment on its own issue.
-        let (writes, _) = gh_served("relay-gh-comment", |r| {
-            gh_ok(r, &["issue", "comment", "3", "--body", "hi"])
+    fn tehas_ask_comments_on_its_cycle_issue() {
+        // A comment of the ask client lands as one comment on its own issue.
+        let (writes, _) = ask_served("relay-ask-comment", |r| {
+            asks(r, &["comment", "3", "--body-file", "-"], "hi")
         });
         assert!(
             matches!(writes.as_slice(), [Write::Comment { on, body, .. }]
@@ -2151,12 +2220,12 @@ mod tests {
     }
 
     #[test]
-    fn the_gh_of_the_container_edits_the_issue_it_created() {
-        // The number on the link create printed names the issue the cycle edits.
-        let (writes, n) = gh_served("relay-gh-edit", |r| {
-            let made = gh_ok(r, &["issue", "create", "-t", "t", "-b", "b"]);
+    fn tehas_ask_edits_the_issue_it_created() {
+        // The number on the link open printed names the issue the cycle edits.
+        let (writes, n) = ask_served("relay-ask-edit", |r| {
+            let made = asks(r, &["open", "--title", "t", "--body-file", "-"], "b");
             let n = made.trim_end().rsplit('/').next().unwrap().to_string();
-            gh_ok(r, &["issue", "edit", &n, "--title", "New"]);
+            asks(r, &["edit", &n, "--title", "New"], "");
             n
         });
         let [Write::OpenBlueprint(o), Write::EditBlueprint {

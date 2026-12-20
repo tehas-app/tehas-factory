@@ -564,6 +564,12 @@ struct Relay {
     wait: Duration,
 }
 
+/// Seconds a docker stop, and the kill after it, may take.
+const STOP_WAIT: u64 = 60;
+
+/// Seconds the console may take to stop.
+const CONSOLE_WAIT: u64 = 30;
+
 /// How long the end of a cycle waits for its relay.
 const RELAY_END_WAIT: Duration = Duration::from_secs(10);
 
@@ -919,7 +925,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let kept = Home::new(home).cycle_note(n, Note::Manifest);
     let number = |name: &str, default: u64| env(name).parse().unwrap_or(default);
     let text_wait = short_wait("TEHAS_TEXT_WAIT", 60);
-    let stop_wait = number("TEHAS_STOP_WAIT", 60);
+    let stop_wait = number("TEHAS_STOP_WAIT", STOP_WAIT);
     let grace = env("TEHAS_WORK_GRACE")
         .parse()
         .ok()
@@ -929,7 +935,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         .parse()
         .ok()
         .filter(|s| (1..10_000).contains(s))
-        .unwrap_or(30);
+        .unwrap_or(CONSOLE_WAIT);
     let seconds = |name: &str| env(name).parse::<u64>().ok();
     let (Some(limit), Some(stall)) = (seconds("TEHAS_WORK_TIMEOUT"), seconds("TEHAS_WORK_STALL"))
     else {
@@ -1345,6 +1351,30 @@ pub(crate) mod tests {
                 tehas_ports::Caller::new("relay"),
             )
             .unwrap()
+    }
+
+    /// The worst stop, docker and GitHub hanging at once, ends before systemd
+    /// kills the unit, and the manual names its seconds.
+    #[test]
+    fn the_worst_stop_ends_inside_the_units_bound() {
+        use crate::watch::{SETTLE, STOP_KILL};
+        let s = Duration::from_secs;
+        // One docker call and its kill, the console, the relay and the renewer.
+        let work =
+            (s(STOP_WAIT) + STOP_KILL) * 2 + SETTLE + s(CONSOLE_WAIT) + RELAY_END_WAIT + s(5);
+        let worst = (work + crate::host::BUILT_WORST + crate::apply::stopped_worst()).as_secs();
+        let read = |p: &str| {
+            fs::read_to_string(format!("{}/../../{p}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let unit = read("host/systemd/tehas-cycle@.service");
+        let bound = unit
+            .lines()
+            .find_map(|l| l.strip_prefix("TimeoutStopSec="))
+            .and_then(|v| v.parse::<u64>().ok())
+            .expect("the unit bounds its stop");
+        assert!(worst < bound, "{worst} s of {bound}");
+        let said = format!("the worst stop within the bounds above is about {worst} s");
+        assert!(read("host/docs/host.md").contains(&said), "{said}");
     }
 
     #[test]

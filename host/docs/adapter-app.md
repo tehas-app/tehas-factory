@@ -229,8 +229,9 @@ named stops every command with exit 78; take them out too.
   project-made-again words, and nothing is kept; with nothing on record a
   mint is held by no refusal.
 - `env.sh` puts `~/tehas/shim` first on `PATH`. Its `gh` asks for the token at
-  every call, so a command that runs for hours never holds an expired one;
-  git's github.com credential helper asks the same `gh`. The dispatcher's poll is the one caller
+  every call, so a command that runs for hours never holds an expired one.
+  git's github.com credential helper is `tehasbot git-credential`, which
+  answers with the same token and runs no `gh`. The dispatcher's poll is the one caller
   that asks once: it takes the token at its start, gives it to every `gh` of
   the poll as `TEHAS_GH_TOKEN`, and gives it to `tidy`, `status` and `health`
   when the poll runs them, so the `gh` of none of them asks again (#938, #965).
@@ -241,7 +242,7 @@ named stops every command with exit 78; take them out too.
   and Pull requests write and Issues read (#1814): `tehasbot adapter-token --cycle`
   makes it and keeps it in `~/tehas/state/adapter-cycle`, beside the name git
   sends with it. The container is given that directory read-only, at
-  `/run/tehas/github` and at `/run/tehas/adapter`, and no token as a variable:
+  `/run/tehas/adapter`, and no token as a variable:
   its git asks the installed helper of the image, which answers from those two
   files alone. The
   cycle's pull request and comments carry the app's `<slug>[bot]` login, so no
@@ -251,7 +252,7 @@ named stops every command with exit 78; take them out too.
   upstream when one is named, renewed every 5 minutes
   while the container runs (`tehasbot adapter-token --session`) and kept in
   `~/tehas/state/adapter-session`, read-only, never the key or the app's own
-  token, and the image's own `gh` reads the token there at every call.
+  token, and the `gh` the plugin brings reads the token there at every call.
   Neither token can label an issue or comment on one: the issue writes of a
   container are not made with it. A cycle's `gh issue create`, `gh issue edit`
   and `gh issue comment` go to the host instead, through the cycle's relay
@@ -289,26 +290,14 @@ named stops every command with exit 78; take them out too.
   login only when none is recorded, so a question asked before the rename is
   still found.
 
-The shim's `gh` keeps an account of what the factory writes. A call that writes
-to GitHub - a comment, a label, an `api` call that posts, patches, puts or
-deletes, a GraphQL `mutation` - appends one tab-separated line to
-`~/tehas/state/adapter-writes.log` before it hands gh's own output back: the
-time in UTC, the kind (`api POST`, `issue comment`, ...), the repository, the
-issue or PR number, gh's exit status, and `403` or `429` when gh's error stream
-says so, else `-`. It holds nothing else: not the token, not a body, not a
-field value. Reads are not logged and run as they always did. `gh api graphql`
-always sends POST, a query among them, so the shim reads its method for
-nothing: it reads the first word of the query instead, and logs the call only
-when that word is `mutation`. An idle poll asks GitHub nothing but queries, and
-so adds no line. Which call is a write, and the line, are decided by
-`console gh`, which the shim execs; a read goes on to gh at once. A host whose
-console is missing or cannot be run still has a working `gh`, with the token,
-and logs nothing until the console is repaired. The poll line of `tehas
-status` counts it: the poll reads the lines the gh shim wrote to
-`~/tehas/state/adapter-writes.log`, and the upkeep of the state directory
-rotates that file. A write GitHub refuses for a
-rate limit is sent once more after a minute, and only that call
-([the commands page](/tools-adapter#tehas-github-writes)).
+The shim's `gh` runs the installed gh with the app's token and gives back what
+gh answers. On a [read-only](/operating#read-only) instance it refuses a call
+that may write before gh runs. It keeps no log of the writes. What the
+dispatcher writes goes through the adapter host and not through the shim, and
+each poll counts its own writes for the `poll` line of `tehas status`
+([What a poll costs](/operating#what-a-poll-costs)). A
+`~/tehas/state/adapter-writes.log` on a host is an older tehas's: nothing writes
+it or reads it any more, and the upkeep of the state directory still rotates it.
 
 [The commands page](/tools-adapter#tehasbot-adapter-token) has the details.
 
@@ -468,6 +457,12 @@ title and body are the same in both reads. If another account changed them
 in between, the cycle's `gh` fails with one line that says so, and the agent
 reads the issue again. GitHub cannot make the write itself conditional, so
 this covers the moment of the edit only, not an edit made before it.
+
+The container waits 120 seconds for the answer, and the host ends its calls to
+GitHub 110 seconds after the request was left. A request that waited so long
+behind others that under 60 of them are left is refused, and nothing was
+written. When the end of a write is not known, the answer says so and asks the
+agent to read the issue before it writes again.
 
 A write that is made answers the cycle's `gh` with its link, as gh prints
 one. A write GitHub refuses or that cannot reach it answers with one line in

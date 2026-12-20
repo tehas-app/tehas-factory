@@ -17,8 +17,8 @@ pub const RETRIES_PER_CALLS: u32 = 6;
 /// The whole seconds a limit that named no reset time holds its budget out.
 /// An `until` not ahead of now holds nothing at all: the pool reads healthy
 /// again at once and a limited host asks again. A minute is the span the
-/// sandbox's limiter resets on, the same span `host/sandbox/gh-shim` waits
-/// out of its own: a hold shorter than that clears nothing it waits for,
+/// sandbox's limiter resets on, the same span the gh of the plugin's kit
+/// waits out of its own: a hold shorter than that clears nothing it waits for,
 /// and a longer one idles on no word the answer gave. The one owner of the
 /// number: the readers of a limit answer ask [`spent`] - here and
 /// `console/ops/src/curl.rs` - and the adapter's cap of a far reset is its

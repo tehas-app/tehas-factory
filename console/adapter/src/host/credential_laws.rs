@@ -752,6 +752,8 @@ fn the_upstream_row_asks_its_own_question_over_the_wire() {
         "a `for` that is not the host's own repository is refused by name"
     );
     assert_eq!(up.fake.accepts(), 2, "the refused ask never dialed");
+    let line = "app: refused here, the upstream was not asked: the call names another project";
+    assert_eq!(told(&up), [line], "the host says what it kept to itself");
 }
 
 /// The 503 of not-served from a gateway of the release before is the
@@ -808,6 +810,12 @@ fn the_upstream_mint_refuses_every_scope_the_row_may_not_ask() {
             );
         }
         assert_eq!(up.fake.accepts(), 0, "refused before a socket opened");
+        // One line a call, and none names the scope the call asked.
+        let line =
+            "mint: refused here, the upstream was not asked: this host asks no token of that scope";
+        let told = told(&up);
+        assert_eq!(told.len(), 8, "{told:?}");
+        assert!(told.iter().all(|l| l == line), "{told:?}");
     }
 }
 
@@ -863,6 +871,8 @@ fn the_upstream_mint_refuses_another_project_without_dialing() {
         "a `for` that is not the host's own repository is refused by name"
     );
     assert_eq!(up.fake.accepts(), 0, "the refused ask never dialed");
+    let line = "mint: refused here, the upstream was not asked: the call names another project";
+    assert_eq!(told(&up), [line], "and the line names no project");
 }
 
 /// The 503 of not-served from a gateway of the release before this road

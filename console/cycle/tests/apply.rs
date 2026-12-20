@@ -11,10 +11,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tehas_adapter_api::names::TEST_RESOLVER;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
-use tehas_ports::fake::{Clock, FakeSite, World as FakeWorld};
+use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Faulty, Op, TicketsOp, World as FakeWorld};
 use tehas_ports::{At, ChangeState, Mark, State as PState};
 
 const STORE: &str = r#"#!/usr/bin/env bash
@@ -116,6 +118,7 @@ impl Host {
             .env("TEHAS_WORK_DIR", self.dir.join("work/widget"))
             .env("TEHAS_CYCLE_RETRY_WAIT", "0")
             .env("TEHAS_CYCLE_STOP_GH_WAIT", "1")
+            .env(TEST_RESOLVER, common::RESOLVER)
             .env("TEHAS_ANALYTICS", "off");
         c
     }
@@ -392,6 +395,74 @@ fn after_a_stop_a_call_the_host_hangs_on_ends_at_the_setting_and_the_report_goes
             .any(|w| matches!(w.what, tehas_ports::Write::TicketNote { .. })),
         "the report went on: {wrote:?}\n{err}"
     );
+}
+
+/// The report of a stopped cycle on a factory that stands alone, where
+/// each name takes `wait` milliseconds to answer and a call has `bound`
+/// seconds: what the site was asked, what the report said, and how long it
+/// took. A build without debug assertions has no resolver but the system's.
+#[cfg(debug_assertions)]
+fn stopped_report_with_slow_names(
+    name: &str,
+    wait: u32,
+    bound: &str,
+) -> (Vec<Op>, String, Duration) {
+    let h = Host::new(name);
+    h.result("running", "develop", "feature/x", "");
+    fs::write(h.dir.join("libexec/tehas-adapter"), "").unwrap();
+    let site = Arc::new(Faulty::new(FakeSite::new(&ticket_world())));
+    let served = Served::temp(site.clone()).expect("the sockets bind");
+    let (dir_name, dir) = served.env();
+    let began = Instant::now();
+    let o = h
+        .report_cmd(10, true, STATUS)
+        .env(dir_name, dir)
+        .env(tehas_core::features::TEST_VAR, "adapter")
+        .env(tehas_core::features::GH_STUB_VAR, "")
+        .env("TEHAS_CYCLE_STOP_GH_WAIT", bound)
+        .env(TEST_RESOLVER, format!("192.0.2.1 {wait}"))
+        .output()
+        .unwrap();
+    let took = began.elapsed();
+    h.no_code_host_call();
+    let ops = site.asked().into_iter().map(|c| c.op).collect();
+    (ops, out(&o), took)
+}
+
+/// A slow resolver takes no call from the report of a stopped cycle: the
+/// names are asked once for the handles of a call and the call itself, so
+/// each call of the list leaves within its time. Asked at each of those
+/// eight questions, the names alone would take more than the time there is.
+#[cfg(debug_assertions)]
+#[test]
+fn after_a_stop_a_slow_resolver_takes_no_call_of_the_report() {
+    let (ops, said, _) = stopped_report_with_slow_names("names-slow", 1200, "6");
+    let want = [
+        Op::CodeHost(CodeHostOp::Changes),
+        Op::Tickets(TicketsOp::Mark),
+        Op::Tickets(TicketsOp::Unmark),
+        Op::Tickets(TicketsOp::Note),
+    ];
+    assert_eq!(ops, want, "{said}");
+}
+
+/// Where the names take longer than a call has, nothing leaves, and each
+/// wait ends at the time of its call. The report says that the list was not
+/// read, and that its writes timed out before they were sent.
+#[cfg(debug_assertions)]
+#[test]
+fn after_a_stop_a_call_whose_names_never_answer_is_said_as_not_made() {
+    let (ops, said, took) = stopped_report_with_slow_names("names-never", 60_000, "1");
+    assert_eq!(ops, [], "{said}");
+    // Two waits of at most two seconds each, where the resolver's own bound
+    // would make them ten.
+    assert!(took < Duration::from_secs(9), "{took:?}\n{said}");
+    for line in [
+        "WARN: the pull requests of feature/x could not be read",
+        "ERROR: the report of #7 has no handle to write through: timed out before sending",
+    ] {
+        assert_eq!(common::count_having(&said, line), 1, "{line}\n{said}");
+    }
 }
 
 #[test]

@@ -1047,11 +1047,17 @@ fn keep_new_app(
 const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 const INSTALL_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The settings besides TEHAS_REPO that name a repository the factory works in.
-const OTHER_REPOS: [&str; 1] = ["TEHAS_RELEASE_REPO"];
+/// What is said of the repository instance.env takes its releases from: they
+/// are read without an account, so the app has no part in it. Nothing is said
+/// where it is the factory's own repository `repo`: the app is needed there.
+fn release_repo_words(named: &str, repo: &str) -> Option<String> {
+    (is_repo(named) && !named.eq_ignore_ascii_case(repo)).then(|| {
+        format!("TEHAS_RELEASE_REPO names {named}: releases are read without an account, so it has to be public; the app is not needed there")
+    })
+}
 
 /// The app is installed on the repository and may write what the factory
-/// writes; the other repositories the instance names are reached or named.
+/// writes; a repository the releases come from is named.
 /// Lookups are kept in `scratch`, not in the factory's state. The bot's login,
 /// its user's ID and a token of the installation, which is kept in no file,
 /// and the repository's own id as GitHub gives it of its own (#3437).
@@ -1094,17 +1100,8 @@ fn check_app(
     say(&format!(
         "the app {slug} is installed on {repo} and may write to it"
     ));
-    for name in OTHER_REPOS {
-        let other = value_in(inst, name);
-        if !is_repo(&other) || other.eq_ignore_ascii_case(repo) {
-            continue;
-        }
-        match app.reaches(&other) {
-            Ok(()) => say(&format!("the app reaches {other} ({name})")),
-            Err(why) => say(&format!(
-                "the app does not reach {other} ({name}: {why}); install it there at https://github.com/apps/{slug}/installations/new"
-            )),
-        }
+    if let Some(words) = release_repo_words(&value_in(inst, "TEHAS_RELEASE_REPO"), repo) {
+        say(&words);
     }
     // The bot's own id rides the credential port with the App's facts:
     // the row of the App call takes the bot account, its login and its id
@@ -1973,9 +1970,9 @@ fn git_global(vars: &Vars, key: &str) -> String {
     )
 }
 
-/// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: gh and git
-/// act as the app, through the shim the install puts in place. Only what it
-/// changes comes back.
+/// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: gh acts as
+/// the app through the shim the install puts in place, and git through
+/// `tehasbot git-credential`. Only what it changes comes back.
 fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     const SCRIPT: &str = r#". "$0" && tehas_github_app_env && env -0"#;
     let done = program(vars, bash)
@@ -3346,8 +3343,7 @@ fn owed_pin_at(
 /// process loaded. See [`owed_pin_at`] for what each answer means. The
 /// pin still mints in this process through `token_env` on the upstream
 /// road, unlike the programs that ask the token command (plan, dev, the
-/// cycle, setup's git and pair, and the gate), until
-/// tehas-app/tehas-factory#5246 takes this ask to the command too.
+/// cycle, setup's git and pair, and the gate).
 pub fn record_the_owed_pin() -> Result<bool, String> {
     crate::github::give_the_process_the_adapter_socket();
     let Some(home) = std::env::var_os("TEHAS_HOME").map(PathBuf::from) else {
@@ -3373,8 +3369,7 @@ pub fn record_the_owed_pin() -> Result<bool, String> {
 /// mint while it lasts. `Err` is the one plain line naming what could not
 /// be had. The pin still mints in this process through `token_env` on the
 /// upstream road, unlike the programs that ask the token command (plan,
-/// dev, the cycle, setup's git and pair, and the gate), until
-/// tehas-app/tehas-factory#5246 takes this ask to the command too.
+/// dev, the cycle, setup's git and pair, and the gate).
 pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
     crate::github::give_the_process_the_adapter_socket();
     let Ok(home) = std::env::var("TEHAS_HOME") else {
@@ -3467,8 +3462,7 @@ fn pin_at(
 /// without one the App's own mint. See [`pin_at`] for the answers. The
 /// pin still mints in this process through `token_env` on the upstream
 /// road, unlike the programs that ask the token command (plan, dev, the
-/// cycle, setup's git and pair, and the gate), until
-/// tehas-app/tehas-factory#5246 takes this ask to the command too.
+/// cycle, setup's git and pair, and the gate).
 pub fn record_the_project_pin() -> Result<(), String> {
     let Ok(home) = std::env::var("TEHAS_HOME") else {
         return Err("TEHAS_HOME is not set".to_string());
@@ -3727,7 +3721,7 @@ mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr};
     use tehas_core::home::State;
-    use tehas_core::sandbox::{HELPER, HELPER_KEY};
+    use tehas_core::sandbox::HELPER_KEY;
 
     fn scratch(name: &str) -> tehas_core::testdir::TestDir {
         tehas_core::testdir::TestDir::new(&format!("setup-{name}"))
@@ -4183,7 +4177,7 @@ mod tests {
         assert_eq!(vars.text("GIT_CONFIG_KEY_1"), HELPER_KEY);
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
-            "!/h/shim/gh auth git-credential"
+            "!/h/bin/tehasbot git-credential"
         );
         assert!(act_as_the_app(&mut vars, "bash", &lib).is_ok());
         assert_eq!(vars.text("PATH"), "/h/shim:/usr/bin:/bin", "once on PATH");
@@ -5926,11 +5920,11 @@ mod tests {
             "",
             "the ambient helper is dropped by the empty value first"
         );
-        let want = format!("!{home}/shim/{}", HELPER.trim_start_matches('!'));
+        let want = format!("!{home}/bin/tehasbot git-credential");
         assert_eq!(
             vars.text("GIT_CONFIG_VALUE_1"),
             want,
-            "git asks only the factory's shim"
+            "git asks only the factory's helper"
         );
         // A child of the run, as the clone and the install see it: none
         // of the person's names, the shim's own config standing.

@@ -16,8 +16,8 @@ use tehas_ports::fake::{FakeSite, Fault, Op, TicketsOp};
 use tehas_ports::{Actor, At, Caller, Mark, MarkName, MarkSpec, Scope, Site};
 
 /// `labels_base`, with the operator's site standing: the served fake
-/// answers the marks read and the `ensure_mark` of the rows, and gh stays
-/// on the PATH only to record that nothing runs there. The world back is
+/// answers the marks read and the `ensure_mark` of the rows, and the
+/// gh of the PATH records that nothing runs there. The world back is
 /// the one it answers from.
 fn host(name: &str) -> (World, tehas_ports::fake::World) {
     let w = labels_base(name);
@@ -120,7 +120,7 @@ fn it_needs_only_the_repository_and_makes_every_label_of_the_table_there() {
     has(&r.out, "made the tehas labels");
     // The marks read answers the ids and the made times: gh is asked
     // nothing, not even once.
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
     // Each granting label is pinned to the id the site gives it, once the
     // labels are made.
     let pinned = pins_text(&w);
@@ -261,7 +261,7 @@ fn a_label_there_with_no_pin_is_pinned_when_the_site_says_it_was_made_with_a_pin
     assert_eq!(r.rc, 0, "{}", r.out);
     // The made time is the marks read's own answer: the site is asked for
     // it as for the ids, and gh is asked nothing.
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
     has(
         &r.out,
         &format!(
@@ -309,7 +309,7 @@ fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
         ),
     );
     assert_eq!(pins_text(&w).lines().count(), 7);
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn without_the_repository_nothing_is_called() {
     let r = labels(&w, &[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "TEHAS_REPO is not set");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
 }
 
 #[test]
@@ -330,7 +330,7 @@ fn an_argument_is_a_usage_error_before_the_settings_are_read() {
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "usage: tehas labels");
     lacks(&r.out, "TEHAS_REPO");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
 }
 
 // Retired with the built-in code host crate: `a_labels_description_reaches_
@@ -442,7 +442,7 @@ fn the_label_counts_when_an_allowed_account_applied_it_most_recently() {
     assert_eq!(r.rc, 0, "{}", r.out);
     // The judged read is the ports': the repository's marks and the
     // issue's events come from the site, and GitHub is asked nothing.
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
 }
 
 #[test]
@@ -492,16 +492,13 @@ fn events_that_cannot_be_read_are_2_not_a_refusal() {
 }
 
 #[test]
-fn a_home_whose_shim_cannot_be_run_is_a_stop_that_names_it_exit_78() {
-    // With TEHAS_HOME set the shim is the only road to GitHub: a home whose
-    // shim of the program cannot be run stops the question naming the path,
-    // and never asks the PATH's program past the bot's token and the write
-    // log (#3694, hard rule 2).
+fn a_home_without_the_shim_is_answered_by_the_site() {
+    // Who applied a label is the site's answer alone: a home that holds no
+    // shim of gh is asked nothing for it.
     let w = events_host("no-shim");
     labelled(&w, &["bob"]);
-    fs::remove_file(w.home.join("shim/gh")).unwrap();
+    let _ = fs::remove_dir_all(w.home.join("shim"));
     let r = allowed(&w);
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "console label:");
-    has(&r.out, &w.home.join("shim/gh").display().to_string());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    w.no_gh_ran();
 }

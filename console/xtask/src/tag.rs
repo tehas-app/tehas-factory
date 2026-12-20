@@ -91,30 +91,34 @@ const HEAD: &str = "headRefName";
 
 /// Every question is the operator's own, as the gh of the operator's shell
 /// asked them.
-pub struct Operator {
-    runner: std::cell::RefCell<tehas_core::forge::Bounded>,
-}
+pub struct Operator;
 
 impl Operator {
-    /// gh of the operator's PATH, each call in the forge's bound.
-    pub fn new() -> Operator {
-        Operator {
-            runner: std::cell::RefCell::new(tehas_core::forge::Bounded::new(
-                "gh".to_string(),
-                tehas_ops::forge::CALL_BOUND,
-            )),
-        }
-    }
-
-    /// One call of gh: its standard output, or the reason it gave.
+    /// One call of gh of the operator's PATH, in the forge's bound: its
+    /// standard output, or why it failed.
     fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
-        use tehas_core::forge::GhRunner;
-        let mut runner = self.runner.borrow_mut();
-        match input {
-            Some(text) => runner.run_input(args, text),
-            None => runner.run(args),
-        }
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        answer(tehas_core::call::run_input(
+            "gh",
+            &args,
+            input,
+            tehas_ops::forge::CALL_BOUND,
+        ))
     }
+}
+
+/// What a call of gh printed, or the first line it said of its failure: the
+/// terminal is the operator's own.
+fn answer(ran: tehas_core::call::Ran) -> Result<String, String> {
+    if ran.ok() && !ran.unread {
+        return Ok(ran.out);
+    }
+    let said = ran.err.lines().map(str::trim).find(|l| !l.is_empty());
+    Err(match (said, ran.status) {
+        (Some(line), _) => line.to_string(),
+        (None, None | Some(0) | Some(137)) => "gh gave no answer".to_string(),
+        (None, Some(n)) => format!("gh exited {n}"),
+    })
 }
 
 /// The project of the answer to `gh repo view --json url`, host taken off.

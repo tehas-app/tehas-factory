@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use tehas_adapter::config::Agent;
 use tehas_adapter::host::{self, MAX_AGENT};
-use tehas_adapter_api::sockets;
+use tehas_adapter::peer::Peer;
+use tehas_adapter_api::site::AdapterSite;
+use tehas_adapter_api::sockets::{self, Serve, Socket};
 use tehas_ports as p;
 use tehas_ports::fake::{FakeSite, World};
 
@@ -51,6 +53,16 @@ fn open(stream: &mut UnixStream) {
 /// A served host with this process standing for the agent: the sockets
 /// of `sock`, and the agent's socket in `agent_dir` if it is `Some`.
 fn serve(sock: &Path, agent_dir: Option<std::path::PathBuf>) -> Vec<std::thread::JoinHandle<()>> {
+    serve_group(sock, agent_dir, None)
+}
+
+/// As [`serve`], with the instance's group of the id `group`, if given,
+/// in place of the socket folder's own.
+fn serve_group(
+    sock: &Path,
+    agent_dir: Option<std::path::PathBuf>,
+    group: Option<u32>,
+) -> Vec<std::thread::JoinHandle<()>> {
     let world = World::same_item();
     let fake = Arc::new(FakeSite::new(&world));
     let mut cfg = test_config("0a1b2c3d", sock, sock.join("absent.wasm"));
@@ -58,6 +70,9 @@ fn serve(sock: &Path, agent_dir: Option<std::path::PathBuf>) -> Vec<std::thread:
         uid: own_uid(),
         dir,
     });
+    if let (Some(gid), Peer::Login { group_gid, .. }) = (group, &mut cfg.peer) {
+        *group_gid = gid;
+    }
     let make = {
         let fake = fake.clone();
         move |_: &_| fake.clone() as Arc<dyn p::Site>
@@ -190,4 +205,31 @@ fn the_agent_holds_three_of_the_hosts_places_at_most() {
     std::thread::sleep(Duration::from_millis(200));
     let mut next = UnixStream::connect(&path).expect("the agent connects again");
     open(&mut next);
+}
+
+/// The agent's uid may equal the login user's, as it does here: the host
+/// starts, a caller of that uid that does not hold the instance's group
+/// gets no answer on any of the five sockets, and the agent's answers it.
+/// The same caller with the group is answered on the five as ever.
+#[test]
+fn an_agent_of_the_login_users_uid_is_kept_off_the_five_sockets_by_its_group() {
+    let own_gid = rustix::process::getegid().as_raw();
+    for (group, holds) in [(own_gid, true), (own_gid.wrapping_add(1), false)] {
+        let run = temp();
+        let sock = run.join("sock");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&sock)
+            .expect("the socket folder");
+        let agent = run.join("agent");
+        let _threads = serve_group(&sock, Some(agent.clone()), Some(group));
+        // Root is a peer of every socket, whatever its group.
+        let holds = holds || own_uid() == 0;
+        for name in sockets::NAMES {
+            let socket = Socket::parse(name).expect("one of the five");
+            let site = AdapterSite::connect(&sock, socket, Ok(None));
+            assert_eq!(site.is_ok(), holds, "{name}");
+        }
+        AdapterSite::connect(&agent, Serve::Agent, Ok(None)).expect("the agent's socket answers");
+    }
 }

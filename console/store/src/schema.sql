@@ -398,7 +398,7 @@ CREATE TABLE polls (
 );
 CREATE INDEX polls_recent ON polls (at DESC);
 -- What each poll that held the lock cost, written as it ends (poll-record).
--- writes and its four kinds are NULL when there was no write log to count.
+-- writes and its four kinds are NULL when the poll gave no count of them.
 CREATE TABLE poll_cost (
   id INTEGER PRIMARY KEY,
   at INTEGER NOT NULL,

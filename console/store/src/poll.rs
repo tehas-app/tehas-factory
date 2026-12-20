@@ -2,13 +2,13 @@
 //! that held the lock ends, and poll-show, which `tehas status` reads.
 //!
 //!   store poll-record --started <unix[.frac]> --cpu-ms <n> --calls <n>
-//!                     --adapter <n> --writes-log <file> [--starts <n>]
+//!                     --adapter <n> [--writes <l>,<c>,<e>,<o>] [--starts <n>]
 //!     One row of poll_cost. The wall time is from --started to now. --cpu-ms
 //!     is the poll's CPU time and its children's, in milliseconds, --calls
 //!     the site calls it made and --adapter the ones of those it made through
-//!     the adapter. The writes are the lines of the host shim's write
-//!     log (host/shim/gh) dated from the second of --started to now, by kind.
-//!     A write log that is not there counts nothing, and the writes are null.
+//!     the adapter. --writes is the writes of those calls that the site took,
+//!     by kind: label, comment, edit and other (tehas_core::poll_cost);
+//!     without it the row keeps no count, and the writes are null.
 //!     --starts is the number of cycles the poll started, 0 when it started
 //!     none; without it the row keeps no answer for that.
 //!   store poll-show
@@ -19,15 +19,15 @@
 //!     with its figures in the API's names and `ageMin`, its minutes since
 //!     `--now`, and `hour` as {polls, cpuMs, writes}. One object and no `line`.
 //!     `last` is null when no poll is on record, and `writes` is null when
-//!     neither the poll nor the hour has a write on it: no write log, so no
-//!     count. An hour with no poll is {polls: 0, cpuMs: 0, writes: null}.
+//!     neither the poll nor the hour has a count on it. An hour with no poll
+//!     is {polls: 0, cpuMs: 0, writes: null}.
 //!     `store` is the store's id from `meta`.
 //!   store poll-idle --since <seconds> [--budget <spec>]
 //!     The median wall, CPU and write cost of the polls of the last
 //!     <seconds> that started no cycle, as one object: {"polls": n, "cpu_ms":
 //!     m, "wall_ms": m, "writes": m}. The writes are left out when none of
-//!     those polls had a write log; {"polls": 0} is the answer when none is on
-//!     record. A row with no --starts on it is unknown and is left out.
+//!     those polls has a count of them; {"polls": 0} is the answer when none
+//!     is on record. A row with no --starts on it is unknown and is left out.
 //!     --budget is `cpu=<seconds>,wall=<seconds>,writes=<count>`, any key
 //!     left out, and the answer gains `"over": [...]`, the names whose median
 //!     is over its budget; with no --budget there is no `over`. When `over`
@@ -41,10 +41,10 @@
 
 use crate::verbs::{self, j, line, obj, Args, Fail, Kind, Q};
 use rusqlite::{params, OptionalExtension};
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tehas_core::carry::Row;
-use tehas_core::time::{from_iso, now_ms};
+use tehas_core::poll_cost::Writes;
+use tehas_core::time::now_ms;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Call {
@@ -69,7 +69,8 @@ pub struct Record {
     pub calls: i64,
     /// The calls the poll made through the adapter; `calls` holds them too.
     pub adapter: i64,
-    pub writes_log: PathBuf,
+    /// The writes the site took, by kind; None when the caller said nothing.
+    pub writes: Option<Writes>,
     /// The cycles this poll started; None when the caller said nothing.
     pub starts: Option<i64>,
 }
@@ -136,8 +137,6 @@ fn budget(s: &str) -> Option<Budget> {
     Some(b)
 }
 
-/// The most of the write log read: its end, where a poll's lines are.
-const LOG_TAIL: u64 = tehas_core::file::READ_BOUND;
 const HOUR: i64 = 3600;
 
 /// The record's key for the poll's count of all calls. 2.2 renamed it under
@@ -163,7 +162,7 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 ("--calls", Kind::Value),
                 ("--gh", Kind::Value),
                 ("--adapter", Kind::Value),
-                ("--writes-log", Kind::Value),
+                ("--writes", Kind::Value),
                 ("--starts", Kind::Value),
             ],
             false,
@@ -195,9 +194,9 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 started_ms: a.strict_need("--started", "a Unix time", started)?,
                 cpu_ms: a.strict_need("--cpu-ms", "a number of milliseconds", verbs::count)?,
                 calls,
-                writes_log: a
-                    .path("--writes-log")?
-                    .ok_or_else(|| a.usage("--writes-log", "is required"))?,
+                writes: a.strict("--writes", "four counts, <l>,<c>,<e>,<o>", |v| {
+                    v.parse().ok()
+                })?,
                 adapter: a.strict_need("--adapter", "a number of calls", verbs::count)?,
                 starts: a.strict("--starts", "a number of cycles", verbs::count)?,
             }))
@@ -243,62 +242,6 @@ fn millis(frac: &str) -> Option<i64> {
         return None;
     }
     format!("{frac:0<3}")[..3].parse().ok()
-}
-
-/// The writes of the log's lines dated from `from` to `to`, Unix seconds.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Writes {
-    pub label: i64,
-    pub comment: i64,
-    pub edit: i64,
-    pub other: i64,
-}
-
-impl Writes {
-    pub fn total(&self) -> i64 {
-        self.label + self.comment + self.edit + self.other
-    }
-}
-
-/// The kinds the shim writes: `label create`, `issue comment`, `pr edit`,
-/// `api POST`, ... Its first word for a label call, its second else.
-pub fn count_writes(log: &str, from: i64, to: i64) -> Writes {
-    let mut w = Writes::default();
-    for l in log.lines() {
-        let mut f = l.split('\t');
-        let (Some(at), Some(kind)) = (f.next().and_then(from_iso), f.next()) else {
-            continue;
-        };
-        if at < from || at > to {
-            continue;
-        }
-        match kind.split_once(' ') {
-            Some(("label", _)) => w.label += 1,
-            Some((_, "comment")) => w.comment += 1,
-            Some((_, "edit")) => w.edit += 1,
-            _ => w.other += 1,
-        }
-    }
-    w
-}
-
-/// The end of the write log, from its first whole line. None when there is no
-/// regular file there.
-fn log_tail(path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let mut f = std::fs::File::open(path).ok()?;
-    let skip = meta.len().saturating_sub(LOG_TAIL);
-    f.seek(SeekFrom::Start(skip)).ok()?;
-    let mut bytes = Vec::new();
-    f.take(LOG_TAIL).read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    Some(match (skip, text.split_once('\n')) {
-        (0, _) | (_, None) => text,
-        (_, Some((_, rest))) => rest.to_string(),
-    })
 }
 
 /// Seconds as the status line says them: one decimal under ten.
@@ -356,18 +299,12 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
     }
 }
 
-/// `now` dates the row; `real_ms` is the clock the wall time and the write
-/// log are read against, which a test cannot set.
+/// `now` dates the row; `real_ms` is the clock the wall time is read
+/// against, which a test cannot set.
 pub fn record(home: &Path, r: &Record, now: i64, real_ms: i64) -> Result<String, Fail> {
     let (cpu, calls, adapter) = (r.cpu_ms, r.calls, r.adapter);
     let wall = (real_ms - r.started_ms).max(0);
-    let writes = log_tail(&r.writes_log).map(|log| {
-        count_writes(
-            &log,
-            r.started_ms.div_euclid(1000),
-            real_ms.div_euclid(1000),
-        )
-    });
+    let writes = r.writes;
     let total = writes.as_ref().map(Writes::total);
     let k = |f: fn(&Writes) -> i64| writes.as_ref().map(f);
     verbs::write(home, |c| {
@@ -466,8 +403,8 @@ fn idle(home: &Path, i: &Idle, now: i64) -> Result<String, Fail> {
             ("cpu_ms", j(median(&cpu))),
             ("wall_ms", j(median(&wall))),
         ];
-        // The writes only when one of the polls had a log to count: with no
-        // write log on the host the figure would say nothing.
+        // The writes only when one of the polls has a count of them: the
+        // figure would say nothing without one.
         let kinds = if writes.is_empty() {
             &[][..]
         } else {
@@ -571,7 +508,7 @@ fn show(home: &Path, s: &Show, now: i64) -> Result<String, Fail> {
                 .q()?;
             // The names of host/docs/api.md, counted from the caller's --now.
             // One `writes` for the whole object: null when neither the poll
-            // nor the hour has a write, which is a host with no write log.
+            // nor the hour has a count of them.
             return Ok(line(
                 "poll-show",
                 &[

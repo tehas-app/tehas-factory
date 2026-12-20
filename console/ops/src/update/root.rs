@@ -9,6 +9,14 @@
 //! The lines of the plugins part for the account that asks, from the settings
 //! in the environment, for the tree at <root>. Exit 0, 64 usage.
 //!
+//!   console update root-unit <root> <unit file> <id> <instance>
+//!
+//! Why the adapter host's unit of the instance <id> owes that step: what the
+//! tree at <root> would write is not what stands. Nothing is printed for a unit
+//! that is the same, that cannot be compared, or that a newer release left.
+//! The tree's bootstrap.sh makes the text, as it does for root. Only the unit
+//! is read, so a drop in beside it changes nothing. Exit 0, 64 usage.
+//!
 //! Root runs nothing that another account can change, and only what comes from
 //! where this host takes its releases: a copy that is not root's alone, or was
 //! cloned from elsewhere, is named and no command is printed for it. Every
@@ -16,17 +24,28 @@
 //! is left for the person to fill in: a word in capitals, which the command
 //! refuses as it stands. Brackets would be a redirection to a shell.
 
-use super::{say, tell, tree};
+use super::{output, say, tell, timed, tree};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process::Stdio;
+use tehas_core::home::{Home, State};
 use tehas_core::plugin::hosts;
 use tehas_core::release;
 use tehas_core::settings::{load, rules};
 
 /// The one place of root's copy.
 const PLACE: &str = "/opt/tehas";
+/// bootstrap.sh adapter-unit, which reads two files and the passwd.
+const UNIT_LIMIT: u32 = 20;
+/// The upstream's options of bootstrap.sh, each with the setting it takes.
+const UPSTREAM: [(&str, &str); 4] = [
+    ("--upstream", "TEHAS_ADAPTER_UPSTREAM"),
+    ("--upstream-spki", "TEHAS_ADAPTER_UPSTREAM_SPKI"),
+    ("--upstream-cert", "TEHAS_ADAPTER_UPSTREAM_CERT"),
+    ("--upstream-cert-key", "TEHAS_ADAPTER_UPSTREAM_CERT_KEY"),
+];
 
 pub fn verb(given: &[String]) -> u8 {
     let [root] = given else {
@@ -36,6 +55,59 @@ pub fn verb(given: &[String]) -> u8 {
     let get = |name: &str| std::env::var(name).unwrap_or_default();
     say(&plugins(Path::new(root), &crate::account::name(), &get));
     0
+}
+
+pub fn unit_verb(given: &[String]) -> u8 {
+    let [root, unit, id, instance] = given else {
+        tell("console update root-unit: usage: <root> <unit file> <id> <instance>");
+        return 64;
+    };
+    let get = |name: &str| std::env::var(name).unwrap_or_default();
+    if let Some(why) = unit_owed(Path::new(root), Path::new(unit), id, instance, &get) {
+        say(&why);
+    }
+    0
+}
+
+/// What install.sh's later line says of a unit that is not this version's.
+fn unit_owed(
+    root: &Path,
+    unit: &Path,
+    id: &str,
+    instance: &str,
+    get: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let stands = fs::read_to_string(unit).ok()?;
+    let history = Home::new(get("TEHAS_HOME")).state(State::ReleaseHistory);
+    let history = fs::read_to_string(history).unwrap_or_default();
+    if tree::named(root).is_some_and(|version| went_back(&version, &history)) {
+        return None;
+    }
+    let mut ask = timed(UNIT_LIMIT, root.join("bootstrap.sh"));
+    ask.args(["adapter-unit", id, instance, &get("TEHAS_REPO")]);
+    if load::names_upstream(&get("TEHAS_ADAPTER_UPSTREAM")) {
+        for (option, setting) in UPSTREAM {
+            ask.args([option, &get(setting)]);
+        }
+    }
+    let (rc, writes) = output(ask.stderr(Stdio::null()));
+    (rc == 0 && writes != stands.trim_end_matches('\n')).then(|| {
+        format!(
+            "{} is not the one of this version, and the adapter host stays on it until that run goes",
+            unit.display()
+        )
+    })
+}
+
+/// Whether `version` runs here after a newer one, as the history of the
+/// switches has it: the unit may then be the newer one's, which is no older
+/// unit to bring up.
+fn went_back(version: &str, history: &str) -> bool {
+    let mut switches = history.lines().rev();
+    switches.next() == Some(version)
+        && switches
+            .find(|was| *was != version)
+            .is_some_and(|was| super::release::older(version, was))
 }
 
 /// The plugins part for `user`, with the repository and the upstream of the
@@ -145,16 +217,19 @@ fn upstream(get: &dyn Fn(&str) -> String) -> String {
     if address.is_empty() {
         return String::new();
     }
-    let named = format!(" --upstream {}", held("TEHAS_ADAPTER_UPSTREAM"));
-    if !load::names_upstream(&address) {
-        return named;
-    }
-    format!(
-        "{named} --upstream-spki \"{}\" --upstream-cert {} --upstream-cert-key {}",
-        held("TEHAS_ADAPTER_UPSTREAM_SPKI"),
-        held("TEHAS_ADAPTER_UPSTREAM_CERT"),
-        held("TEHAS_ADAPTER_UPSTREAM_CERT_KEY")
-    )
+    let given = if load::names_upstream(&address) {
+        &UPSTREAM[..]
+    } else {
+        &UPSTREAM[..1]
+    };
+    given
+        .iter()
+        .map(|(option, setting)| match *option {
+            // Two pins stand in one argument.
+            "--upstream-spki" => format!(" {option} \"{}\"", held(setting)),
+            _ => format!(" {option} {}", held(setting)),
+        })
+        .collect()
 }
 
 /// The shape of an account name bootstrap.sh takes. Any other is left for the
@@ -528,8 +603,139 @@ mod tests {
     }
 
     #[test]
-    fn the_verb_takes_one_tree() {
+    fn the_verbs_take_their_arguments_and_no_others() {
         assert_eq!(verb(&[]), 64);
         assert_eq!(verb(&["a".into(), "b".into()]), 64);
+        assert_eq!(unit_verb(&["a".into(), "b".into(), "c".into()]), 64);
+    }
+
+    const ID: &str = "0a1b2c3d";
+    const INSTANCE: &str = "/srv/widget";
+    const DIRECT: [&str; 4] = ["direct", "", "", ""];
+
+    /// A release's tree with this checkout's bootstrap.sh and templates, and a
+    /// home beside it.
+    fn release_tree(d: &Dir, version: &str) -> std::path::PathBuf {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = d.0.join("tree");
+        d.file("tree/VERSION", &format!("{version}\n"));
+        for part in ["bootstrap.sh", "host"] {
+            symlink(checkout.join(part), root.join(part)).unwrap();
+        }
+        root
+    }
+
+    fn settings(d: &Dir, repo: &str, up: [&str; 4]) -> impl Fn(&str) -> String {
+        let home = d.0.join("home").display().to_string();
+        let (repo, up) = (repo.to_string(), up.map(String::from));
+        move |name| match name {
+            "TEHAS_HOME" => home.clone(),
+            "TEHAS_REPO" => repo.clone(),
+            _ => UPSTREAM
+                .iter()
+                .position(|(_, setting)| *setting == name)
+                .map_or(String::new(), |at| up[at].clone()),
+        }
+    }
+
+    /// The unit root's step of `root` writes; test/bootstrap_plugins_test.sh
+    /// holds adapter-unit to what the plugins part really wrote.
+    fn unit_of(root: &Path, options: &[&str]) -> String {
+        let mut ask = timed(UNIT_LIMIT, root.join("bootstrap.sh"));
+        let (rc, text) = output(
+            ask.args(["adapter-unit", ID, INSTANCE, "acme/widget"])
+                .args(options),
+        );
+        assert_eq!(rc, 0);
+        text + "\n"
+    }
+
+    #[test]
+    fn a_unit_that_is_not_this_versions_owes_the_step_and_one_that_is_does_not() {
+        let d = dir("root-unit");
+        let root = release_tree(&d, "v2.2.0-beta.2");
+        let pin = "a".repeat(64);
+        let up = ["https://up.example", &pin, "/c.pem", "/k.pem"];
+        let options: Vec<&str> = UPSTREAM
+            .iter()
+            .zip(up)
+            .flat_map(|(o, v)| [o.0, v])
+            .collect();
+        for (up, text) in [
+            (DIRECT, unit_of(&root, &[])),
+            ([""; 4], unit_of(&root, &[])),
+            (up, unit_of(&root, &options)),
+        ] {
+            let get = settings(&d, "acme/widget", up);
+            let unit = d.file("etc/tehas-ad.service", &text);
+            let owed = || unit_owed(&root, &unit, ID, INSTANCE, &get);
+            assert_eq!(owed(), None);
+            // A drop in of root's beside it is not the unit.
+            d.file(
+                "etc/tehas-ad.service.d/mine.conf",
+                "[Service]\nCPUQuota=50%\n",
+            );
+            assert_eq!(owed(), None);
+            // The unit of 2.2.0-beta.1, which had no order against the manager.
+            let older: String = text
+                .split_inclusive('\n')
+                .filter(|l| !l.starts_with("Before=user@"))
+                .collect();
+            assert_ne!(older, text);
+            fs::write(&unit, older).unwrap();
+            let said = owed().unwrap();
+            assert!(
+                said.starts_with(&format!(
+                    "{} is not the one of this version",
+                    unit.display()
+                )),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_unit_that_cannot_be_compared_owes_nothing() {
+        let d = dir("root-unit-silent");
+        let root = release_tree(&d, "v2.2.0-beta.2");
+        let unit = d.file("etc/tehas-ad.service", "another\n");
+        let owed = |root: &Path, unit: &Path, repo: &str| {
+            unit_owed(root, unit, ID, INSTANCE, &settings(&d, repo, DIRECT))
+        };
+        assert!(owed(&root, &unit, "acme/widget").is_some());
+        // No unit, a tree that cannot say what it writes, a setting out of shape.
+        assert_eq!(owed(&root, &d.0.join("none"), "acme/widget"), None);
+        assert_eq!(owed(&d.0.join("home"), &unit, "acme/widget"), None);
+        assert_eq!(owed(&root, &unit, "acme"), None);
+        if fs::metadata(&unit).unwrap().uid() != 0 {
+            mode(&unit, 0o000);
+            assert_eq!(owed(&root, &unit, "acme/widget"), None);
+        }
+    }
+
+    #[test]
+    fn the_way_back_to_an_older_release_owes_no_step_for_the_newer_ones_unit() {
+        let d = dir("root-unit-back");
+        let root = release_tree(&d, "v2.2.0-beta.2");
+        let unit = d.file("etc/tehas-ad.service", "a newer one\n");
+        for (history, owes) in [
+            ("", true),
+            ("v2.2.0-beta.2\n", true),
+            ("v2.2.0-beta.1\nv2.2.0-beta.2\n", true),
+            ("v2.2.0-beta.3\nv2.2.0-beta.2\n", false),
+            ("v2.2.0-beta.3\nv2.2.0-beta.2\nv2.2.0-beta.2\n", false),
+            // A checkout's run after the releases: the history is not its own.
+            ("v2.2.0-beta.2\nv2.2.0\n", true),
+        ] {
+            d.file("home/state/release-history", history);
+            let said = unit_owed(
+                &root,
+                &unit,
+                ID,
+                INSTANCE,
+                &settings(&d, "acme/widget", DIRECT),
+            );
+            assert_eq!(said.is_some(), owes, "{history:?}");
+        }
     }
 }

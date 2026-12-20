@@ -44,7 +44,6 @@ pub fn host(name: &str) -> World {
     for name in ["curl", SYSTEMCTL_BIN] {
         fs::remove_file(w.t().join("bin").join(name)).unwrap();
     }
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.stub(DOCKER_BIN, DOCKER);
     w.stub("df", DF);
     w.stub("sleep", ":");
@@ -738,7 +737,6 @@ pub fn s_reset(w: &World) {
         world.remove_change(n);
     }
     world.forget_branch("main");
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     w.env(tehas_core::features::TEST_VAR, "adapter");
     w.store_home();
     w.site_code(|_| {});
@@ -1096,10 +1094,9 @@ pub fn s_hold(w: &World, gate: Gate) {
 }
 
 /// A law that set its own environment wholesale would otherwise drop the
-/// two lines that make a run served: the gh-stub marker cleared and the
-/// adapter feature. They join every served run again, last written wins.
+/// line that names the adapter feature. It joins every served run again, last
+/// written wins.
 fn s_serving_env(w: &World) {
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     w.env(tehas_core::features::TEST_VAR, "adapter");
 }
 

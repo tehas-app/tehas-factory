@@ -24,11 +24,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
-use crate::sockets::{Port, Socket};
+use crate::sockets::{Port, Serve};
 
 /// The seconds a caller waits for what the host answers by itself, with
-/// nobody asked: the questions of the site, the realms among them, and the
-/// `open` of a handle. Kept short, so a silent host stops a command at its
+/// nobody asked: the questions of the site, the realms among them, the
+/// `open` of a handle, and the connection itself. Kept short, so a silent host stops a command at its
 /// start rather than mid-poll. Every frame a caller writes is held to it
 /// too. The same limit times four is the seconds a served connection waits
 /// for its caller (10.5), and the site gives up a connection idler than
@@ -224,24 +224,59 @@ fn wall() -> i64 {
         .unwrap_or_default()
 }
 
+/// A connection to the socket at `path`, given up at `by`. A blocking
+/// connect waits with no bound while the host's queue is full, so the socket
+/// tries again every `LOOK` instead.
+fn dial(path: &Path, by: Instant) -> io::Result<UnixStream> {
+    use rustix::net::{connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags};
+    let at = SocketAddrUnix::new(path)?;
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    let socket = socket_with(
+        AddressFamily::UNIX,
+        rustix::net::SocketType::STREAM,
+        flags,
+        None,
+    )?;
+    loop {
+        match connect(&socket, &at) {
+            Ok(()) => break,
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+            Err(why) => return Err(why.into()),
+        }
+        let left = by.saturating_duration_since(Instant::now());
+        if left.is_zero() || stopped() {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "it takes no more connections",
+            ));
+        }
+        std::thread::sleep(left.min(LOOK));
+    }
+    let stream = UnixStream::from(socket);
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
 impl Connection {
     /// Connect to `socket` in `sock_dir`: no listener is a down host, and
     /// the words name the socket the command could not reach. The stream
     /// carries a write timeout so a host that stops reading does not leave a
     /// frame waiting for ever. How long an answer is waited for is each
-    /// call's own (`wait_of`).
-    pub fn connect(sock_dir: &Path, socket: Socket) -> Result<Connection, Down> {
+    /// call's own (`wait_of`). A host that takes no more connections is down
+    /// after the quiet limit, and a stop ends the wait at once. The agent's
+    /// socket is dialed as [`Serve::Agent`], in the folder of the agent's own.
+    pub fn connect(sock_dir: &Path, socket: impl Into<Serve>) -> Result<Connection, Down> {
         Connection::connect_at(sock_dir, socket, wall)
     }
 
     /// The connect with the clock injected, so the laws drive time.
     pub fn connect_at(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         now: fn() -> i64,
     ) -> Result<Connection, Down> {
-        let path = sock_dir.join(socket.name());
-        let stream = UnixStream::connect(&path).map_err(|why| Down {
+        let path = sock_dir.join(socket.into().name());
+        let stream = dial(&path, Instant::now() + QUIET).map_err(|why| Down {
             why: format!("the adapter host does not answer {}: {why}", path.display()),
         })?;
         stream.set_write_timeout(Some(QUIET)).map_err(|why| Down {

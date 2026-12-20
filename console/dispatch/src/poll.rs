@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::poll_cost::{read_tally, Writes};
 use tehas_core::verb::Verb;
 
 /// How long a held dispatcher lock may last before it is said to hang.
@@ -374,7 +375,6 @@ fn writer(
         // state of one poll, made here and not by its parts.
         row_not_begun: false,
         before,
-        bound: Duration::from_secs(30),
         // The fixed retry and poll steps of apply, at the values the bash
         // dispatcher used: not settings of the instance.
         store_retry: Duration::from_secs(1),
@@ -451,6 +451,7 @@ fn writer(
         status_due: false,
         changed: false,
         port_calls: Default::default(),
+        wrote: Default::default(),
         unposted: 0,
         starts: 0,
         one_start: None,
@@ -489,27 +490,44 @@ struct Changed {
 
 /// The poll's end, run however it ended once it held the lock: tidy once
 /// past the bot's checks, then, unless dry, its cost and the analytics.
-pub struct End<'a> {
-    home: &'a Path,
+pub struct End {
     dry: bool,
     tidy: bool,
     started: f64,
     calls: u32,
     /// The calls the poll made through the adapter; `calls` holds them too.
     adapter: u32,
+    /// The writes of the poll that the site took, by kind.
+    wrote: Writes,
     starts: u32,
     changed: Changed,
 }
 
-impl End<'_> {
+impl End {
     /// tidy, as this end sends it: with `--dry-run` only of a dry poll, which
     /// is how the bash's trap sends it too.
-    fn runs_tidy(&self, w: &mut Writer, printed: &mut Vec<String>) {
+    /// Its answer is what tidy asked of the site: it is a program of its own,
+    /// with handles of its own, so it says its count in a tally. A stand-in
+    /// named by TEHAS_TIDY_CMD is asked for none, and a dry poll has no cost.
+    fn runs_tidy(&self, w: &mut Writer, printed: &mut Vec<String>) -> (u32, Writes) {
         let mut args = w.host.tidy_args.clone();
+        let mut tally = None;
         if self.dry {
             args.push("--dry-run".into());
+        } else if !args.is_empty() {
+            tally = w.scratch("tally");
+        }
+        if let Some(file) = &tally {
+            args.extend(["--tally".into(), file.to_string_lossy().into_owned()]);
         }
         w.status_of(&w.host.tidy_cmd.clone(), &args, printed);
+        let Some(file) = tally else {
+            return Default::default();
+        };
+        // No file is a tidy that stopped before its first call.
+        let said = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_file(&file);
+        read_tally(&said)
     }
 
     /// An end of a poll that got past the bot's login, for a test of the host
@@ -517,14 +535,14 @@ impl End<'_> {
     /// poll's, and a test of these three runs neither the cost nor the status
     /// of a real end, which need the home and the tally.
     #[cfg(test)]
-    pub fn host_of(dry: bool) -> End<'static> {
+    pub fn host_of(dry: bool) -> End {
         End {
-            home: Path::new(""),
             dry,
             tidy: true,
             started: 0.0,
             calls: 0,
             adapter: 0,
+            wrote: Writes::default(),
             starts: 0,
             changed: Changed::default(),
         }
@@ -540,10 +558,13 @@ impl End<'_> {
         w.health(printed, &mut Vec::new());
     }
 
-    fn run(&self, w: &mut Writer) {
+    fn run(&mut self, w: &mut Writer) {
         if self.tidy {
             let mut printed = Vec::new();
-            self.runs_tidy(w, &mut printed);
+            let (calls, wrote) = self.runs_tidy(w, &mut printed);
+            self.calls += calls;
+            self.adapter += calls;
+            self.wrote += wrote;
             pass(&printed);
         }
         if self.dry {
@@ -562,22 +583,12 @@ impl End<'_> {
         let cpu = cpu_ms(&stat, clock_ticks()).to_string();
         let calls = self.calls.to_string();
         let adapter = self.adapter.to_string();
-        // The writes log the cost record counts: the file the setting names,
-        // else the home's state file, its 2.1 name answering under the notice.
-        let fresh = std::env::var_os("TEHAS_ADAPTER_WRITES_LOG")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Home::new(self.home).state(State::GithubWrites));
-        let writes = tehas_core::carry::readable(&fresh)
-            .unwrap_or(fresh)
-            .to_string_lossy()
-            .into_owned();
         if let Err(f) = w.calls.store(&Verb::PollRecord {
             started,
             cpu_ms: cpu,
             calls,
             adapter,
-            writes_log: writes,
+            writes: self.wrote.to_string(),
             starts: self.starts.to_string(),
         }) {
             say(&format!(
@@ -744,21 +755,21 @@ pub fn run_poll(
     // handles are opened on the program's kept site alone. A wiring that
     // cannot make them leaves the rows of the ports open: the settle says so
     // of each.
-    w.ports = (wiring.handles)(home, &w.repo, w.bound, w.port_calls.clone()).ok();
+    w.ports = (wiring.handles)(home, &w.repo, w.port_calls.clone()).ok();
     // The word to mark map of the poll, made at the same open: the host
     // inverts the site's `mark-name` over the closed mark list once, and
     // every ask's label word is resolved through it (#3325).
-    w.mark_of = (wiring.mark_of)(home, &w.repo, w.bound, w.port_calls.clone());
+    w.mark_of = (wiring.mark_of)(home, &w.repo, w.port_calls.clone());
     // The site's reading of a whole address, made at the open the poll
     // keeps: the plan's end names what its turn filed through it.
     w.named_link = wiring.named_link;
     let mut end = End {
-        home,
         dry,
         tidy: false,
         started,
         calls: 0,
         adapter: 0,
+        wrote: Writes::default(),
         starts: 0,
         changed: Changed::default(),
     };
@@ -778,6 +789,7 @@ pub fn run_poll(
     // adapter figure says how many of them went through the adapter.
     end.calls = ports;
     end.adapter = ports;
+    end.wrote = w.wrote;
     end.starts = w.starts;
     end.changed.queue = w.changed;
     end.run(&mut w);
@@ -870,7 +882,7 @@ fn body(
     // read rather than decide from an empty one.
     {
         let calls = w.port_calls.clone();
-        if let Ok(h) = handles(home, &w.repo, w.bound, calls) {
+        if let Ok(h) = handles(home, &w.repo, calls) {
             src.code_host = Some(h.code_host);
             src.board = Some(h.board);
             src.tickets = Some(h.tickets);
@@ -880,7 +892,7 @@ fn body(
     // The blockers' states are read through the board, made by the same
     // wiring and counted with the writes' calls.
     let calls = w.port_calls.clone();
-    let made = board(home, &w.repo, w.bound, calls);
+    let made = board(home, &w.repo, calls);
     src.board = board_or_said(made, &mut src.said);
     let snap = snapshot(&mut src, settings);
     // What the reads met that their outcome alone does not say, once each:
@@ -1984,7 +1996,7 @@ mod tests {
         crate::apply::Wiring {
             handles: no_handles,
             board: no_board,
-            mark_of: |_, _, _, _| Arc::new(|_| None),
+            mark_of: |_, _, _| Arc::new(|_| None),
             mark_name: |_| String::new(),
             marker_text: |_| String::new(),
             named_link: Arc::new(|urls| {
@@ -2000,7 +2012,6 @@ mod tests {
     fn no_handles(
         _: &Path,
         _: &str,
-        _: Duration,
         _: std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) -> tehas_ports::Got<crate::apply::Handles> {
         Err(tehas_ports::Outcome::Refused(
@@ -2012,7 +2023,6 @@ mod tests {
     fn no_board(
         _: &Path,
         _: &str,
-        _: Duration,
         _: std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
         Err(tehas_ports::Outcome::Refused(
@@ -2023,7 +2033,7 @@ mod tests {
     #[test]
     fn a_board_not_made_is_said_and_reads_nothing() {
         let mut said = Vec::new();
-        let made = no_board(Path::new("/"), "", Duration::ZERO, Default::default());
+        let made = no_board(Path::new("/"), "", Default::default());
         assert!(super::board_or_said(made, &mut said).is_none());
         assert_eq!(
             said,

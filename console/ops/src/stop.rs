@@ -19,8 +19,9 @@
 //!
 //! Every path is the settings and the number, as a string, never a glob. The
 //! calls of systemctl and docker keep the bounds of `timeout` they had in
-//! bash. The issue's running mark is read and taken off through the tickets
-//! port, each call in [`BOUND`]; the console's wiring makes the handle.
+//! bash. The issue's running mark is read and taken off, and a parked issue's
+//! lost person's mark put on, through the tickets port, each call in
+//! [`BOUND`]; the console's wiring makes the handle.
 //!
 //! Exit: see console/src/usage/stop.txt.
 
@@ -41,13 +42,17 @@ use tehas_core::settings::rules::is_repo;
 use tehas_core::units;
 use tehas_core::verb::{End, Verb};
 use tehas_ports::events::Dispatcher;
-use tehas_ports::{Mark, Outcome, State, TicketKey, TicketWrites};
+use tehas_ports::{Mark, Outcome, State, TicketKey, TicketState, TicketWrites};
 
 pub const USAGE: &str = include_str!("../../src/usage/stop.txt");
 
 /// How long each call of the tickets port may take, the bound of `timeout`
 /// the label's calls had in bash.
 const BOUND: Duration = Duration::from_secs(10);
+
+/// The labels of the two marks, as this command's lines name them.
+const RUNNING: &str = "tehas:running";
+const PERSON: &str = "needs-human-attention";
 
 /// What the words of a run asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -201,6 +206,14 @@ fn field_or_empty(v: &serde_json::Value) -> String {
     }
 }
 
+/// The issue's current park: whether one is on record, its question, empty
+/// for none, and whether its one retry is still owed.
+struct Parked {
+    on_record: bool,
+    question: String,
+    retry: bool,
+}
+
 /// The names of one issue on this host, built from the settings as strings so
 /// that what is said is what was named.
 struct Names {
@@ -314,9 +327,8 @@ impl Names {
         }
     }
 
-    /// The question of the issue's current park, and whether its one retry is
-    /// still owed. Ends the run when the store could not answer.
-    fn park_owed(&self) -> Result<(String, bool), u8> {
+    /// The issue's current park. Ends the run when the store could not answer.
+    fn park_owed(&self) -> Result<Parked, u8> {
         let home = Path::new(&self.home);
         match store::call(
             home,
@@ -324,10 +336,11 @@ impl Names {
                 issue: self.issue(),
             },
         ) {
-            Ok(v) => Ok((
-                field_or_empty(&v["park"]["question"]),
-                v["park"]["retries"] == 0,
-            )),
+            Ok(v) => Ok(Parked {
+                on_record: !v["park"].is_null(),
+                question: field_or_empty(&v["park"]["question"]),
+                retry: v["park"]["retries"] == 0,
+            }),
             Err(no) => {
                 eprintln!(
                     "tehas stop: the park of #{} could not be read from the state store: {}",
@@ -342,9 +355,18 @@ impl Names {
     /// it went well, or on standard error, with exit 1, when the number is
     /// not an issue, the running mark could not be read or taken off, or a
     /// cycle holds the lock again and owns the mark.
-    fn take_label(&self, tickets: &mut dyn TicketWrites) -> Result<Option<String>, String> {
+    ///
+    /// With a park on record (`parked`), an open issue that lacks the person's
+    /// mark gets it first: the cycle's own write of it was lost. When that
+    /// fails the running mark stays, by which the poll parks the issue.
+    fn take_label(
+        &self,
+        parked: bool,
+        tickets: &mut dyn TicketWrites,
+    ) -> Result<Option<String>, String> {
         let n = &self.n;
         let running = Mark::State(State::Running);
+        let person = Mark::State(State::NeedsPerson);
         let key = self
             .n
             .parse()
@@ -363,7 +385,7 @@ impl Names {
             }
             _ => {
                 return Err(format!(
-                    "WARN: the labels of #{n} could not be read, so tehas:running stays on the issue"
+                    "WARN: the labels of #{n} could not be read, so {RUNNING} stays on the issue"
                 ));
             }
         };
@@ -372,14 +394,28 @@ impl Names {
         }
         if self.running() {
             return Err(format!(
-                "WARN: a cycle for #{n} holds its lock again, so tehas:running stays on the issue"
+                "WARN: a cycle for #{n} holds its lock again, so {RUNNING} stays on the issue"
             ));
         }
-        match tickets.unmark(&key, &running) {
-            Ok(()) => Ok(Some(format!("removed tehas:running from #{n}"))),
-            took if tehas_core::read_only::was_held(&took) => Ok(None),
-            Err(_) => Err(format!("WARN: tehas:running could not be taken off #{n}")),
+        let mut put = None;
+        if parked && digest.state == TicketState::Open && !digest.marks.contains(&person) {
+            match tickets.mark(&key, &person) {
+                Ok(()) => put = Some(format!("added {PERSON} to #{n}")),
+                on if tehas_core::read_only::was_held(&on) => {}
+                Err(_) => {
+                    return Err(format!(
+                        "WARN: {PERSON} could not be put on #{n}, so {RUNNING} stays on the issue"
+                    ));
+                }
+            }
         }
+        let off = match tickets.unmark(&key, &running) {
+            Ok(()) => Some(format!("removed {RUNNING} from #{n}")),
+            took if tehas_core::read_only::was_held(&took) => None,
+            Err(_) => return Err(format!("WARN: {RUNNING} could not be taken off #{n}")),
+        };
+        let said: Vec<String> = put.into_iter().chain(off).collect();
+        Ok((!said.is_empty()).then(|| said.join("\n")))
     }
 
     fn run(
@@ -398,7 +434,9 @@ impl Names {
         // What is here, read before anything changes: a run with nothing to
         // do says so and touches nothing, so running this twice is safe.
         let open_at = self.open_attempt()?;
-        let (question, retry) = self.park_owed()?;
+        let Parked {
+            question, retry, ..
+        } = self.park_owed()?;
         let mut present: Vec<String> = self
             .candidates(keep)
             .into_iter()
@@ -546,7 +584,11 @@ impl Names {
 
         // Read again: a cycle that stopped just now may have parked as it
         // reported.
-        let (question, retry) = self.park_owed()?;
+        let Parked {
+            on_record,
+            question,
+            retry,
+        } = self.park_owed()?;
         if !question.is_empty() {
             let withdraw = Verb::QuestionWithdrawn {
                 issue: self.issue(),
@@ -613,7 +655,7 @@ impl Names {
         // Only when nothing failed: the running mark comes off an issue
         // whose cycle really ended.
         if rc == 0 {
-            rc = said(self.take_label(tickets));
+            rc = said(self.take_label(on_record, tickets));
         }
         Ok(rc)
     }
@@ -1096,7 +1138,7 @@ mod tests {
         use tehas_ports::{Act, Actor, Caller, Site, Write};
 
         /// The running mark's label, as stop's lines name it.
-        const LABEL: &str = "tehas:running";
+        const LABEL: &str = RUNNING;
 
         fn running() -> Mark {
             Mark::State(State::Running)
@@ -1111,10 +1153,30 @@ mod tests {
         }
 
         fn take(names: &Names, site: &impl Site) -> Result<Option<String>, String> {
+            taken(names, false, site)
+        }
+
+        /// The last step with the cycle's park on record.
+        fn take_parked(names: &Names, site: &impl Site) -> Result<Option<String>, String> {
+            taken(names, true, site)
+        }
+
+        fn taken(names: &Names, parked: bool, site: &impl Site) -> Result<Option<String>, String> {
             let mut t = site
                 .ticket_writes(&Actor::Operator, Caller::new("stop"))
                 .unwrap();
-            names.take_label(&mut *t)
+            names.take_label(parked, &mut *t)
+        }
+
+        fn person() -> Mark {
+            Mark::State(State::NeedsPerson)
+        }
+
+        fn marks_of_five(w: &World) -> Vec<Mark> {
+            let site = FakeSite::new(w);
+            let mut t = site.tickets(&Actor::Operator, Caller::new("stop")).unwrap();
+            let key = TicketKey::Number(NonZeroU64::new(5).unwrap());
+            t.several(&[key]).pop().unwrap().1.unwrap().marks
         }
 
         fn unmarked(n: u64) -> Write {
@@ -1148,6 +1210,77 @@ mod tests {
             let wrote: Vec<Write> = w.wrote().into_iter().map(|x| x.what).collect();
             assert_eq!(wrote, vec![unmarked(5)]);
             assert_eq!(w.sent(), 2);
+        }
+
+        /// The cycle's write of the person's mark was lost, so its park stands
+        /// on record and the issue carries the running mark alone.
+        #[test]
+        fn a_park_whose_mark_was_lost_gets_it_before_the_running_mark_comes_off() {
+            let dir = TestDir::new("stop-label-lost");
+            let w = World::new().ticket(5, |t| t.mark(running()));
+            let lost = Faulty::new(FakeSite::new(&w)).on(
+                Op::Tickets(TicketsOp::Mark),
+                Fault::TimeoutMaybe { applied: false },
+            );
+            let five_key = TicketKey::Number(NonZeroU64::new(5).unwrap());
+            let mut cycle = lost
+                .ticket_writes(&Actor::Operator, Caller::new("cycle"))
+                .unwrap();
+            assert!(cycle.mark(&five_key, &person()).is_err());
+            assert_eq!(marks_of_five(&w), vec![running()]);
+            let said = take_parked(&five(&dir), &FakeSite::new(&w))
+                .unwrap()
+                .unwrap();
+            assert_eq!(marks_of_five(&w), vec![person()]);
+            let wrote: Vec<Write> = w.wrote().into_iter().map(|x| x.what).collect();
+            let put = Write::Mark {
+                ticket: five_key,
+                mark: person(),
+            };
+            assert_eq!(wrote, vec![put, unmarked(5)]);
+            assert_eq!(
+                said,
+                format!("added {PERSON} to #5\nremoved {LABEL} from #5")
+            );
+        }
+
+        #[test]
+        fn a_persons_mark_that_cannot_be_put_on_leaves_the_running_mark_for_the_poll() {
+            let dir = TestDir::new("stop-label-lost-again");
+            for fault in [Fault::Timeout, Fault::TimeoutMaybe { applied: false }] {
+                let w = World::new().ticket(5, |t| t.mark(running()));
+                let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Mark), fault);
+                assert_eq!(
+                    take_parked(&five(&dir), &site),
+                    Err(format!(
+                        "WARN: {PERSON} could not be put on #5, so {LABEL} stays on the issue"
+                    ))
+                );
+                assert_eq!(marks_of_five(&w), vec![running()]);
+            }
+        }
+
+        /// Nothing is put on an issue that has the mark, one that is closed,
+        /// or one whose cycle has no park on record.
+        #[test]
+        fn the_persons_mark_goes_only_on_an_open_parked_issue_without_it() {
+            let dir = TestDir::new("stop-label-no-mark");
+            let names = five(&dir);
+            let only_off = |w: &World| {
+                let wrote: Vec<Write> = w.wrote().into_iter().map(|x| x.what).collect();
+                assert_eq!(wrote, vec![unmarked(5)]);
+            };
+            let has = World::new().ticket(5, |t| t.mark(running()).mark(person()));
+            take_parked(&names, &FakeSite::new(&has)).unwrap();
+            only_off(&has);
+            let closed = World::new().ticket(5, |t| {
+                t.mark(running()).closed(tehas_ports::CloseReason::Done)
+            });
+            take_parked(&names, &FakeSite::new(&closed)).unwrap();
+            only_off(&closed);
+            let unparked = World::new().ticket(5, |t| t.mark(running()));
+            take(&names, &FakeSite::new(&unparked)).unwrap();
+            only_off(&unparked);
         }
 
         #[test]

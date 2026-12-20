@@ -4,9 +4,9 @@
 # two check with is the repository's, a failed check puts nothing in the user's
 # home and runs no installer, and a good tarball, engine and front included, is
 # placed as versions/<version> with current at it after bootstrap.sh root ran.
-# id, getent and chown are stubs; minisign accepts a signature file saying
-# "signed"; the curl of get's cases copies the three files of the release from
-# the test's own directory, so no case reaches the network.
+# id, getent and chown are stubs; minisign takes a signature file that begins
+# "signed" and answers -Q with its last line; the curl of get's cases copies a
+# release from the test's own directory, so no case reaches the network.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -43,7 +43,7 @@ make_release() { # [machine]
   for f in bin/tehas libexec/engine/engine.wasm libexec/front/tehas-front; do echo tehas >"$src/$f"; done
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
   (cd "$rel" && sha256sum "$name" >"$name.sha256")
-  echo signed >"$rel/$name.minisig"
+  printf 'signed\ntehas %s %s\n' "$v" "$name" >"$rel/$name.minisig"
 }
 
 stubs() { # [machine, as uname -m answers it]
@@ -60,7 +60,7 @@ for a in "$@"; do b=$a; done
 case " ${BASE_BAD:-} " in *" $b "*) echo "1000 755" ;; *) echo "${BASE_STAT:-0 755}" ;; esac'
   t_stub minisign 'x=""; prev=""
 for a in "$@"; do [ "$prev" != -x ] || x=$a; prev=$a; done
-[ "$(cat "$x")" = signed ]'
+[ "$(head -n 1 "$x")" = signed ] && case " $* " in *" -Q "*) tail -n 1 "$x" ;; esac'
 }
 
 t_case "the key the installer and get check with is host/release/minisign.pub"
@@ -287,7 +287,7 @@ make_get_release() { # the release of get's cases: the tarball carries the stub 
   chmod 755 "$src/host/release/install"
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
   (cd "$rel" && sha256sum "$name" >"$name.sha256")
-  echo signed >"$rel/$name.minisig"
+  printf 'signed\ntehas %s %s\n' "$v" "$name" >"$rel/$name.minisig"
 }
 
 get_stubs() { # curl answers a GET by copying the named file from $T/release

@@ -565,11 +565,13 @@ rules stay in the normative file.
 
   | Crate | Under 2.0.0 |
   | --- | --- |
-  | `attach`, `items` (store, serving), `issue_feed`, `wiki-collect`, `mesh-feed`, `host-feed` | Stay in core and make a grant's input (`files:`, `history:`, `feed:mesh`, `feed:host`, the lab's issues). The plugin reads it with `fs.read`. No host function |
+  | `attach`, `wiki-collect`, `mesh-feed`, `host-feed` | Stay in core and make a grant's input (`files:`, `history:`, `feed:mesh`, `feed:host`). The plugin reads it with `fs.read`. No host function |
   | `wiki-render`, split (decision 45: "Split it") | Its Markdown renderer (`render.rs`) stays in core: 1.9's public pages render with it, and so does the wiki plugin, through a host function named by a plugin surface request. The wiki's own check and keep rules (`check.rs`, `publish.rs`) move to tehas-plugin-wiki, as `describe` does |
   | `describe` (given only), `review-render` (review only) | Move to the plugin. The Rust code lives in the plugin's own `src/` and is built to its `dist/wasm/` from there, for `wasm32-unknown-unknown`, and called through `wasm.load`. They must reach "rebuilt from source: matches". One owner (R1), no JS copy, no copy left in core |
-  | `items`' page writer | The pure part goes to WebAssembly. The JS writes the result through `fs.write` under its grants |
 
+  - The lab's item store, its page writer and its issue feed are not kept:
+    2.2 took them out, as nothing called them and the lab plugin is not
+    built. They are in the history (`docs/specs/parked-protolab.md`).
   - A crate used by one plugin that gains a second user moves back to core
     through a plugin surface request.
   - The kept-for-2.1 marker of a moved crate comes off, and the crate

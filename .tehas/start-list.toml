@@ -2,7 +2,7 @@
 # process, by file, each with the number of construction lines outside the
 # tests and one line of why. scripts/start-list.py reads the constructions
 # that can start one (`Command::new`, `Child::start`, the run roads
-# `call::run...`, the bounded runner `Bounded`) outside the tests, the
+# `call::run...`) outside the tests, the
 # xtask and the scripts outside the release, counts them per file, and the
 # check goes red when a file appears that is not named here, when one of
 # these holds more starts than its count, or when one holds fewer. A new
@@ -13,11 +13,10 @@
 "console/adapter-api/src/child.rs" = { count = 1, why = "the child host starting itself: the adapter's program as the child of the instance's repository" }
 "console/attach/src/take.rs" = { count = 2, why = "timeout bounds a download and cp carries its bytes into place" }
 "console/core/src/attach_env.rs" = { count = 1, why = "the closed start of the checker's child: the room's environment is cleared and only the standing names ride the run: tehas-app/tehas-factory#5486" }
-"console/core/src/call.rs" = { count = 5, why = "the run roads themselves, and the kill of a call that ran out of its bound: the roads carry every gh of today until tehas-app/tehas-factory#5246" }
+"console/core/src/call.rs" = { count = 5, why = "the run roads themselves, and the kill of a call that ran out of its bound" }
 "console/core/src/depth.rs" = { count = 1, why = "timeout and git read the depth of a checkout" }
 "console/core/src/egress.rs" = { count = 1, why = "timeout bounds the egress probe" }
 "console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
-"console/core/src/forge.rs" = { count = 8, why = "the bounded gh runner's own spawn, and the kill when its bound runs out: the shared runner of gh leaves in tehas-app/tehas-factory#5246" }
 "console/core/src/install.rs" = { count = 1, why = "timeout bounds an install step" }
 "console/core/src/models.rs" = { count = 1, why = "curl asks the host's endpoint for its model list" }
 "console/core/src/plugin/exec.rs" = { count = 1, why = "a plugin's hook runs as a child of its own" }
@@ -38,13 +37,11 @@
 "console/cycle/src/sandbox.rs" = { count = 1, why = "timeout and sh run a cycle's steps confined" }
 "console/cycle/src/scratch.rs" = { count = 1, why = "df reads the free space on a run road" }
 "console/cycle/src/supervise.rs" = { count = 3, why = "the supervised work child, the kill when it falls, and docker says which pi-rukas commit the image holds, within its own bound" }
-"console/cycle/src/watch.rs" = { count = 8, why = "the watch's own programs, and the kill of a faller" }
+"console/cycle/src/watch.rs" = { count = 6, why = "the watch's own programs, and the kill of a faller" }
 "console/cycle/src/work.rs" = { count = 3, why = "the console for a turn, and the cycle's own program as its child" }
 "console/dispatch/src/poll.rs" = { count = 1, why = "the poll's gh on a run road, where no operator site answers: tehas-app/tehas-factory#5522" }
 "console/front/src/main.rs" = { count = 1, why = "the front execs the program it was given" }
 "console/host-feed/src/lib.rs" = { count = 1, why = "a host feed's program is asked, with grace, on a run road" }
-"console/items/src/store.rs" = { count = 1, why = "timeout guards a store's call" }
-"console/items/src/ziproad.rs" = { count = 1, why = "curl fetches a zip named by address, on the hosts the instance lists and no further, with no credential of any kind and its standard input closed: tehas-app/tehas-factory#5578" }
 "console/mesh-feed/src/lib.rs" = { count = 1, why = "curl fetches a mesh feed" }
 "console/ops/src/account.rs" = { count = 1, why = "id names the account's owner" }
 "console/ops/src/checkout.rs" = { count = 1, why = "git brings a checkout on a run road" }
@@ -52,7 +49,7 @@
 "console/ops/src/config.rs" = { count = 1, why = "bash evaluates a config's command" }
 "console/ops/src/edge.rs" = { count = 1, why = "docker answers the edge's questions" }
 "console/ops/src/github.rs" = { count = 2, why = "curl mints and openssl signs on the App's direct road; the read lender now asks through the holder's kept token, its start of the command lives in the asker" }
-"console/ops/src/ids.rs" = { count = 3, why = "the record's child host: the adapter's program answers the logins" }
+"console/ops/src/ids.rs" = { count = 2, why = "the record's child host: the adapter's program answers the logins, and gh on a run road where no such program stands" }
 "console/ops/src/mcp.rs" = { count = 7, why = "docker runs the MCP server's container" }
 "console/ops/src/plugin/vet.rs" = { count = 1, why = "a vetted program is run to be vetted" }
 "console/ops/src/rukas.rs" = { count = 2, why = "rukas' checks on a run road, and git behind them" }
@@ -60,7 +57,6 @@
 "console/ops/src/setup.rs" = { count = 6, why = "the setup's steps and their stty, the gh clone that tehas-app/tehas-factory#5560 holds, the curl of the served read, and the child host of the adapter for the labels and for the person in TEHAS_ASSIGNEE" }
 "console/ops/src/stop.rs" = { count = 3, why = "timeout bounds the commands of a stop, so a hung docker or fuser cannot keep a cycle from being ended" }
 "console/ops/src/store.rs" = { count = 1, why = "timeout bounds a store's call" }
-"console/ops/src/tidy.rs" = { count = 2, why = "the bounded runner answers a tidy's ticket closes with gh: the served maker asks nothing of it, and the runner leaves with tehas-app/tehas-factory#5246" }
 "console/ops/src/update/checkout.rs" = { count = 2, why = "git and bash bring an update's checkout" }
 "console/ops/src/update/finish.rs" = { count = 1, why = "git closes an update" }
 "console/ops/src/update/host.rs" = { count = 1, why = "mv carries a host into place" }
@@ -73,7 +69,7 @@
 "console/src/commands.rs" = { count = 1, why = "a command runs its bin" }
 "console/src/dev.rs" = { count = 3, why = "docker stands a dev's sandbox" }
 "console/src/front.rs" = { count = 2, why = "the front execs the program it was given" }
-"console/src/main.rs" = { count = 2, why = "the bounded runner's wiring, and the adapter's child host: the wiring leaves with tehas-app/tehas-factory#5246" }
+"console/src/main.rs" = { count = 1, why = "the adapter's child host" }
 "console/src/plan/start.rs" = { count = 1, why = "the cycle's own program as its child" }
 "console/src/plan/turn.rs" = { count = 6, why = "cp carries a turn's images, and git its checkout" }
 "console/src/platform.rs" = { count = 2, why = "git and timeout read the platform" }

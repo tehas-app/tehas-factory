@@ -655,16 +655,15 @@ fn ports_site() -> tehas_ports::Got<Arc<dyn tehas_ports::Site>> {
     }
 }
 
-/// The relay's blueprints write handle, from the operator's site. The
-/// operator's adapter answers the handle and the runner is never asked for:
-/// no token of the relay crosses the socket.
+/// The relay's blueprints write handle, from the operator's site: no token
+/// of the relay crosses the socket. Its calls end by `until`.
 fn writes(
     _home: &Path,
     _repo: &str,
-    _gh: Box<dyn tehas_core::forge::GhRunner>,
+    until: tehas_ports::At,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let site = ports_site()?;
+    let site = ports_site()?.until(until);
     let writes: Box<dyn tehas_ports::BlueprintWrites> =
         site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("relay"))?;
     Ok(writes)
@@ -1147,7 +1146,6 @@ mod tests {
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
-    use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
@@ -1369,15 +1367,6 @@ mod tests {
         dir
     }
 
-    /// A runner of gh that runs none: the wiring never asks for it.
-    struct NoRun;
-
-    impl GhRunner for NoRun {
-        fn run(&mut self, _: &[&str]) -> Result<String, String> {
-            Err("the test runs no gh".to_string())
-        }
-    }
-
     /// The accounts a test hands the finish: one listed login, no ids.
     fn accounts() -> tehas_core::accounts::Accounts {
         tehas_core::accounts::Accounts::new(vec!["millwright".to_string()], Default::default())
@@ -1493,6 +1482,28 @@ mod tests {
             let untils = opened(&repo).iter().filter(|p| **p == "until").count();
             assert_eq!(untils, asked, "{bound}");
         }
+        clear();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A minute from now, the time a relayed write is given here.
+    fn soon() -> tehas_ports::At {
+        tehas_ports::At::new(tehas_core::time::now() + 60)
+    }
+
+    /// The time of a relayed request goes to the site as the deadline.
+    #[test]
+    fn the_relays_calls_carry_the_time_of_their_request() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("home");
+        let repo = "acme/relay-until".to_string();
+        *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+            repo: repo.clone(),
+            inner: Arc::new(FakeSite::new(&World::new())),
+        }));
+        writes(&home, &repo, soon()).expect("the handle");
+        assert!(opened(&repo).contains(&"until"));
         clear();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -1650,7 +1661,7 @@ mod tests {
         clear();
         let home = temp("nosite");
         let got = [
-            writes(&home, REPO, Box::new(NoRun)).map(|_| ()),
+            writes(&home, REPO, soon()).map(|_| ()),
             handles(&home, REPO, std::time::Duration::from_secs(30)).map(|_| ()),
             finish_ports(&home, accounts()).map(|_| ()),
         ];
@@ -1705,14 +1716,13 @@ mod tests {
                 closes: Vec::new(),
             })
             .expect("the served host opens the change");
-        // The relay's handle, its gh never asked for: a runner that runs
-        // none answers nothing, and the read still crossed. The handle's
+        // The relay's handle: the read crosses. The handle's
         // own write method is named `open`, which the in process host
         // reads as a port open before it looks at the handle (serve.rs),
         // so a blueprint write cannot cross this host yet: the change
         // write above is the proof that a write crosses, and the ask to
         // route the method by its handle is in the run's report.
-        let mut relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let mut relay = writes(&home, REPO, soon()).expect("the relay gets its handle");
         let plan = relay
             .blueprint(
                 tehas_ports::BlueprintNo::new(1).unwrap(),
@@ -1780,20 +1790,6 @@ mod tests {
         drop(served);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// The host the finish built without the tool refuses a call that names
-    /// it, in the words the host has always used for a tool that is not
-    /// there. The test names the tool by the word core owns.
-    #[test]
-    fn a_served_host_built_without_the_tool_refuses_a_call_that_names_it() {
-        let dir = temp("served-no-tool-call");
-        let mut host = super::finish::Live::on_path(&toolless_path(&dir))
-            .expect("the tool's absence is no refusal");
-        let d = super::finish::Host::run(&mut host, tehas_core::forge::GH, &[], &dir);
-        assert!(!d.ok(), "{d:?}");
-        assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The verb's exit of a refused remote is the configuration error;
@@ -1903,7 +1899,7 @@ mod tests {
         }));
         let home = temp("home");
         let _ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
-        let _relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let _relay = writes(&home, REPO, soon()).expect("the relay gets its handle");
         let _report = handles(&home, REPO, std::time::Duration::from_secs(30))
             .expect("the report gets its handles");
         // The finish opens the code host's two handles, the relay the
@@ -1912,7 +1908,7 @@ mod tests {
         // of them is a port the caller's own socket serves (10.5).
         let ports = opened(REPO);
         assert!(!ports.is_empty());
-        for word in ports.iter() {
+        for word in ports.iter().filter(|w| **w != "until") {
             let port = Port::parse(word).expect(word);
             assert!(
                 serves(Socket::Cycle, port),

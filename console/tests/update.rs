@@ -1872,13 +1872,26 @@ fn release_tree(dir: &Path, tag: &str) {
     write_exe(dir.join("install.sh"), install).unwrap();
 }
 
-/// The tarball of the release `tag` for `arch`, packed with the host's own
-/// tar as a release is packed, with its name and its bytes.
+/// A minisign that takes every signature and answers -Q as the real one does,
+/// with the trusted comment, here the first line of the .minisig.
+const MINISIGN: &str = r#"while [ $# -gt 0 ]; do case $1 in -x) x=$2 ;; -Q) q=1 ;; esac; shift; done
+[ -z "${q:-}" ] || head -n 1 "$x""#;
+
+/// The tarball that an update to the release `tag` asks for, packed for `arch`
+/// with the host's own tar as a release is packed, with its name and its bytes.
 fn pack_release(h: &Host, tag: &str, arch: &str) -> (String, Vec<u8>) {
+    let package = tehas_core::release::package(tag, arch);
+    let word = package.comment.split(' ').next().unwrap();
+    pack_release_as(h, word, tag, arch)
+}
+
+/// The same, under the name that `word` begins.
+fn pack_release_as(h: &Host, word: &str, tag: &str, arch: &str) -> (String, Vec<u8>) {
     let pack = h.join("pack");
     let _ = fs::remove_dir_all(&pack);
-    release_tree(&pack.join(format!("tehas-{tag}")), tag);
-    let tarball = format!("tehas-{tag}-linux-{arch}.tar.gz");
+    let top = format!("{word}-{tag}");
+    release_tree(&pack.join(&top), tag);
+    let tarball = format!("{top}-linux-{arch}.tar.gz");
     let file = h.join("rel").join(&tarball);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let out = Command::new("tar")
@@ -1886,7 +1899,7 @@ fn pack_release(h: &Host, tag: &str, arch: &str) -> (String, Vec<u8>) {
         .arg(&file)
         .arg("-C")
         .arg(&pack)
-        .arg(format!("tehas-{tag}"))
+        .arg(&top)
         .output()
         .unwrap();
     assert!(
@@ -1899,10 +1912,11 @@ fn pack_release(h: &Host, tag: &str, arch: &str) -> (String, Vec<u8>) {
 
 /// The world the release reads answer on: `newest` as the newest release
 /// beside the `old` the host runs, the newest carrying its tarball, the
-/// sha256 naming the tarball and its minisig, as the deleted releases
-/// fixture packed them.
+/// sha256 naming the tarball and its minisig, whose trusted comment names the
+/// tag and the tarball.
 fn release_world(old: &str, newest: &str, tarball: &str, bytes: &[u8]) -> tehas_ports::fake::World {
     let sums = format!("{}  {tarball}\n", tehas_core::sum::sha256_hex(bytes));
+    let word = tarball.split("-v").next().unwrap();
     tehas_ports::fake::World::new()
         .named("acme/widget")
         .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
@@ -1918,7 +1932,7 @@ fn release_world(old: &str, newest: &str, tarball: &str, bytes: &[u8]) -> tehas_
                 (&format!("{tarball}.sha256"), sums.as_bytes()),
                 (
                     &format!("{tarball}.minisig"),
-                    b"untrusted comment: the signature of the release key\n" as &[u8],
+                    format!("{word} {newest} {tarball}\n").as_bytes(),
                 ),
             ],
         )
@@ -1935,7 +1949,7 @@ fn a_follow_line_the_targets_image_cannot_run_stops_the_update_before_anything_c
     instance_from_release(&mut h, &["PI_RUKAS_FOLLOW=release:0.16"]);
     host_at_release(&h, "v2.0.0");
     let (tarball, bytes) = pack_release(&h, "v2.1.0", arch);
-    h.stub("minisign", "");
+    h.stub("minisign", MINISIGN);
     h.stub(SYSTEMCTL_BIN, "");
     // IMAGE_LAYER is the tehas.layer label of an image that is there; the
     // uid tag names sha256:before.
@@ -1994,7 +2008,7 @@ fn a_release_repository_that_is_not_public_changes_nothing_and_says_why() {
     h.env("TEHAS_UPDATE_FROM", "release");
     instance_from_release(&mut h, &[]);
     host_at_release(&h, "v2.0.0");
-    h.stub("minisign", "");
+    h.stub("minisign", MINISIGN);
     h.stub(SYSTEMCTL_BIN, "");
     h.stub(DOCKER_BIN, "exit 1");
     let settings = fs::read(h.instance_dir().join("instance.env")).unwrap();
@@ -2035,7 +2049,7 @@ fn a_file_missing_from_a_public_release_is_not_called_private() {
     h.env("TEHAS_UPDATE_FROM", "release");
     instance_from_release(&mut h, &[]);
     host_at_release(&h, "v2.0.0");
-    h.stub("minisign", "");
+    h.stub("minisign", MINISIGN);
     h.stub(SYSTEMCTL_BIN, "");
     h.stub(DOCKER_BIN, "exit 1");
     let settings = fs::read(h.instance_dir().join("instance.env")).unwrap();
@@ -2068,7 +2082,7 @@ fn checkout_at(name: &str, tag: &str) -> Host {
     let mut h = Host::new(name);
     h.platform(0, "");
     git(Some(&h.checkout), &["tag", tag]);
-    h.stub("minisign", "");
+    h.stub("minisign", MINISIGN);
     instance_from_release(&mut h, &[]);
     h
 }
@@ -2096,7 +2110,7 @@ fn the_same_version_again_downloads_nothing_and_installs_from_current() {
     let mut h = Host::new("release-again");
     instance_from_release(&mut h, &[]);
     host_at_release(&h, "v1.0.0");
-    h.stub("minisign", "");
+    h.stub("minisign", MINISIGN);
     h.stub(SYSTEMCTL_BIN, "");
     h.stub(DOCKER_BIN, "exit 1");
     let (tarball, bytes) = pack_release(&h, "v1.2.0", arch);
@@ -2304,7 +2318,7 @@ fn a_follow_line_past_the_targets_image_stops_the_update_before_anything_is_fetc
     instance_from_release(&mut h, &[]);
     host_at_release(&h, "v2.1.3");
     let (tarball, bytes) = pack_release(&h, "v2.2.0", arch);
-    h.stub("minisign", "");
+    h.stub("minisign", MINISIGN);
     h.stub(SYSTEMCTL_BIN, "");
     h.stub(DOCKER_BIN, "exit 1");
     let _site = h.serve_site(&release_world("v2.1.3", "v2.2.0", &tarball, &bytes));
@@ -2342,7 +2356,7 @@ fn a_checkout_host_whose_first_install_from_a_release_fails_runs_from_its_checko
     carry_marker(&h);
     instance_from_release(&mut h, &[]);
     let (tarball, bytes) = pack_release(&h, "v2.1.0", arch);
-    h.stub("minisign", "");
+    h.stub("minisign", MINISIGN);
     h.stub(SYSTEMCTL_BIN, "");
     h.stub(DOCKER_BIN, "exit 1");
     let _site = h.serve_site(&release_world("v2.0.0", "v2.1.0", &tarball, &bytes));
@@ -2416,7 +2430,7 @@ fn the_way_back_to_a_2_1_ends_with_roots_step_and_no_other_update_says_it() {
         instance_from_release(&mut h, &[]);
         host_at_release(&h, "v2.2.0");
         let (tarball, bytes) = pack_release(&h, to, arch);
-        h.stub("minisign", "");
+        h.stub("minisign", MINISIGN);
         h.stub(SYSTEMCTL_BIN, "");
         h.stub(DOCKER_BIN, "exit 1");
         let _site = h.serve_site(&release_world("v2.2.0", to, &tarball, &bytes));
@@ -2464,4 +2478,98 @@ fn an_update_says_that_two_ids_of_the_app_differ_and_goes_on() {
         &r.out,
         "tehas: TEHAS_GITHUB_APP_ID and TEHAS_ADAPTER_APP_ID are both set and differ: TEHAS_ADAPTER_APP_ID is used",
     );
+}
+
+/// The releases as they were published, by the words their files begin with,
+/// and those to come from v2.2.0-beta.1 on: v2.2.0-alpha.7 and all before it have the older file
+/// alone, 2.2 from v2.2.0-alpha.8 on has both, and 2.3 has the new one alone.
+const PUBLISHED: &[(&str, &[&str])] = &[
+    ("v2.0.1", &["tehas"]),
+    ("v2.1.4", &["tehas"]),
+    ("v2.2.0-alpha.6", &["tehas"]),
+    ("v2.2.0-alpha.7", &["tehas"]),
+    ("v2.2.0-alpha.8", &["tehas", "tehas-factory"]),
+    ("v2.2.0-alpha.16", &["tehas", "tehas-factory"]),
+    ("v2.2.0-beta.1", &["tehas", "tehas-factory"]),
+    ("v2.2.0", &["tehas", "tehas-factory"]),
+    ("v2.3.0", &["tehas-factory"]),
+];
+
+/// A host on `from` whose site has published `to` with the files of `words`.
+fn host_of_a_release(from: &str, to: &str, words: &[&str], arch: &str) -> (Host, Serve) {
+    let mut h = Host::new(&format!("to-{to}-of-{}", words.len()));
+    h.env("TEHAS_UPDATE_FROM", "release");
+    instance_from_release(&mut h, &[]);
+    host_at_release(&h, from);
+    h.stub("minisign", MINISIGN);
+    h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for word in words {
+        let (tarball, bytes) = pack_release_as(&h, word, to, arch);
+        let sum = tehas_core::sum::sha256_hex(&bytes);
+        files.push((
+            format!("{tarball}.sha256"),
+            format!("{sum}  {tarball}\n").into(),
+        ));
+        files.push((
+            format!("{tarball}.minisig"),
+            format!("{word} {to} {tarball}\n").into(),
+        ));
+        files.push((tarball, bytes));
+    }
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let pre = tehas_core::version::prerelease(to).is_some();
+    let world = three_releases("v1.2.0", "t", b"t")
+        .release(from, &[])
+        .release_as(to, false, pre, &files);
+    let site = h.serve_site(&world);
+    (h, site)
+}
+
+#[test]
+fn an_update_reaches_every_published_release_by_the_files_that_it_has() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    for (to, words) in PUBLISHED {
+        let (h, site) = host_of_a_release("v2.2.0-beta.2", to, words, arch);
+        let r = h.update(&["--to", to]);
+        assert_eq!(r.rc, 0, "{to}: {}", r.out);
+        assert_eq!(downloads(&site), 3, "{to}: {}", r.out);
+        assert_eq!(current_of(&h), format!("versions/{to}"));
+        assert_eq!(h.calls("install").trim_end(), format!("install {to}"));
+    }
+}
+
+#[test]
+fn a_missing_file_never_tries_the_other_name() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    for (to, has_alone, asked) in [
+        ("v2.2.0", "tehas", "tehas-factory"),
+        ("v2.1.4", "tehas-factory", "tehas"),
+    ] {
+        let (h, site) = host_of_a_release("v2.2.0-beta.2", to, &[has_alone], arch);
+        let r = h.update(&["--to", to]);
+        assert_eq!(r.rc, 1, "{to}: {}", r.out);
+        has(
+            &r.out,
+            &format!("could not download {asked}-{to}-linux-{arch}.tar.gz of acme/widget"),
+        );
+        has(
+            &r.out,
+            &format!("release: {to} was not installed; nothing was changed"),
+        );
+        assert_eq!(downloads(&site), 1, "{to}: {}", r.out);
+        assert_eq!(h.calls("minisign"), "", "{to}");
+        assert_eq!(current_of(&h), "versions/v2.2.0-beta.2");
+        assert_eq!(h.calls("install"), "", "{to}");
+    }
 }

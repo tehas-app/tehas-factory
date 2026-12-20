@@ -1,36 +1,25 @@
 //! poll-record and poll-show.
 
-use crate::poll::{self, count_writes, secs, started, Record};
+use crate::poll::{self, secs, started, Record};
 use crate::verbs_tests::*;
 use serde_json::{json, Value};
-use std::fs;
 use std::path::Path;
-use tehas_core::home::Home;
-use tehas_core::time::iso;
+use tehas_core::home::State;
 
 /// The CPU of every poll these tests record.
 const CPU_MS: i64 = 1500;
 
 /// A poll of `calls` site calls, none of them through the adapter, and 1.5 s of
-/// CPU, and its write log when `log` is given.
-fn files(home: &Path, calls: i64, log: Option<&str>) -> Record {
-    let state = Home::new(home).state_dir();
-    let writes_log = state.join("adapter-writes.log");
-    if let Some(l) = log {
-        fs::write(&writes_log, l).unwrap();
-    }
+/// CPU, with its writes by kind when they are given.
+fn cost(calls: i64, writes: Option<&str>) -> Record {
     Record {
         started_ms: 0,
         cpu_ms: CPU_MS,
         calls,
         adapter: 0,
-        writes_log,
+        writes: writes.map(|w| w.parse().unwrap()),
         starts: None,
     }
-}
-
-fn line(at: i64, kind: &str) -> String {
-    format!("{}\t{kind}\tacme/widget\t7\t0\t-\n", iso(at))
 }
 
 /// `poll-idle --since <seconds>` as the health check calls it.
@@ -49,8 +38,7 @@ fn idle_at(home: &Path, at: i64, since: &str, budget: &str) -> Value {
 }
 
 /// A record of the poll's own files, with the row's `starts` as given: `now`
-/// dates the row and `real_ms` is the clock the wall time and the write log
-/// are read against.
+/// dates the row and `real_ms` is the clock the wall time is read against.
 fn record(
     home: &Path,
     at: i64,
@@ -64,17 +52,14 @@ fn record(
         cpu_ms: r.cpu_ms,
         calls: r.calls,
         adapter: r.adapter,
-        writes_log: r.writes_log.clone(),
+        writes: r.writes,
         starts,
     };
     serde_json::from_str(&poll::record(home, &r, at, real_ms).unwrap()).unwrap()
 }
 
-/// One row written through the verb, which is how `--starts` arrives. The
-/// write log is the one `files` wrote.
+/// One row written through the verb, which is how `--starts` arrives.
 fn record_verb(home: &Path, at: i64, started: &str, starts: &str) -> Value {
-    let state = Home::new(home).state_dir();
-    let path = |n: &str| state.join(n).to_string_lossy().into_owned();
     ok_at(
         home,
         at,
@@ -88,8 +73,6 @@ fn record_verb(home: &Path, at: i64, started: &str, starts: &str) -> Value {
             "2",
             "--adapter",
             "1",
-            "--writes-log",
-            &path("adapter-writes.log"),
             "--starts",
             starts,
         ],
@@ -116,18 +99,6 @@ fn the_arguments_are_strict() {
         "--calls",
         "1"
     ])
-    .contains("--writes-log is required"));
-    assert!(usage(&[
-        "poll-record",
-        "--started",
-        "1",
-        "--cpu-ms",
-        "1",
-        "--calls",
-        "1",
-        "--writes-log",
-        "/l"
-    ])
     .contains("--adapter is required"));
     for (cpu, calls, why) in [
         ("0m1.2s", "1", "--cpu-ms is not a number of milliseconds"),
@@ -143,8 +114,6 @@ fn the_arguments_are_strict() {
             cpu,
             "--calls",
             calls,
-            "--writes-log",
-            "/l"
         ])
         .contains(why));
     }
@@ -156,8 +125,6 @@ fn the_arguments_are_strict() {
         "1",
         "--calls",
         "1",
-        "--writes-log",
-        "/l"
     ])
     .contains("--started is not a Unix time"));
     assert!(usage(&[
@@ -168,10 +135,12 @@ fn the_arguments_are_strict() {
         "1",
         "--calls",
         "1",
-        "--writes-log",
-        "l"
+        "--adapter",
+        "1",
+        "--writes",
+        "1,2,3"
     ])
-    .contains("--writes-log is not an absolute path"));
+    .contains("--writes is not four counts"));
     assert!(usage(&["poll-show", "--last"]).contains("unknown flag"));
     assert!(usage(&["poll-show", "--now", "x"]).contains("--now is not a Unix time"));
     assert!(usage(&["poll-show", "--api", "--api"]).contains("--api given twice"));
@@ -185,8 +154,6 @@ fn the_arguments_are_strict() {
         "1",
         "--adapter",
         "1",
-        "--writes-log",
-        "/l",
         "--starts",
         "x"
     ])
@@ -201,8 +168,6 @@ fn the_arguments_are_strict() {
         "1",
         "--adapter",
         "1.5",
-        "--writes-log",
-        "/l"
     ])
     .contains("--adapter is not a number of calls"));
     assert!(usage(&["poll-idle"]).contains("--since is required"));
@@ -219,25 +184,6 @@ fn the_median_is_the_middle_figure_or_the_mean_of_the_two() {
     // The mean of the two rounds rather than truncating.
     assert_eq!(poll::median(&[1, 2]), Some(2));
     assert_eq!(poll::median(&[2, 3]), Some(3));
-}
-
-#[test]
-fn the_write_log_is_counted_between_the_two_times_by_kind() {
-    let log = [
-        line(99, "issue edit"),
-        line(100, "issue edit"),
-        line(100, "pr edit"),
-        line(101, "issue comment"),
-        line(102, "label create"),
-        line(102, "api POST"),
-        line(103, "pr merge"),
-        "garbled line\n".to_string(),
-        line(110, "issue comment"),
-    ]
-    .concat();
-    let w = count_writes(&log, 100, 103);
-    assert_eq!((w.label, w.comment, w.edit, w.other), (1, 1, 2, 2));
-    assert_eq!(w.total(), 6);
 }
 
 #[test]
@@ -276,13 +222,7 @@ fn the_api_shape_names_the_store() {
 fn a_poll_records_wall_cpu_calls_and_writes() {
     let home = home("poll-record");
     let real = 1_792_000_100_000;
-    let log = [
-        line(1_792_000_080, "issue edit"),
-        line(1_792_000_095, "issue comment"),
-        line(1_792_000_101, "issue edit"),
-    ]
-    .concat();
-    let mut r = files(&home, 12, Some(&log));
+    let mut r = cost(12, Some("0,1,1,0"));
     r.adapter = 4;
     let v = record(&home, NOW, &r, real - 24_400, real, None);
     assert_eq!(v["wall_ms"], 24_400);
@@ -291,7 +231,6 @@ fn a_poll_records_wall_cpu_calls_and_writes() {
     // cannot pass: the total under calls, the part under adapter.
     assert_eq!(v["calls"], 12);
     assert_eq!(v["adapter"], 4);
-    // The line of 101 is after the end, and one before 075 is not given.
     assert_eq!(v["writes"], 2);
     let s = ok_at(&home, NOW, &["poll-show"]);
     assert_eq!(s["last"]["kinds"]["comment"], 1);
@@ -304,9 +243,9 @@ fn a_poll_records_wall_cpu_calls_and_writes() {
 }
 
 #[test]
-fn no_write_log_is_no_writes_on_record() {
-    let home = home("poll-nolog");
-    let mut r = files(&home, 0, None);
+fn no_count_is_no_writes_on_record() {
+    let home = home("poll-nocount");
+    let mut r = cost(0, None);
     r.adapter = 3;
     let v = record(&home, NOW, &r, 1_000, 3_000, None);
     assert_eq!(v["calls"].as_i64(), Some(0));
@@ -322,13 +261,12 @@ fn no_write_log_is_no_writes_on_record() {
 #[test]
 fn the_hour_sums_the_last_hour_and_ignores_older_polls() {
     let home = home("poll-hour");
-    let log = line(1_792_000_000, "label create");
-    let r = files(&home, 3, Some(&log));
+    let r = cost(3, Some("1,0,0,0"));
     let real = 1_792_000_001_000;
     record(&home, NOW - 7200, &r, real - 1000, real, None);
     record(&home, NOW - 3600, &r, real - 1000, real, None);
     record(&home, NOW - 1800, &r, real - 1000, real, None);
-    let r = files(&home, 1, Some(&log));
+    let r = cost(1, Some("1,0,0,0"));
     record(&home, NOW - 60, &r, real - 2000, real, None);
     let s = ok_at(&home, NOW, &["poll-show"]);
     assert_eq!(s["last"]["at"], NOW - 60);
@@ -356,20 +294,10 @@ fn no_poll_on_record_is_no_line() {
 #[test]
 fn the_api_shape_names_the_figures_the_api_carries() {
     let home = home("poll-api");
-    // The last poll ended two minutes ago and started nothing; the host's
-    // write log has five lines of its, of four kinds.
-    // `record` counts the log between the two milliseconds it is given, so
-    // the lines are dated from that second to it: 23:58:00Z to 00:00:00Z.
-    let log = [
-        line(NOW, "label create"),
-        line(NOW, "issue comment"),
-        line(NOW, "issue comment"),
-        line(NOW, "pr edit"),
-        line(NOW, "api POST"),
-    ]
-    .concat();
+    // The last poll ended two minutes ago and started nothing, with five
+    // writes of four kinds.
     let real = 1_792_000_000_000;
-    let r = files(&home, 12, Some(&log));
+    let r = cost(12, Some("1,2,1,1"));
     record(&home, NOW - 120, &r, real - 24_400, real, Some(0));
     let v = api(&home, NOW);
     assert_eq!(
@@ -403,7 +331,7 @@ fn the_api_shape_names_the_figures_the_api_carries() {
 #[test]
 fn both_words_of_the_count_are_there_and_alike_in_every_answer() {
     let home = home("poll-api-both-words");
-    let r = files(&home, 9, None);
+    let r = cost(9, None);
     let real = 1_792_000_000_000;
     // The answer that records the row prints both keys with the same figure.
     let v = record(&home, NOW - 60, &r, real - 2000, real, Some(0));
@@ -427,7 +355,7 @@ fn the_api_shape_carries_the_adapter_figure_beside_calls() {
     // adapter. The two figures say them apart: `calls` holds the calls of
     // both ways, `adapter` the calls of one of them.
     let (calls, ad) = (12, 7);
-    let mut r = files(&home, calls, None);
+    let mut r = cost(calls, None);
     r.adapter = ad;
     let real = 1_792_000_000_000;
     let v = record(&home, NOW - 60, &r, real - 2000, real, Some(0));
@@ -480,16 +408,16 @@ fn the_api_shape_carries_the_adapter_figure_beside_calls() {
 #[test]
 fn the_api_shape_counts_the_hour_and_leaves_a_row_without_answers_out() {
     let home = home("poll-api-hour");
-    let r = files(&home, 3, None);
+    let r = cost(3, None);
     let real = 1_792_000_001_000;
-    // Two polls of the hour, one of them before it, and none with a write log.
+    // Two polls of the hour, one of them before it, and none with a count of its writes.
     record(&home, NOW - 7200, &r, real - 1000, real, Some(0));
     record(&home, NOW - 600, &r, real - 1000, real, Some(0));
     record(&home, NOW - 60, &r, real - 2000, real, None);
     let v = api(&home, NOW);
     assert_eq!(v["hour"]["polls"], 2);
     assert_eq!(v["hour"]["cpuMs"], 3000);
-    // Nothing anywhere had a write log, so the figure is null, not 0.
+    // Nothing anywhere had a count, so the figure is null, not 0.
     assert!(v["hour"]["writes"].is_null(), "{v}");
     assert!(v["last"]["writes"].is_null(), "{v}");
     assert!(v["last"]["starts"].is_null(), "{v}");
@@ -511,7 +439,7 @@ fn the_api_shape_without_a_poll_is_null_last_and_an_empty_hour() {
     );
     // A row of an older tehas is still a poll of the hour, and the age of a
     // row dated after `--now` is 0, never negative.
-    let r = files(&home, 1, None);
+    let r = cost(1, None);
     let real = 1_792_000_001_000;
     record(&home, NOW + 60, &r, real - 1000, real, Some(0));
     let v = api(&home, NOW);
@@ -522,7 +450,7 @@ fn the_api_shape_without_a_poll_is_null_last_and_an_empty_hour() {
 #[test]
 fn starts_is_on_the_row_and_says_the_cycles_the_poll_started() {
     let home = home("poll-starts");
-    let r = files(&home, 2, None);
+    let r = cost(2, None);
     let v = record_verb(&home, NOW, &NOW.to_string(), "3");
     assert_eq!(v["starts"], 3);
     assert_eq!(one::<i64>(&home, "SELECT starts FROM poll_cost"), 3);
@@ -535,7 +463,7 @@ fn starts_is_on_the_row_and_says_the_cycles_the_poll_started() {
 #[test]
 fn poll_idle_gives_the_median_of_the_polls_that_started_nothing() {
     let home = home("poll-idle");
-    let r = files(&home, 1, None);
+    let r = cost(1, None);
     let real = 1_792_000_010_000;
     // Three idle polls of 10, 20 and 90 s of wall, and one that started a
     // cycle. The rows are written at the verb's own clock, so the poll-idle
@@ -550,7 +478,7 @@ fn poll_idle_gives_the_median_of_the_polls_that_started_nothing() {
         (v["wall_ms"].as_i64(), v["cpu_ms"].as_i64()),
         (Some(20_000), Some(1500))
     );
-    // No write log on this host, so no poll has a write figure to take a
+    // No poll has a write figure to take a
     // median of, and the verb says so with no figure at all.
     assert!(v["writes"].is_null(), "{v}");
 }
@@ -558,7 +486,7 @@ fn poll_idle_gives_the_median_of_the_polls_that_started_nothing() {
 #[test]
 fn poll_idle_takes_the_mean_of_the_two_middle_rows_of_an_even_number() {
     let home = home("poll-idle-even");
-    let r = files(&home, 1, None);
+    let r = cost(1, None);
     let real = 1_792_000_010_000;
     for (n, secs) in [(1, 10), (2, 20), (3, 30), (4, 100)] {
         record(&home, NOW - 60 * n, &r, real - secs * 1000, real, Some(0));
@@ -569,17 +497,13 @@ fn poll_idle_takes_the_mean_of_the_two_middle_rows_of_an_even_number() {
 #[test]
 fn poll_idle_counts_the_writes_it_knows_and_leaves_out_the_row_without_them() {
     let home = home("poll-idle-writes");
-    // The rows of `record` below are written against `real`, so the log's one
-    // line is dated a second before it.
-    let log = [line(NOW + 10, "issue comment")].concat();
-    let r = files(&home, 1, Some(&log));
+    let r = cost(1, Some("0,1,0,0"));
     let real = 1_792_000_010_000;
-    // Two rows with one write each, and one with the log gone: its writes are
+    // Two rows with one write each, and one with no count: its writes are
     // null, and its poll is still one of the three.
     record(&home, NOW - 300, &r, real - 1000, real, Some(0));
     record(&home, NOW - 240, &r, real - 2000, real, Some(0));
-    fs::remove_file(&r.writes_log).unwrap();
-    record(&home, NOW - 180, &r, real - 3000, real, Some(0));
+    record(&home, NOW - 180, &cost(1, None), real - 3000, real, Some(0));
     let v = idle(&home, NOW, "3600");
     assert_eq!(
         (v["polls"].as_i64(), v["writes"].as_i64()),
@@ -591,7 +515,7 @@ fn poll_idle_counts_the_writes_it_knows_and_leaves_out_the_row_without_them() {
 fn no_idle_poll_is_no_polls() {
     // Two stores: one whose rows say otherwise, and one with no poll at all.
     let home = home("poll-idle-none");
-    let r = files(&home, 1, None);
+    let r = cost(1, None);
     let real = 1_792_000_001_000;
     // One that started a cycle, and one from before the change: neither is idle.
     record(&home, NOW - 60, &r, real - 1000, real, Some(2));
@@ -625,10 +549,10 @@ fn no_idle_poll_is_no_polls() {
 #[test]
 fn poll_idle_names_only_the_figures_over_their_budget() {
     let home = home("poll-idle-budget");
-    // No write log on this host: the answer gives no figure of writes, and a
+    // No count of the writes: the answer gives no figure of writes, and a
     // budget of writes can be over nothing. The cost of the poll is the wall
     // time asked of the record and the CPU of CPU_MS, 1.5 s.
-    let r = files(&home, 1, None);
+    let r = cost(1, None);
     let real = 1_792_000_010_000;
     // One idle poll of 20 s of wall, 1.5 s of CPU and one write: over none of
     // the budget of the instance, and over all three of a tight one. The
@@ -700,7 +624,7 @@ fn poll_idle_names_only_the_figures_over_their_budget() {
 #[test]
 fn poll_idle_looks_only_as_far_back_as_it_was_asked() {
     let home = home("poll-idle-since");
-    let r = files(&home, 1, None);
+    let r = cost(1, None);
     let real = 1_792_000_010_000;
     // The rows are dated `now`, and the window is named against `now` too.
     record(&home, NOW, &r, real - 4000, real, Some(0));
@@ -719,7 +643,7 @@ fn poll_idle_looks_only_as_far_back_as_it_was_asked() {
 #[test]
 fn poll_idle_prunes_with_the_other_records_of_the_poll() {
     let home = home("poll-idle-prune");
-    let r = files(&home, 1, None);
+    let r = cost(1, None);
     let real = 1_792_000_001_000;
     record(&home, NOW, &r, real - 1000, real, Some(0));
     assert_eq!(idle(&home, NOW, "3600")["polls"], 1);
@@ -733,10 +657,6 @@ fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
     // the old one and records the same row; given both, it asks for one
     // answer; and the notice says what went, what stands, and when it goes.
     let home = home("poll-oldword");
-    let log = Home::new(home.path())
-        .state_dir()
-        .join("adapter-writes.log");
-    fs::write(&log, "").unwrap();
     let v = ok_at(
         &home,
         NOW,
@@ -750,8 +670,6 @@ fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
             "3",
             "--adapter",
             "1",
-            "--writes-log",
-            &log.to_string_lossy(),
         ],
     );
     assert_eq!(v["calls"], 3, "{v}");
@@ -767,11 +685,26 @@ fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
         "3",
         "--adapter",
         "1",
-        "--writes-log",
-        "/l"
     ])
     .contains("must answer alike"));
     let notice = poll::CALLS_KEY.notice();
     assert!(notice.contains("gh is deprecated in tehas 2.2"), "{notice}");
     assert!(notice.contains("renamed calls"), "{notice}");
+}
+
+/// The manual says where the poll's writes come from: the poll counts them, and
+/// the old write log of the gh shim is an older tehas's that nothing reads.
+#[test]
+fn the_manual_names_no_write_log_as_the_source_of_the_count() {
+    let log = State::GithubWrites.relative();
+    let app = include_str!("../../../host/docs/adapter-app.md");
+    let named: Vec<&str> = app.split("\n\n").filter(|p| p.contains(log)).collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    for words in ["(/operating#what-a-poll-costs)", "an older tehas's"] {
+        assert!(named[0].contains(words), "{words}: {}", named[0]);
+    }
+    let operating = include_str!("../../../host/docs/operating.md");
+    let (_, rest) = operating.split_once("\n## Read-only\n").unwrap();
+    let (section, _) = rest.split_once("\n## ").unwrap();
+    assert!(!section.contains(log), "{section}");
 }

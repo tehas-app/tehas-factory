@@ -331,20 +331,25 @@ Its last step is the issue's own. When it stopped or removed something on this
 host, and nothing of that failed, it reads issue 12 through the tickets port
 (`several`, see [the forge](forge.md)) and takes `tehas:running` off when it is
 there and no cycle of issue 12 holds its lock again (`unmark`), said as
-`removed tehas:running from #12`. Both go through the `gh` on `PATH`. It adds
-no other label and writes no comment.
+`removed tehas:running from #12`. When issue 12 is open, its park is on record
+and it lacks `needs-human-attention`, because the cycle's own label change was
+lost, that label goes on first (`mark`), said as `added needs-human-attention
+to #12`. All of it goes through the `gh` on `PATH`. It adds no other label and
+writes no comment.
 A run that found nothing to do here makes no GitHub call, and a stop whose host
 part failed leaves the label where it is: while a container still works on with
 the bot's token, `tehas:running` is what the poll needs to park the issue. Each
 call gets 10 seconds, and one that has not ended 5 seconds after it is asked
 to stop is killed. A label it cannot read is said as `WARN: the labels of #12
 could not be read, so tehas:running stays on the issue`, one it cannot take off
-as `WARN: tehas:running could not be taken off #12`, and a cycle that took this
+as `WARN: tehas:running could not be taken off #12`, a `needs-human-attention`
+it cannot put on as `WARN: needs-human-attention could not be put on #12, so
+tehas:running stays on the issue`, and a cycle that took this
 issue's lock again while the host was cleared as `WARN: a cycle for #12 holds
-its lock again, so tehas:running stays on the issue`. For the first two the
+its lock again, so tehas:running stays on the issue`. For the first three the
 host is already cleared, and a second run finds nothing to clear here and asks
 GitHub for nothing: the label then goes by hand, or the poll parks the issue.
-For the third there is a cycle of issue 12 on this host, and that cycle owns
+For the last there is a cycle of issue 12 on this host, and that cycle owns
 `tehas:running`: it takes the label off when it ends, and taking it off by hand
 while it runs takes the label out from under it. Running this again ends that
 cycle too, as stopping any other cycle does. A number that is not an issue
@@ -354,7 +359,8 @@ taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
 still holds its lock after the stop, something could not be removed,
-`tehas:running` could not be read or taken off the issue, or a cycle of that
+`tehas:running` could not be read or taken off the issue,
+`needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an
 issue, or the cycle's record could not be read or ended, 64 with no issue number, an issue that is not a
 positive number, or an argument it does not know, 78 when the instance

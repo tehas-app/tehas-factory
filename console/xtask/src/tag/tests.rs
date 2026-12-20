@@ -2688,3 +2688,32 @@ fn the_workspace_read_names_members_and_sees_the_crate_leave() {
         "the head has no console/Cargo.toml",
     );
 }
+
+#[test]
+fn a_failed_call_of_gh_is_its_first_line_or_its_exit() {
+    let ran = |status, out: &str, err: &str| tehas_core::call::Ran {
+        status,
+        out: out.to_string(),
+        err: err.to_string(),
+        truncated: false,
+        unread: false,
+    };
+    assert_eq!(answer(ran(Some(0), "[]", "a note")), Ok("[]".to_string()));
+    for (status, err, why) in [
+        (
+            Some(1),
+            "\n  no pull request found \nmore\n",
+            "no pull request found",
+        ),
+        (Some(4), "", "gh exited 4"),
+        (Some(137), "", "gh gave no answer"),
+        (None, "", "gh gave no answer"),
+    ] {
+        assert_eq!(answer(ran(status, "half", err)), Err(why.to_string()));
+    }
+    let cut = tehas_core::call::Ran {
+        unread: true,
+        ..ran(Some(0), "half", "")
+    };
+    assert_eq!(answer(cut), Err("gh gave no answer".to_string()));
+}

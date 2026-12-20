@@ -110,11 +110,12 @@ In order, stopping at the first step that fails:
    token from the key and checks that the token's permissions have
    `contents`, `issues` and `pull_requests` at `write`. It reads the app's
    slug (`GET /app`) and the ID of its bot, `<slug>[bot]`
-   (`GET /users/<slug>[bot]`). Another repository `instance.env` names
-   (`TEHAS_RELEASE_REPO`) that the app does not reach is named with the install
-   link, and the run goes on. A check that
-   fails stops the run with 1 and nothing written, except the key and the ID
-   `--new-app` wrote. The token is kept in no file.
+   (`GET /users/<slug>[bot]`). Where `instance.env` names a repository the
+   releases come from (`TEHAS_RELEASE_REPO`), the run says that it has to be
+   public and goes on: releases are read without an account, so the app is not
+   installed there. A check that fails stops the run with 1 and nothing
+   written, except the key and the ID `--new-app` wrote. The token is kept in
+   no file.
 2. It writes the instance directory (`~/.config/tehas`, or the one
    `~/.config/tehas/instance-dir` names): `instance.env` with the five required
    settings and `TEHAS_ADAPTER_APP_ID`, and `models.json` with the provider's `api`,
@@ -140,9 +141,9 @@ In order, stopping at the first step that fails:
    with an upstream named every ask is the bare one and rides the cycle's
    directory. A call the command cannot answer stops in its own line before
    anything is made, and no token stands on a command line. Nothing is
-   written to git's files. The run's children keep the app's `gh` helper as
-   environment-level configuration from `lib/adapter-app.sh`, which
-   outranks git's files. With an upstream named the run's git and gh
+   written to git's files. The run's children keep the helper
+   `tehasbot git-credential` as environment-level configuration from
+   `lib/adapter-app.sh`, which outranks git's files. With an upstream named the run's git and gh
    children read no git config file and no netrc of the person's at all
    (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
    `NETRC=/dev/null`, and their HOME is a directory of the run's own, empty,
@@ -253,9 +254,8 @@ and why, and a label that cannot be made stops none of the others. Its words
 are not contract; its exit status is. It needs `TEHAS_REPO` and no other
 setting. Exit 0 when every label is there, 1 when one could not be made, 64 on
 any argument, 78 when the repository is not set, before any label is made. It
-asks GitHub with the `gh` on `PATH`, the operator's own login, on purpose: it
-is a person's command run at install, before an instance shim exists, and it
-does not ask through the `shim/gh` the bot's writes go by.
+makes the labels through the adapter host, as every write of the factory goes:
+where no site serves it, it says so and ends 78 with no label made.
 
 ## tehas check-product
 

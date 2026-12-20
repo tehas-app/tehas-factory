@@ -154,7 +154,7 @@ const UNMARK: Op = Op::Tickets(TicketsOp::Unmark);
 const TOLD: Op = Op::Tickets(TicketsOp::Note);
 
 /// The marks a park changes, as `said` says them.
-const PARKED: &str = "unmark State(Running)\nmark State(NeedsPerson)";
+const PARKED: &str = "mark State(NeedsPerson)\nunmark State(Running)";
 
 /// The runner notes the cycle's pid (its parent) before what it does.
 const PID: &str = r#"echo "$PPID" >"$T/calls/cycle.pid""#;
@@ -353,9 +353,9 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     );
     let gate = Gate::new();
     let held = Fault::Held(gate);
+    let mark = Op::Tickets(TicketsOp::Mark);
     let s = w.stand_on(&running(), |f| {
         let f = f.on(read, held).after(1).on(labels, held).after(1);
-        let mark = Op::Tickets(TicketsOp::Mark);
         [CHANGES, UNMARK, mark, TOLD, landed, told]
             .into_iter()
             .fold(f, |f, op| f.on(op, held))
@@ -374,7 +374,7 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     assert!(took <= Duration::from_secs(90), "{took:?}");
     assert_eq!(w.calls("fake-status"), "");
     // One try of each call after the stop, in this order, and no other call
-    // made: the list of pull requests, the label taken off and the read that
+    // made: the list of pull requests, the label put on and the read that
     // would tell, the note and the read that would tell. A call's time counts
     // from before its handles are made, so on a loaded machine it can be up
     // before the call leaves. What the site was asked says which left, and for
@@ -383,7 +383,7 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     let reached = |op: Op| ops.contains(&op);
     let mut asked = vec![read, labels];
     asked.extend(
-        [CHANGES, UNMARK, landed, TOLD, told]
+        [CHANGES, mark, landed, TOLD, told]
             .into_iter()
             .filter(|op| reached(*op)),
     );
@@ -398,7 +398,7 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
     // read for it.
     let label = "WARN: label change on #7 failed: off State(Running), on State(NeedsPerson)";
     let note = "WARN: comment on #7 failed";
-    for (write, read_back, failed) in [(UNMARK, landed, label), (TOLD, told, note)] {
+    for (write, read_back, failed) in [(mark, landed, label), (TOLD, told, note)] {
         assert_eq!(
             said(failed),
             usize::from(!reached(write)),
@@ -407,7 +407,7 @@ fn a_stop_while_github_does_not_answer_is_reported_with_one_bounded_try_a_call_a
         );
         assert!(reached(write) || !reached(read_back), "{ops:?}\n{}", r.out);
     }
-    let writes = [UNMARK, TOLD].into_iter().filter(|op| reached(*op)).count();
+    let writes = [mark, TOLD].into_iter().filter(|op| reached(*op)).count();
     assert_eq!(
         said("WARN: a write on #7 may have been posted"),
         writes,

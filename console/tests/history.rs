@@ -797,9 +797,6 @@ fn a_site_that_is_down_ends_the_whole_command_at_zero_with_one_line() {
     // install leaves in the home's libexec. The socket folder under it
     // holds no host, and the command is run once into it.
     fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
-    // The stub is no longer claimed, as every served case does: with it on,
-    // the callers stay on the gh of their PATH and no site stands at all.
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     let socks = w.home.join("socks");
     fs::create_dir_all(&socks).unwrap();
     w.env(

@@ -8,8 +8,9 @@
 # This script is what a person runs first. It downloads the newest release (or
 # the one --version names), checks the tarball against its .sha256 and its
 # minisign signature with the key written below, never one from the download,
-# extracts that release's installer from the checked tarball alone, and runs
-# it with --from. Nothing from the download runs before both checks pass.
+# holds the signature to that release and that file, extracts that release's
+# installer from the checked tarball alone, and runs it with --from. Nothing
+# from the download runs before these checks pass.
 # Every step lives in main and only the last line calls it, so a download cut
 # short runs no part of the script.
 #
@@ -29,6 +30,9 @@
 #       root.
 set -eu
 
+# Where releases are read. Every request below takes https alone, a redirect
+# included.
+github=https://github.com
 repo=tehas-app/tehas-factory
 version=""
 user=""
@@ -128,26 +132,39 @@ main() {
   if [ -z "$version" ]; then
     # The latest release's page redirects to its tag. https only, here and
     # in every download below: no redirect leaves the protocol.
-    url=$(curl -fsSLI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
+    url=$(curl -fsSLI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "$github/$repo/releases/latest") ||
       die "could not ask GitHub for the newest release of $repo"
     version=${url##*/}
     printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "$repo has no release to install"
   fi
-  tarball=tehas-$version-linux-$arch.tar.gz
+  # A release through 2.2 is taken by its older name, which each of them has:
+  # the files go to the installer of that very release, and those published in
+  # 2.2 know the older name alone. From 2.3 on a release has the new name alone.
+  case $version in
+    v0.* | v1.* | v2.0.* | v2.1.* | v2.2.*) word=tehas ;;
+    *) word=tehas-factory ;;
+  esac
+  top=$word-$version
+  tarball=$top-linux-$arch.tar.gz
+  comment="$word $version $tarball"
 
   work=$(mktemp -d "${TMPDIR:-/tmp}/tehas-get.XXXXXX")
   trap 'rm -rf "$work"' EXIT
   trap 'rm -rf "$work"; exit 1' INT TERM
 
   for f in "$tarball" "$tarball.sha256" "$tarball.minisig"; do
-    curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$f" "https://github.com/$repo/releases/download/$version/$f" || die "could not download $f"
+    curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$f" "$github/$repo/releases/download/$version/$f" || die "could not download $f"
   done
 
   [ "$(awk '{print $2}' "$work/$tarball.sha256")" = "$tarball" ] || die "$tarball.sha256 does not name $tarball"
   (cd "$work" && sha256sum -c --status "$tarball.sha256") || die "$tarball does not match its .sha256"
   printf '%s\n' "$pubkey" >"$work/minisign.pub"
-  minisign -q -V -p "$work/minisign.pub" -m "$work/$tarball" -x "$work/$tarball.minisig" >/dev/null 2>&1 ||
+  # -Q prints the trusted comment, once the signature holds: a file the key
+  # signed as another file or for another version is refused.
+  said=$(minisign -Q -V -p "$work/minisign.pub" -m "$work/$tarball" -x "$work/$tarball.minisig" </dev/null 2>/dev/null) ||
     die "$tarball is not signed by the tehas release key"
+  [ "$said" = "$comment" ] ||
+    die "the signature of $tarball is of another file or another version: it does not say $comment"
   say "$tarball matches its .sha256 and its signature"
 
   # The installer, from the checked tarball only. The listing of a tar is
@@ -155,7 +172,7 @@ main() {
   # space. What stands is the extracted path itself, --no-same-owner and
   # links kept as they are, refused unless it ends a regular file and not a
   # link a later member of the same name left behind.
-  member=tehas-$version/host/release/install
+  member=$top/host/release/install
   mkdir "$work/tree"
   tar -xzf "$work/$tarball" -C "$work/tree" --no-same-owner "$member" ||
     die "could not unpack the installer from $tarball"

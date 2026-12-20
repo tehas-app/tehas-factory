@@ -40,9 +40,10 @@
 #
 # The ledger (.tehas/riphub-live-ledger.tsv) is one row per port method a core calls, the
 # methods of the site interface as the adapter host (api/adapter/adapter.wit) stands on this
-# branch: a method name and the day it was first served live, empty until it has been. A step
-# that served marks the day on its methods; a method the ledger does not hold is left out,
-# never appended: the rows are the gate's own, not the run's. The rows of the calls that only
+# branch: a method name and the day it was first served live, empty until it has been. Only
+# a good line of a run's record marks the day on its method's row; a step that served marks
+# nothing under its own name. A method the record names that the ledger does not hold is
+# left out, never appended: the rows are the gate's own, not the run's. The rows of the calls that only
 # the industry makes live in .tehas/riphub-live-ledger-industry.tsv, dated by the industry's
 # own proof run, never by this script.
 #
@@ -159,12 +160,12 @@ mkdir -p "$work" || exit 64
 day_now() { date -u +%F; }
 
 overall=0
-# report <n> <name> <served|refused> <reason> [methods...]
+# report <n> <name> <served|refused> <reason>
 # Prints the step's status line and appends it to the run's record. A
-# served step marks the day on the methods it named, when a ledger is set.
+# served step prints its own day on the line and marks nothing else: only
+# read_record dates a ledger row, from the method's own good line.
 report() {
-  local n=$1 name=$2 status=$3 reason=$4 marker=0 line m day=
-  shift 4
+  local n=$1 name=$2 status=$3 reason=$4 marker=0 line day=
   read_record
   [ "$status" = refused ] && marker=1
   line="live-run: step $n $name status=$status marker=$marker"
@@ -179,13 +180,7 @@ report() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$(day_now)" "$n" "$name" "$status" "$reason" >>"$work/status.tsv"
   if [ "$marker" = 1 ]; then
     overall=1
-    return 0
   fi
-  # The methods this step served, if any were passed. One day, stamped
-  # once per step: every method this step served shares its first day.
-  for m in "$@"; do
-    mark_ledger "$m" "$day"
-  done
 }
 
 # mark_ledger <method> <day>: fill the day on the method's row. A method
@@ -209,21 +204,38 @@ mark_ledger() {
   fi
 }
 
-# read_record: the file and its turn. A good line dates its method's row
-# with its own day; the rest mark nothing.
+# Calls whose record says ok even when they failed, since they answer an empty text then: only a
+# proof of what was seen on the page dates their rows, never a line of the record.
+seen_rows="code-host.cite code-host.link tickets.link site.mark-name site.page"
+
+# read_record: the files and their turns. The earliest good line of a method dates its row. A good
+# line ended ok and sent a request; the calls that send none by nature need no request. Two calls
+# have another name on the socket than in the ledger.
 read_record() {
   [ -n "$record" ] || return 0
-  local f time port method _caller outcome rest day
+  local f row time day files=()
   for f in "$record" "$record.1" "$ad_record" "$ad_record.1"; do
-    [ -r "$f" ] || continue
-    while IFS=$'\t' read -r time port method _caller outcome rest; do
-      day=
-      if [ "$outcome" = ok ]; then
-        day=$(date -u -d "@$time" +%F 2>/dev/null) || continue
-      fi
-      mark_ledger "$port.$method" "$day"
-    done <"$f"
+    [ -r "$f" ] && files+=("$f")
   done
+  [ "${#files[@]}" != 0 ] || return 0
+  while IFS=$'\t' read -r row time; do
+    day=$(date -u -d "@$time" +%F 2>/dev/null) || continue
+    mark_ledger "$row" "$day"
+  done < <(awk -F'\t' -v seen=" $seen_rows " '
+    BEGIN { wire["site.read-names"] = "site.names-in"; wire["site.read-page"] = "site.page" }
+    $5 != "ok" || $1 !~ /^[0-9]+$/ { next }
+    { row = $2 "." $3; if (row in wire) row = wire[row] }
+    index(seen, " " row " ") { next }
+    $6 + 0 < 1 && $3 != "open" && row !~ /^site\.(configure-instance|realms|names-in)$/ { next }
+    !(row in first) || $1 + 0 < first[row] { first[row] = $1 + 0 }
+    END { for (row in first) printf "%s\t%d\n", row, first[row] }' "${files[@]}")
+}
+
+# undated: the rows that still have no day, by name, so that none stays empty without a word.
+undated() {
+  [ -n "$ledger" ] || return 0
+  awk -F'\t' -v seen=" $seen_rows " 'NR > 1 && $1 != "" && $2 == "" {
+    print "live-run: no day: " $1 (index(seen, " " $1 " ") ? " (wants a proof of what was seen on the page)" : "") }' "$ledger"
 }
 
 # unit_record_watch: the adapter host is a system unit of its own user,
@@ -316,7 +328,7 @@ step2_setup_wizard() {
   # The wizard reads its prompts from the operator's tty; the proof seat
   # sits at it while this runs.
   if run_as "$home" "$tehas_home/bin/tehas" setup; then
-    report 2 setup-wizard served "" site.configure-instance
+    report 2 setup-wizard served ""
   else
     report 2 setup-wizard refused "tehas setup did not finish"
   fi
@@ -333,7 +345,7 @@ step3_sign_in() {
   # The installed program's own signed-in read of the product: this is the
   # script's only way to the code host, and it goes through the console.
   if run_as "$home" "$tehas_home/bin/tehas" check-product; then
-    report 3 sign-in served "" identity.me identity.account-by-login identity.standing
+    report 3 sign-in served ""
   else
     report 3 sign-in refused "the installed program could not read the product signed in (the credential port is not in yet at the alpha stage)"
   fi
@@ -350,19 +362,15 @@ step4_full_chain() {
   # The label and the merge belong to the proof seat's hands and to the
   # person who reviews the pull request. The step proves the chain's
   # reads serve through the plugin: the queue, the board and the change
-  # the cycle opens, all through the installed programs. Only reads are
-  # stamped: the command this step runs writes nothing, so the write
-  # methods keep their empty day here. They earn it in a later phase,
-  # the day a step genuinely runs the installed programs' own write
-  # commands for the chain.
+  # the cycle opens, all through the installed programs. A method earns
+  # its day from its own ok line in the run's record, so the write
+  # methods keep their empty day until the day one of their calls
+  # answers ok.
   if ! run_as "$home" "$tehas_home/bin/tehas" status --json >"$work/status.json"; then
     report 4 full-chain refused "the console reported no queue through the plugin"
     return
   fi
-  report 4 full-chain served "" \
-    tickets.list tickets.ticket tickets.notes tickets.history tickets.delta \
-    board.open-work board.open-changes board.work-item \
-    code-host.facts code-host.changes code-host.change code-host.branch-checks code-host.remote
+  report 4 full-chain served ""
 }
 
 step4_full_chain
@@ -382,9 +390,9 @@ step6_update() {
     return
   fi
   if run_as "$home" "$tehas_home/bin/tehas" update; then
-    # What an update reads of its own accord: the newest releases and
-    # their files, the public reads of the code host the plugin answers.
-    report 6 update served "" code-host.releases code-host.latest-release code-host.download
+    # What an update reads of its own accord dates its own rows from
+    # the record: the newest releases, their files, the public reads.
+    report 6 update served ""
   else
     report 6 update refused "tehas update failed as $host_user"
   fi
@@ -403,8 +411,8 @@ step7_upgrade_21() {
     return
   }
   if run_as "$home" "$upgrade_dir/bin/tehas" update; then
-    # The same public reads bring a 2.1 host up to the release under test.
-    report 7 upgrade-from-2.1 served "" code-host.download
+    # The program of 2.1 keeps no record, so this step dates no row.
+    report 7 upgrade-from-2.1 served ""
   else
     report 7 upgrade-from-2.1 refused "the 2.1 install could not update to the release under test"
   fi
@@ -443,6 +451,7 @@ for f in "$record" "$ad_record"; do
   [ -r "$f" ] || { echo "riphub-live-run: the run refuses: the named record $f is not there to be read" >&2; overall=1; }
 done
 
+undated
 refused=$(awk -F'\t' '$4 == "refused"' "$work/status.tsv" | wc -l)
 echo "live-run: $refused step(s) refused of 8, record at $work/status.tsv"
 exit "$overall"

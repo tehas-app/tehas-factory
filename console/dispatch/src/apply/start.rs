@@ -120,11 +120,10 @@ pub struct Host {
 /// them: how long it has to end, and how long it then has after TERM before
 /// it is killed. The poll holds `state/dispatch.lock` while it runs a host
 /// command, and the commands bound themselves only one call at a time -
-/// `console tidy run` each gh by `TEHAS_TIDY_WAIT`, `tehasbot health` each call of
-/// the store by `tehas_store_bound` - so the poll bounds the whole run. The
-/// bound is the status's, and not a short one: a health file the poll cut off
-/// at two seconds is a worse report than one written late, which is what the
-/// bash did with a bound of nothing at all.
+/// `tehasbot health` each call of the store by `tehas_store_bound` - so the
+/// poll bounds the whole run. The bound is the status's, and not a short one: a
+/// health file the poll cut off at two seconds is a worse report than one
+/// written late, which is what the bash did with a bound of nothing at all.
 struct Term {
     bound: Duration,
     grace: Duration,
