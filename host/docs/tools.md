@@ -241,6 +241,11 @@ the check out in silence (see [What a poll costs](/operating#what-a-poll-costs))
 | `PI_ENSEMBLE_REVIEW_THRESHOLD`  | unset                                    | Optional. The code-review severity that blocks a change in a cycle: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`. Read by pi-rukas, not by tehas, and it wins over the severity the product's doctrine (`AGENTS.md` or `CLAUDE.md`) states. Unset, or anything other than those four words: pi-rukas ignores it and uses the severity that doctrine states, and when it states none pi-rukas's default: MEDIUM up to v0.14.49, HIGH from v0.14.50. tehas does not check this value and does not stop with 78 over it. A `CRITICAL` finding blocks whatever this says |
 | `PI_ENSEMBLE_IMAGE`             | `tehas/pi-rukas:uid<uid>`                | The sandbox image. Only its tag is the instance's to change: `sandbox/build.sh` tags what it builds under the default repository, and `tehasbot clean` takes the dated tags of that name, so a setting with another repository leaves the build's dated tags uncleaned |
 
+2.2 also reads three old names until 2.3, with the same notice as the two in
+the table: `TEHAS_GITHUB_APP_KEY` as `TEHAS_ADAPTER_APP_KEY`,
+`TEHAS_GITHUB_API` as `TEHAS_ADAPTER_API` and `TEHAS_GITHUB_WRITES_LOG` as
+`TEHAS_ADAPTER_WRITES_LOG`. An instance needs none of the three.
+
 A line named `PI_ENSEMBLE_*` reaches a cycle's container as it is, except for
 the names tehas owns. The same line reaches a planning session and a `tehas dev`
 session.
