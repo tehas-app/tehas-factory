@@ -242,7 +242,9 @@ pub fn outcome(
                 json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
             ];
             let tick = if refine {
-                refine_filing(&spec, &mut options)
+                let (words, tick) = filing_answers(&spec);
+                options.extend(words.iter().map(|(l, d)| json!({"label": l, "description": d})));
+                tick
             } else {
                 // `clear` tells the dispatcher to write the draft onto the
                 // issue without another tick, so it is said only of a draft
@@ -281,20 +283,38 @@ pub fn outcome(
     Ok(document(session, &text, &question, &filed, more))
 }
 
-/// The two filing answers of a refine draft's offer, put after the update:
-/// the plain filing always, and the one that closes when the plan says
-/// nothing of later parts. A plan that says nothing of later parts cannot
-/// answer whether the original has anything left: the person says it with
-/// this answer, which closes the original with the filing. The question
-/// lists it after the end of the session (q_render), so the end keeps its
-/// number. The words of the question that match the answers.
-fn refine_filing(spec: &str, options: &mut Vec<Value>) -> &'static str {
-    options.push(json!({"label": "File as a new issue", "description": "file the plan above as one new issue"}));
+/// The filing answers of a refine draft's offer, put after the update: the
+/// plain filing always, and the one that closes when the plan says nothing
+/// of later parts. A plan that says nothing of later parts cannot answer
+/// whether the original has anything left: the person says it with this
+/// answer, which closes the original with the filing. The question lists it
+/// after the end of the session (q_render), so the end keeps its number.
+/// Each answer's label and description, and the words of the question that
+/// match them. No function's signature of this file names `Value`: the
+/// untyped-signatures ceiling of R4.
+fn filing_answers(spec: &str) -> (&'static [(&'static str, &'static str)], &'static str) {
     if later_parts(spec).is_none() {
-        options.push(json!({"label": FILE_AND_CLOSE, "description": "file the plan above as one new issue and close this issue"}));
-        DRAFTED_REFINE_CLOSE
+        (
+            &[
+                (
+                    "File as a new issue",
+                    "file the plan above as one new issue",
+                ),
+                (
+                    FILE_AND_CLOSE,
+                    "file the plan above as one new issue and close this issue",
+                ),
+            ],
+            DRAFTED_REFINE_CLOSE,
+        )
     } else {
-        DRAFTED_REFINE
+        (
+            &[(
+                "File as a new issue",
+                "file the plan above as one new issue",
+            )],
+            DRAFTED_REFINE,
+        )
     }
 }
 
@@ -319,7 +339,12 @@ pub fn reoffer(session: &str, keep: &Path) -> Result<String, String> {
     let mut options = vec![
         json!({"label": tehas_core::plan::UPDATE, "description": "make the plan above the text of this issue"}),
     ];
-    let tick = refine_filing(spec, &mut options);
+    let (words, tick) = filing_answers(spec);
+    options.extend(
+        words
+            .iter()
+            .map(|(l, d)| json!({"label": l, "description": d})),
+    );
     let text = format!(
         "The earlier answer to file the plan did not reach the site, and the look found no issue filed under its title: the plan stands unfiled. Answer again to file it.\n\n### {title}\n\n{body}"
     );
