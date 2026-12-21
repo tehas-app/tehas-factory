@@ -4,6 +4,8 @@
 pub mod access;
 pub mod accounts;
 #[cfg(feature = "mask")]
+pub mod adapter_fails;
+#[cfg(feature = "mask")]
 pub mod approval;
 pub mod attach_env;
 pub mod blockers;
@@ -27,8 +29,6 @@ pub mod file;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
-#[cfg(feature = "mask")]
-pub mod adapter_fails;
 #[cfg(any(feature = "fuzzing", test))]
 #[doc(hidden)]
 pub mod fuzz;
