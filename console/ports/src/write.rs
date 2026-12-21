@@ -209,6 +209,27 @@ pub enum Write {
         /// How it merges.
         how: MergeHow,
     },
+    /// Make a change a draft, or ready for review.
+    SetDraft {
+        /// The change.
+        no: ChangeNo,
+        /// True for a draft.
+        draft: bool,
+    },
+    /// Merge a change, if its head is still `head`, with the subject of
+    /// the commit it makes and the drop of its branch after.
+    MergeAs {
+        /// The change.
+        no: ChangeNo,
+        /// The head it must still be at.
+        head: CommitId,
+        /// How it merges.
+        how: MergeHow,
+        /// The subject of the commit the merge makes, if given.
+        subject: Option<String>,
+        /// Delete the change's branch after the merge.
+        drop_head: bool,
+    },
     /// Commit files on a branch and open a change for them.
     Propose(Proposal),
     /// Tag a commit.
@@ -336,6 +357,10 @@ pub enum WriteKind {
     CloseChange,
     /// A change merged.
     Merge,
+    /// A change made a draft or ready.
+    SetDraft,
+    /// A change merged with a subject or its branch dropped.
+    MergeAs,
     /// Files proposed as a change.
     Propose,
     /// A commit tagged.
@@ -376,6 +401,8 @@ impl Write {
             Write::CommentChange { .. } => WriteKind::CommentChange,
             Write::CloseChange { .. } => WriteKind::CloseChange,
             Write::Merge { .. } => WriteKind::Merge,
+            Write::SetDraft { .. } => WriteKind::SetDraft,
+            Write::MergeAs { .. } => WriteKind::MergeAs,
             Write::Propose(_) => WriteKind::Propose,
             Write::Tag { .. } => WriteKind::Tag,
             Write::Unknown => WriteKind::Unknown,
@@ -528,6 +555,14 @@ impl Writes for Writer {
                 .map(Receipt::Comment),
             Write::CloseChange { no } => done(c.close_change(*no)),
             Write::Merge { no, head, how } => done(c.merge(*no, head, *how)),
+            Write::SetDraft { no, draft } => done(c.set_draft(*no, *draft)),
+            Write::MergeAs {
+                no,
+                head,
+                how,
+                subject,
+                drop_head,
+            } => done(c.merge_as(*no, head, *how, subject.as_deref(), *drop_head)),
             Write::Propose(p) => match c.propose(p, files) {
                 Ok(proposed) => Ok(Receipt::Proposed(proposed)),
                 Err(applied) => Err(applied
