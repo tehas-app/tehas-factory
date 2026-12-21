@@ -25,16 +25,16 @@ exit 78, since the shell that sources the file would read it otherwise.
 | --- | --- |
 | `--repo <owner/name>` | The product repository |
 | `--labelers "<a> <b>"` | The logins whose labels count, written to `TEHAS_ALLOWED_LABELERS`. Never the bot |
-| `--new-app` | Make the [GitHub App](/adapter-app) the factory acts as (below) |
+| `--new-app` | Make [the adapter's app](/adapter-app) the factory acts as (below) |
 | `--app-owner <login>` | The organisation or user that owns the new app. Without it, the repository's owner |
 | `--app-name <name>` | The new app's name, up to 34 characters. Without it, `<repository>-factory` |
-| `--app-id <id>`, `--app-key-file <file>` | A GitHub App you have, in place of `--new-app`: its ID and its private key. Both or neither, and not with `--new-app`, else exit 64 |
+| `--app-id <id>`, `--app-key-file <file>` | An app you have, in place of `--new-app`: its ID and its private key. Both or neither, and not with `--new-app`, else exit 64 |
 | `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. They are written to `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`. Both or neither, and not with `--new-app`, else exit 64 |
 | `--endpoint <url>` | The OpenAI-compatible model endpoint, with its `/v1`. Its models are read from `<url>/models` |
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
-| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them and takes out of `instance.env` the three companion lines an earlier upstream run left, saying each one as it goes; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the GitHub App step: it asks no App question, makes no App, writes no `TEHAS_ADAPTER_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before. The path through an adapter upstream is still being built, does no work in this release, and a factory that has to work names no upstream |
+| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them and takes out of `instance.env` the three companion lines an earlier upstream run left, saying each one as it goes; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the step of the adapter's app: it asks no App question, makes no App, writes no `TEHAS_ADAPTER_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before. The path through an adapter upstream is still being built, does no work in this release, and a factory that has to work names no upstream |
 | `--upstream-spki "<pin>[ <pin>]"` | One or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space. Written to `TEHAS_ADAPTER_UPSTREAM_SPKI` double quoted, held to the setting's rule |
 | `--upstream-cert <path>` | The absolute path of the client certificate the adapter host presents to the upstream. Written to `TEHAS_ADAPTER_UPSTREAM_CERT`. The path is checked by the setting's rule and the file is never opened: root owns it and setup runs as the person |
 | `--upstream-cert-key <path>` | The absolute path of that certificate's key. Written to `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, checked as a path and never opened like the certificate |
@@ -69,7 +69,7 @@ and the run says the options are not used. The bot's login is then the
 ([adapter-upstream](/contract#adapter-upstream)). With `--new-app` on the app path,
 after the endpoint check:
 
-- It asks GitHub whether the owner is an organisation (`GET /users/<owner>`)
+- It asks the adapter whether the owner is an organisation (`GET /users/<owner>`)
   and builds the app's manifest: Contents, Issues and Pull requests write;
   Metadata, Actions, Checks and Commit statuses read; no workflows, no events,
   the webhook off; private.
@@ -85,8 +85,8 @@ after the endpoint check:
   hex digits); one with another state or none is refused with 78.
 - It hands the code to the adapter host's credential port, and the component
   sends it to `POST /app-manifests/<code>/conversions` (no authentication).
-  A code lasts an hour and works once. The waiting listing of the
-  installations after the making still goes to GitHub with curl. The answer's key is written to
+  A code lasts an hour and works once. The wait for the installation after
+  the making asks the adapter host's credential port too. The answer's key is written to
   `~/.config/tehas/adapter-app.pem` (a new file, mode 600) and the app's ID to
   `instance.env` as `TEHAS_ADAPTER_APP_ID` in the same step, and the page is
   removed. The answer's client id and client secret go to
@@ -129,7 +129,7 @@ In order, stopping at the first step that fails:
    app's login goes to `~/tehas/state/github/login`, so the first poll knows
    the bot. From here the factory's git acts as the app through `tehasbot
    git-credential`, which reads the app from these files
-   ([GitHub App identity](/adapter-app)). tehas puts no `gh` on `PATH`.
+   ([the adapter's app](/adapter-app)). tehas puts no `gh` on `PATH`.
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
    unless git already has a name or an email, which it keeps. The factory's
@@ -185,7 +185,7 @@ In order, stopping at the first step that fails:
    handles, the remote the code host gives for a push, the console's
    ticket writes, and the writes and the push remote a program makes
    through the adapter host. So a name that has moved to another
-   repository writes nothing, and a write whose check GitHub cannot
+   repository writes nothing, and a write whose check the adapter cannot
    answer is refused too; every write of a pinned site is refused while
    the state store cannot say what the id on record is, and the run
    says why on standard error. An id not on record pins nothing. The
@@ -207,7 +207,7 @@ second app is made and an image that is
 there is not rebuilt unless its recipe changed, and the id already on record
 stands. A
 setting that is there and differs is never replaced without `--force`. The run
-names each one and stops with 78 before it calls GitHub or the endpoint and
+names each one and stops with 78 before it calls the adapter or the endpoint and
 before it writes anything.
 
 An instance set up before the id was recorded has none until its next

@@ -15,7 +15,7 @@ aliases through 1.x: `tehasbot refresh` is
 [tehas refresh](/tools-adapter#tehas-refresh), and `tehasbot github-token --check`
 is [tehas adapter check](/tools-adapter#tehas-adapter-check). `tehasbot
 github-writes` is refused with exit 1: its command left with the built in
-GitHub code ([the commands page](/tools-adapter#tehas-github-writes)).
+code that called the code host itself ([the commands page](/tools-adapter#tehas-github-writes)).
 
 ```
 tehasbot dispatch             # one poll; what tehas-dispatch.timer runs
@@ -26,7 +26,7 @@ tehasbot preview              # keep the previews; what tehas-preview.timer runs
 tehasbot preview --sweep      # the second check; what tehas-preview-sweep.timer runs
 tehasbot refresh --pr N       # tehas refresh --pr N, by its old name
 tehasbot clean                # remove what the host can make again; what tehas-clean.timer runs
-tehasbot adapter-token         # the GitHub App's token for the product repository only; what the host's git asks through its helper
+tehasbot adapter-token         # the adapter's app's token for the product repository only; what the host's git asks through its helper
 tehasbot adapter-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot adapter-token --session [--check]  # the same body, for a planning turn or a manual session
 tehasbot adapter-token --read [--check]  # the plugin gate's reads: the product repository, read only
@@ -108,8 +108,8 @@ and the branch `feature/issue-<issue>-*` in it.
 It makes a repository of its own beside the workspace, fetches the
 workspace's branches into it with `git fetch <workspace>`, rebases the
 branch's commits onto the remote's `<branch>` there, pushes them to a new
-branch `finish/issue-<issue>` of `https://github.com/<owner/name>` with no
-force, and opens the draft with `gh pr create --draft`. It prints the URL. No
+branch `finish/issue-<issue>` of the remote the code host names for a push, with no
+force, and opens the draft through the code host port. It prints the URL. No
 git command runs in the workspace: the cycle's container wrote it, git
 configuration included, so nothing that configuration names (a hook, a
 filter, a signing program, a credential helper, a remote) is used. Whether
@@ -134,12 +134,12 @@ before it calls this.
 
 When `TEHAS_ALLOWED_LABELERS` names no account it exits 78, a missing
 setting, with `tehas-cycle: finish: #<issue>: TEHAS_ALLOWED_LABELERS names no
-account` on standard error. It says so before it asks GitHub anything, and
+account` on standard error. It says so before it asks the adapter anything, and
 `TEHAS_MILLWRIGHT_LOGIN` alone does not count. It reads the recorded user ids
 from `state/account-ids` under `--home`, never from `TEHAS_HOME`. Its own
 check and its list of open pull requests both use these ids. When that file
 cannot be read it also exits 78, with the file's line on standard error,
-before it asks GitHub anything. A readable file under `TEHAS_HOME` does not
+before it asks the adapter anything. A readable file under `TEHAS_HOME` does not
 stand in for it.
 
 It refuses with one line on standard error and exit 1, and changes nothing,
@@ -219,16 +219,16 @@ and stay for a person. `tehas export` reads `~/.pi/agent/ensemble-runs/issue-
 <issue>`, so an export made after the sweep has no transcripts of that issue.
 A
 stopped unit stops the container and is reported as a cycle that ended without
-a pull request. The report of a stopped cycle tries each call to GitHub once,
+a pull request. The report of a stopped cycle tries each call to the adapter once,
 cuts it after 20 seconds and does not refresh the status, so it ends within
 the unit's `TimeoutStopSec`. A hangup is taken as a stop too. It checks no authorisation:
 the dispatcher did that before it started the unit. It does check the number:
 once it holds its lock it starts its record in the state store, then asks
-GitHub what the number is before a label is changed, a comment is posted or a
+the adapter what the number is before a label is changed, a comment is posted or a
 container starts, tried three times like its other calls, each try cut after
 29 seconds, and refuses a closed
 issue and a pull request (exit 65) with one line in the log, ending its record
-as refused. A number GitHub could not answer for at all is refused the same
+as refused. A number the adapter could not answer for at all is refused the same
 way, with a line that says that. Because the start was on record first, the
 poll that started the unit takes such a cycle as one that came up: the issue
 keeps `tehas:running`, and the next poll clears it in silence.
@@ -277,8 +277,8 @@ issue, and stopped on the cap `awaiting-human-merge`: only the merge is left to
 a person. Even then it is not given when a stable `cap-hit` line of the
 cycle's progress ended the review on `round-cap` and sent it on to `ci` (the
 review ran out of rounds with findings open), when the progress cannot be
-read, or when the issue carries `needs-human-attention` at the end, as GitHub
-answers, or GitHub does not answer. Any other end with a pull request open gets
+read, or when the issue carries `needs-human-attention` at the end, as the adapter
+answers, or the adapter does not answer. Any other end with a pull request open gets
 `needs-human-attention` only, and the comment names the cap and the pull
 request. The cap is the result's `cap`, from the vocabulary pi-rukas publishes
 in `--capabilities`.
@@ -311,7 +311,7 @@ label the closed issue `tehas:shipped`. One that a person closed without
 merging gets `needs-human-attention` and a plain comment that says so, without
 the retry choices: to try again, apply `tehas:ready`.
 
-What the result says is checked against GitHub. A pull request counts as the
+What the result says is checked against the adapter. A pull request counts as the
 cycle's only when the bot opened it on the branch the result names and it
 names the issue: its head is
 `feature/issue-<n>-...`, as pi-rukas names a branch, or its body closes `#<n>`
@@ -340,14 +340,14 @@ comment names that exit, because `tehas work` exits 2 for a runner that died
 however it died and 137 only for a container it saw killed.
 
 When those steps reach `commit-pr`, the step name right after the last of them
-is the branch pi-rukas pushed, and GitHub is asked for the bot's pull request of
+is the branch pi-rukas pushed, and the adapter is asked for the bot's pull request of
 that branch. The last, because a run that pushed twice (a retry round, or a
 refresh that pushes to the same pull request) ends on its last push, and that is
-the branch GitHub holds.
+the branch the code host holds.
 Only a name of this issue's own branch, `feature/issue-<issue>-...`, is asked
-about: a step of any other shape is a step and not a branch, and asks GitHub
-nothing. GitHub decides whether one exists; a line of a log only says which
-branch to ask about, so no log can report a pull request GitHub does not list.
+about: a step of any other shape is a step and not a branch, and asks the adapter
+nothing. The adapter decides whether one exists; a line of a log only says which
+branch to ask about, so no log can report a pull request the adapter does not list.
 With one found the cycle is reported as a handoff whose review did not finish:
 `needs-human-attention`, the pull request named, and no box for a clean retry,
 which would redo what the open pull request already holds. With none found, or
@@ -357,13 +357,13 @@ result: that result names its step and its branch, and the two are not mixed.
 
 The label change that ends a cycle is tried three times, five seconds apart,
 and so are the cycle's comment on the issue and the search for the pull
-request. If GitHub still refuses the label change, the log says
+request. If the adapter still refuses the label change, the log says
 `WARN: label change on #N failed`, the cycle's comment says that the label
 could not be changed, and the issue stays `tehas:running` until the next poll
-of [tehas dispatch](/tools-dispatch#tehas-dispatch) finds it. A comment GitHub still refuses
+of [tehas dispatch](/tools-dispatch#tehas-dispatch) finds it. A comment the adapter still refuses
 after three tries is one line `WARN: comment on #N failed` in the log, and the
 cycle is reported as far as it could be. A search for the pull request that
-GitHub refuses three times is not taken for a cycle
+the adapter refuses three times is not taken for a cycle
 that left none: the issue is parked with a comment that says the pull request
 could not be looked up and names the branch, and the branch stays on the
 cycle's record in the state store until the issue's next cycle starts. The
@@ -419,6 +419,6 @@ call.
 | 0    | The cycle ran and was reported, whatever its outcome |
 | 3    | A cycle for this issue is already running            |
 | 64   | The argument is not an issue number                  |
-| 65   | The number is not work the factory takes: a pull request, a closed issue, or an answer GitHub could not give after three tries. Nothing was changed and no container started. The cycle still claimed its place, so a poll that started it does not report a failed start |
+| 65   | The number is not work the factory takes: a pull request, a closed issue, or an answer the adapter could not give after three tries. Nothing was changed and no container started. The cycle still claimed its place, so a poll that started it does not report a failed start |
 | 70   | The state store did not take the cycle's end after five tries. The cycle reported what it could and its record stays open, which the issue's next start replaces. The `ERROR:` line names every argument of the `cycle-end` it tried |
 | 78   | The instance settings are invalid                    |

@@ -37,8 +37,8 @@ this one**, runs no container: the host files
 the plan exactly as the question showed it, title and text byte for byte,
 mentions disarmed as there, as the factory's account, through the adapter
 host's operator where that host is installed and on, and where its socket
-directory cannot be settled the plan refuses as `tehas start` does and runs
-no gh. A plan the comment cut
+directory cannot be settled the plan refuses as `tehas start` does and files
+nothing. A plan the comment cut
 is not filed. The
 planner's container holds a token that reads issues alone, so it files
 nothing itself. A try that may have filed it leaves `filing` in the `--keep`
@@ -84,7 +84,7 @@ What the dispatcher writes of a plan goes through the console's mask
 (`tehas_core::mask`) first: the issue's new title and body, the comment that
 ends the session and the comment on an issue a refine replaced. Tokens,
 passwords, private addresses and the host's secret values are replaced, and
-the title is cut at 256 characters, the most GitHub takes. The sum a start is
+the title is cut at 256 characters, the most github.com takes. The sum a start is
 bound to is taken of the masked text, which is the text the issue holds.
 Any other answer runs `--answer`. The first
 turn runs `plan "<descriptor>" --start --context <brief>`, with
