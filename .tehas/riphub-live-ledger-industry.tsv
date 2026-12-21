@@ -15,8 +15,6 @@ ticket-writes.prepare-one
 ticket-writes.close	
 ticket-writes.file	
 ticket-writes.set-kind	
-ticket-writes.wait-on	
-ticket-writes.stop-waiting	
 ticket-writes.new-target	
 ticket-writes.edit-target	
 ticket-writes.set-target	
@@ -30,7 +28,6 @@ code-host.tags
 code-host.recent-tags	
 code-host.resolve-tag	
 code-host.release	
-code-host.archive	
 code-host-writes.take-reports	
 code-host-writes.close-change	
 code-host-writes.merge	
