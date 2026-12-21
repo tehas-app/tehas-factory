@@ -1,0 +1,15 @@
+{
+ "data": {
+  "repository": {
+   "databaseId": 1,
+   "issues": {
+    "totalCount": 0,
+    "pageInfo": {
+     "hasNextPage": false,
+     "endCursor": null
+    },
+    "nodes": []
+   }
+  }
+ }
+}

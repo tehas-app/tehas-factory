@@ -181,18 +181,34 @@ update, `--check` included, says `release: the repository tehas-app/tehas
 is now tehas-app/tehas-factory`: remove the line or name the new one. An
 update from the checkout says the same of its `origin`, as "From the
 checkout" says.
-The list and the download read GitHub's API without an account, so the
-repository has to be public.
+The list and the download ride the App's own token when the instance names
+`TEHAS_RELEASE_REPO` and the app is installed on that repository. Otherwise
+the reads go out as nobody, so a repository the app is not installed on has
+to be public. The token goes to GitHub's API host alone: a redirect to the
+store of the file does not carry it, it stands in no program argument, no
+log line and no file but the kept release token of mode 600, and a refused
+or expired token ends the read with its cause: when GitHub refuses the
+token the update does not try again as nobody and hide the reason
+(tehas-app/tehas-factory#5622). The token command says when the app is not
+installed on the repository, and then the read goes out as nobody. A token
+that cannot be had for any other cause, such as GitHub not reached, a key
+that cannot be read, another command holding the token's lock, or a token
+command that cannot be run, is said on a `tehas: warning:` line with the
+command's own words, and the read goes out as nobody once: a public
+repository still updates. `tehas status` reads the newest release the same
+way.
+Behind an industry the gateway mints a token for its own repository alone,
+so behind one the release repository has to be public.
 
-**Known issue.** tehas 2.2 cannot read releases from a private repository yet
-(tehas-app/tehas-factory#5622). An instance whose `TEHAS_RELEASE_REPO` names
-one cannot be updated from it. `tehas update`, with `--check` or `--to` too,
-then says `there is no public repository <owner/name>` and exits 1. GitHub
-gives the same answer for a private repository and for one that is not there,
-so the line names both and the update cannot say which it is. Nothing is
-changed: the version installed and the settings stand as they were. Take the
-line out of `instance.env` to update from tehas's own releases. With the line
-in place a host that runs 2.2 cannot go back with `--to` either.
+Where even the read as nobody finds nothing, the name is wrong or the
+repository is private, and GitHub answers the same for both; `tehas update`
+then exits 1 and names the cures: install the app on the repository, make
+it public, or take the line out of `instance.env` and update from tehas's
+own releases. Where the token could not be had for another cause, it names
+that cause again in place of the app's absence: put that right, make the
+repository public, or take the line out. Nothing is changed: the version installed and the settings
+stand as they were. The sha256 and the signature are checked the same on
+every road.
 
 A failure of GitHub's fails the update as it is.
 The list reads every release, and each of the three files is
@@ -302,6 +318,35 @@ it is now: then it is not put back, and the build `install.sh` owes runs. The ve
 `current` names and the two switched to before it stay in `~/tehas/versions`,
 in the order `~/tehas/state/release-history` records; older ones are removed
 with their image tags.
+
+A release from 2.2 on that does not carry the adapter component it pins, its
+tables or its kit is refused with 78 before `current` moves, and by its
+`install.sh` before the first copy (the first update from 2.1, and a release
+whose own console cannot say what it carries, move `current` and put it back), with the missing part and what to do named;
+a checkout, and a version before 2.2 that `--to` goes back to, are not held to
+this. `--to` a version before 2.2 is refused with 78, with nothing changed,
+where `instance.env` names an upstream: the industry of that factory takes it
+back, in three steps:
+
+1. On the industry's host, take `adapter_client_cert` and `adapter_client_key`
+   out of `factories/<project>/factory.toml` and commit that, then run
+   `industry factory upgrade <project> --tag <version>`. It gives the factory
+   its App key, runs this same update on it and stops.
+2. On the factory's machine, root runs the lines the refusal prints: they
+   clone root's copy, or fetch it, and run `bootstrap.sh plugins <user>
+   --upstream direct` of the version that runs, which takes the upstream's
+   credentials off the adapter host, then of the version gone back to (see
+   [Root runs its own copy](/bootstrap#root-runs-its-own-copy)). The older version installs nothing while root's unit names an
+   upstream that `instance.env` does not, and without `--upstream direct` the
+   unit keeps it. Then put back the copy of the state store that the stop
+   named (see [Backups and restore](/operating#backups-and-restore)).
+3. Commit the change of `factories/<project>/factory.toml` that the first run
+   left, which names the version: the command refuses a checkout with it
+   uncommitted. Then run the industry's command again.
+
+While the two settings are still there the command pushes the upstream's lines
+first, so it ends with the same 78 and leaves the factory drained. No industry
+takes a factory below v2.0.0.
 
 `~/tehas/state/update-hold` stops a plain `tehas update`. `--to` names its
 version and runs with the hold there.

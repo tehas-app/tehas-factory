@@ -20,11 +20,14 @@
 # and the typed client's walk of the row end to end, and beside the round
 # law of the standing pair, whose token rides both of its requests. The
 # laws of host::person_laws run beside them, each asked by name in the
-# filters and checked by name in the log. A law absent by name is named on
-# the error stream and falls the step (tehas-app/tehas-factory#5533,
-# tehas-app/tehas-factory#5243, tehas-app/tehas-industry#3100). The law of the
-# agent's write is an ignored one, so that no run without the staged release
-# calls it green; it is asked for here by name.
+# filters and checked by name in the log. So do the laws of a foreign node,
+# over the staged documents and over the staged component, and the law of a
+# limit, which a call answers with its time. A law absent by name is named
+# on the error stream and falls the step
+# (tehas-app/tehas-factory#5533, tehas-app/tehas-factory#5243,
+# tehas-app/tehas-industry#3100). The law of the agent's write is an ignored
+# one, so that no run without the staged release calls it green; it is asked
+# for here by name.
 set -u
 stage=${1:?usage: scripts/pinworld-laws.sh <staged release dir>}
 # The script stands among the tools of the head and names its own root,
@@ -103,6 +106,9 @@ for law in "$agent" \
   host::pinworld_laws::the_standing_call_goes_whole_under_the_factory_token \
   host::credential_laws::the_direct_path_still_answers_the_app_from_the_component \
   host::credential_laws::the_typed_client_walks_the_upstream_row_end_to_end \
+  host::answer_laws::the_published_documents_give_a_foreign_node_as_its_stub_alone \
+  host::plugin_laws_tests::the_published_component_lists_a_target_with_a_closer_of_another_repository \
+  host::plugin_laws_tests::the_published_component_reads_a_limit_with_its_time \
   "$person::the_added_part_goes_whole_under_the_person" \
   "$person::the_code_host_facts_go_whole_under_the_person" \
   "$person::the_filed_ticket_goes_whole_under_the_person" \
@@ -131,4 +137,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the five laws of the readers, the eight laws of the rig, the twenty laws of the person rule and the law of the agent's write ran green on the staged release"
+echo "the five laws of the readers, the eight laws of the rig, the two laws of a foreign node, the law of a limit, the twenty laws of the person rule and the law of the agent's write ran green on the staged release"

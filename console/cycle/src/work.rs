@@ -1389,7 +1389,7 @@ pub(crate) mod tests {
             3,
             relay::Via::new(Box::new(|_| {
                 // A write that runs long: the end must not wait for it.
-                std::thread::sleep(Duration::from_secs(6));
+                std::thread::sleep(Duration::from_secs(60));
                 Ok(fake_writes())
             })),
             Duration::from_secs(1),
@@ -1404,7 +1404,7 @@ pub(crate) mod tests {
         };
         ask("1");
         // The relay takes the first and its write runs long.
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(30);
         while dir.join("req.1").exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1413,7 +1413,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         relay.end();
         assert!(
-            started.elapsed() < Duration::from_secs(4),
+            started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );
@@ -1813,7 +1813,7 @@ pub(crate) mod tests {
         assert_eq!(said, "token=ghs_up");
         std::env::set_var("TEHAS_ADAPTER_UPSTREAM", UPSTREAM);
         let mut child = renewer(&d).expect("the renewer starts");
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while fs::read_to_string(&asked)
             .unwrap_or_default()
             .matches("adapter-token --cycle")

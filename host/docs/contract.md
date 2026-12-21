@@ -2817,7 +2817,7 @@ The update's plugins step asks each signing repository the release names for the
 | 0 | The check passed |
 | 1 | No token could be had, the app is not installed here on `TEHAS_REPO`, the installation lacks a permission the cycle needs, the store is under the site limit lock, or the adapter cannot run now; and `tehas github writes` and `tehasbot github-writes`, whose command left with the built in GitHub code: they answer exit 1 with the plain reason that the operator adapter makes the writes |
 | 64 | An argument it does not know |
-| 78 | Settings that are missing, malformed or name no app |
+| 78 | Settings that are missing, malformed or name no app; or the answers all passed while the instance owed the adapter host's unit, which the check named beside them (tehas-app/tehas-factory#5605) |
 
 ### tehas help
 

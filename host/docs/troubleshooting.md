@@ -90,6 +90,15 @@ cd ~/tehas/platform && ./install.sh --check
   stop a start: a folder that holds a good token answers, and when its name
   file is missing, as a folder of an older release leaves it, the mint
   completes it under its own lock without asking the network.
+- `the app is not installed on this project` or `the app is installed and may
+  not do this`, with an upstream named: the gateway refused the ask. For the
+  first, install the upstream's app on `TEHAS_REPO`. For the second, accept the
+  permissions the app asks for on that repository. `tehasbot adapter-token
+  --cycle` says the cause and what to do, and the adapter host's log names it
+  behind `mint:`, `app:` or `sign-in:`. The caller reads `this actor may not
+  do this`, not `the site could not be reached`: that line is kept for a fault
+  that may pass. After a refused mint the next ask waits one minute, and no
+  longer.
 - `tehas work: the sandbox image <image> is older than this host: it carries
   no /usr/local/bin/tehas-git-credential; build it with <home>/sandbox/build.sh,
   not starting a cycle` (planning turns say `not starting a turn`, a dev
@@ -758,7 +767,10 @@ two forms:
   under `target/` they are cargo's own build output and lock files, left by a
   gate that built Rust with the repository as its workspace root, sometimes by
   the driver's own earlier pass. The repository's `.gitignore` now ignores
-  `/target/` at the root, so these no longer count. Check the names in the cap
+  `/target/` at the root, so these no longer count. When the name is
+  `Cargo.lock`, the product is a Rust project that neither holds the file nor
+  ignores it: the gate's cargo writes it, and every cycle whose gate does stops
+  here. Commit the file, or add it to `.gitignore`. Check the names in the cap
   before you delete anything: dirt the gate did not make may be work. When the
   driver wrote no reason, the cycle's `err.txt` says so in one line naming the
   cap. (#248, #285.)
@@ -1270,6 +1282,19 @@ A line that starts `settings:` and exit 78 right after the fast-forward mean
 the new code asks for a setting the instance does not have. The checkout is
 at the new code and nothing was installed. Add the setting to `instance.env`
 and run `tehas update` again.
+
+With `TEHAS_ADAPTER_UPSTREAM` set, an update from 2.1 that a full disk or a
+power cut stopped between its copies is not finished by the next one: each run
+ends 78 with `no token was minted through the upstream`. The adapter host that
+runs is still 2.1's and cannot answer the new release. Put the new adapter in
+place by hand and restart its host, with the instance's id, the name of its
+file in `/etc/tehas/instances`, for `ID`. Then update again:
+
+```
+cp -R --remove-destination ~/tehas/current/libexec/tehas-adapter ~/tehas/current/libexec/adapter ~/tehas/libexec/
+sudo /usr/bin/systemctl restart tehas-ad-ID.service
+tehas update
+```
 
 ## `bootstrap.sh user` stopped after the line naming the pi-rukas commit
 

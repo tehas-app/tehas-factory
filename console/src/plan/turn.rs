@@ -42,8 +42,11 @@
 //!                   the top of the spec, when it placed one, and "shown":
 //!                   the spec as the runner gave it, which a tick to file
 //!                   files.
-//!   filing          a try to file the plan that may have filed it: the next
-//!                   try looks for it first (file.rs).
+//!   filing          a try to file the plan that may have filed it, with the
+//!                   answer's wish to close the original (a "close" line):
+//!                   the next try looks for the plan first, and a later turn
+//!                   that finds the record settles it before any container
+//!                   runs (file.rs).
 //!   images/         the issue's images, with TEHAS_WORK_IMAGES=1: fetched on
 //!                   the first turn as tehas work fetches a cycle's. Each turn is given
 //!                   a copy, $TEHAS_HOME/work/<name>-plan-<issue>.images,
@@ -62,6 +65,8 @@
 //!   after a plan was shown (12),
 //!     "File as a new issue"       nothing: the host files the plan the turn
 //!                                 showed (file.rs), and runs no container
+//!     "File as a new issue and     nothing: the host files it the same way,
+//!      close this one"             and the document says "close": true
 //!     "Update this issue"         nothing: the turn runs no container
 //!   any other answer              plan --resume <id> --answer <file>
 //! The runner writes one JSON document to stdout and NDJSON progress to stderr.
@@ -79,7 +84,12 @@
 //!                     refine; without it, "clear": true when no point is open.
 //!   10 duplicate-risk the turn's text; answered by a reply.
 //!    0 filed          the issue the host filed on a tick of "File as a new
-//!                     issue", under "filed" (file.rs); no runner runs.
+//!                     issue", under "filed" (file.rs); no runner runs. On a
+//!                     tick of "File as a new issue and close this one" the
+//!                     document says "close": true beside the filed list,
+//!                     and the dispatcher closes the original once by it; a
+//!                     filing whose answer the site lost keeps the wish in
+//!                     the record, so the next turn says it still.
 //! "filed" holds the issues this session filed; with none there is no such key.
 //! The dispatcher posts them on the issue and names them to the next turn.
 //! "update" is the drafted plan an answer chose to make the issue's text; the
@@ -470,11 +480,26 @@ pub(super) fn first(keep: &str, what: &str, kind: Option<&str>, issue: &str) -> 
     owned(&words)
 }
 
-/// Whether an answer ticked filing the plan, on any of its lines.
+/// Whether an answer line is a tick of the option `label`, as the
+/// dispatcher writes it.
+fn chose(answer: &[u8], label: &str) -> bool {
+    let said = format!(" chose: {label}");
+    answer
+        .split(|b| *b == b'\n')
+        .any(|line| line.ends_with(said.as_bytes()))
+}
+
+/// Whether an answer ticked filing the plan, on any of its lines. The tick
+/// that also closes the original files the plan the same way.
 pub(super) fn chose_to_file(answer: &[u8]) -> bool {
-    answer.split(|b| *b == b'\n').any(|line| {
-        line.ends_with(b" chose: File as a new issue") || line.ends_with(b" chose: File this plan")
-    })
+    chose(answer, "File as a new issue")
+        || chose(answer, "File this plan")
+        || chose(answer, tehas_core::plan::FILE_AND_CLOSE)
+}
+
+/// Whether the tick to file also said that the original has nothing left.
+pub(super) fn chose_close_and_file(answer: &[u8]) -> bool {
+    chose(answer, tehas_core::plan::FILE_AND_CLOSE)
 }
 
 pub(super) fn later(
@@ -775,6 +800,7 @@ fn finish(turn: &Turn, rc: i32, doc: &str, started: u64) -> u8 {
         Path::new(keep),
         &answer.to_string(),
         turn.refine,
+        false,
     ) {
         Ok(said) => said,
         Err(why) => {
@@ -1114,6 +1140,20 @@ mod tests {
         ));
         assert!(!chose_to_file(b"alice chose: File this plan, but later\n"));
         assert!(!chose_to_file(b"alice chose: File this plan\r\n"));
+        assert!(!chose_to_file(b"alice chose: Update this issue\n"));
+    }
+
+    /// The tick that files and closes is a tick to file too, and the close
+    /// is known only from its own line.
+    #[test]
+    fn a_tick_to_file_and_close_files_and_says_the_close() {
+        let close = b"alice chose: File as a new issue and close this one\n";
+        assert!(chose_to_file(close));
+        assert!(chose_close_and_file(close));
+        assert!(!chose_close_and_file(b"alice chose: File as a new issue\n"));
+        assert!(!chose_close_and_file(
+            b"alice chose: File as a new issue and close this one, but later\n"
+        ));
         assert!(!chose_to_file(b"alice chose: Update this issue\n"));
     }
 

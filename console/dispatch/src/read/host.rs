@@ -151,6 +151,14 @@ pub fn head(path: &Path, bytes: usize) -> String {
         .unwrap_or_default()
 }
 
+/// Whether a retry of issue `n`'s last cycle is given the comments, by the
+/// note the cycle left.
+pub fn gives_comments(home: &Path, n: u64) -> bool {
+    use tehas_core::cycle_notes;
+    let note = Home::new(home).cycle_note(n, cycle_notes::Note::Comments);
+    cycle_notes::gives_comments(&head(&note, 64))
+}
+
 /// The bound of a refresh request: one is a few hundred bytes.
 pub const REQUEST_BOUND: u64 = 4096;
 

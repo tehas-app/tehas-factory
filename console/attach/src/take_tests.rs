@@ -592,6 +592,38 @@ fn a_fetch_that_fails_stops_the_start_and_says_which_link() {
     );
 }
 
+/// A fetch that ends before the file is whole leaves nothing of it behind,
+/// whether it was cut at the limit or failed on its way.
+#[test]
+fn what_a_cut_fetch_wrote_is_taken_away() {
+    struct Cut(i32);
+    impl Net for Cut {
+        fn fetch(&self, _: &str, file: &str, _: i64) -> i32 {
+            fs::write(file, PNG).unwrap();
+            self.0
+        }
+        fn sniff(&self, _: &str) -> Result<Sniffed, Failure> {
+            unreachable!("a file cut short is judged by nobody")
+        }
+        fn unpack(&self, _: &[String]) -> Result<Vec<Unzipped>, Failure> {
+            unreachable!("a file cut short is judged by nobody")
+        }
+        fn listed(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+    for (rc, starts) in [(63, true), (1, false)] {
+        for name in ["a.png", "a.md", "a.zip"] {
+            let (_scratch, dir) = scratch();
+            let (fake, cut) = (Fake::default(), Cut(rc));
+            let mut t = take(&fake, &dir, ALL);
+            t.net = &cut;
+            assert_eq!(t.all(&[body(&file(1, name))]).is_ok(), starts, "{name}");
+            assert!(listing(&dir).is_empty(), "{name}: {:?}", listing(&dir));
+        }
+    }
+}
+
 // --- Archives ------------------------------------------------------------------
 
 #[test]
@@ -1894,6 +1926,45 @@ fn a_reply_that_links_nothing_passes_where_no_host_stands() {
     assert_eq!(m["leftOut"], json!([]), "a text of no links names nothing");
     assert_eq!(m["images"], json!([]), "a text of no links fetches nothing");
     assert_eq!(listing(&dir), ["manifest.json"]);
+}
+
+/// A reply is told only what was left out of it. Where the site answers that
+/// the reply links none of its files, nothing was, so there is no line to say.
+#[test]
+fn a_reply_the_site_lists_no_file_for_has_no_line_to_say() {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "plain-home");
+    let person = d.join("person-plain");
+    fs::create_dir_all(&person).unwrap();
+    let dir = format!("{base}/images");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({"images": [], "files": [], "leftOut": [], "issue": 7,
+        "approval": null, "leftOutMore": 0})
+    .to_string();
+    fs::write(format!("{dir}/manifest.json"), &manifest).unwrap();
+    let text = format!("{base}/reply");
+    fs::write(&text, "Yes, the second one.").unwrap();
+    let run = AnswerRun {
+        dir: &dir,
+        text: &text,
+        id: "42",
+        wants: ALL,
+    };
+    let w = Box::leak(Box::new(served_site(
+        "The issue.",
+        "alice",
+        Relation::Member,
+    )));
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let net = Children::new("attach-under-law");
+    let said = answer_entry(&run, &net, &fixed(&pairs), Some(&home), &|_l, _h, _d| {
+        Ok(Box::new(FakeSite::new(w)) as Box<dyn Site>)
+    });
+    assert_eq!(said, Ok((String::new(), String::new())));
 }
 
 /// The site's-word law: one attachment the site lists, one link of another

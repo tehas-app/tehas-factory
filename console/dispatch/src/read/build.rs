@@ -55,8 +55,9 @@ pub struct Sources<'a> {
     pub marker_text: crate::apply::MarkerText,
     /// Lines the reads leave for the poll to say once, each once: the code
     /// host's refusal of the branch's checks (`read::checks::refused`),
-    /// an ids file that cannot be read, so no answer counts, and a planning
-    /// session's history of marks that failed (`read::own::marks_unread`).
+    /// an ids file that cannot be read, so no answer counts, a planning
+    /// session's history of marks that failed (`read::own::marks_unread`),
+    /// and what the board met under the queue's open work (`board_met`).
     pub said: Vec<String>,
     /// What the snapshot read that credit takes, judged once the poll has
     /// settled the pins. None until a snapshot is read.
@@ -170,7 +171,9 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         let board = src.board.as_mut().ok_or_else(|| GhFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
-        again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?
+        let work = again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?;
+        board_met(board.as_mut(), &mut src.said);
+        work
     };
     let mark_name = src.mark_name;
     let (closed_running, labels, marks) = {
@@ -285,6 +288,31 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     })
 }
 
+/// What the board's handle met under an open work it answered, for the poll
+/// to say: each kind once, and a take that failed as that.
+fn board_met(board: &mut dyn Board, said: &mut Vec<String>) {
+    let lines = match board.take_reports() {
+        Ok(reports) => reports
+            .iter()
+            .map(|r| {
+                format!(
+                    "the read of the open work met a failure: {}",
+                    r.outcome.line()
+                )
+            })
+            .collect(),
+        Err(o) => vec![format!(
+            "the read of the open work gave no word on the failures it met: {}",
+            o.line()
+        )],
+    };
+    for l in lines {
+        if !said.contains(&l) {
+            said.push(l);
+        }
+    }
+}
+
 /// The queue in the page's shapes, the tickets that could not be given as
 /// issues, and the ports' answers the credit reads again.
 struct Queued {
@@ -388,10 +416,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // every open pull request of `own_pull` that names it with a closing
     // keyword, by number, whatever base it targets. GitHub's own links are
     // kept to the same pull requests.
-    if let Some(pulls) = &q.open_pulls {
-        let host = src.code_host.as_deref();
-        names_from_bodies(&mut s, pulls, &q.open, c, host);
-    }
+    names_from_bodies(&mut s, &q, c, src.code_host.as_deref());
     let mut issues = Map::new();
     for o in &q.open {
         let mut i = github::issue(o);
@@ -525,6 +550,22 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             .collect();
         s["lost"] = Value::Array(lost);
     }
+    // The open issues marked running with no cycle on this host and no open
+    // record: the cycle ended and the mark stayed. What the store holds of
+    // its end is read below. Records that could not be read could hide an
+    // end: every such issue is then unread, and the next poll parks it.
+    let records_read = records.is_ok();
+    let ended: Vec<u64> = q
+        .open
+        .iter()
+        .filter(|o| has(&o.labels, github::RUNNING) && !locks.contains(&o.number))
+        .filter(|o| {
+            records.as_ref().map_or(true, |r| {
+                !r.iter().any(|x| x["issue"].as_u64() == Some(o.number))
+            })
+        })
+        .map(|o| o.number)
+        .collect();
     if !locks.is_empty() {
         // The earliest start of a running cycle: a change of one opened
         // since, so updated since then.
@@ -682,6 +723,9 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         &mut per_issue,
         lean.iter().copied().map(store::Read::Approval),
     );
+    if records_read {
+        want(&mut per_issue, ended.iter().copied().map(store::Read::Park));
+    }
     // One run of the store answers all of them, and the answers are read below
     // as the single calls were read. A poll that ends at the pause below pays
     // this batch for the refresh reads above the pause and nothing else: the
@@ -689,6 +733,21 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let mut asked = store::Asked::empty();
     store::gather(calls, &mut asked, &per_issue);
 
+    for n in ended {
+        let end = if records_read {
+            store::last_end(calls, n)
+        } else {
+            Err(())
+        };
+        entry(&mut issues, n)["ended"] = match end {
+            Ok(line) => json!({
+                "line": line,
+                "park": store::park(&asked, n),
+                "comments": host::gives_comments(home, n),
+            }),
+            Err(()) => json!({"failed": true}),
+        };
+    }
     for n in &from {
         let (_, current) = store::approval(&asked, *n);
         entry(&mut issues, *n)["current"] = current;
@@ -920,6 +979,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         })
         .collect::<Map<String, Value>>()
         .into();
+    let numbers: Vec<u64> = unread.keys().copied().collect();
+    s["unread_ours"] = json!(ours(calls, &numbers, &locks, &q, c));
     s["unread"] = json!(unread);
     let wanted = edit_wanted(&s, &q, &candidates);
     edit_histories(src.blueprints.as_deref_mut(), &mut issues, &wanted);
@@ -1012,6 +1073,32 @@ fn known_of(
         }
     }
     (known, lines)
+}
+
+/// The unread issues this host knows a cycle or a pull request of: one whose
+/// cycle holds its lock, one the store has a start of, or one an open pull
+/// request that may hold an issue (`own_pull`) names. Each may await its
+/// merge. A store that does not answer leaves every one of them the host's.
+/// With none unread the store is not asked.
+fn ours(
+    calls: &mut Calls,
+    unread: &[u64],
+    locks: &[u64],
+    q: &github::Queue,
+    c: &Settings,
+) -> Vec<u64> {
+    if unread.is_empty() {
+        return Vec::new();
+    }
+    let Some(used) = store::approval_used(calls) else {
+        return unread.to_vec();
+    };
+    let named: BTreeSet<u64> = mentions(q, c).into_values().flatten().collect();
+    unread
+        .iter()
+        .copied()
+        .filter(|n| locks.contains(n) || used.starts.contains_key(n) || named.contains(n))
+        .collect()
 }
 
 /// The open issues a rule may start or finish on an approval, and so whose
@@ -1219,28 +1306,14 @@ fn own_pull(p: &Value, c: &Settings) -> bool {
     tehas_core::accounts::own_pull(p, &c.repo, &c.bot_login, |a| c.allowed(a))
 }
 
-/// Which open pull requests name an open issue with a closing keyword in their
-/// own description, written to `pulls_name` of the snapshot by issue number,
-/// and what the code host's handle says of each named pull request, written
-/// to `pulls_cite` by pull request: where a handle stands, rule 6 takes the
-/// address from it rather than spell it.
-///
-/// A body is read once per keyword it holds, not once per open issue: a page of
-/// 25 issues over 100 bodies is 2500 matches otherwise, and most descriptions
-/// hold no keyword at all. The nodes are what the page answered: a list of no
-/// shape a rule reads holds nothing, and no issue is held on a body no poll read.
-fn names_from_bodies(
-    s: &mut Value,
-    pulls: &Value,
-    open: &[github::Open],
-    c: &Settings,
-    host: Option<&(dyn tehas_ports::CodeHost + '_)>,
-) {
-    let Some(nodes) = pulls.as_array() else {
-        return;
-    };
-    let mentions: BTreeMap<u64, Vec<u64>> = nodes
-        .iter()
+/// The numbers each open pull request that may hold an issue (`own_pull`)
+/// names with a closing keyword in its description, by pull request.
+fn mentions(q: &github::Queue, c: &Settings) -> BTreeMap<u64, Vec<u64>> {
+    q.open_pulls
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
         .filter(|p| own_pull(p, c))
         .filter_map(|p| {
             let pr = p.get("number").and_then(Value::as_u64)?;
@@ -1249,10 +1322,29 @@ fn names_from_bodies(
             let body = p.get("body").and_then(Value::as_str).unwrap_or("");
             Some((pr, closing_numbers(body)))
         })
-        .collect();
+        .collect()
+}
+
+/// Which open pull requests name an open issue with a closing keyword in their
+/// own description, written to `pulls_name` of the snapshot by issue number,
+/// and the link the code host's handle gives each named pull request, written
+/// to `pulls_link` by pull request: where a handle stands, rule 6 takes the
+/// address from it rather than spell it.
+///
+/// A body is read once per keyword it holds, not once per open issue: a page of
+/// 25 issues over 100 bodies is 2500 matches otherwise, and most descriptions
+/// hold no keyword at all. The nodes are what the page answered: a list of no
+/// shape a rule reads holds nothing, and no issue is held on a body no poll read.
+fn names_from_bodies(
+    s: &mut Value,
+    q: &github::Queue,
+    c: &Settings,
+    host: Option<&(dyn tehas_ports::CodeHost + '_)>,
+) {
+    let mentions = mentions(q, c);
     let mut names: Map<String, Value> = Map::new();
     let mut named: BTreeSet<u64> = BTreeSet::new();
-    for o in open {
+    for o in &q.open {
         let hits: Vec<u64> = mentions
             .iter()
             .filter(|(pr, hits)| **pr != o.number && hits.contains(&o.number))
@@ -1264,43 +1356,28 @@ fn names_from_bodies(
         }
     }
     // The pull request is a change of the code host: its handle holds the
-    // link the change's own read gives and the text that names it, both made
-    // without a request. A handle that stands nowhere, or one that cannot
-    // link the pull request, writes nothing: rule 6 then spells the address
-    // as it did before the handle carried it.
-    let mut cites: Map<String, Value> = Map::new();
+    // link the change's own read gives, made without a request. A handle that
+    // stands nowhere, or one that cannot link the pull request, writes
+    // nothing: rule 6 then spells the address as it did before the handle
+    // carried it.
+    let mut links: Map<String, Value> = Map::new();
     if let Some(h) = host {
         for pr in named {
             let Some(no) = tehas_ports::ChangeNo::new(pr) else {
                 continue;
             };
             let what = tehas_ports::Cite::Change(tehas_ports::Ref::Here(no));
-            if let Some((link, cite)) = pull_cite(h, &what) {
-                cites.insert(pr.to_string(), json!({"link": link, "cite": cite}));
+            if let Some(link) = h.link(&what) {
+                links.insert(pr.to_string(), json!(link.as_str()));
             }
         }
     }
     if !names.is_empty() {
         s["pulls_name"] = Value::Object(names);
     }
-    if !cites.is_empty() {
-        s["pulls_cite"] = Value::Object(cites);
+    if !links.is_empty() {
+        s["pulls_link"] = Value::Object(links);
     }
-}
-
-/// The pair a standing handle gives for a named pull request, taken only
-/// where both stand: an empty cite writes nothing, and rule 6 then spells
-/// the address itself. The cite stays plain text, the words a body holds.
-fn pull_cite(
-    h: &(dyn tehas_ports::Cites + '_),
-    what: &tehas_ports::Cite,
-) -> Option<(String, String)> {
-    let link = h.link(what)?;
-    let cite = h.cite(what);
-    if cite.is_empty() {
-        return None;
-    }
-    Some((link.as_str().to_string(), cite))
 }
 
 /// Whether the newest application of a start label the issue carries is no
@@ -1623,7 +1700,7 @@ mod tests {
         assert_eq!(read(Some(handle.as_mut()))["failed"], json!(true));
         assert_eq!(read(None)["failed"], json!(true));
     }
-    use crate::snapshot::{ClosingPr, PullCite, Snapshot};
+    use crate::snapshot::{ClosingPr, Snapshot};
 
     /// What separates two calls in a stub's record: a word of nothing that no
     /// argument of a real gh or store call contains, named once so that neither
@@ -1930,6 +2007,9 @@ case "$line" in
   # The approvals of `tehas start` a case wrote beside the programs, or none.
   approval-hosts*) if [ -f "$here/../.approval-hosts" ]; then cat "$here/../.approval-hosts" >"$out"
     else printf '%s' '{"api":1,"ok":true,"verb":"approval-hosts","waiting":[]}' >"$out"; fi ;;
+  # The newest start of each issue a case wrote beside the programs, or none.
+  approval-used*) if [ -f "$here/../.approval-used" ]; then cat "$here/../.approval-used" >"$out"
+    else printf '%s' '{"api":1,"ok":true,"verb":"approval-used","used":[],"starts":[]}' >"$out"; fi ;;
   # The answer of any other verb is the one line of its own: a store of this
   # host has nothing to say. The leading dot is spelled out so that the body
   # file `tehas_core::testing` leaves beside the program cannot answer for a
@@ -3519,12 +3599,12 @@ esac"#,
     }
 
     /// A standing handle answers the address of each named pull request at
-    /// the read: `pulls_cite` carries the link of the change's own read and
-    /// the text the site cites it by, by pull request, and rule 6 gets
-    /// those words instead of spelling an address. They are the handle's:
-    /// the read carries what the same world's handle gives, unchanged.
+    /// the read: `pulls_link` carries the link of the change's own read, by
+    /// pull request, and rule 6 gets it instead of spelling an address. It is
+    /// the handle's: the read carries what the same world's handle gives,
+    /// unchanged.
     #[test]
-    fn the_named_pull_requests_carry_the_link_and_the_cite_of_their_handle() {
+    fn the_named_pull_requests_carry_the_link_of_their_handle() {
         use tehas_ports::fake::FakeSite;
         use tehas_ports::{Actor, Caller, ChangeNo, Cite, Ref, Scope, Site};
         let w = world();
@@ -3538,120 +3618,81 @@ esac"#,
         let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert_eq!(snap["pulls_name"], json!({"21": [90, 91], "22": [91]}));
         // The same world through the same port: what the handle answers is
-        // what the snapshot must carry, link and cite alike.
+        // what the snapshot must carry.
         let h = FakeSite::new(&queue)
             .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
             .expect("the fake opens every handle");
         let said = |pr: u64| {
             let what = Cite::Change(Ref::Here(ChangeNo::new(pr).expect("a number")));
-            PullCite {
-                link: h
-                    .link(&what)
-                    .expect("a change of this project links")
-                    .as_str()
-                    .to_string(),
-                cite: h.cite(&what),
-            }
+            h.link(&what)
+                .expect("a change of this project links")
+                .as_str()
+                .to_string()
         };
         let parsed = Snapshot::parse(&snap);
         assert_eq!(
-            parsed.pulls_cite[&90],
+            parsed.pulls_link[&90],
             said(90),
             "the pull request that names #21"
         );
         assert_eq!(
-            parsed.pulls_cite[&91],
+            parsed.pulls_link[&91],
             said(91),
             "the one that names #21 and #22"
         );
         assert!(
-            !parsed.pulls_cite.contains_key(&92),
-            "a pull request that names nobody is cited nowhere: {:?}",
-            parsed.pulls_cite
+            !parsed.pulls_link.contains_key(&92),
+            "a pull request that names nobody is linked nowhere: {:?}",
+            parsed.pulls_link
         );
     }
 
     /// Where the wiring made no code host handle, the read names the pull
-    /// requests and cites nothing: rule 6 then spells the address itself,
+    /// requests and links nothing: rule 6 then spells the address itself,
     /// the words it had before a handle ever stood beside the read.
     #[test]
-    fn no_handle_stands_at_the_read_so_no_named_pull_request_is_cited() {
+    fn no_handle_stands_at_the_read_so_no_named_pull_request_is_linked() {
         let mut s = json!({});
         let pulls = json!([{"number": 90, "body": "Closes #21",
             "author": {"login": "alice"}, "isCrossRepository": false,
             "headRepository": {"nameWithOwner": "acme/widget"}}]);
-        let open = [github::Open {
-            number: 21,
-            labels: Vec::new(),
-            node: json!({}),
-        }];
-        names_from_bodies(&mut s, &pulls, &open, &settings(), None);
+        let q = github::Queue {
+            open: vec![github::Open {
+                number: 21,
+                labels: Vec::new(),
+                node: json!({}),
+            }],
+            closed_running: Vec::new(),
+            open_pulls: Some(pulls),
+            issue_types: None,
+            labels: None,
+        };
+        names_from_bodies(&mut s, &q, &settings(), None);
         assert_eq!(
             s["pulls_name"],
             json!({"21": [90]}),
             "the body still names it"
         );
         assert_eq!(
-            s.get("pulls_cite"),
+            s.get("pulls_link"),
             None,
-            "no handle stood, so nothing is cited"
+            "no handle stood, so nothing is linked"
         );
     }
 
-    /// The entries of `pulls_cite` are read the way every other object of
-    /// the snapshot is: an entry of no link or no cite text reads as none,
-    /// never as a link no handle gave, and the rest of the list is kept.
+    /// The entries of `pulls_link` are read the way every other object of
+    /// the snapshot is: an entry that is no text reads as none, never as a
+    /// link no handle gave, and the rest of the list is kept.
     #[test]
-    fn the_entries_of_pulls_cite_read_as_the_snapshot_reads_an_object() {
-        let snap = json!({"pulls_cite": {
-            "90": {"link": "https://site.test/acme/widget/pull/90", "cite": "#90"},
-            "91": {"link": "https://site.test/acme/widget/pull/91"},
-            "92": {"cite": "#92"},
-            "x": {"link": "https://site.test/a", "cite": "x"},
+    fn the_entries_of_pulls_link_read_as_the_snapshot_reads_an_object() {
+        let snap = json!({"pulls_link": {
+            "90": "https://site.test/acme/widget/pull/90",
+            "91": null,
+            "x": "https://site.test/a",
         }});
         let parsed = Snapshot::parse(&snap);
-        assert_eq!(
-            parsed.pulls_cite[&90],
-            PullCite {
-                link: "https://site.test/acme/widget/pull/90".to_string(),
-                cite: "#90".to_string(),
-            }
-        );
-        assert_eq!(
-            parsed.pulls_cite.get(&91),
-            None,
-            "an entry of no cite text reads as none"
-        );
-        assert_eq!(
-            parsed.pulls_cite.get(&92),
-            None,
-            "an entry of no link reads as none"
-        );
-        assert!(
-            !parsed.pulls_cite.contains_key(&0),
-            "a key of no number cites no pull request: {:?}",
-            parsed.pulls_cite
-        );
-    }
-
-    /// The pair is taken only where both stand; the cite stays plain text.
-    #[test]
-    fn the_pair_of_a_named_pull_request_is_taken_only_where_both_stand() {
-        use tehas_ports::{ChangeNo, Cite, Cites, Ref, WebLink};
-        struct Citer(&'static str, Option<&'static str>);
-        impl Cites for Citer {
-            fn cite(&self, _: &Cite) -> String {
-                self.0.to_string()
-            }
-            fn link(&self, _: &Cite) -> Option<WebLink> {
-                self.1.map(|u| WebLink::new(u).expect("a url is a link"))
-            }
-        }
-        let what = Cite::Change(Ref::Here(ChangeNo::new(90).expect("a number")));
-        let opened = "https://site.test/acme/widget/pull/90";
-        let said = |cite, link| pull_cite(&Citer(cite, link), &what);
-        assert_eq!(said("", Some(opened)), None, "rule 6 spells the address");
-        assert_eq!(said("#90", None), None, "no link, no pair");
+        let kept = BTreeMap::from([(90, "https://site.test/acme/widget/pull/90".to_string())]);
+        assert_eq!(parsed.pulls_link, kept);
     }
 
     /// The hold reads only the open pull requests the poll could ask of the
@@ -3877,5 +3918,158 @@ esac"#,
         };
         assert!(snap["unread"]["22"].is_string(), "{}", snap["unread"]);
         assert_eq!(snap["known"].get("22"), None);
+    }
+
+    /// Of the unread issues #21 to #24, the store has a start of #22 and an
+    /// open pull request of the factory's names #23: those two are the
+    /// host's. A store that does not answer leaves all four its own, and a
+    /// poll that read every issue does not ask.
+    #[test]
+    fn an_unread_issue_is_the_hosts_by_a_cycle_or_a_pull_request() {
+        let _clock = crate::read::run::no_case_clock();
+        let asks = |dir: &Path| {
+            calls_of(dir, "store")
+                .iter()
+                .filter(|c| c.contains("approval-used"))
+                .count()
+        };
+        let queue = [21, 22, 23, 24]
+            .iter()
+            .fold(World::new().named("acme/widget"), |w, n| {
+                w.ticket(*n, |t| t.mark(tehas_ports::Mark::Unknown))
+            })
+            .change(90, "feature/other-90", |c| {
+                c.body("Closes #23").author("app/tehas-bot")
+            });
+        let started = json!({"api": 1, "ok": true, "verb": "approval-used", "used": [],
+            "starts": [{"issue": 22, "at": 1_793_400_000}, {"issue": 60, "at": 1_793_400_000}]});
+        for (answer, ours) in [
+            (started, json!([22, 23])),
+            (json!({"api": 1, "ok": true}), json!([21, 22, 23, 24])),
+        ] {
+            let dir = host(&world());
+            fixture(&dir, "approval-used", &answer);
+            let mut src = sources_of(&dir, &queue, true, false, None);
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            assert_eq!(snap["unread"].as_object().unwrap().len(), 4);
+            assert_eq!(snap["unread_ours"], ours, "{answer}");
+            assert_eq!(asks(&dir), 1);
+        }
+        let dir = host(&world());
+        let mut src = sources(&dir);
+        let snap = match snapshot(&mut src, &settings()) {
+            Ok(s) => s,
+            Err(f) => panic!("the stubs answer: {}", f.line),
+        };
+        assert_eq!(snap["unread"], json!({}));
+        assert_eq!(asks(&dir), 0);
+    }
+
+    /// A board that answers the open work and keeps `reports` of it, given
+    /// once, or the outcome of a take that failed.
+    struct Reporting {
+        inner: Board,
+        reports: tehas_ports::Got<Vec<tehas_ports::Report>>,
+    }
+
+    impl tehas_ports::Reports for Reporting {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            std::mem::replace(&mut self.reports, Ok(Vec::new()))
+        }
+    }
+
+    impl tehas_ports::Board for Reporting {
+        fn open_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::OpenWork> {
+            self.inner.open_work(ask, bound)
+        }
+        fn work_item(
+            &mut self,
+            key: &TicketKey,
+            ask: &tehas_ports::BoardAsk,
+        ) -> tehas_ports::Got<tehas_ports::WorkItem> {
+            self.inner.work_item(key, ask)
+        }
+        fn closed_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            since: tehas_ports::At,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<
+            tehas_ports::Whole<(TicketKey, tehas_ports::Got<tehas_ports::WorkItem>)>,
+        > {
+            self.inner.closed_work(ask, since, bound)
+        }
+        fn target_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            target: &tehas_ports::TargetId,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<
+            tehas_ports::Whole<(TicketKey, tehas_ports::Got<tehas_ports::WorkItem>)>,
+        > {
+            self.inner.target_work(ask, target, bound)
+        }
+        fn open_changes(
+            &mut self,
+            ask: &tehas_ports::ChangeAsk,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::ChangeItem>> {
+            self.inner.open_changes(ask, bound)
+        }
+        fn as_blockers(
+            &mut self,
+            numbers: &[NonZeroU64],
+        ) -> Vec<(NonZeroU64, tehas_ports::Got<tehas_ports::Blocker>)> {
+            self.inner.as_blockers(numbers)
+        }
+    }
+
+    /// What the board's handle met under an open work it answered is said,
+    /// each kind once, and so is a take that failed. The poll goes on.
+    #[test]
+    fn the_boards_reports_of_the_open_work_are_said_once_each() {
+        use tehas_ports::{Passing, PortName, Report, Sent};
+        let _clock = crate::read::run::no_case_clock();
+        let timeout = Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        };
+        let mut late = Report::new(PortName::Board, timeout.clone());
+        late.calls = 3;
+        let refused = Report::new(PortName::Board, Outcome::Forbidden);
+        for (reports, said) in [
+            (Ok(vec![]), vec![]),
+            (
+                Ok(vec![late.clone(), refused, late]),
+                vec![
+                    "the read of the open work met a failure: timed out; it may have been sent",
+                    "the read of the open work met a failure: this actor may not do this",
+                ],
+            ),
+            (
+                Err(timeout),
+                vec!["the read of the open work gave no word on the failures it met: timed out; it may have been sent"],
+            ),
+        ] {
+            let dir = host(&world());
+            let mut src = sources(&dir);
+            src.board = Some(Box::new(Reporting {
+                inner: test_board(&blocked(), &dir),
+                reports,
+            }));
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            assert_eq!(src.said, said);
+            assert_eq!(snap["blocked"].as_array().map(Vec::len), Some(3));
+        }
     }
 }

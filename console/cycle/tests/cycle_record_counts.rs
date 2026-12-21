@@ -36,7 +36,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> Served {
 /// #7 as the site holds it: running, its branch carrying no change of the bot.
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
-        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))

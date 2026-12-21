@@ -4241,6 +4241,7 @@ dependencies = [
 name = "tehas-adapter-api"
 version = "0.1.0"
 dependencies = [
+ "attach",
  "rustix",
  "serde",
  "serde_json",

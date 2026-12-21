@@ -40,7 +40,10 @@ failed, the lists of work
 read of the shipped issues failed, or named more than a hundred closed since
 it started, `completed`, `completedCount` and `completedAt` are, with a line
 `WARN status: the shipped issues closed since <time> were not read: <why>`.
-The watched read is bounded at two hundred open issues and the closed read
+The watched read asks one list for each of the six watched labels and joins
+them by number, so a run makes six requests for it, or more where a label has
+over a hundred open issues. How many other issues are open does not matter.
+It is bounded at two hundred open issues and the closed read
 at a thousand. A watched read with more watched issues than that is cut: it
 is kept the way a failed read is, with a WARN line naming the cut, and the
 lists never quietly hold a newest-first two hundred of them. Past that bound

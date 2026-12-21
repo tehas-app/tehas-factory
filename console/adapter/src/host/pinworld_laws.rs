@@ -26,6 +26,13 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::words::Stamp;
 use tehas_ports::{self as p, At, Outcome, Secret, Token};
 
+use tehas_adapter_api::caller::End;
+
+use crate::egress::config::tests::{answer_bytes, fake, today, upstream_on, Act, A, UNSERVED};
+use crate::egress::Way;
+
+use super::credential_laws::{gateway_words, raw_end, serve_credentials};
+use super::sent_tests::common::temp;
 use super::{limits, mount, CredentialDesk, Data, Held, Runtime};
 
 /// The vetted entry of this checkout, beside the crate: the one the
@@ -777,6 +784,46 @@ fn the_made_app_ends_with_its_key_and_its_client() {
     drop(rig.d);
     drop(rig.desk);
     let _ = rig.caller.join();
+}
+
+/// The two calls the component makes through the gateway, the group
+/// question and the making of an App, end as the host's own three do:
+/// forbidden with its cause where the App is not installed or may not do
+/// this, and unavailable with its cause at every other word.
+#[test]
+fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
+    let Some(dir) = staged() else { return };
+    let held = Held::Rig {
+        reach: Box::new(tree_reach()),
+    };
+    let wasm = dir.join("adapter.wasm");
+    let rt = Arc::new(Runtime::open_held(&wasm, "i", &[], Some(REPO), held).expect("it starts"));
+    for method in [Method::IsGroup, Method::AppMade] {
+        let args = Args {
+            scope: None,
+            name: Some(ORG.to_string()),
+            code: Some(Secret::new(CODE)),
+            back: None,
+        };
+        for (word, outcome, cause) in gateway_words() {
+            let headers = [("tehas-upstream-error", word)];
+            let refused = Act::Answer(answer_bytes(UNSERVED, &headers, b"planted"));
+            let fake = fake(A, vec![refused]);
+            let up = upstream_on(fake.port, &["upstream-a"], "client-long", today);
+            let way = Some(Way::Upstream(up));
+            let d = Arc::new(CredentialDesk::new(rt.clone(), way, false));
+            let socks = temp();
+            serve_credentials(&socks, &d);
+            assert_eq!(
+                raw_end(&socks, Socket::Cycle, method, &args),
+                End::Outcome(outcome, Some(cause.to_string())),
+                "{}: {word}: {}",
+                method.word(),
+                d.witness()
+            );
+            assert_eq!(fake.accepts(), 1, "{}: {word}: asked once", method.word());
+        }
+    }
 }
 
 /// The silent plugin, told (tehas-app/tehas-factory#5533): when the

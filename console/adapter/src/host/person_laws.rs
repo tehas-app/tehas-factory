@@ -47,6 +47,7 @@ pub(super) mod laws {
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     struct Code {
         answers: BTreeMap<String, (u16, String)>,
+        headers: &'static [(&'static str, &'static str)],
         seen: Arc<Mutex<Seen>>,
     }
     impl Wire for Code {
@@ -62,9 +63,18 @@ pub(super) mod laws {
                 self.answers
                     .get(&format!("{m} {}", path.replace("%3A", ":")))
             });
+            // A law may answer one document by its name, and no other.
+            let got = got.or_else(|| {
+                let body: serde_json::Value = serde_json::from_slice(out.body?).ok()?;
+                self.answers.get(body["operationName"].as_str()?)
+            });
             let answer =
                 got.unwrap_or_else(|| panic!("the law was asked an unscripted request: {key}"));
-            let headers = vec![("content-type".to_string(), "application/json".to_string())];
+            let headers = [("content-type", "application/json")]
+                .iter()
+                .chain(self.headers)
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
             Ok(Incoming {
                 status: answer.0,
                 headers,
@@ -85,8 +95,43 @@ pub(super) mod laws {
         lend: bool,
         ask: impl FnOnce(&Adapter<Data>),
     ) -> Out {
+        run_at(dir, REPO, answers, reach, lend, ask)
+    }
+    /// [`run`] for an instance of the repository `repo`.
+    pub(in super::super) fn run_at(
+        dir: &Path,
+        repo: &str,
+        answers: &[A],
+        reach: p::Reach,
+        lend: bool,
+        ask: impl FnOnce(&Adapter<Data>),
+    ) -> Out {
+        run_at_with(dir, repo, answers, &[], reach, lend, ask)
+    }
+    /// As [`run`], with `headers` on every answer of the wire.
+    pub(in super::super) fn run_with(
+        dir: &Path,
+        answers: &[A],
+        headers: &'static [(&'static str, &'static str)],
+        reach: p::Reach,
+        lend: bool,
+        ask: impl FnOnce(&Adapter<Data>),
+    ) -> Out {
+        run_at_with(dir, REPO, answers, headers, reach, lend, ask)
+    }
+    /// [`run_at`] with `headers` on every answer of the wire.
+    fn run_at_with(
+        dir: &Path,
+        repo: &str,
+        answers: &[A],
+        headers: &'static [(&'static str, &'static str)],
+        reach: p::Reach,
+        lend: bool,
+        ask: impl FnOnce(&Adapter<Data>),
+    ) -> Out {
         let mut code = Code {
-            answers: Script::whole().table_at(REPO),
+            answers: Script::whole().table_at(repo),
+            headers,
             seen: Arc::new(Mutex::new(Vec::new())),
         };
         for (s, c, b) in answers {
@@ -98,7 +143,7 @@ pub(super) mod laws {
             &dir.join("adapter.wasm"),
             "i",
             &[],
-            Some(REPO),
+            Some(repo),
             Held::Rig {
                 reach: Box::new(reach),
             },
@@ -828,6 +873,7 @@ pub(super) mod laws {
         .expect("the engine starts");
         let code = Code {
             answers: BTreeMap::new(),
+            headers: &[],
             seen: Arc::new(Mutex::new(Vec::new())),
         };
         let data = Data::with_wire(

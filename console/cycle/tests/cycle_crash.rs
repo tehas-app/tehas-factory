@@ -39,7 +39,7 @@ pub struct Stand {
 /// and another of its own. The site's clock reads ahead of the host's, so a
 /// change that ended counts as ended while a cycle ran.
 fn stand(w: &mut World, branch: &str) -> Stand {
-    let at = tehas_ports::At::new(tehas_core::time::now() + 120);
+    let at = tehas_ports::At::new(tehas_core::time::now() + 1200);
     let world = FakeWorld::new()
         .on_clock(tehas_ports::fake::Clock::new(at))
         .ticket(7, |t| {

@@ -30,7 +30,7 @@
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
-//!   console tehasbot adapter-token [--cycle | --session | --read] [--check]
+//!   console tehasbot adapter-token [--cycle | --session | --read | --release] [--check]
 //!   console tehasbot git-credential get|store|erase
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
@@ -270,7 +270,7 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --read] [--check] | git-credential get|store|erase"
+                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --read | --release] [--check] | git-credential get|store|erase"
             );
             64
         }
@@ -956,7 +956,7 @@ mod tests {
         );
         assert_eq!(
             check(&words(&["tehasbot", "adapter-token", "--release"])),
-            64
+            0
         );
         assert_eq!(check(&words(&["tehasbot", "adapter-token", "--login"])), 64);
         assert_eq!(check(&words(&["tehasbot", "adapter-token", "--print"])), 64);

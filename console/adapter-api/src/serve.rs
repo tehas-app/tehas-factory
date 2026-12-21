@@ -291,6 +291,27 @@ fn arg<T: DeserializeOwned>(args: &Item) -> Result<T, p::Outcome> {
     decode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))
 }
 
+/// `answer`, or `Unread(Cut)` where its item does not fit the one `end`
+/// frame of call `call`: an answer is whole or it is cut, and a frame past
+/// the profile's bound would only break the connection, which tells the
+/// caller nothing of why. Of a write the word says as much as the broken
+/// line did: it may have reached the site.
+fn fitting(call: u64, answer: Answer) -> Answer {
+    let (item, bytes) = answer?;
+    let frame = Frame {
+        v: frame::PROTOCOL_V,
+        // The longest number a frame may have, so any fits that does here.
+        seq: u64::MAX,
+        call,
+        kind: Kind::End,
+        body: Body::map(vec![("ok".to_string(), item.clone())]),
+    };
+    if frame::encode(&frame).len() - 4 > frame::MAX_FRAME {
+        return Err(p::Outcome::Unread(p::Unread::Cut));
+    }
+    Ok((item, bytes))
+}
+
 /// A method's own return, whole, as the end's item.
 fn out<R: Serialize>(answer: &R) -> Answer {
     encode(answer)
@@ -1427,7 +1448,7 @@ impl Peer<'_> {
             Ok(token) => Ok((crate::credential::item(&token), Vec::new())),
             Err(fault) => {
                 if let Fault::Upstream(_, cause) = &fault {
-                    // The named cause rides the unavailable end, as it
+                    // The named cause rides the failed end, as it
                     // does for any request of the call that failed on
                     // the upstream path (10.7).
                     let mut keys = self.desk.clone();
@@ -1665,6 +1686,7 @@ impl Peer<'_> {
             }
             let metered = self.record.as_ref().map(|_| meter_sum(self.site));
             let (answer, cause) = self.lent(call, &frame.body);
+            let answer = fitting(call, answer);
             if self.desk.broken() || self.stream_broke {
                 // A renewal left the connection out of step, or a live
                 // stream lost its line: closed, unanswered. What the
@@ -1694,15 +1716,26 @@ impl Peer<'_> {
                     // that refusal's word says an answer is not to be
                     // had yet, and the cause names the industry beside
                     // the host as the thing to upgrade. A reader that
-                    // does not know the cause passes over it.
+                    // does not know the cause passes over it. A
+                    // forbidden end carries the two causes that refuse
+                    // the ask, which say what a person has to change.
                     let cause = cause
                         .filter(|c| match &outcome {
                             p::Outcome::Unavailable { .. } => true,
+                            p::Outcome::Forbidden => c.refuses(),
                             p::Outcome::Refused(p::Refusal::Unsupported) => *c == Cause::NotServed,
                             _ => false,
                         })
                         .map(|c| c.to_string());
-                    self.send(Kind::End, call, end_of(&outcome, cause.as_deref()))
+                    // A credential call's refusal says the host took it,
+                    // so its caller never reads it as a host that knows
+                    // no credential port (tehas-app/tehas-factory#5226).
+                    let end = if self.asked_credential {
+                        crate::caller::taken_end_of(&outcome, cause.as_deref())
+                    } else {
+                        end_of(&outcome, cause.as_deref())
+                    };
+                    self.send(Kind::End, call, end)
                 }
             };
             if sent.is_none() {
@@ -1754,7 +1787,7 @@ impl Served {
     /// one socket: past the bound a connection is closed on sight, so no
     /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
-        Served::start_making(dir, move |_: &Desk| site.clone(), None)
+        Served::start_making(dir, move |_: &Desk| site.clone(), None, None)
     }
 
     /// As [`Served::start`], each connection answered from the site
@@ -1765,7 +1798,7 @@ impl Served {
         dir: &Path,
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
     ) -> io::Result<Served> {
-        Served::start_making(dir, make, None)
+        Served::start_making(dir, make, None, None)
     }
 
     /// As [`Served::start`], with the host's minter for the mint port:
@@ -1778,20 +1811,35 @@ impl Served {
         site: Arc<dyn p::Site>,
         minter: Arc<dyn crate::credential::Minter>,
     ) -> io::Result<Served> {
-        Served::start_making(dir, move |_: &Desk| site.clone(), Some(minter))
+        Served::start_making(dir, move |_: &Desk| site.clone(), Some(minter), None)
+    }
+
+    /// As [`Served::start_with`], with `credential` answering the
+    /// credential port in place of the laws' own answer: a test world
+    /// that stands for the adapter host of a direct road answers the
+    /// calls its programs make as the host's desk answers them.
+    #[cfg(any(feature = "test-ports", test))]
+    pub fn start_crediting(
+        dir: &Path,
+        make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+        credential: Arc<dyn crate::credential::CredentialHost>,
+    ) -> io::Result<Served> {
+        Served::start_making(dir, make, None, Some(credential))
     }
 
     fn start_making(
         dir: &Path,
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
         mint: Option<Arc<dyn crate::credential::Minter>>,
+        credential: Option<Arc<dyn crate::credential::CredentialHost>>,
     ) -> io::Result<Served> {
         let make: Arc<Make> = Arc::new(make);
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
             let make = make.clone();
             let mint = mint.clone();
+            let credential = credential.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &make, mint, live));
+            std::thread::spawn(move || accept(&listener, socket, &make, mint, credential, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -1939,6 +1987,7 @@ fn accept(
     socket: Socket,
     make: &Arc<Make>,
     mint: Option<Arc<dyn crate::credential::Minter>>,
+    given: Option<Arc<dyn crate::credential::CredentialHost>>,
     live: Arc<AtomicUsize>,
 ) {
     for stream in listener.incoming() {
@@ -1952,6 +2001,7 @@ fn accept(
                 }
                 let make = make.clone();
                 let mint = mint.clone();
+                let given = given.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
                     let desk = Desk::new(RENEW);
@@ -1959,15 +2009,16 @@ fn accept(
                     // A served socket answers what its table promises, so
                     // the builds that read their sockets' port sets wire
                     // the laws' credential host; the others answer the
-                    // port as they did before it was served anywhere.
+                    // port as they did before it was served anywhere. A
+                    // host a test world gave answers in their place.
                     #[cfg(any(feature = "test-ports", test))]
                     let credential: Option<
                         &dyn crate::credential::CredentialHost,
-                    > = Some(&LawCred);
+                    > = Some(given.as_deref().unwrap_or(&LawCred));
                     #[cfg(not(any(feature = "test-ports", test)))]
                     let credential: Option<
                         &dyn crate::credential::CredentialHost,
-                    > = None;
+                    > = given.as_deref();
                     answer_credentials(
                         stream,
                         socket,
@@ -2613,6 +2664,29 @@ mod tests {
             ],
             "the frames name the method, and no `for` rides a nameless caller"
         );
+    }
+
+    /// The host's own refusal of a credential call says it took the
+    /// call, so its caller never reads it as a host with no credential
+    /// port and does the work itself (tehas-app/tehas-factory#5226).
+    #[test]
+    fn a_refused_credential_call_says_the_host_took_it() {
+        let desk = CredDesk::plain();
+        let closed = socket_answered_by(Socket::PluginGate, Some(&desk), 1, |dir| {
+            let mut creds = crate::credential::AdapterCredentials::new(
+                dir,
+                Socket::PluginGate,
+                Arc::new(NoLend),
+                None,
+            );
+            assert_eq!(
+                creds.mint(p::Scope::Full).err(),
+                Some(p::Outcome::Refused(p::Refusal::Unsupported)),
+                "the desk's refusal"
+            );
+            assert_eq!(creds.untaken(), None, "the host took the call");
+        });
+        assert!(closed, "one call, one connection, closed");
     }
 
     #[test]
@@ -3480,7 +3554,10 @@ mod tests {
             asked_credential: false,
             served_other: false,
             close_after: false,
-            record: Some(record::Live { path: path.clone() }),
+            record: Some(record::Live {
+                path: path.clone(),
+                held: None,
+            }),
         };
         let by = p::Actor::Ours(p::Scope::Full);
         let handle = site
@@ -3582,7 +3659,10 @@ mod tests {
             asked_credential: false,
             served_other: false,
             close_after: false,
-            record: Some(record::Live { path: path.clone() }),
+            record: Some(record::Live {
+                path: path.clone(),
+                held: None,
+            }),
         };
         let nos = |list: &[u64]| -> Vec<_> { list.iter().map(|n| number(*n)).collect() };
         let file = (
@@ -3688,7 +3768,7 @@ mod tests {
         let turned = dir.join("live-calls.tsv.1");
         std::fs::write(&path, "x".repeat(5 * 1024 * 1024 + 1)).expect("a full record");
         std::fs::write(&turned, "old").expect("an older turn");
-        record::Live { path }.line(0, ["tickets", "list", "dispatch", "ok"], 1);
+        record::Live { path, held: None }.line(0, ["tickets", "list", "dispatch", "ok"], 1);
         let fresh = std::fs::read_to_string(dir.join("live-calls.tsv")).expect("the new file");
         let turn = std::fs::read_to_string(&turned).expect("the turn");
         std::fs::remove_dir_all(&dir).expect("the scratch goes");

@@ -99,7 +99,8 @@ after the endpoint check:
   (`plugins-<sub>.<domain>` with `TEHAS_EDGE_ONE_LEVEL=on`). Without a
   domain it names none.
 - It prints the install link `https://github.com/apps/<slug>/installations/new`
-  and waits up to 10 minutes, asking `GET /app/installations` every 5 seconds,
+  and waits up to 10 minutes, asking the adapter host's credential port
+  where the app is installed every 5 seconds, the new key signing each ask,
   for the app to be installed. Then the run goes on as with `--app-id`.
 
 In order, stopping at the first step that fails:
@@ -112,8 +113,9 @@ In order, stopping at the first step that fails:
    slug (`GET /app`) and the ID of its bot, `<slug>[bot]`
    (`GET /users/<slug>[bot]`). Where `instance.env` names a repository the
    releases come from (`TEHAS_RELEASE_REPO`), the run says that it has to be
-   public and goes on: releases are read without an account, so the app is not
-   installed there. A check that fails stops the run with 1 and nothing
+   public, or private with the app installed on it, and goes on: the update
+   reads releases without an account unless the app stands on that
+   repository. A check that fails stops the run with 1 and nothing
    written, except the key and the ID `--new-app` wrote. The token is kept in
    no file.
 2. It writes the instance directory (`~/.config/tehas`, or the one

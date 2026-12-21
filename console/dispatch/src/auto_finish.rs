@@ -116,7 +116,7 @@ fn verdict(issue: &Value) -> Verdict {
 /// The reply of a try that opened the draft.
 pub fn opened(r: &EndFault, url: &str) -> Reply {
     let text = format!(
-        "The last cycle of this issue stopped because {}. Tehas finished it from the kept workspace on its own and opened a draft pull request: {}\n\nIts gate did not pass. The checks and the review decide on it as on any other pull request.",
+        "The last cycle of this issue stopped because {}. Tehas finished it from the kept workspace on its own and opened a draft pull request: {}\n\nNothing in the draft is vouched for by the cycle's gate: the finish rebased its branch onto the default branch and ran no gate after that. The checks and the review decide on it as on any other pull request.",
         r.failure(),
         disarm(url)
     );
@@ -583,6 +583,13 @@ mod tests {
         assert!(!tehas_core::text::has_marker(&said.text), "{said:?}");
         assert!(said.text.contains(crate::finish::ASK_FORM), "{said:?}");
         let said = opened(&r, &format!("https://example.test/pull/1{agent}"));
+        assert!(
+            said.text.contains(
+                "Nothing in the draft is vouched for by the cycle's gate: the finish rebased its branch onto the default branch and ran no gate after that"
+            ),
+            "{said:?}"
+        );
+        assert!(!said.text.contains("did not pass"), "{said:?}");
         assert_eq!(said.markers, [finish(7, FinishResult::Opened)]);
         assert!(!tehas_core::text::has_marker(&said.text), "{said:?}");
     }

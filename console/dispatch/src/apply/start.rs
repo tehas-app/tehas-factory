@@ -28,7 +28,8 @@ use tehas_core::time::from_iso;
 use tehas_core::units;
 use tehas_core::verb::Verb;
 use tehas_ports::{
-    At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, TicketKey, Window, Write, ALL_MAX,
+    At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, Outcome, TicketKey, Window, Write,
+    ALL_MAX,
 };
 
 /// The name the status reads to know the poll ran it, and the value that means
@@ -891,7 +892,13 @@ impl Writer {
                 log.push(format!("ERROR: the comments of #{n} could not be read"));
                 return Err(none());
             };
-            let Some(r) = self.retry_comments(n, &list, &given_at, log) else {
+            let mine = self.own_changes(n).map_err(|why| {
+                log.push(format!(
+                    "ERROR: the list of the bot's pull requests for #{n} could not be read: {why}"
+                ));
+                none()
+            })?;
+            let Some(r) = self.retry_comments(n, &list, mine, &given_at, log) else {
                 log.push(format!(
                     "ERROR: the comments on the pull request of #{n} could not be read"
                 ));
@@ -1113,9 +1120,44 @@ impl Writer {
         ))
     }
 
+    /// The bot's pull requests for issue `n`, by number: its own changes whose
+    /// head names the issue, or whose body closes it. They are asked from the
+    /// creation of the issue on: one that nobody touched since names an issue
+    /// that was not there, and holds no comment on it. So the read does not
+    /// walk every pull request a large repository ever had. Err with the
+    /// port's word when a read failed or was cut.
+    fn own_changes(&mut self, n: u64) -> Result<Vec<u64>, String> {
+        let said = |o: Outcome| o.line().to_string();
+        let no_issue = || "the issue was not read".to_string();
+        let key = super::ticket(n).ok_or_else(no_issue)?;
+        let h = self.ports.as_mut().ok_or_else(no_issue)?;
+        let (_, issue) = h
+            .tickets
+            .several(std::slice::from_ref(&key))
+            .pop()
+            .ok_or_else(no_issue)?;
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            author: Some(Author::Me),
+            updated_since: Some(issue.map_err(said)?.created),
+            bodies: true,
+            ..Default::default()
+        };
+        let all = h.code_host.changes(&filter, ALL_MAX).map_err(said)?;
+        let mut mine: Vec<u64> = all
+            .into_items()
+            .iter()
+            .filter(|d| names_change(d.head.as_str(), d.body.as_deref(), n))
+            .map(|d| d.no.get())
+            .collect();
+        mine.sort_unstable();
+        mine.dedup();
+        Ok(mine)
+    }
+
     /// What a comments retry is given, as {links, context, left_out}: the
     /// text of every comment on the issue (`list`) and on the bot's pull
-    /// requests for it - conversation comments, review bodies and inline
+    /// requests for it (`mine`) - conversation comments, review bodies and inline
     /// review comments - written at or before the tick `at` and not edited
     /// after it, by an account of TEHAS_ALLOWED_LABELERS that may write to the
     /// repository at the tick. The bot's own comments are left out. `links`
@@ -1127,6 +1169,7 @@ impl Writer {
         &mut self,
         n: u64,
         list: &Value,
+        mine: Vec<u64>,
         at: &str,
         log: &mut Vec<String>,
     ) -> Option<Value> {
@@ -1139,26 +1182,6 @@ impl Writer {
         for c in window(list, "", at, &who)? {
             items.push(item(&c, "issue-comment", None));
         }
-        // The bot's pull requests for the issue: its own changes whose head
-        // names the issue, or whose body closes it.
-        let mut mine: Vec<u64> = Vec::new();
-        {
-            let h = self.ports.as_mut()?;
-            let filter = ChangeFilter {
-                states: ChangeStates::All,
-                author: Some(Author::Me),
-                bodies: true,
-                ..Default::default()
-            };
-            let all = h.code_host.changes(&filter, ALL_MAX).ok()?;
-            for d in all.into_items() {
-                if names_change(d.head.as_str(), d.body.as_deref(), n) {
-                    mine.push(d.no.get());
-                }
-            }
-        }
-        mine.sort_unstable();
-        mine.dedup();
         for pr in mine {
             let no = change_no(pr)?;
             // The conversation: GitHub's comments of the pull request page.

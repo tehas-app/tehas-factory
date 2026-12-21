@@ -507,6 +507,7 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [
         &["--read"][..],
         &["--check"][..],
+        &["--release"][..],
         &["--cycle", "--check"][..],
         &["--session", "--check"][..],
     ] {
@@ -727,7 +728,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             "--check mints nothing: {err}"
         );
     });
-    // The leaving flags answer before the path is read: a one-line
+    // A leaving flag answers before the path is read: a one-line
     // what-to-use and 64, on the upstream path and the direct one alike.
     let d = law_dir("leaving-login");
     let (_rig, sock) = rig_with(vec![yes()]);
@@ -741,14 +742,20 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             "{err}"
         );
     });
-    let d = law_dir("leaving-release");
+    let d = law_dir("no-route-release");
     let (_rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
+        // --release is a token word again (#5622): with an industry named
+        // it has no route, because the gateway mints its own repository
+        // alone; it is not a leaving flag and answers no 64.
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, _out, err) = ask_in_child(&["--release"]);
-        assert_eq!(rc, 64);
+        assert_eq!(rc, 78);
         let err = String::from_utf8_lossy(&err);
-        assert!(err.contains("nothing replaces it"), "{err}");
+        assert!(
+            err.starts_with("tehas: --release has no route through an upstream"),
+            "{err}"
+        );
     });
 }
 
@@ -1054,6 +1061,36 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
                 );
             });
         }
+    }
+}
+
+/// The command a person runs says which of the two refusals of the App it
+/// met and what to do, and neither holds the next ask off for longer than
+/// the minute every refusal does. A cause that may pass asks nothing of
+/// the person.
+#[test]
+fn a_refusal_of_the_app_says_which_it_is_and_what_to_do() {
+    for (cause, end) in [
+        (
+            Cause::NotInstalled,
+            "upstream: the app is not installed on this project; install the upstream's app on the repository",
+        ),
+        (
+            Cause::NotAllowed,
+            "upstream: the app is installed and may not do this; accept the permissions the upstream's app asks for on the repository",
+        ),
+        (Cause::Busy, "upstream: upstream busy"),
+    ] {
+        let d = law_dir("refusal-mend");
+        let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::Maybe, cause))]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            let (rc, _out, err) = ask_in_child(&["--cycle"]);
+            assert_eq!(rc, 1, "{cause}");
+            let want = format!("tehas: the cycle token was not minted through the {end}");
+            let said = String::from_utf8_lossy(&err).to_string();
+            assert!(child_out(&err).contains(&want), "{cause}: {said}");
+        });
     }
 }
 
@@ -2270,7 +2307,7 @@ const SCRIPTED_SECRET: &str = "scr3t0nly0123abcd";
 /// The child host's answers to the App asks: the group question says
 /// yes, the conversion hands back the scripted App (its key read from
 /// `key`, a real one the App's own road can then sign with), and the App
-/// call carries the bot's account. Each word is said to `record`; a
+/// call carries the bot's account and the owner it is installed on. Each word is said to `record`; a
 /// spent setup code answers `Forbidden`, as the port answers a spent code.
 struct AppFacts {
     record: Option<std::path::PathBuf>,
@@ -2331,7 +2368,7 @@ impl tehas_adapter_api::credential::CredentialHost for AppFacts {
                         tehas_ports::AccountKind::Bot,
                     ),
                     Vec::new(),
-                    Vec::new(),
+                    vec![tehas_ports::Login::new("acme")],
                 );
                 facts.account.id = Some(tehas_ports::AccountId::new("42"));
                 facts.here = true;
@@ -2656,8 +2693,8 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
 }
 
 /// The whole-way law: `tehas setup --new-app` from the program main, on
-/// the scripted world. The group question, the conversion and the owner
-/// read all ride the credential port: the answered key and the client
+/// the scripted world. The group question, the conversion, the wait for
+/// the installation and the owner read all ride the credential port: the answered key and the client
 /// stand at mode 600 with the answered bytes, the instance holds the ID,
 /// the port answered its three calls, and the roads behind them started
 /// nothing: no `gh`, no conversion, no user read.
@@ -2711,8 +2748,8 @@ fn the_new_app_made_through_the_port_never_touches_gh_or_the_curl_roads() {
             .unwrap()
             .lines()
             .count(),
-        3,
-        "the group question, the conversion and the owner read rode the port"
+        4,
+        "the group question, the conversion, the wait for the installation and the owner read rode the port"
     );
     let record = fs::read_to_string(run.d.join("stub-calls")).unwrap_or_default();
     assert!(

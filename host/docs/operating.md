@@ -902,6 +902,24 @@ loses `tehas:running`. Once the cycle has not been heard from for two minutes,
 the poll also ends its record as `lost`, from when it was last heard from,
 and `tehas history` has its line.
 
+A cycle that ends while the adapter host is down, or does not answer in time,
+cannot reach its issue either, but its end goes on record: `tehas history` has
+its status, step and exit, and its log says that the issue was not told. The
+next poll that reads GitHub finds the issue still marked as running and tells it
+the end from that record: the status, the last step, the exit and the cap. When
+the cycle parked, the comment is the park's question, and an answer to it
+counts like any other. While the store cannot say how the cycle ended, the
+issue keeps `tehas:running` and the next poll looks again. A question that
+GitHub may have taken without an answer is looked for among the issue's
+comments before it is posted again, so it is posted once. What the cycle's
+own report would have added, such as the handoff of pi-rukas, is in the run
+log that the comment names.
+
+The end on record counts as the cycle's own only when `tehas:running` went on
+no later than the end. When the poll cannot read the label's events, or the
+clocks of the host and GitHub disagree, it falls back to the general comment
+that says the cycle ended without changing the label, or never started.
+
 An answer counts only from an allowed labeller, and only while the issue is
 parked and open: it carries `needs-human-attention` and neither
 `tehas:running` nor `tehas:awaiting-merge`. It is used once. The poll first
@@ -1065,8 +1083,8 @@ workspace, with no ask:
   the one before, 3 tries at most, all within an hour of the failure.
 - A try that opens the draft removes the record and comments
   `<!-- tehas:finish issue=<n> result=opened by=poll -->` with its URL. The
-  issue keeps `needs-human-attention`, as after an ask: the draft's gate did
-  not pass.
+  issue keeps `needs-human-attention`, as after an ask: the finish rebased the
+  draft's branch onto the default branch and ran no gate after that.
 - A try that does not end within 600 seconds is counted. A refusal, whatever
   its words, the third try failed, or the hour over, stops the tries. The
   issue is told once, with
@@ -1163,6 +1181,14 @@ dispatcher's log says so.
    it, or in your own words to change the plan, and
    the next turn drafts it again. Every turn of a session works on the
    commit the session started on.
+
+   The planner opens each plan with a form of its own: the lines
+   `Descriptor:` and `Type:`, and a section `Prior context inventory` that
+   repeats the request and the briefs it was given. Tehas takes the form out
+   before it shows the plan. What the inventory holds from elsewhere stays,
+   and so does the rest of the plan. A plan whose form looks different, or
+   that has no criteria, is left as the planner wrote it, and the checks
+   below refuse it.
    - **Update this issue** makes the plan, exactly as shown, proposals
      included, the issue's title and text, and ends the session. No
      container runs for it. The bot's last comment says so and holds the
@@ -1173,8 +1199,11 @@ dispatcher's log says so.
      tokens, keys and the host's private addresses as the planner's other
      words are. Reply to change the plan, and the next turn drafts it again.
    - A `tehas:refine` session also offers **File as a new issue**, which
-     files the plan as shown as one new issue that replaces this one. A
-     session files once.
+     files the plan as shown as one new issue that replaces this one. When
+     the drafted plan has no "Later parts" section, it offers
+     **File as a new issue and close this one** after it: the same filing,
+     and the original is then closed as one whose plan lists no later parts.
+     A session files once.
    - A plan the checks of the issue's text refuse is not offered at all: the
      comment still shows it, and the question names the rule it failed and
      lists its open points, with no choice but **End this planning session**.
@@ -1272,7 +1301,8 @@ run, or when the issue is closed or loses `tehas:question`. The first two
 remove the factory's labels from the issue, `needs-human-attention` included,
 and say so in one comment. To plan again, apply `tehas:plan` again. A session
 ends on a lost label only when the issue's own history says `tehas:question`
-came off. A session whose issue never carried `tehas:question` is not ended by
+came off, and the poll's log says so:
+`planning #N ended: its question label was taken off by hand`. A session whose issue never carried `tehas:question` is not ended by
 tehas: a person ends it by closing the issue. One whose issue the poll could
 not read stays open until a later poll reads it.
 
@@ -1412,12 +1442,17 @@ label.
 
 When a refine files, the session is over: pi-rukas files once per session.
 The filed issue gets `Replaces #<n>` as its first line and is linked as a
-sub-issue of the original. If the plan lists no later parts, the original gets
-`tehas:replaced` and is closed as not planned. If it does list them, or its
-body cannot be read, the original stays open with `tehas:refined`: apply
-`tehas:refine` to it for the next part, and close it when nothing is left.
-Either way the original then gets a comment `Replaced by #<m>` with the
-planner's words. A sub-issue link that cannot be made is a warning in the log;
+sub-issue of the original. If the plan's "Later parts" section holds nothing,
+or the person answered with **File as a new issue and close this one**
+(offered when the plan has no such section), the original gets
+`tehas:replaced` and is closed as not planned. If the section names more
+work, if the plan says nothing either way, or if the filed body cannot be
+read, the original stays open with `tehas:refined`: apply `tehas:refine` to
+it for the next part, and close it when nothing is left. Either way the
+original then gets a comment `Replaced by #<m>` with the planner's words;
+when the plan's own words leave it open, that comment says so in one
+sentence: that the plan names later parts, or that it does not say whether
+anything is left and to close the issue by hand if nothing is. A sub-issue link that cannot be made is a warning in the log;
 the first line of the filed issue says the same, and a poll that cannot write
 that line tries again on the next. A `tehas:plan` session that files is
 posted as before.
@@ -1708,7 +1743,9 @@ exits 78.
   held: nothing of it is started, stopped, removed, finished or written to,
   the log says `skip #N: it could not be read this poll (...)` once, and the
   poll decides the rest. So a cycle is never given up on a guess and holds its
-  slot until a later poll can read its issue. When the decision itself ends in
+  slot until a later poll can read its issue. An issue it cannot read counts
+  toward `TEHAS_MAX_AWAITING` only when this host knows a cycle or a pull
+  request of it. When the decision itself ends in
   an error, the poll applies only what ends work for a reason it read that
   poll: the stops, the removals of what a cycle left, the closes of planning
   sessions and the removals of containers no cycle holds. Nothing starts, no
@@ -2025,6 +2062,10 @@ commands above as far as `tehas state check`, run `tehas update --to <version>`
 again, and only then start the units. What was recorded after the copy was made
 is not in it, so there is no way back that keeps it.
 
+**A factory behind an upstream** is taken below 2.2 by its industry, and
+`tehas update --to` refuses to do it there: the steps are under
+[`tehas update`](/tools-update).
+
 **Going back from 2.2 to a 2.1** takes root once more, after `tehas update --to
 <version>` and before the units start. What root's step set up for 2.2 stays,
 and 2.1 cannot use it: until root has run the `plugins` part of the older
@@ -2129,7 +2170,10 @@ api`](/api#tehas-api) names it `millwright`.
   `tehas:plan` started, fewer than `TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS` times in
   the session (3 unless the instance says otherwise), and never for two
   turns in a row, so a person sees every second question at most. It may
-  not end the session. Its reply starts with the line
+  not end the session, and it may not pick the answer that files a drafted
+  plan and closes the issue either: that one runs no turn for it, the poll
+  says so in a line, and the session stays open for a person's answer. Its
+  reply starts with the line
   `<!-- tehas:millwright issue=<n> action=answer -->`, and the agent is told
   the answer is the millwright's. A comment of its account that does not
   start with that line is no reply at all, and nothing is said of it: by
@@ -2293,6 +2337,8 @@ push to it. The dispatcher applies it before it marks the issue, and a start
 whose label change fails starts nothing. `tehasbot cycle` takes it off when the
 cycle ends, whatever the outcome. The dispatcher takes it off a pull request
 whose issue has no cycle running, and one applied by any account but the bot.
+Where it cannot read who applied it, the label stays, the log says so, and the
+poll goes on.
 It looks for such marks while a refresh of this host is on record, runs or
 waits as a request; a host that never refreshed reads no list of them.
 Both directions go through GitHub's REST issues endpoint, not `gh pr edit`,

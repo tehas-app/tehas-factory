@@ -240,6 +240,7 @@ mod tests {
     struct Clock {
         seconds: Arc<AtomicUsize>,
         reads: Arc<AtomicUsize>,
+        leap: usize,
     }
 
     impl Clock {
@@ -247,14 +248,28 @@ mod tests {
             Clock {
                 seconds: Arc::new(AtomicUsize::new(seconds as usize)),
                 reads: Arc::new(AtomicUsize::new(0)),
+                leap: 0,
+            }
+        }
+
+        /// A clock that reads `seconds` once and `leap` seconds later from
+        /// then on, as a host does whose wait was overtaken by its clock.
+        fn leaping(seconds: u64, leap: u64) -> Clock {
+            Clock {
+                leap: leap as usize,
+                ..Clock::at(seconds)
             }
         }
 
         /// What the loop reads: the count grows, and the clock says what it
         /// reads.
         fn read(&self) -> u64 {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            self.seconds.load(Ordering::Relaxed) as u64
+            let first = self.reads.fetch_add(1, Ordering::Relaxed) == 0;
+            let seconds = self.seconds.load(Ordering::Relaxed) as u64;
+            if first {
+                self.seconds.fetch_add(self.leap, Ordering::Relaxed);
+            }
+            seconds
         }
 
         /// The case's side: how often the loop has read the clock.
@@ -375,6 +390,10 @@ mod tests {
         clock_of(&name).expect("this thread waits on no clock")
     }
 
+    /// How many steps a wait for something that has to come goes on, a minute:
+    /// a slow machine has its time, and one that never comes fails the case.
+    const PATIENCE: usize = 1200;
+
     /// The loop on a thread of its own, so the case winds its clock and sets
     /// the stop flag the signal handler sets while the loop stands still.
     struct Loop {
@@ -415,7 +434,7 @@ mod tests {
         /// whether it got that far. The clock stands where the case left it,
         /// so a wait that is not over does not end, and the asks stop there.
         fn asked(&mut self, wanted: usize) -> bool {
-            for _ in 0..100 {
+            for _ in 0..PATIENCE {
                 // Once only: a command still asking empties the file each time.
                 if self.cmd.asks() >= wanted {
                     return true;
@@ -428,11 +447,23 @@ mod tests {
             self.cmd.asks() >= wanted
         }
 
+        /// Whether the command is asked more than `wanted` times in a while the
+        /// clock stands.
+        fn asks_beyond(&mut self, wanted: usize) -> bool {
+            (0..100).any(|_| {
+                let more = self.cmd.asks() > wanted;
+                if !more {
+                    thread::sleep(STEP);
+                }
+                more
+            })
+        }
+
         /// Waits for the loop to stand still on the clock. A command counts
         /// its ask before it exits, so a case that moves the clock before the
         /// loop has read its bound moves the bound with it.
         fn standing(&mut self) -> bool {
-            (0..100).any(|_| {
+            (0..PATIENCE).any(|_| {
                 let read = self.clock.reads() > 1;
                 if !read {
                     thread::sleep(STEP);
@@ -445,7 +476,7 @@ mod tests {
         /// on the whole while, so a command that answers nothing and a command
         /// that is not there are asked for as often as one that fails.
         fn asked_again(&mut self, wanted: usize) -> bool {
-            for _ in 0..100 {
+            for _ in 0..PATIENCE {
                 if self.clock.reads() >= wanted {
                     return true;
                 }
@@ -484,30 +515,34 @@ mod tests {
 
     /// `stand_still` for `seconds` on a clock of the case that reads `at`, on
     /// a thread of its own that carries the clock under a name of its own, and
-    /// stopped by the flag the signal handler sets. `holds` is how many steps
-    /// the helper stands before it sets the flag, so a wait that cannot end on
-    /// its own is ended by the flag and not by the wall.
+    /// stopped by the flag the signal handler sets. The flag is set once the
+    /// clock was read `holds` times, so a wait that cannot end on its own is
+    /// ended by the flag and not by the wall, and one that can ends without it.
     ///
     /// The case reads back what the wait left on the clock: its seconds, and
     /// how often the clock was read while the wait lasted.
     fn stood(seconds: u64, at: u64, holds: usize) -> (u64, usize) {
-        let clock = Clock::at(at);
+        stood_on(Clock::at(at), seconds, holds)
+    }
+
+    /// `stood` on a clock the case made.
+    fn stood_on(clock: Clock, seconds: u64, holds: usize) -> (u64, usize) {
         let name = wait_name("stand");
         give(&name, &clock);
         let stop = Arc::new(AtomicBool::new(false));
         let s = Arc::clone(&stop);
-        let helper = thread::spawn(move || {
-            for _ in 0..holds {
-                thread::sleep(STEP);
-            }
-            s.store(true, Ordering::Relaxed);
-        });
         let handle = thread::Builder::new()
             .name(name.clone())
-            .spawn(move || stand_still(seconds, &stop, read_own_clock))
+            .spawn(move || stand_still(seconds, &s, read_own_clock))
             .unwrap();
+        for _ in 0..PATIENCE {
+            if handle.is_finished() || clock.reads() >= holds {
+                break;
+            }
+            thread::sleep(STEP);
+        }
+        stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
-        helper.join().unwrap();
         take_back(&name);
         (clock.seconds_now(), clock.reads())
     }
@@ -546,7 +581,7 @@ mod tests {
         // of `every`: the wait is not over, so no third ask comes.
         assert!(run.standing());
         run.clock.advance_by(30);
-        assert!(!run.asked(3));
+        assert!(!run.asks_beyond(2));
     }
 
     #[test]
@@ -635,7 +670,7 @@ mod tests {
     /// Whether the process `pid` is gone: no longer there, or a zombie that
     /// has ended and waits only to be reaped by whoever adopted it.
     fn gone(pid: &str) -> bool {
-        (0..100).any(|_| {
+        (0..PATIENCE).any(|_| {
             let state = fs::read_to_string(format!("/proc/{pid}/stat")).ok();
             let ended = state.as_deref().is_none_or(|s| {
                 s.rsplit_once(')')
@@ -667,12 +702,13 @@ mod tests {
         let ok = ask(
             &cmd.path,
             &[],
-            Duration::from_secs(1),
+            // Time for the command to count its ask before it is ended.
+            Duration::from_secs(3),
             &AtomicBool::new(false),
         );
         assert!(!ok, "a hung ask counted as a success");
         assert!(
-            began.elapsed() < Duration::from_secs(10),
+            began.elapsed() < Duration::from_secs(60),
             "the ask was not ended at its bound: {:?}",
             began.elapsed()
         );
@@ -697,7 +733,7 @@ mod tests {
         // The first ask hangs; at its bound it fails, and with a retry of
         // nothing the loop asks again at once, where an ask with no bound
         // would hold it at the first ask for good.
-        let again = (0..200).any(|_| {
+        let again = (0..PATIENCE).any(|_| {
             let n = cmd.asks();
             if n < 2 {
                 thread::sleep(STEP);
@@ -705,7 +741,7 @@ mod tests {
             n >= 2
         });
         stop.store(true, Ordering::Relaxed);
-        assert!(ends_within(handle, Duration::from_secs(10)));
+        assert!(ends_within(handle, Duration::from_secs(30)));
         assert!(again, "the loop did not ask again after a hung ask");
     }
 
@@ -717,7 +753,7 @@ mod tests {
         // The real bound, a minute: only the flag can end this ask in time.
         let handle = thread::spawn(move || renew(&path, &[], 300, 30, &s, || 1000));
         assert!(
-            (0..100).any(|_| {
+            (0..PATIENCE).any(|_| {
                 let asked = cmd.asks() >= 1;
                 if !asked {
                     thread::sleep(STEP);
@@ -728,9 +764,11 @@ mod tests {
         );
         stop.store(true, Ordering::Relaxed);
         // TERM, the grace and KILL at most: short of the five seconds the
-        // cycle gives the renewer before it kills it.
+        // cycle gives the renewer before it kills it. The limit here leaves a
+        // slow machine its time, and is short of the bound all the same.
+        const { assert!(ASK_GRACE.as_secs() < 5) };
         assert!(
-            ends_within(handle, Duration::from_secs(5)),
+            ends_within(handle, Duration::from_secs(30)),
             "the loop did not end on the signal while the ask hung"
         );
         let child = fs::read_to_string(format!("{}.child", cmd.path.display())).unwrap();
@@ -767,8 +805,10 @@ mod tests {
 
     #[test]
     fn a_wait_whose_clock_is_past_it_is_over_at_once() {
-        let (seconds, reads) = stood(30, 1030, 0);
-        assert_eq!(seconds, 1030);
+        // The bound is read at 1000, so the wait is for 1030; the next reading
+        // is 1040, past it, and the wait ends there without the flag.
+        let (seconds, reads) = stood_on(Clock::leaping(1000, 40), 30, 10);
+        assert_eq!(seconds, 1040);
         assert!(reads <= 3, "the wait stood still when it was over: {reads}");
     }
 

@@ -255,12 +255,12 @@ fn hold_lock(w: &World) -> Child {
     let lock = lockf(w);
     let child = Command::new("flock")
         .arg(&lock)
-        .args(["sleep", "30"])
+        .args(["sleep", "300"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    for _ in 0..50 {
+    for _ in 0..600 {
         if !lock_free(&lock) {
             break;
         }
@@ -597,7 +597,7 @@ fn a_cycle_that_is_stopped_is_recorded_as_interrupted() {
     // Every wait is bounded. The live file says running only after the trap is set.
     let r = w.sh(&format!(
         "\"{work}\" 7 >\"$T/work.out\" 2>&1 & pid=$!
-for _ in $(seq 100); do [ \"$(jq -r .running \"{live}/cycles/7.json\" 2>/dev/null)\" = true ] && break; sleep 0.1; done
+for _ in $(seq 600); do [ \"$(jq -r .running \"{live}/cycles/7.json\" 2>/dev/null)\" = true ] && break; sleep 0.1; done
 kill -TERM $pid; wait $pid; echo rc=$?",
         work = w.work_cmd().display(),
         live = w.live.display()

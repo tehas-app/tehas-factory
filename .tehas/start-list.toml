@@ -40,6 +40,7 @@
 "console/cycle/src/watch.rs" = { count = 6, why = "the watch's own programs, and the kill of a faller" }
 "console/cycle/src/work.rs" = { count = 3, why = "the console for a turn, and the cycle's own program as its child" }
 "console/dispatch/src/poll.rs" = { count = 1, why = "the poll's gh on a run road, where no operator site answers: tehas-app/tehas-factory#5522" }
+"console/dispatch/src/read/run.rs" = { count = 1, why = "the dispatcher's one import of core's run roads, in a group and given on to its modules: the store, the tehas programs beside it and the host's own tools ride them" }
 "console/front/src/main.rs" = { count = 1, why = "the front execs the program it was given" }
 "console/host-feed/src/lib.rs" = { count = 1, why = "a host feed's program is asked, with grace, on a run road" }
 "console/mesh-feed/src/lib.rs" = { count = 1, why = "curl fetches a mesh feed" }

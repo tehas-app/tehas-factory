@@ -17,6 +17,19 @@ use serde_json::{json, map::Map, Value};
 /// update` names it.
 pub const UPDATE: &str = "Update this issue";
 
+/// The option of a refine's drafted plan that files it as a new issue and
+/// closes the original: a person ticks it to say that the plan holds the
+/// whole of the issue, where the plan itself says nothing of later parts.
+pub const FILE_AND_CLOSE: &str = "File as a new issue and close this one";
+
+/// Whether this option stands after the end of the session: the answer that
+/// files and closes waits behind [`crate::question::BOX_END`], so the number
+/// a person knows as the end cannot file and close by it. The question lists
+/// it there, the store keeps it there, and every answer numbers it there.
+pub fn after_end(label: &str) -> bool {
+    label == FILE_AND_CLOSE
+}
+
 /// A GitHub comment holds 65,536 characters; the plan is cut well before.
 pub const CLIP: usize = 40_000;
 
@@ -53,6 +66,68 @@ pub fn text_of(v: Option<&Value>) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(v) => v.to_string(),
     }
+}
+
+/// What a plan says of its later parts, read from its body: None when it
+/// holds no `Later parts` section at all, `Some(false)` when the section
+/// holds nothing but None, and `Some(true)` when it names work left. The
+/// refine reads this of the plan it filed to decide whether the original
+/// can close, and the console reads it of a draft to decide whether to
+/// offer [`FILE_AND_CLOSE`]: tehas never closes an original on a guess.
+pub fn later_parts(body: &str) -> Option<bool> {
+    let none = |t: &str| {
+        let t: String = t
+            .to_lowercase()
+            .chars()
+            .filter(|c| !matches!(c, '-' | '*' | '_' | '.' | ':' | '(' | ')') && !c.is_whitespace())
+            .collect();
+        t.is_empty() || t == "none"
+    };
+    // A line that is a bold label and nothing else: `**Later parts**:`.
+    let bold = |t: &str| -> bool {
+        let t = t.trim_end();
+        let Some(rest) = t.strip_prefix("**") else {
+            return false;
+        };
+        let Some(end) = rest.find("**") else {
+            return false;
+        };
+        if end == 0 || rest[..end].contains('*') {
+            return false;
+        }
+        let tail = rest[end + 2..].trim();
+        tail.is_empty() || tail == ":"
+    };
+    let (mut seen, mut in_it, mut more) = (false, false, false);
+    for raw in body.replace('\r', "").split('\n') {
+        let line = raw.to_lowercase();
+        let head =
+            line.trim_start_matches(|c: char| matches!(c, '#' | '*' | '_') || c.is_whitespace());
+        if let Some(rest) = head.strip_prefix("later parts") {
+            seen = true;
+            in_it = true;
+            let rest =
+                rest.trim_start_matches(|c: char| matches!(c, '*' | '_') || c.is_whitespace());
+            let rest = match rest
+                .strip_prefix('(')
+                .and_then(|r| r.find(')').map(|i| &r[i + 1..]))
+            {
+                Some(after) => after,
+                None => rest,
+            };
+            if !none(rest) {
+                more = true;
+            }
+            continue;
+        }
+        if in_it && (line.starts_with('#') || bold(&line)) {
+            in_it = false;
+        }
+        if in_it && !none(raw) {
+            more = true;
+        }
+    }
+    seen.then_some(more)
 }
 
 /// The issue's new title and body, and the comment that ends the session.
@@ -590,6 +665,36 @@ mod tests {
         assert!(spec_block("```markdown\n```pi-spec v1\n{\"a\":1}\n```\n```").is_none());
         // A rule alone is no JSON, and a block of nothing is no block.
         assert!(spec_block("```pi-spec v1\n---\n```").is_none());
+    }
+
+    /// The Later parts section is read by its head only: Some(false) when a
+    /// section holds nothing but None, Some(true) when it names more, None
+    /// when the body holds no such section. A line of prose that names the
+    /// words is no section.
+    #[test]
+    fn the_later_parts_section_says_none_or_names_more_or_is_absent() {
+        assert_eq!(
+            later_parts("## Plan\nx\n## Later parts\nNone.\n## Next\nmore"),
+            Some(false)
+        );
+        assert_eq!(later_parts("**Later parts:** none"), Some(false));
+        assert_eq!(later_parts("## Later parts\n- the rest"), Some(true));
+        assert_eq!(later_parts("no section at all"), None);
+        assert_eq!(later_parts("Later parts (if any): None"), Some(false));
+        for (body, none) in [
+            ("No later parts here.\n## Later parts\n\n- none\n", true),
+            ("## Later parts\nNone.\n## Evidence\nx - a:1\n", true),
+            ("## Spec\nLater parts: none\n", true),
+            ("### Later parts\n1. Next\n## Evidence\n", false),
+            ("## Later Parts\n- Cache it\n", false),
+            ("**Later parts**\n- Cache it\n", false),
+            ("## Later parts:\n- Cache it\n", false),
+            ("### Later parts (not this issue)\n- Cache it\n", false),
+            ("Later parts: cache it\n", false),
+            ("## Deliverables\n1. All of it\n", false),
+        ] {
+            assert_eq!(later_parts(body) == Some(false), none, "{body}");
+        }
     }
 
     /// The fence rules of CommonMark, which pi-rukas's `fencedBlocks` follows

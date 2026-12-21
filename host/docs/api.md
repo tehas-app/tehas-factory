@@ -863,7 +863,8 @@ choices for them. Read only: it reads the state store and nothing else.
 Tested only, not yet seen on a host.
 
 A planning question offers its options, numbered from 1 as its comment lists
-them, and then the end of the session. A stop offers the choices it was asked
+them, and the end of the session after them; a refine draft's **File as a new
+issue and close this one** stands after the end, as `option:4`. A stop offers the choices it was asked
 with. A stop asked before the store kept its choices (schema 25) lists all
 three, and the poll refuses an answer its comment does not offer. A reply in
 words (`tehas answer --text`) is not listed: a planning question always

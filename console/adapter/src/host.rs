@@ -556,10 +556,7 @@ fn app_end(reply: AppReply) -> Result<Item, p::Outcome> {
             until,
         },
         AppReply::NotYet => p::Outcome::Refused(p::Refusal::Unsupported),
-        AppReply::Unreachable(sent, _) => p::Outcome::Unavailable {
-            why: p::Passing::Unreachable,
-            sent,
-        },
+        AppReply::Unreachable(sent, cause) => cred::outcome(Fault::Upstream(sent, cause)),
         AppReply::Unread => p::Outcome::Unread(p::Unread::Inconsistent),
     };
     Err(end)
@@ -794,6 +791,16 @@ impl CredentialHost for CredentialDesk {
                     out,
                 },
             );
+            // The gateway refused the call's last request for the App
+            // itself: whatever word the component made of the denial, the
+            // call ends as the refusal it is, its cause beside it.
+            let denied = d.gate.records().last().is_some_and(
+                |r| matches!(r.decision, Decision::Failed(Fault::Upstream(_, c)) if c.refuses()),
+            );
+            let end = match end {
+                Err(_) if denied => Err(p::Outcome::Forbidden),
+                end => end,
+            };
             if host_read && !asked {
                 // The one line tells the cause where the outcome cannot
                 // (tehas-app/tehas-factory#5533).
@@ -1422,7 +1429,7 @@ impl Data {
         // holds, beside the granted origins: a table of no entry keeps
         // the reach's rules inert, as it did before the entry held one.
         let grant = match table.as_ref().and_then(|t| t.reach.clone()) {
-            Some(reach) => Grant::with_reach(origins.clone(), &[], &[], reach)?,
+            Some(reach) => granted(origins.clone(), &reach)?,
             None => Grant::new(origins.clone(), &[], &[])?,
         };
         let mut hosts: Vec<String> = site_hosts.to_vec();
@@ -1740,6 +1747,10 @@ fn left_host(decision: &Decision) -> bool {
     }
 }
 
+/// The second name documents give the closing position, the one the
+/// reach names as its cut.
+const CLOSERS: &str = "closers";
+
 /// The answer-check words the host hands the walk of a persisted answer,
 /// the interim set of this line: the entry's reach carries the words of
 /// a provider, and this set stands where the answers pass left it until
@@ -1747,6 +1758,9 @@ fn left_host(decision: &Decision) -> bool {
 /// reads are held here and nowhere else, so the walk itself names none.
 /// A persisted answer the host cannot give words for is held whole: the
 /// walk reads no word the host does not hand it.
+///
+/// [`CLOSERS`] stands beside it: the reach names one closing position, and
+/// documents ask for that position under a second name too.
 fn shipped_answers() -> tehas_ports::Answers {
     use std::collections::BTreeMap;
     use tehas_ports::{AnswerIdentity, AnswerRoot};
@@ -3022,6 +3036,9 @@ mod route_words_laws;
 
 #[cfg(test)]
 mod answer_tests;
+
+#[cfg(test)]
+mod answer_laws;
 
 #[cfg(test)]
 mod plugin_laws_tests;
@@ -4313,6 +4330,13 @@ mod tests {
             sent: Sent::No,
         });
         assert_eq!(app_end(AppReply::Unreachable(Sent::No, Cause::Down)), down);
+        for cause in [Cause::NotInstalled, Cause::NotAllowed] {
+            assert_eq!(
+                app_end(AppReply::Unreachable(Sent::Maybe, cause)),
+                Err(p::Outcome::Forbidden),
+                "{cause}"
+            );
+        }
         assert_eq!(
             app_end(AppReply::Unread),
             Err(p::Outcome::Unread(p::Unread::Inconsistent))

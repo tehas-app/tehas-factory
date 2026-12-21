@@ -155,7 +155,7 @@ linked_page() { grep -o 'data:text/html;base64,[A-Za-z0-9+/=]*' <<<"$t_out" | he
 # shellcheck source=test/serve_lib.sh
 . "$(dirname "$0")/serve_lib.sh" || exit 1
 WORLD=$T/world.json
-# world_write [no-made]: the groups, the App's bot with its id, and the
+# world_write [no-made]: the groups, the App's bot with its id and owner, the
 # answer of a made app; with no-made the made answer stands nowhere and
 # the port refuses the conversion as GitHub refuses a spent code.
 world_write() {
@@ -163,7 +163,7 @@ world_write() {
   # account read, as it did when the conversion rode curl.
   local made=
   [ "${1:-}" = no-made ] || made=',"made_id":"9","made_login":"widget-factory","made_key":"-----BEGIN RSA PRIVATE KEY-----\nk\n-----END RSA PRIVATE KEY-----","made_client_id":"ci_client_1","made_client_secret":"cs_secret"'
-  printf '{"cred":{"groups":["acme"],"app_id":"9191","app_login":"tehas-app[bot]"%s}}\n' "$made" >"$WORLD"
+  printf '{"cred":{"groups":["acme"],"app_id":"9191","app_login":"tehas-app[bot]","app_on":["acme"]%s}}\n' "$made" >"$WORLD"
 }
 # plant_child <dir>: the child planter of one libexec. On the child start
 # it records the arguments it was started with (the check says no code
@@ -620,13 +620,13 @@ t_eq "$(ls -A "$T/home/tehas/state" 2>/dev/null)" "$before"
 t_eq "$(TEHAS_HOME="$T/home/tehas" "$T/home/tehas/libexec/store" project-pin --show | jq -r .id)" "null" # the run recorded no id
 t_lacks "$(t_calls gh)" "issue create"
 
-t_case "a repository the releases come from has to be public, and setup asks for no app there; of the factory's own it says nothing"
+t_case "a repository the releases come from has to be public or carry the app; of the factory's own it says nothing"
 for named in Acme/Widget acme/reviews; do
   fresh
   mkdir -p "$cfg" && printf 'TEHAS_RELEASE_REPO=%s\n' "$named" >"$cfg/instance.env"
   run_setup "${app_args[@]}" --no-build
   t_eq "$t_rc:$(grep -o "TEHAS_RELEASE_REPO names .*" <<<"$t_out")" "0:$([ "$named" = Acme/Widget ] ||
-    echo "TEHAS_RELEASE_REPO names acme/reviews: releases are read without an account, so it has to be public; the app is not needed there")"
+    echo "TEHAS_RELEASE_REPO names acme/reviews: its releases are read without an account unless the app is installed on it, so it has to be public, or private with the app on it; behind an industry it has to be public")"
 done
 
 t_case "an installation without write on contents, issues or pull requests stops with 1 and writes nothing"

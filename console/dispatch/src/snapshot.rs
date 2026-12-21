@@ -6,6 +6,7 @@ use crate::decide::known::{read_entry as read_known, Known};
 use crate::decide::HOST;
 use crate::settings::Settings;
 use crate::slice::{Probed, Reading, Scope, Show};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tehas_core::driver::Driver;
@@ -22,6 +23,30 @@ pub struct Listed {
     pub number: Option<u64>,
     pub labels: Vec<String>,
     pub state: String,
+}
+
+/// A cycle's line of history, as history-show answers it and the poll keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndLine {
+    /// When it ended, in seconds.
+    pub at: i64,
+    pub status: String,
+    pub step: Option<String>,
+    pub rc: Option<i64>,
+    pub cap: Option<String>,
+    /// A signal stopped it: the line says so only then.
+    #[serde(default)]
+    pub signalled: bool,
+}
+
+/// The end of a cycle that left its issue marked as running, with the park it
+/// put on record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub line: EndLine,
+    pub park: Option<Park>,
+    /// Its image gives a retry the comments.
+    pub comments: bool,
 }
 
 /// What a poll reads of one issue when it decides about it.
@@ -49,6 +74,9 @@ pub struct Issue {
     /// word and exit status when it could not say. A park that is not an
     /// object is none.
     pub park: Option<Result<Option<Park>, StoreErr>>,
+    /// The end on record of the cycle that left it marked as running; None
+    /// when the poll did not ask.
+    pub ended: Option<Result<Option<Ended>, ()>>,
     /// The approval of its latest start (approval-view), Err when the
     /// store could not answer.
     pub approval: Option<Result<Option<Approval>, ()>>,
@@ -746,17 +774,6 @@ pub(crate) fn pull_read(pr: &Value) -> PullRead {
 pub struct ClosingPr {
     pub url: String,
     pub open: bool,
-}
-
-/// An open pull request that names an issue, as the site's handle cited
-/// it at the poll read: the link its own read of the change gives, and the
-/// text it names the pull request by in a body. Carried beside
-/// `pulls_name` only where a handle stood; where none stood, rule 6
-/// spells the address as it did before the handle carried it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PullCite {
-    pub link: String,
-    pub cite: String,
 }
 
 /// A running cycle as cycle-show --running has it. 0 is none on record.
@@ -1486,16 +1503,18 @@ pub struct Snapshot {
     /// list of pull requests held nothing a reader could use: an entry of no
     /// numbers would hold an issue back on nothing.
     pub pulls_name: BTreeMap<u64, Vec<u64>>,
-    /// The same pull requests as the site's handle cited them: `pulls_cite`
+    /// The links the site's handle gave the same pull requests: `pulls_link`
     /// of the snapshot, by pull request. The poll read writes an entry only
     /// where a standing handle linked the pull request; where one is absent,
     /// rule 6 spells the address itself.
-    pub pulls_cite: BTreeMap<u64, PullCite>,
+    pub pulls_link: BTreeMap<u64, String>,
     pub leftovers: Option<Vec<Leftover>>,
     /// What this poll read of the issues it would end something of, by
     /// number: open or closed, or unread with the line of why. A number
     /// not here is missing.
     pub(crate) known: BTreeMap<u64, Known>,
+    /// The unread issues this host knows a cycle or a pull request of.
+    pub unread_ours: Vec<u64>,
 }
 
 fn failed(v: &Value) -> bool {
@@ -1587,6 +1606,30 @@ pub(crate) fn reading(v: &Value) -> Probed {
 }
 
 fn issue(v: &Value) -> Issue {
+    let park_of = |p: &Value| match p {
+        p if failed(p) => Err(StoreErr::parse(p)),
+        Value::Object(p) => Ok(Some(Park {
+            body_sha256: p
+                .get("body_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            reason: match p.get("reason") {
+                None => "null".to_string(),
+                Some(Value::String(r)) => r.clone(),
+                Some(r) => r.to_string(),
+            },
+            fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
+            question: match p.get("question") {
+                Some(Value::Number(x)) => Some(x.to_string()),
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            },
+            told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
+            raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
+        })),
+        _ => Ok(None),
+    };
     // As the edit record reads it, which a test holds this to.
     let raw = |r: &Value| match r.get(RAW_BODY) {
         None | Some(Value::Null) => Raw::Missing,
@@ -1683,29 +1726,19 @@ fn issue(v: &Value) -> Issue {
                     .collect()
             })
             .unwrap_or_default(),
-        park: v.get("park").map(|p| match p {
-            p if failed(p) => Err(StoreErr::parse(p)),
-            Value::Object(p) => Ok(Some(Park {
-                body_sha256: p
-                    .get("body_sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                reason: match p.get("reason") {
-                    None => "null".to_string(),
-                    Some(Value::String(r)) => r.clone(),
-                    Some(r) => r.to_string(),
-                },
-                fresh: p.get("retries").and_then(Value::as_f64) == Some(0.0),
-                question: match p.get("question") {
-                    Some(Value::Number(x)) => Some(x.to_string()),
-                    Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                    _ => None,
-                },
-                told: !p.get("told_at").unwrap_or(&Value::Null).is_null(),
-                raw_form: p.get("body_form").and_then(Value::as_str) == Some("raw"),
-            })),
-            _ => Ok(None),
+        park: v.get("park").map(park_of),
+        ended: v.get("ended").map(|e| {
+            let part = |k: &str| e.get(k).unwrap_or(&Value::Null);
+            if failed(e) {
+                return Err(());
+            }
+            let line = Option::<EndLine>::deserialize(part("line")).map_err(|_| ())?;
+            let park = park_of(part("park")).map_err(|_| ())?;
+            Ok(line.map(|line| Ended {
+                line,
+                park,
+                comments: part("comments") == &Value::Bool(true),
+            }))
         }),
         approval: v.get("approval").map(|a| match a {
             Value::Null => Ok(None),
@@ -2239,21 +2272,14 @@ impl Snapshot {
                         .collect()
                 })
                 .unwrap_or_default(),
-            pulls_cite: v
-                .get("pulls_cite")
+            pulls_link: v
+                .get("pulls_link")
                 .and_then(Value::as_object)
                 .map(|m| {
                     m.iter()
                         .filter_map(|(k, e)| {
                             let pr = number(&Value::String(k.clone()))?;
-                            let said = |k: &str| e.get(k).and_then(Value::as_str);
-                            Some((
-                                pr,
-                                PullCite {
-                                    link: said("link")?.to_string(),
-                                    cite: said("cite")?.to_string(),
-                                },
-                            ))
+                            Some((pr, e.as_str()?.to_string()))
                         })
                         .collect()
                 })
@@ -2277,6 +2303,11 @@ impl Snapshot {
                         .filter_map(|(k, i)| Some((k.parse().ok()?, issue(i))))
                         .collect()
                 })
+                .unwrap_or_default(),
+            unread_ours: v
+                .get("unread_ours")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(number).collect())
                 .unwrap_or_default(),
             known: {
                 let mut known: BTreeMap<u64, Known> = BTreeMap::new();
