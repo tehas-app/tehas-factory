@@ -98,8 +98,10 @@ const RELEASES: &str = "tehas-app/tehas-rec-releases";
 /// as it ships: each read the plugin serves at this release (its
 /// `SERVED_READS`), by the shim's name of the port method it answers, on
 /// the operations of its routes. Each asks no credential and makes no
-/// write: the harness lends no token, and a read writes nothing. The
-/// plugin's own map is a later release.
+/// write, and a read writes nothing. It fills in only for a table that
+/// ships no `methods` of its own: a table that does (rc.1 does) is read
+/// by its own map, and the harness lends the factory's token as core
+/// does ([`Lent`]).
 const METHODS: [(&str, &[&str]); 30] = [
     ("identity.me", &["Viewer"]),
     ("tickets.notes", &["tickets.notes"]),
