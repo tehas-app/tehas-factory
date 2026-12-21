@@ -34,6 +34,10 @@ jobs:
           persist-credentials: false
           # --base reads the base's .tehas/architecture.toml from git.
           fetch-depth: 0
+      - name: the tests of the RipHub counter
+        # scripts/riphub-count.py, which the tag gate runs from the head of
+        # a release candidate or a final; its tests make their own repositories.
+        run: python3 -I scripts/riphub_count_test.py
       - name: the architecture test
         env:
           BASE_REF: ${{ github.base_ref }}
