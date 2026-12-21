@@ -3,47 +3,44 @@
 //! every request of the component goes through the host's own gate, and
 //! the gate's wire is answered from the plugin's recorded GitHub
 //! exchanges, read only. Every law of `tehas_ports::laws` is asked through
-//! the served socket, one test per law group. The recorded samples of
-//! `console/ports/samples/github` are no longer asked: the files left the
-//! factory in the opening of v2.2.0-alpha.13 and no equal fixture stands
-//! (see the note where their tests stood). The harness is
-//! a test module of the host, beside its replay law, so it can build the
-//! host's own data of a pass over a wire of its own and still serve it
-//! over the host's sockets, with nothing of the host made public for it.
+//! the served socket, one test per law group. No recorded sample is asked:
+//! the sample files left the factory in the opening of v2.2.0-alpha.13
+//! (see the note where their tests stood), and the samples' rows of
+//! `NOT_RUN` are kept only as rows. The harness is a test module of the
+//! host, beside its replay law, so it can build the host's own data of a
+//! pass over a wire of its own and still serve it over the host's
+//! sockets, with nothing of the host made public for it.
 //!
 //! The component is not built here. `TEHAS_PLUGIN_ADAPTER_WASM` names it,
 //! inside the plugin's release, whose `dist/routes.json` and
-//! `dist/operations.json` the host loads beside it, against the documents
-//! and the reach of the vetted entry the release ships in
+//! `dist/operations.json` the host loads beside it, against the documents,
+//! the origins and the reach of the vetted entry the release ships in
 //! `api/plugins-default`, as the host itself loads them; and
 //! `TEHAS_PLUGIN_ADAPTER_RECORDED` names the plugin's `tests` directory,
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
 //! named, each test says so and passes, so the gate needs neither; with
-//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it. With
-//! one named, each test prints one `score|` line per law or sample (pass,
-//! fail with what the law saw, or not run with its reason and issue from
-//! the one table `NOT_RUN`, only where the call that reason names is
-//! refused; and the requests the component asked) and fails if any law or
-//! sample it ran failed. The replay's check of the recordings themselves
-//! prints one `check|replay|` line per exchange, apart from the score: no
-//! count of laws and samples takes it. The table holds the plugin's
-//! refusals, the host's missing words (the routes whose variables the
-//! host does not fill yet, each call refused by the gate with nothing
-//! sent, and the cursor word, each sample answered exactly from its first
-//! page alone) and the reads the plugin does not serve at this release
-//! (each under the issue of its row of the plugin's own list), each
-//! asserted to refuse; and the laws and samples whose requests the
-//! recordings do not hold, each asserted to miss exactly its own requests
-//! with nothing sent: a law its one request, a sample the requests
-//! `MISSED` names.
+//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it.
+//! With one named, each test prints one `score|` line per law (pass, fail
+//! with what the law saw, or not run with its reason and issue from the
+//! one table `NOT_RUN`, only where the call that reason names is refused;
+//! and the requests the component asked) and fails if any law it ran
+//! failed. The replay's check of the recordings themselves prints one
+//! `check|replay|` line per exchange, apart from the score. The table
+//! holds the plugin's refusals, the host's missing words (the routes whose
+//! variables the host does not fill yet, each call refused by the gate
+//! with nothing sent) and the reads the plugin does not serve (each under
+//! the issue of its row of the plugin's own list), each asserted to
+//! refuse; and the laws whose one request the recordings do not hold,
+//! each asserted to miss exactly that request with nothing sent.
 //!
-//! The table the gate begins each call with is the plugin's own route
-//! table as it ships, with the harness's own `methods` map beside it
-//! (`METHODS`): each read the plugin serves, by the shim's name of its
-//! port method, on the operations of its routes, with no credential, for
-//! the harness lends no token. The plugin's own map is a later release.
-//! One table and one served host stand for each repository a law or a
-//! sample names.
+//! The host is served as an instance is: the host names the instance's
+//! repository to the component at its opening, and the caller lends the
+//! factory's token over the socket with each call, as core does, since
+//! the plugin's own methods map asks that credential. A person is lent a
+//! token for the opening of their handle alone. Where the shipped table
+//! names no methods, as older releases did, the harness's own map
+//! (`METHODS`) is set in it. One table and one served host stand for each
+//! repository a law names.
 //!
 //! A request the gate lets out is answered by the exchange of the
 //! recordings it equals whole: origin, method, path, query, and the body
