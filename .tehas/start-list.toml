@@ -9,6 +9,11 @@
 # place, or a new start in a place of the list, is reviewed before it
 # lands, with its why. At the end of 2.2 the only lines left are the ones
 # the adapter host itself carries.
+#
+# The gh list, [gh] at the end, names the places of the shipped programs
+# that can start gh or call GitHub's API by curl, Rust and shell, each with
+# its count and why, checked the same way. It is to be empty by the end of
+# 2.2: each place goes to the adapter, and its line leaves with it.
 
 "console/adapter-api/src/child.rs" = { count = 1, why = "the child host starting itself: the adapter's program as the child of the instance's repository" }
 "console/attach/src/take.rs" = { count = 2, why = "timeout bounds a download and cp carries its bytes into place" }
@@ -50,7 +55,7 @@
 "console/ops/src/config.rs" = { count = 1, why = "bash evaluates a config's command" }
 "console/ops/src/edge.rs" = { count = 1, why = "docker answers the edge's questions" }
 "console/ops/src/github.rs" = { count = 2, why = "curl mints and openssl signs on the App's direct road; the read lender now asks through the holder's kept token, its start of the command lives in the asker" }
-"console/ops/src/ids.rs" = { count = 2, why = "the record's child host: the adapter's program answers the logins, and where no such program stands the record asks gh" }
+"console/ops/src/ids.rs" = { count = 2, why = "the record's child host: the adapter's program answers the logins, and where no such program stands the record asks gh, the place [gh] names" }
 "console/ops/src/mcp.rs" = { count = 7, why = "docker runs the MCP server's container" }
 "console/ops/src/plugin/vet.rs" = { count = 1, why = "a vetted program is run to be vetted" }
 "console/ops/src/rukas.rs" = { count = 2, why = "rukas' checks on a run road, and git behind them" }
@@ -86,3 +91,9 @@
 "console/src/state.rs" = { count = 5, why = "the state's read on a run road, and tar carries a state away" }
 "console/src/top.rs" = { count = 3, why = "the frames are read on run roads" }
 "console/wiki-collect/src/lib.rs" = { count = 2, why = "git reads the wiki's checkout" }
+
+[gh]
+"bootstrap.sh" = { count = 2, why = "bootstrap installs gh's program into the home's bin and runs gh --version to read the version it holds: tehas-app/tehas-factory#5181" }
+"console/ops/src/github.rs" = { count = 2, why = "curl mints the App's token at GitHub's API and openssl signs the JWT it is minted with, the App's direct road: tehas-app/tehas-factory#5246" }
+"console/ops/src/ids.rs" = { count = 1, why = "the record of user ids asks gh for each id where no adapter program stands: tehas-app/tehas-factory#5522" }
+"host/shim/gh" = { count = 1, why = "the shim runs the home's gh with the App's token: tehas-app/tehas-factory#5181" }

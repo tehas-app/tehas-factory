@@ -26,12 +26,27 @@ a file stays out when its name carries `tests` as a path part or ends
 executables) or `_tests.rs`, or it stands under `xtask/`; when its module
 declaration in another file carries the `#[cfg(test)]` gate, it is a test
 whole; and within a read file, its `#[cfg(test)]` regions are skipped
-whole. The shell of the release is not a Rust road; its gh words stay
-under the ratchet rows of the architecture test.
+whole. The shell of the release is not a Rust road and holds no start of
+this list; its gh words stay under the ratchet rows of the architecture
+test, and its places of gh are in the gh list.
+
+The gh list, the table's `[gh]` part, names the places of the shipped
+programs that can start gh or call GitHub's API by curl, checked the same
+way: a new place, or a count that rose or fell, fails. In the Rust files
+above, a place is a construction line that names the program `"gh"`, and
+every construction line of a file that names the API's address
+`api.github.com` outside its tests: its starts are that API's road. In the
+shell of the release (the `.sh` files and the files with a shell's `#!`
+line under `bin/`, `lib/`, `libexec/` and `host/`, `install.sh` and
+`bootstrap.sh`) a place is a line outside a comment that runs gh with its
+words, names gh's program at `bin/gh`, or names the API's address. The
+list is to be empty by the end of 2.2: a place leaves it when its gh or
+its call of the API goes.
 
 Exit: 0 when the files and counts the check measures are the files and
 counts of the table, 1 otherwise. With --list the found files print with
-their measured counts, one per line, without the comparison.
+their measured counts, one per line, without the comparison, and then the
+places of the gh list, each line led by `gh`.
 """
 
 import re
@@ -50,32 +65,56 @@ CONSTRUCTIONS = [
     re.compile(r"\bcall::\{(?:[^}]*[\s,{])?run(?:_\w*)?\b"),
 ]
 
+# The program gh named on a construction line, and the API's address.
+GH_PROGRAM = re.compile(r'"gh"')
+GH_API = re.compile(r"\bapi\.github\.com\b")
+# In the shell: gh run with its words, gh's program by its path, the API.
+GH_SHELL = re.compile(
+    r"\bgh\s+(?:-|(?:api|auth|issue|label|pr|release|repo|run|search)\b)"
+    r"|\bbin/gh\b"
+    r"|\bapi\.github\.com\b"
+)
+SHELL_DIRS = ("bin", "lib", "libexec", "host")
+SHELL_FILES = ("install.sh", "bootstrap.sh")
+
 TABLE = ".tehas/start-list.toml"
+GH = "gh"
 
 
-def read_table(root: Path) -> tuple[dict[str, int] | None, list[str]]:
-    """The pinned file to count of the table, and its problems, as two lists."""
+def read_rows(rows: dict, where: str, rust_only: bool) -> tuple[dict[str, int], list[str]]:
+    """The file to count of the rows of a part of the table, and its problems."""
+    counts, problems = {}, []
+    for name, entry in rows.items():
+        if rust_only and not name.endswith(".rs"):
+            problems.append(f"{where}: a line of the table names no Rust file: {name}")
+            continue
+        if not isinstance(entry, dict) or set(entry) != {"count", "why"}:
+            problems.append(f"{where}: {name} holds no count and no why, or more: {entry}")
+            continue
+        count, why = entry["count"], entry["why"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            problems.append(f"{where}: {name} holds no whole count of at least 1: {count}")
+        if not isinstance(why, str) or not why.strip():
+            problems.append(f"{where}: {name} holds no line of why")
+            continue
+        counts[name] = count
+    return counts, problems
+
+
+def read_table(root: Path) -> tuple[dict[str, int] | None, dict[str, int], list[str]]:
+    """The pinned file to count of the table and of its gh list, and the
+    problems, as three parts."""
     try:
         with open(root / TABLE, "rb") as table_file:
             table = tomllib.load(table_file)
     except (OSError, tomllib.TOMLDecodeError) as refused:
-        return None, [f"{TABLE}: {refused}"]
-    counts, problems = {}, []
-    for name, entry in table.items():
-        if not name.endswith(".rs"):
-            problems.append(f"{TABLE}: a line of the table names no Rust file: {name}")
-            continue
-        if not isinstance(entry, dict) or set(entry) != {"count", "why"}:
-            problems.append(f"{TABLE}: {name} holds no count and no why, or more: {entry}")
-            continue
-        count, why = entry["count"], entry["why"]
-        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
-            problems.append(f"{TABLE}: {name} holds no whole count of at least 1: {count}")
-        if not isinstance(why, str) or not why.strip():
-            problems.append(f"{TABLE}: {name} holds no line of why")
-            continue
-        counts[name] = count
-    return counts, problems
+        return None, {}, [f"{TABLE}: {refused}"]
+    gh = table.pop(GH, {})
+    if not isinstance(gh, dict):
+        return None, {}, [f"{TABLE}: [{GH}] is no table: {gh}"]
+    counts, problems = read_rows(table, TABLE, True)
+    gh_counts, gh_problems = read_rows(gh, f"{TABLE} [{GH}]", False)
+    return counts, gh_counts, problems + gh_problems
 
 
 def skipped(name: str) -> bool:
@@ -137,10 +176,15 @@ def joined(lines: list[str], at: int) -> str:
     return line
 
 
-def hits(text: str) -> list[str]:
-    """The construction lines a file holds outside its tests and its
-    comments, one entry per line, so the count the table pins is the
-    number of lines that carry a construction."""
+def starts(line: str) -> bool:
+    """Whether a line, joined as `joined` gives it, carries a construction."""
+    return any(pattern.search(line) for pattern in CONSTRUCTIONS)
+
+
+def hits(text: str, keep=starts) -> list[str]:
+    """The lines a file holds outside its tests and its comments that
+    `keep` takes, the construction lines by default, one entry per line,
+    so the count the table pins is the number of lines that carry one."""
     lines = text.splitlines()
     found: list[str] = []
     i, depth, skipping = 0, 0, False
@@ -181,8 +225,7 @@ def hits(text: str) -> list[str]:
             else:
                 i = j + 1
             continue
-        whole = joined(lines, i)
-        if any(pattern.search(whole) for pattern in CONSTRUCTIONS):
+        if keep(joined(lines, i)):
             found.append(line)
         i += 1
     return found
@@ -200,6 +243,84 @@ def measure(root: Path, tracked: list[str]) -> dict[str, int]:
     }
 
 
+def measure_gh(root: Path, found: dict[str, int], shell: list[str]) -> dict[str, int]:
+    """The places that can start gh or call GitHub's API: of the Rust files
+    that start a process, each construction line that names gh, and every
+    construction line of a file that names the API; of the shell of the
+    release, the lines that run gh, name its program or name the API."""
+    out = {}
+    for f in found:
+        text = (root / f).read_text(encoding="utf-8", errors="replace")
+        if hits(text, GH_API.search):
+            out[f] = found[f]
+        elif named := hits(text, lambda line: starts(line) and GH_PROGRAM.search(line)):
+            out[f] = len(named)
+    for f in shell:
+        lines = (root / f).read_text(encoding="utf-8", errors="replace").splitlines()
+        if count := sum(
+            1 for line in lines if not line.strip().startswith("#") and GH_SHELL.search(line)
+        ):
+            out[f] = count
+    return out
+
+
+def shell_files(root: Path, tracked: list[str]) -> list[str]:
+    """The shell of the release: `install.sh`, `bootstrap.sh`, and under
+    its directories the `.sh` files and those whose `#!` line names a shell."""
+    out = []
+    for f in tracked:
+        if f in SHELL_FILES:
+            out.append(f)
+            continue
+        if f.split("/", 1)[0] not in SHELL_DIRS or f.endswith(".rs"):
+            continue
+        if f.endswith(".sh"):
+            out.append(f)
+            continue
+        try:
+            with open(root / f, "rb") as opened:
+                first = opened.readline(200)
+        except OSError:
+            continue
+        if re.match(rb"#!\S*(?:/|\s)(?:ba|da|k|z)?sh\b", first):
+            out.append(f)
+    return out
+
+
+def compared(found: dict[str, int], table: dict[str, int], says: dict[str, str]) -> bool:
+    """Whether the found files and counts differ from the table's, each
+    difference said on standard error in the words of `says`."""
+    failed = False
+    for f in sorted(set(found) | set(table)):
+        if f not in table:
+            said = says["new"]
+        elif f not in found:
+            said = says["gone"]
+        elif found[f] > table[f]:
+            said = f"holds {found[f]} {says['what']} and the table pins {table[f]}: {says['more']}"
+        elif found[f] < table[f]:
+            said = f"holds {found[f]} {says['what']} and the table pins {table[f]}: take the number down"
+        else:
+            continue
+        print(f"start-list: {f} {said}", file=sys.stderr)
+        failed = True
+    return failed
+
+
+STARTS = {
+    "what": "starts",
+    "new": "starts a process and the table does not name it: review the place, then give it its line of why",
+    "gone": "is in the table and starts nothing any more: take its line",
+    "more": "a new start in a file of the list, review it",
+}
+GH_PLACES = {
+    "what": "places of gh",
+    "new": f"can start gh or call GitHub's API and [{GH}] does not name it: take it to the adapter, or give it its line of why",
+    "gone": f"is in [{GH}] and starts no gh and calls no GitHub API any more: take its line",
+    "more": f"a new place of gh in a file of [{GH}], take it to the adapter",
+}
+
+
 def main(argv: list[str]) -> int:
     root, listing = Path("."), False
     rest = argv[1:]
@@ -213,41 +334,36 @@ def main(argv: list[str]) -> int:
             return 2
     import subprocess
 
-    tracked = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--", "*.rs"],
+    every = subprocess.run(
+        ["git", "-C", str(root), "ls-files"],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.split()
+    tracked = [f for f in every if f.endswith(".rs")]
 
     found = measure(root, tracked)
+    gh = measure_gh(root, found, shell_files(root, every))
     if listing:
         for f in sorted(found):
             print(f"{found[f]}\t{f}")
+        for f in sorted(gh):
+            print(f"gh\t{gh[f]}\t{f}")
         return 0
 
-    table, problems = read_table(root)
+    table, gh_table, problems = read_table(root)
     if problems:
         for problem in problems:
             print(f"start-list: {problem}", file=sys.stderr)
         return 1
-    failed = False
-    for f in sorted(set(found) | set(table)):
-        if f not in table:
-            said = "starts a process and the table does not name it: review the place, then give it its line of why"
-        elif f not in found:
-            said = "is in the table and starts nothing any more: take its line"
-        elif found[f] > table[f]:
-            said = f"holds {found[f]} starts and the table pins {table[f]}: a new start in a file of the list, review it"
-        elif found[f] < table[f]:
-            said = f"holds {found[f]} starts and the table pins {table[f]}: take the number down"
-        else:
-            continue
-        print(f"start-list: {f} {said}", file=sys.stderr)
-        failed = True
+    failed = compared(found, table, STARTS)
+    failed = compared(gh, gh_table, GH_PLACES) or failed
     if failed:
         return 1
-    print(f"start-list: {len(found)} places, {sum(found.values())} starts, the table holds")
+    print(
+        f"start-list: {len(found)} places, {sum(found.values())} starts, the table holds;"
+        f" {len(gh)} places can start gh or call GitHub's API, {sum(gh.values())} lines, [{GH}] holds"
+    )
     return 0
 
 
