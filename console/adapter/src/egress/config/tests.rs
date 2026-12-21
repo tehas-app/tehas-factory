@@ -3937,7 +3937,8 @@ fn assert_unread(got: Result<signin::Answer, Fault>, what: &str) {
 
 /// The table of scope words and the mint's own permissions agree: the
 /// bound of a scope the gateway mints for is named by that scope's word,
-/// files as the contents read alone, and no other scope has a word.
+/// files as the contents read alone, the merge grant's by the lend's
+/// word, whose table it is, and no other scope has a word.
 #[test]
 fn the_scope_words_are_the_mints_own_permissions() {
     let word = |scope| {
@@ -3952,9 +3953,12 @@ fn the_scope_words_are_the_mints_own_permissions() {
     assert_eq!(word(Scope::Read), Some("read"));
     assert_eq!(word(Scope::Files), Some("files"));
     assert_eq!(word(Scope::Agent), Some("agent"));
-    for none in [Scope::CycleMerge, Scope::Unknown] {
-        assert_eq!(word(none), None, "{none:?} has no word of the gateway's");
-    }
+    assert_eq!(word(Scope::CycleMerge), Some("cycle-lend"));
+    assert_eq!(
+        word(Scope::Unknown),
+        None,
+        "Unknown has no word of the gateway's"
+    );
     let contents = |level: &str| vec![("contents".to_string(), level.to_string())];
     assert_eq!(send::scope_of(Some(&contents("read"))), Some("files"));
     assert_eq!(send::scope_of(Some(&contents("write"))), None);
@@ -3975,4 +3979,36 @@ fn the_agents_permissions_are_the_writers_with_contents_read_alone() {
     for read_only in [false, true] {
         assert_eq!(permissions(Scope::Agent, read_only), want);
     }
+}
+
+/// The supervisor's lend has the gateway's word of its own, its table
+/// pair for pair as the stamp keeps it, and the read-only lend is the
+/// cycle's read-only bound under the reads' word. The cycle's mounted
+/// bound keeps the session's word: the lend is not the mounted token.
+#[test]
+fn the_lend_word_is_the_stamps_own_table() {
+    use tehas_adapter_api::stamp::{lent, permissions};
+    let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        send::scope_of(Some(&owned(lent(false)))),
+        Some("cycle-lend")
+    );
+    assert_eq!(send::scope_of(Some(&owned(lent(true)))), Some("read"));
+    assert_eq!(
+        send::scope_of(Some(&owned(permissions(Scope::Cycle, false)))),
+        Some("session")
+    );
+    // A bound that holds only part of the lend, or the lend with one
+    // more read, is no word: the table is taken whole or not at all.
+    let mut part = owned(lent(false));
+    part.pop();
+    assert_eq!(send::scope_of(Some(&part)), None);
+    let mut more = owned(lent(false));
+    more.push(("metadata".to_string(), "read".to_string()));
+    assert_eq!(send::scope_of(Some(&more)), None);
 }

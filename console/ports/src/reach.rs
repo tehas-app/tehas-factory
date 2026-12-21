@@ -675,12 +675,14 @@ const TAKEN_WORDS: [&str; 16] = [
 const SECRET_WORDS: [&str; 3] = ["token", "key", "client-secret"];
 
 /// The scope words a row may name in `grants`. `cycle` and
-/// `cycle-merge` stay listed because the port names them; a scope with
-/// no row is refused.
-const SCOPES: [&str; 7] = [
+/// `cycle-merge` stay listed because the port names them; `cycle-lend`
+/// is the token the host's supervisor lends, which no port names; a
+/// scope with no row is refused.
+const SCOPES: [&str; 8] = [
     "full",
     "cycle",
     "cycle-merge",
+    "cycle-lend",
     "session",
     "read",
     "files",
@@ -1598,14 +1600,14 @@ impl Reach {
                 }
             }
         }
-        // H22: read and files hold the first level alone; session and
-        // agent hold none above the second. The rank is the app's own
-        // word, so the cap holds with or without a `full`.
+        // H22: read and files hold the first level alone; session,
+        // agent and the lend hold none above the second. The rank is the
+        // app's own word, so the cap holds with or without a `full`.
         let second = if app.levels.len() >= 2 { 1 } else { 0 };
         for (scope, perms) in g {
             let cap = match scope.as_str() {
                 "read" | "files" => Some(0),
-                "session" | "agent" => Some(second),
+                "session" | "agent" | "cycle-lend" => Some(second),
                 _ => None,
             };
             if let Some(cap) = cap {
@@ -1644,7 +1646,10 @@ impl Reach {
             }
         }
         // H23: needs is within full, and every other scope is within
-        // needs and beside.
+        // needs and beside. The lend is held within full alone (H20):
+        // its reads of the CI are what full asks and needs does not
+        // demand, so an installation without them refuses the lend's
+        // mint and nothing else.
         if let Some(needs) = &row.needs {
             for (name, level) in needs {
                 let asked = level_rank(&app.levels, level);
@@ -1656,7 +1661,7 @@ impl Reach {
                 }
             }
             for (scope, perms) in g {
-                if scope == "full" {
+                if scope == "full" || scope == "cycle-lend" {
                     continue;
                 }
                 for (name, level) in perms {

@@ -37,7 +37,7 @@ use tehas_adapter::host::CycleMint;
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::Credential;
-use tehas_adapter_api::http::wire::{Cause, Fault, Outgoing, Wire};
+use tehas_adapter_api::http::wire::{Cause, Fault, Outgoing, Stamp, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_adapter_api::typed::encode;
@@ -1232,4 +1232,141 @@ fn the_row_bound_classes_are_never_requests_of_this_client() {
         settled(50);
         assert_eq!(f.accepts(), 0, "a class off the row never dials");
     }
+}
+
+// --- the supervisor's lend ---------------------------------------------
+
+/// The contract's answer body of the lend: the asked word is its own.
+fn lend_answer(word: &str) -> Vec<u8> {
+    answer_bytes(
+        200,
+        &[],
+        &format!(
+            r#"{{"token":"{TOKEN}","expires_at":"{FUTURE}","scope":"{word}","project":{{"id":"7","name":"{REPO}"}}}}"#
+        ),
+    )
+}
+
+/// The stamp the supervisor's own mint carries: an id and the
+/// loopback's address, and no scope word, which binds nothing here.
+fn lend_stamp() -> Stamp {
+    Stamp {
+        request: Some(REQ),
+        scope: None,
+        resolved: vec![(
+            NAME.to_string(),
+            vec!["127.0.0.1".parse().expect("loopback")],
+        )],
+    }
+}
+
+/// The supervisor's lend asks the upstream for the lend's own word on
+/// the mint route, and hands back the token the answer carried; on a
+/// read-only instance it asks the cycle's read-only word, and nothing
+/// wider. No line keeps the token.
+#[test]
+fn the_supervisors_lend_asks_the_lends_own_word() {
+    for (read_only, word) in [(false, "cycle-lend"), (true, "read")] {
+        let (up, f) = Loopback::start(vec![lend_answer(word)]);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let capture = {
+            let lines = lines.clone();
+            move |line: String| lines.lock().expect("one lock").push(line)
+        };
+        let mint = CycleMint::new(Some(up), Some(REPO.to_string())).logged(capture);
+        let token = mint
+            .lend(read_only, &lend_stamp(), Some(UNTIL))
+            .expect("the lend is minted");
+        assert_eq!(token.secret.expose(), TOKEN);
+        let saw = f.only_request();
+        assert!(
+            saw.starts_with(&format!("post /v2/mint/{word} http/1.1\r\n")),
+            "the lend's word, read_only {read_only}: {saw}"
+        );
+        assert!(
+            deadline_capped(&saw),
+            "the host's own limit bounds the lend: {saw}"
+        );
+        let told = lines.lock().expect("one lock").clone();
+        assert!(
+            told.iter().all(|l| !l.contains(TOKEN)),
+            "no line keeps the token: {told:?}"
+        );
+    }
+}
+
+/// An answer that names the cycle's word to the lend's ask mints
+/// nothing: the lend's token is never a token of another scope.
+#[test]
+fn a_lend_answered_under_another_word_mints_nothing() {
+    let (up, _f) = Loopback::start(vec![good_answer(false)]);
+    let mint = CycleMint::new(Some(up), Some(REPO.to_string())).logged(|_| {});
+    assert!(
+        mint.lend(false, &lend_stamp(), Some(UNTIL)).is_err(),
+        "a session answer to the lend's ask is refused"
+    );
+}
+
+/// The lend is the host's own call and no port's: the mint port of
+/// every socket answers no method of that name, a `mint cycle` frame
+/// that names the merge grant or the lend still asks the cycle's
+/// mounted table, and the lend's word never leaves for one.
+#[test]
+fn no_frame_reaches_the_lend() {
+    let (up, f) = Loopback::start(vec![good_answer(false)]);
+    let rig = Rig::start(Some(up), Some(REPO));
+    for socket in [
+        Socket::Cycle,
+        Socket::Console,
+        Socket::Dispatch,
+        Socket::Mcp,
+        Socket::PluginGate,
+    ] {
+        for method in ["lend", "cycle-lend", "lent"] {
+            let end = mint_call(&rig.sock, socket, method, false, Vec::new(), Some(UNTIL))
+                .expect("the frame is answered");
+            assert!(
+                matches!(
+                    end,
+                    End::Outcome(
+                        p::Outcome::Refused(p::Refusal::Unsupported) | p::Outcome::Forbidden,
+                        None
+                    )
+                ),
+                "the {socket:?} mint port answers no {method:?}: {end:?}"
+            );
+        }
+    }
+    settled(150);
+    assert_eq!(f.accepts(), 0, "no frame of the lend dials");
+    for word in ["cycle-merge", "cycle-lend"] {
+        let (up, f) = Loopback::start(vec![good_answer(false)]);
+        let rig = Rig::start(Some(up), Some(REPO));
+        let extra = vec![("scope".to_string(), Item::Text(word.to_string()))];
+        let end = mint_frame(&rig.sock, Socket::Cycle, false, extra, Some(UNTIL))
+            .expect("the frame is answered");
+        if word == "cycle-merge" {
+            assert!(token_of(&end).is_some(), "{word}: {end:?}");
+        }
+        settled(150);
+        // A word no frame carries is refused before a dial; a word that
+        // reads still asks the mounted table's word alone.
+        for saw in f.requests() {
+            assert!(
+                saw.starts_with("post /v2/mint/session http/1.1\r\n"),
+                "a frame naming {word} asks the mounted table's word: {saw} {end:?}"
+            );
+        }
+    }
+}
+
+/// Without an upstream the lend ends unavailable with nothing sent, as
+/// the cycle's mint does on the direct path.
+#[test]
+fn the_direct_path_refuses_the_lend_with_nothing_sent() {
+    let mint = CycleMint::new(None, Some(REPO.to_string())).logged(|_| {});
+    assert!(matches!(
+        mint.lend(false, &lend_stamp(), Some(UNTIL)),
+        Err(Fault::Unavailable(p::Sent::No))
+    ));
 }
