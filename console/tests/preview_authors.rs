@@ -295,7 +295,7 @@ fn nothing_is_removed_when_github_does_not_answer_about_that_pull_request() {
             .after(1)
     });
     rc(&r, 0);
-    has(&r.out, "#12: no answer from GitHub, kept");
+    has(&r.out, "#12: no answer from the adapter, kept");
     lacks(&r.out, "no longer open, removed");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(container_of(&w, "12"), a);

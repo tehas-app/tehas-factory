@@ -1248,7 +1248,7 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     );
     has(
         &r.out,
-        "queue     stale: queue and completed kept from an earlier read, GitHub did not answer",
+        "queue     stale: queue and completed kept from an earlier read, the adapter did not answer",
     );
     has(
         &r.out,

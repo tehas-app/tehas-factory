@@ -52,7 +52,7 @@ fn unclear(w: &World, n: u64) {
     });
     assert_eq!(count(&docker_fx(w), &format!("*-{n}")), 2);
     assert_eq!(count(&pdir(w), &n.to_string()), 1);
-    has(&r.out, &format!("#{n}: no answer from GitHub, kept"));
+    has(&r.out, &format!("#{n}: no answer from the adapter, kept"));
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn a_repository_github_does_not_show_keeps_every_pull_request_and_the_label_pass
     assert_eq!(count(&docker_fx(&w), "*-52"), 2);
     has(
         &r.out,
-        "GitHub does not show acme/widget; nothing was swept by its word",
+        "the adapter does not show acme/widget; nothing was swept by its word",
     );
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de01")));
     assert_eq!(removed(&w), "1");
@@ -278,7 +278,7 @@ fn a_repository_answer_of_keeps_every_pull_request(body: &str) {
     assert_eq!(count(&pdir(&w), "52"), 1);
     has(
         &r.out,
-        "GitHub does not show acme/widget; nothing was swept by its word",
+        "the adapter does not show acme/widget; nothing was swept by its word",
     );
     // The numbers stand unasked: the questions are cleared with the sweep.
     assert_eq!(s_list_calls(&w), 0);

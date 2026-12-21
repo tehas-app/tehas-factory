@@ -757,10 +757,10 @@ next poll ends the record as `lost`, with its line in
 [`tehas history`](#tehas-history). The
 millwright may ask for its finish as for one a person's label started.
 
-Exit 0 recorded, taken back or nothing to take back; 1 GitHub did not answer,
-or the store refused; 3 GitHub has no open issue of that number (none, a pull
-request or a closed issue); 64 on a bad argument, which writes nothing; 78
-without an instance.
+Exit 0 recorded, taken back or nothing to take back; 1 the adapter did not
+answer, or the store refused; 3 the code host has no open issue of that number
+(none, a pull request or a closed issue); 64 on a bad argument, which writes
+nothing; 78 without an instance.
 
 ## tehas answer
 

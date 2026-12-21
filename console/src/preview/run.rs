@@ -289,7 +289,7 @@ impl Preview {
     fn main_preview(&self, host: &mut super::Host) {
         let Some((branch, head)) = self.default_head(host) else {
             say(format_args!(
-                "{MAIN}: GitHub did not say what the default branch is at, left as it is"
+                "{MAIN}: the adapter did not say what the default branch is at, left as it is"
             ));
             return;
         };
@@ -378,7 +378,7 @@ impl Preview {
                     continue;
                 }
                 Pull::Unclear => {
-                    say(format_args!("#{n}: no answer from GitHub, kept"));
+                    say(format_args!("#{n}: no answer from the adapter, kept"));
                     continue;
                 }
             };

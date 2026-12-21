@@ -126,7 +126,7 @@ pub fn read(input: impl Read, kind: &Kind) -> Result<(String, i64), String> {
     let token = lines[0];
     if kind.shapes.is_empty() {
         return Err(format!(
-            "the {} entry names no such kind: a person brings only a user token of an App that expires",
+            "the {} entry names no such kind: a person brings only a user token of the adapter's app that expires",
             kind.label
         ));
     }
@@ -453,7 +453,7 @@ pub fn command(given: &str, whose: impl FnOnce(&str) -> Option<Box<Whose>>) -> u
     let Some(login) = login_of(given) else {
         // Never the word itself: who mistypes a token into the login's
         // place must not see it back on the screen.
-        say("not a GitHub login: the word given in its place names none");
+        say("not a login: the word given in its place names none");
         return 64;
     };
     if let Err(rc) = crate::settings::loaded(&["TEHAS_REPO"]) {
@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(
             read(&b"per_anythinglong0000\n"[..], &none).unwrap_err(),
             format!(
-                "the {label} entry names no such kind: a person brings only a user token of an App that expires"
+                "the {label} entry names no such kind: a person brings only a user token of the adapter's app that expires"
             )
         );
     }

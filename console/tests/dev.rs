@@ -2723,7 +2723,7 @@ fn a_callers_token_is_kept_only_while_a_session_of_its_login_runs() {
     lacks(&read(d.t().join("calls/give.out")), T_KEEP2);
     has(
         &r.out,
-        "acts on GitHub as alice, with the token its caller keeps fresh",
+        "acts as alice, with the token its caller keeps fresh",
     );
     has(&r.out, "removed the token of alice");
     assert_eq!(d.containers(), 1);
