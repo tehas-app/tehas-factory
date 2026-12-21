@@ -2014,11 +2014,17 @@ fn owed_adapter_unit() -> Option<Vec<String>> {
             records.display()
         ),
     };
-    // The tree the step is worded for is the release the update installs
-    // and setup runs from, TEHAS_HOME's `current`: TEHAS_HOME itself holds
-    // no git, VERSION or COMMIT to name the version by.
+    // The tree the step is worded for is the one the update takes: the
+    // release in TEHAS_HOME's `current`, or the platform checkout of a host
+    // that updates from git. TEHAS_HOME itself holds no git, VERSION or
+    // COMMIT to name the version by.
+    let host = crate::update::Host {
+        home: tehas_home.clone(),
+        image: String::new(),
+        from: env::var("TEHAS_UPDATE_FROM").unwrap_or_default(),
+    };
     let step = crate::update::root::plugins(
-        &tehas_home.join("current"),
+        &crate::update::release::running_tree(&host),
         &crate::account::name(),
         &|name| env::var(name).unwrap_or_default(),
     );

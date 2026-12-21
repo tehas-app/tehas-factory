@@ -320,19 +320,36 @@ pub(crate) fn installed(host: &Host) -> String {
 /// does, so a host installed before the setting existed keeps updating the way
 /// it did. A host with neither is not guessed at.
 pub(crate) fn source(host: &Host) -> Result<&'static str, u8> {
+    source_seen(host).ok_or_else(|| {
+        let home = host.home.display();
+        fault(&format!("no platform checkout at {home}/platform and no {home}/current: set TEHAS_UPDATE_FROM=release in {}/instance.env to install from a release, or clone the platform repository there", instance_dir()));
+        78
+    })
+}
+
+/// [`source`] without its words: None for a host with neither.
+fn source_seen(host: &Host) -> Option<&'static str> {
     match host.from.as_str() {
-        "git" => return Ok("git"),
-        "release" => return Ok("release"),
+        "git" => return Some("git"),
+        "release" => return Some("release"),
         _ => {}
     }
     if fs::symlink_metadata(host.current()).is_ok_and(|m| m.file_type().is_symlink()) {
-        Ok("release")
+        Some("release")
     } else if host.checkout().join(".git").exists() {
-        Ok("git")
+        Some("git")
     } else {
-        let home = host.home.display();
-        fault(&format!("no platform checkout at {home}/platform and no {home}/current: set TEHAS_UPDATE_FROM=release in {}/instance.env to install from a release, or clone the platform repository there", instance_dir()));
-        Err(78)
+        None
+    }
+}
+
+/// The tree the host runs, as the update chooses it: the platform checkout
+/// while it updates from git, else `current`. A host with neither gets
+/// `current`, which names no version, and says nothing here.
+pub(crate) fn running_tree(host: &Host) -> PathBuf {
+    match source_seen(host) {
+        Some("git") => host.checkout(),
+        _ => host.current(),
     }
 }
 
@@ -2056,6 +2073,26 @@ mod tests {
             assert_eq!(refuses(version, Reach::Past), past, "{version}");
             assert!(!refuses(version, Reach::Taken), "{version}");
         }
+    }
+
+    #[test]
+    fn the_running_tree_is_the_one_the_update_takes() {
+        let d = dir("running-tree");
+        let mut h = host(d.0.path());
+        // Neither: current, which names no version.
+        assert_eq!(running_tree(&h), h.current());
+        // A checkout of its own and no current: the checkout.
+        fs::create_dir_all(h.checkout().join(".git")).unwrap();
+        assert_eq!(running_tree(&h), h.checkout());
+        // A release host: current, though a checkout stands beside it.
+        fs::create_dir_all(d.0.join("versions/v2.2.0")).unwrap();
+        std::os::unix::fs::symlink("versions/v2.2.0", h.current()).unwrap();
+        assert_eq!(running_tree(&h), h.current());
+        // The setting decides over the layout.
+        h.from = "git".to_string();
+        assert_eq!(running_tree(&h), h.checkout());
+        h.from = "release".to_string();
+        assert_eq!(running_tree(&h), h.current());
     }
 
     #[test]
