@@ -762,7 +762,7 @@ fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "GitHub answers the token for 654321, not for 123456",
+        "tehas: the token was minted for 654321, not for 123456 (the project was made again under its name, or the name moved)",
     );
     lacks(&r.out, "ghs_other");
     w.set_env(&[]);
