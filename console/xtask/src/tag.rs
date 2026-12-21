@@ -1141,10 +1141,16 @@ pub fn run(
     }
     // The plan's release measures gate the tag itself, read from the head's
     // tree alone: a beta asks the fixture proof and the complete live
-    // ledger, the kinds the proofs bind ask the rest, and an alpha asks
-    // nothing. A dry run refuses the same head.
+    // ledger, the kinds the proofs bind ask the rest, among it the head's
+    // own counter run on the head, and an alpha asks nothing. A dry run
+    // refuses the same head.
     let date = tehas_core::time::iso(tehas_core::time::now())[..10].to_string();
-    let whys = riphub::measure_whys(|path| head_file(root, &head, path), &date, a.pre);
+    let whys = riphub::measure_whys(
+        |path| head_file(root, &head, path),
+        |script| head_count(root, &head, programs, script),
+        &date,
+        a.pre,
+    );
     if !whys.is_empty() {
         say!("tag-release: the head does not hold the release measures of the plan; nothing was tagged:");
         for w in whys {
@@ -1661,6 +1667,31 @@ fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(o.stdout)
+}
+
+/// How long the head's counter may take over the head: it reads every
+/// tracked file once, under a minute on the factory's tree.
+const COUNT_BOUND: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The counter's text run as `python3 -I -` with `--gate` on the commit
+/// `head` of the checkout `root`: python3 is found on the PATH the task
+/// runs its programs on.
+fn head_count(root: &Path, head: &str, programs: &Programs, script: &str) -> tehas_core::call::Ran {
+    let repo = root.to_string_lossy();
+    let args = ["-I", "-", "--repo", &repo, "--commit", head, "--gate"].map(String::from);
+    let path = programs
+        .path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let extra: Vec<(&str, &str)> = path.as_deref().map(|p| ("PATH", p)).into_iter().collect();
+    tehas_core::call::run_full(
+        "python3",
+        &args,
+        Some(script),
+        COUNT_BOUND,
+        tehas_core::call::GRACE,
+        &extra,
+    )
 }
 
 /// Whether the commit carries an executable regular file at `path`: what

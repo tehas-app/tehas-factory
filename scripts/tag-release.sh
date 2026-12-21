@@ -143,8 +143,12 @@
 # (.tehas/riphub-live-ledger-industry.tsv) to stand, its undated rows proven at the industry's
 # beta.1; a release candidate and a final ask both ledgers whole. They are refused further
 # while the built-in code host crate still stands among the members of the console workspace,
-# while .tehas/riphub-count.max is absent, or while .tehas/riphub-red.list holds a row. An
-# alpha carries no extra refusal, and a dry run checks the same head.
+# while .tehas/riphub-red.list holds a row, and by each line the head's own counter prints:
+# scripts/riphub-count.py, taken from the head and run as `python3 -I - --commit <head> --gate`,
+# refuses a .tehas/riphub-count.max that is not the head's measurement and a package still
+# counted without its row in .tehas/riphub-exceptions.tsv. A head without the counter, or a
+# counter that cannot run or measure, is refused too. An alpha carries no extra refusal, and a
+# dry run checks the same head.
 #
 # Exit: 0 tagged, or the head already carries the newest tag; 1 git, the
 #       remote, GitHub or docker failed, the newest tag is not on the branch,
