@@ -706,14 +706,22 @@ fn handles(
     _repo: &str,
     bound: Duration,
 ) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
+    use tehas_adapter_api::caller::SERVED_CALL_CAP;
     use tehas_ports::{Actor, At, Caller, Scope, Site};
     let mut site = ports_site()?;
-    if bound < tehas_adapter_api::caller::SERVED_CALL_CAP {
+    let (by, c) = (Actor::Ours(Scope::Full), Caller::new("report"));
+    if bound < SERVED_CALL_CAP {
+        // What a first open pays once, the connection, the names and the
+        // token, is paid on a view of the host's own bound: the view of
+        // `bound` takes its names, and its time is the calls'. That open
+        // only prepares, so its failure is left to the handles below.
+        let cap = i64::try_from(SERVED_CALL_CAP.as_secs()).unwrap_or(i64::MAX);
+        site = site.until(At::new(tehas_core::time::now() + cap + 1));
+        drop(site.blueprints(&by, c));
         // A deadline is whole seconds: the one begun is not taken off.
         let secs = i64::try_from(bound.as_secs()).unwrap_or(i64::MAX);
         site = site.until(At::new(tehas_core::time::now() + secs + 1));
     }
-    let (by, c) = (Actor::Ours(Scope::Full), Caller::new("report"));
     let writes: Box<dyn tehas_ports::Writes> = if tehas_core::read_only::on() {
         Box::new(tehas_ports::ReadOnly)
     } else {

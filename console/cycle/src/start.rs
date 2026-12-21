@@ -254,40 +254,24 @@ fn late(t: &Text) -> String {
     format!("{UNREAD}: no answer within {}s", held.as_secs())
 }
 
-/// The issue read through the handles `handles` makes. They are made with
-/// the adapter host's own bound, so what a first open pays once, the
-/// connection and the token lend, is not taken from the read's wait. A
-/// wait shorter than that bound then makes the read's own handles, on a
-/// view of the wait, just before the read.
+/// The issue read through the handles `handles` makes for the read's
+/// wait. What a first open pays once is paid before that wait begins.
 fn read(home: &Path, t: &Text, handles: HandlesOf) -> Result<Blueprint, String> {
-    use tehas_adapter_api::caller::SERVED_CALL_CAP;
-    let made = |bound: Duration| {
-        handles(home, &t.repo, bound).map_err(|e| {
-            keep_outcome(t, &e);
-            unmade(t, &e, bound < SERVED_CALL_CAP)
-        })
-    };
-    let mut h = made(SERVED_CALL_CAP)?;
-    let wait = Duration::from_secs(t.wait);
-    if wait < SERVED_CALL_CAP {
-        h = made(wait)?;
-    }
+    let mut h = handles(home, &t.repo, Duration::from_secs(t.wait)).map_err(|e| {
+        keep_outcome(t, &e);
+        unmade(t, &e)
+    })?;
     read_issue(t, &mut h)
 }
 
 /// Why the handles of the read could not be made, by the cause `e` names:
-/// nothing was read, and GitHub is named only where it refused. `timed`
-/// says the handles were made within the read's wait.
-fn unmade(t: &Text, e: &Outcome, timed: bool) -> String {
+/// nothing was read, and GitHub is named only where it refused.
+fn unmade(t: &Text, e: &Outcome) -> String {
     match e {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } if timed => late(t),
-        Outcome::Unavailable {
-            why: Passing::Timeout,
-            ..
-        } => format!("{UNREAD}: the adapter host did not answer in time"),
+        } => late(t),
         Outcome::Unavailable {
             why: Passing::Unreachable | Passing::Broken,
             ..
@@ -624,23 +608,11 @@ mod tests {
         crate::apply::world::handles(home, repo, bound)
     }
 
-    /// Handles that cannot be made within the read's wait: the time ran
-    /// out before anything was sent. Those of the host's own bound are made.
-    fn late_within_the_wait(home: &Path, repo: &str, bound: Duration) -> tehas_ports::Got<Handles> {
-        if bound < tehas_adapter_api::caller::SERVED_CALL_CAP {
-            return Err(Outcome::Unavailable {
-                why: Passing::Timeout,
-                sent: tehas_ports::Sent::No,
-            });
-        }
-        crate::apply::world::handles(home, repo, bound)
-    }
-
-    /// Handles the adapter host did not answer for in its own time.
-    fn silent(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
+    /// Handles the wait ran out on before anything was sent.
+    fn late_unsent(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
         Err(Outcome::Unavailable {
             why: Passing::Timeout,
-            sent: tehas_ports::Sent::Maybe,
+            sent: tehas_ports::Sent::No,
         })
     }
 
@@ -648,21 +620,19 @@ mod tests {
         Err(Outcome::Refused(tehas_ports::Refusal::Unsupported))
     }
 
-    /// The handles are made with the host's own bound, and a shorter wait
-    /// makes the read's own on a view of it just before the read: what a
-    /// first open pays once is not the read's time.
+    /// The handles of the read are asked once, with the read's wait.
     #[test]
-    fn the_wait_of_the_read_is_given_to_the_handles_of_the_read_alone() {
-        let cap = tehas_adapter_api::caller::SERVED_CALL_CAP;
+    fn the_handles_of_the_read_are_asked_for_the_wait_of_the_read() {
         let h = home("read-bounds");
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Words."));
         crate::apply::world::set(&w);
         let mut t = text_in(&h, "Words.", "");
-        for (wait, bounds) in [(1, vec![cap, Duration::from_secs(1)]), (60, vec![cap])] {
+        for wait in [1, 60] {
             t.wait = wait;
             BOUNDS.with(|b| b.borrow_mut().clear());
             assert!(read(h.path(), &t, kept_bounds).is_ok());
-            assert_eq!(BOUNDS.with(|b| b.borrow().clone()), bounds, "{wait}");
+            let asked = BOUNDS.with(|b| b.borrow().clone());
+            assert_eq!(asked, vec![Duration::from_secs(wait)]);
         }
     }
 
@@ -671,20 +641,20 @@ mod tests {
     #[test]
     fn handles_the_wait_ran_out_on_are_said_as_the_timeout() {
         let h = home("handles-late");
-        let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Words."));
-        crate::apply::world::set(&w);
         let mut t = text_in(&h, "Words.", "");
-        t.wait = 3;
-        assert_eq!(
-            read(h.path(), &t, late_within_the_wait).err().as_deref(),
-            Some("the issue could not be read for its text: no answer within 3s")
-        );
+        for (wait, words) in [(3, "no answer within 3s"), (60, "no answer within 29s")] {
+            t.wait = wait;
+            assert_eq!(
+                read(h.path(), &t, late_unsent).err(),
+                Some(format!("the issue could not be read for its text: {words}"))
+            );
+        }
         let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
         assert!(kept.contains("timed out before sending"), "{kept}");
     }
 
     /// Handles that could not be made name the cause: an adapter host out
-    /// of reach or silent is said as that, and only a refusal as GitHub's.
+    /// of reach is said as that, and only a refusal as GitHub's.
     #[test]
     fn handles_that_cannot_be_made_are_said_by_their_cause() {
         let h = home("handles-cause");
@@ -693,10 +663,6 @@ mod tests {
             (
                 broken as HandlesOf,
                 "the issue could not be read for its text: the adapter host could not be reached",
-            ),
-            (
-                silent,
-                "the issue could not be read for its text: the adapter host did not answer in time",
             ),
             (
                 refusing,

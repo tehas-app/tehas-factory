@@ -546,6 +546,39 @@ exec "$T/console-bin" "$@""#,
     has(&held, "tehasbot adapter-token");
 }
 
+/// The first open of the start asks the resolver for the names its calls
+/// carry, and here each answer takes longer than the whole wait. The names
+/// are asked before the wait begins, and the view of the read takes them:
+/// the site is asked, and the start ends as the timeout.
+#[test]
+fn with_nothing_given_names_that_answer_past_the_wait_still_ask_the_site_and_end_as_the_timeout() {
+    let w = world("issue-names-slow");
+    w.images_off();
+    w.record_is("alice", "Words only.", &[]);
+    let gate = Gate::new();
+    served_with(
+        &w,
+        issue("Words only.", "NONE", ""),
+        |f: Faulty<FakeSite>| f.on(Op::Blueprints(BlueprintsOp::Blueprint), Fault::Held(gate)),
+    );
+    w.env(tehas_adapter_api::names::TEST_RESOLVER, "192.0.2.1 2500");
+    w.env("TEHAS_TEXT_WAIT", "1");
+    let began = std::thread::spawn(move || {
+        gate.arrived();
+        std::time::Instant::now()
+    });
+    let r = w.work7();
+    let ended = std::time::Instant::now();
+    gate.open();
+    assert!(began.is_finished(), "the site was never asked: {}", r.out);
+    let took = ended.duration_since(began.join().unwrap());
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    assert_eq!(r.rc, 4, "{}", r.out);
+    assert_eq!(containers(&w), 0);
+    has(&r.out, "tehas work: the issue could not be read for its text: no answer within 1s, not starting a cycle");
+    lacks(&r.out, "GitHub refused the read");
+}
+
 #[test]
 fn with_nothing_given_a_number_that_is_a_pull_request_starts_no_cycle_exit_4_before_its_text_is_hashed(
 ) {
