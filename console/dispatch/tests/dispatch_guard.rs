@@ -57,7 +57,6 @@ fn serve_back(w: &World, served: &Served) {
     let (sock, dir) = served.env();
     w.env(sock, &dir.to_string_lossy());
     w.env(tehas_core::features::TEST_VAR, "adapter");
-    w.env(tehas_core::features::GH_STUB_VAR, "");
 }
 
 fn tehasbot(w: &World) -> String {
