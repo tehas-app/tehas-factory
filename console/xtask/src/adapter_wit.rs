@@ -1,5 +1,5 @@
 //! adapter-wit: `api/adapter/adapter.wit`, the adapter's world
-//! `tehas:adapter@3.0.0`, written from the traits and types of
+//! `tehas:adapter@3.1.0`, written from the traits and types of
 //! `console/ports` (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2).
 //! No type is written twice by hand: the ports own each one, and the gate
 //! fails when the committed WIT is not what this writes.
@@ -29,6 +29,9 @@
 //! - a method named `open`, the constructor's name, is written
 //!   `open-<item>`, its trait's name less `Writes` (`BlueprintWrites::open`
 //!   is `open-blueprint`);
+//! - a method named as its resource, which the component model does not
+//!   allow beside the resource's own name, is written `list-<name>`
+//!   (`Runs::runs` is `list-runs`);
 //! - a sink, a `&mut dyn Write` argument, is not written: the method
 //!   answers the request to make, `result<outbound, outcome>` with
 //!   `outbound` from `http`, and the host sends it and streams the answer
@@ -49,7 +52,7 @@ use syn::{Attribute, Fields, FnArg, Item, ReturnType, TraitItem, Type, TypeParam
 pub const OUT: &str = "api/adapter/adapter.wit";
 
 /// The world's version: a minor adds, a major breaks an adapter (10.2).
-pub const VERSION: &str = "3.0.0";
+pub const VERSION: &str = "3.1.0";
 
 /// The package the WIT declares, named as the manifest reader names it.
 pub fn package() -> String {
@@ -71,6 +74,12 @@ pub struct World {
     /// Methods not in the world yet, which the shim refuses
     /// `Refused(Unsupported)` until they join.
     pub later: &'static [(&'static str, &'static str)],
+    /// Cases of the ports' enums not in the world yet. The host reads its
+    /// typed exports with each enum's cases exact, so a case added within
+    /// a major would stop a component of an older minor from loading: such
+    /// a case waits for the next major, and the host answers it as the
+    /// enum's `unknown`.
+    pub held_cases: &'static [(&'static str, &'static str)],
     /// The interfaces the world imports, in its order: `outcome`, written
     /// here, and those written by hand beside it (`http.wit`, `log.wit`,
     /// `blobs.wit`). A fifth file stands beside them, `credential.wit`:
@@ -93,6 +102,7 @@ pub const PORTS: World = World {
         ("CodeHost", "code_host"),
         ("CodeHostWrites", "code_host_writes"),
         ("Board", "board"),
+        ("Runs", "runs"),
     ],
     site: &[
         "configure_instance",
@@ -121,6 +131,9 @@ pub const PORTS: World = World {
         // answer, not a waiting room.
         ("Identity", "public"),
     ],
+    // The runs port names itself in the ports, and the host stamps the
+    // reports of a runs handle with it; a component names it at 4.0.0.
+    held_cases: &[("PortName", "Runs")],
     // The type owner, the one way to the network (10.3), the pass's log,
     // and the files the write call in flight was given. More imports join
     // as minors when their host side lands: an older component imports
@@ -784,6 +797,8 @@ impl Writer<'_> {
             // it opens.
             let written = if method == OPEN {
                 format!("{OPEN}_{}", name.strip_suffix("Writes").unwrap_or(name))
+            } else if kebab(&method) == kebab(name) {
+                format!("list_{method}")
             } else {
                 method.clone()
             };
@@ -951,6 +966,9 @@ impl Writer<'_> {
                     // Written again, a type leaves out each case that
                     // holds it.
                     if again && holds(&v.fields, name) {
+                        continue;
+                    }
+                    if (self.world.held_cases.iter()).any(|(e, c)| *e == name && v.ident == *c) {
                         continue;
                     }
                     let case = kebab(&v.ident.to_string());

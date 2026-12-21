@@ -47,7 +47,7 @@
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
 //! api/wit/shapes-2.0.0.txt from api/wit, and adapter-shapes writes
-//! api/adapter/shapes-3.0.0.txt from api/adapter: src/shapes.rs. adapter-wit
+//! api/adapter/shapes-3.1.0.txt from api/adapter: src/shapes.rs. adapter-wit
 //! writes api/adapter/adapter.wit from console/ports, or with --check holds
 //! the file against it: src/adapter_wit.rs. adapter-component holds a built
 //! component to the adapter's world: src/adapter_component.rs.
@@ -240,7 +240,7 @@ fn plugin_types(args: &[String]) -> ExitCode {
 }
 
 /// `plugin-shapes --root <dir>`: api/wit/shapes-2.0.0.txt from api/wit;
-/// `adapter-shapes --root <dir>`: api/adapter/shapes-3.0.0.txt from
+/// `adapter-shapes --root <dir>`: api/adapter/shapes-3.1.0.txt from
 /// api/adapter; each under `<dir>`.
 fn shapes_task(task: &str, package: &shapes::Package, args: &[String]) -> ExitCode {
     let [flag, root] = args else {

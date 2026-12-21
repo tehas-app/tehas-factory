@@ -47,6 +47,7 @@ The traits that stand between the code and an outside system today.
 | Trait | File | Abstracts | In our terms | Fake |
 | --- | --- | --- | --- | --- |
 | `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered by the adapter (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake` |
+| `Runs` | `console/ports/src/runs.rs`, read only; a site that serves none refuses it as unsupported | the runs of a project's automation: a list by commit, branch and workflow, and one run by its number | yes | `tehas_ports::fake` |
 | `GitHub` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
 | `Net` | `console/attach/src/take.rs` | fetching an issue's files | yes | in attach's tests |
 | `Hands` | `console/dispatch/src/finish.rs`, `auto_finish.rs` | the finish's effects | partly | in dispatch's tests |

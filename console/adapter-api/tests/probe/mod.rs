@@ -12,6 +12,7 @@ pub(crate) mod blueprints;
 pub(crate) mod board;
 pub(crate) mod code_host;
 mod code_host_writes;
+mod minor;
 mod ticket_writes;
 mod tickets;
 
@@ -153,6 +154,10 @@ pub enum Kind {
     /// Each extra import is asked in the resource dtors, so it stays in
     /// the component rather than being dropped as unused.
     Foreign(&'static str),
+    /// The forwarder built for the world as 3.0.0 gave it: what 3.1.0
+    /// added left out (`tehas_adapter_api::minor`), every name at 3.0.0.
+    /// A component of the older minor, under this minor's host.
+    Older,
 }
 
 /// The strings the aliased import probe gives `what-are`, each the same
@@ -546,14 +551,15 @@ pub(crate) fn probe(kind: Kind) -> Built {
 
 /// The probe of `kind`, built.
 fn build(kind: Kind) -> (Engine, Component, String) {
+    let (world_dir, probe_dir) = match kind {
+        Kind::Older => older(),
+        _ => (dir("../../api/adapter"), dir("tests/probe/wit")),
+    };
     let mut resolve = Resolve::new();
     resolve
-        .push_dir(dir("../../api/adapter"))
+        .push_dir(&world_dir)
         .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
-    let mut package = resolve
-        .push_dir(dir("tests/probe/wit"))
-        .expect("the probe's world")
-        .0;
+    let mut package = resolve.push_dir(&probe_dir).expect("the probe's world").0;
     let name = match &kind {
         Kind::Foreign(name) => {
             // One package per file, so `push_dir`'s one-package rule does
@@ -600,7 +606,8 @@ fn build(kind: Kind) -> (Engine, Component, String) {
             | Kind::AliasedImport
             | Kind::Stub
             | Kind::StubRealms
-            | Kind::Foreign(_) => wit_component::StringEncoding::UTF8,
+            | Kind::Foreign(_)
+            | Kind::Older => wit_component::StringEncoding::UTF8,
         },
         false,
     )
@@ -616,6 +623,39 @@ fn build(kind: Kind) -> (Engine, Component, String) {
     let engine = Engine::new(&config).expect("an engine");
     let component = Component::new(&engine, bytes).expect("the probe compiles");
     (engine, component, site)
+}
+
+/// The world as 3.0.0 gave it and the probe's world of it, each in a
+/// folder of its own: `api/adapter` without what 3.1.0 added, and every
+/// name of the package at 3.0.0.
+fn older() -> (std::path::PathBuf, std::path::PathBuf) {
+    use tehas_adapter_api::{imports, minor};
+    let base = std::env::temp_dir().join(format!("tehas-probe-older-{}", std::process::id()));
+    let (world, probe) = (base.join("adapter"), base.join("probe"));
+    for d in [&world, &probe] {
+        std::fs::create_dir_all(d).expect("a folder for the older world");
+    }
+    let at = |text: &str| {
+        text.replace(
+            &format!("@{}", imports::VERSION),
+            &format!("@{}", minor::BASE),
+        )
+    };
+    for e in std::fs::read_dir(dir("../../api/adapter")).expect("api/adapter reads") {
+        let path = e.expect("an entry").path();
+        if path.extension().is_none_or(|x| x != "wit") {
+            continue;
+        }
+        let mut text = std::fs::read_to_string(&path).expect("the wit reads");
+        if path.file_name().is_some_and(|n| n == "adapter.wit") {
+            text = minor::older(&text).expect("the world as 3.0.0 gave it");
+        }
+        let name = path.file_name().expect("a file name");
+        std::fs::write(world.join(name), at(&text)).expect("the older wit writes");
+    }
+    let text = std::fs::read_to_string(dir("tests/probe/wit/probe.wit")).expect("probe.wit");
+    std::fs::write(probe.join("probe.wit"), at(&text)).expect("the older probe writes");
+    (world, probe)
 }
 
 /// What the test's host answers in place of the fake.
@@ -1299,6 +1339,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     blueprint_writes::link(&mut i)?;
     code_host::link(&mut i)?;
     code_host_writes::link(&mut i)?;
+    minor::link(&mut i)?;
     board::link(&mut i)?;
     Ok(())
 }
