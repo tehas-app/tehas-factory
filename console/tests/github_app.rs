@@ -821,7 +821,8 @@ fn the_release_ask_tells_an_app_not_installed_apart_with_3() {
 /// not held to the project on record, whose id is TEHAS_REPO's. With a pin
 /// recorded for acme/widget and GitHub answering the release repository's
 /// own id, `--release` prints its token; the product's own rows stay held
-/// to the pin (#5226, #5622).
+/// to the pin: the same answer for `--cycle` is refused, and the
+/// product's own answer gives its token (#5226, #5622).
 #[test]
 fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
     let w = host("release-pinned");
@@ -842,8 +843,19 @@ fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
     );
     let kept = w.at().token_dir(TokenDir::Release).join("token");
     assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    let releases = r#"{"token":"ghs_other","expires_at":"2099-01-01T00:00:00Z","repositories":[{"id":654321,"full_name":"acme/releases"}]}"#;
+    w.set_env(&[&format!("CURL_ANSWER={releases}")]);
+    let r = token(&w, "--cycle");
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "GitHub answers the token for 654321, not for 123456",
+    );
+    lacks(&r.out, "ghs_other");
+    w.set_env(&[]);
     let r = token(&w, "--cycle");
     assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "ghs_fresh");
 }
 
 /// The release token is kept with the repository it was asked for and
