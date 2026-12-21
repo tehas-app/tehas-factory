@@ -56,6 +56,8 @@
 //! edit made with the app's token counts as the bot's, which the dispatcher
 //! trusts, so a cycle may not rewrite an approved text. An issue counts as
 //! created when the port answers the open with its number.
+//! A second open of a title is refused while the first one's end is not
+//! known, and goes through once that open is found or known not made.
 //! A cycle has at most 50 writes made.
 //!
 //! An edit is conditional, as the port's edit at a revision is: the issue is
@@ -68,7 +70,7 @@
 //! write handle.
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -102,6 +104,10 @@ const ANSWER_BY: Duration = Duration::from_secs(110);
 /// The least of that a write is begun with: the write and the look whether it
 /// was made, each at the adapter host's bound of a call.
 const LEAST: Duration = Duration::from_secs(60);
+
+/// How old an open whose end is not known is before a search that does not
+/// find it reads as not made: the index lags a fresh write.
+const SETTLED_AFTER: Duration = Duration::from_secs(60);
 
 /// How often the directory is read.
 const POLL: Duration = Duration::from_millis(500);
@@ -259,6 +265,15 @@ pub struct Scope {
     pub created: HashSet<u64>,
     /// The writes run so far.
     pub run: usize,
+    /// The opens whose end is not known, by their posted title.
+    pub unknown: HashMap<String, Unknown>,
+}
+
+/// An open whose end is not known: its posted body and when it was asked.
+#[derive(Debug, Clone)]
+pub struct Unknown {
+    pub body: String,
+    pub since: At,
 }
 
 impl Scope {
@@ -597,6 +612,25 @@ fn answer_request(
 fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut Scope) -> (String, String, i32) {
     let made = match ask {
         Ask::Open { title, body } => {
+            if let Some(first) = scope.unknown.get(title).cloned() {
+                let old = tehas_core::time::now().saturating_sub(first.since.secs())
+                    >= SETTLED_AFTER.as_secs() as i64;
+                match opened(writes, title, &first.body, first.since, old, scope) {
+                    Some(Some((n, link))) => {
+                        scope.created.insert(n);
+                        scope.unknown.remove(title);
+                        return (format!("{}\n", link.as_str()), String::new(), 0);
+                    }
+                    Some(None) if old => {
+                        scope.unknown.remove(title);
+                    }
+                    _ => {
+                        return failed(
+                            "did not open it: an earlier open of this title may have opened the issue, and its end is not known. Look through the open issues for its title before you ask again",
+                        );
+                    }
+                }
+            }
             let since = At::new(tehas_core::time::now());
             let new = NewBlueprint {
                 title: title.clone(),
@@ -608,21 +642,30 @@ fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut Scope) -> (Stri
                     scope.created.insert(p.id.get());
                     Ok(p.link)
                 }
-                Err(e) if maybe_sent(&e) => match opened(writes, title, body, since, scope) {
-                    Some(Some((n, link))) => {
-                        scope.created.insert(n);
-                        Ok(link)
-                    }
-                    // A list that answers without ours settles nothing
-                    // either: the index lags a write the site may have
-                    // taken, as a read that cannot tell does.
-                    Some(None) | None => {
-                        return failed(&format!(
+                Err(e) if maybe_sent(&e) => {
+                    match opened(writes, title, body, since, false, scope) {
+                        Some(Some((n, link))) => {
+                            scope.created.insert(n);
+                            Ok(link)
+                        }
+                        // A list that answers without ours settles nothing
+                        // either: the index lags a write the site may have
+                        // taken, as a read that cannot tell does.
+                        Some(None) | None => {
+                            scope.unknown.insert(
+                                title.clone(),
+                                Unknown {
+                                    body: body.clone(),
+                                    since,
+                                },
+                            );
+                            return failed(&format!(
                             "may have opened the issue, and its end is not known: {}. Look through the open issues for its title before you ask again",
                             e.line()
                         ));
+                        }
                     }
-                },
+                }
                 Err(e) => Err(e),
             }
         }
@@ -701,11 +744,14 @@ fn maybe_sent(e: &Outcome) -> bool {
 /// index lagging a write the site may have taken, or one with more hits. The
 /// relay answers both alike, as the spec's "A relay open that may have
 /// landed" asks: read so soon after the write, the index may lag it.
+/// With `empty_settles`, read once the open is old enough for the index, an
+/// empty list with no more hits is Some(None) too.
 fn opened(
     writes: &mut dyn BlueprintWrites,
     title: &str,
     body: &str,
     since: At,
+    empty_settles: bool,
     scope: &Scope,
 ) -> Option<Option<(u64, WebLink)>> {
     let first = std::num::NonZeroU32::new(20).expect("20 is no zero");
@@ -714,7 +760,7 @@ fn opened(
         .ok()?;
     // An empty list settles nothing: the index lags a write the site may
     // have taken, so only a list that answers can say the open is not in it.
-    if hits.items.is_empty() {
+    if hits.items.is_empty() && !empty_settles {
         return None;
     }
     for hit in hits.items.iter().filter(|h| h.title == title) {
@@ -1924,6 +1970,147 @@ mod tests {
             "{err}"
         );
         assert!(scope.created.is_empty());
+    }
+
+    const HELD: &str = "tehas: the relay did not open it: an earlier open of this title may have opened the issue, and its end is not known. Look through the open issues for its title before you ask again\n";
+
+    fn opens(w: &World) -> usize {
+        wrote(w)
+            .into_iter()
+            .filter(|w| matches!(w, Write::OpenBlueprint(_)))
+            .count()
+    }
+
+    /// The scope's unknown open of `open_ask`, made `secs` older.
+    fn age(scope: &mut Scope, secs: i64) {
+        let u = scope.unknown.get_mut("A new issue").expect("held");
+        u.since = At::new(u.since.secs() - secs);
+    }
+
+    /// A first open that timed out unapplied, once, and whose search finds
+    /// none of ours: its title held in `scope`.
+    fn held_open(w: &World, scope: &mut Scope) -> Box<dyn BlueprintWrites> {
+        use tehas_ports::fake::{BlueprintsOp, Fault, Faulty, Op};
+        let mut writes = Faulty::new(FakeSite::new(w))
+            .on(
+                Op::Blueprints(BlueprintsOp::Open),
+                Fault::TimeoutMaybe { applied: false },
+            )
+            .times(1)
+            .blueprint_writes(
+                &Actor::Ours(tehas_ports::Scope::Cycle),
+                Caller::new("relay"),
+            )
+            .unwrap();
+        let (_, err, rc) = make(&mut *writes, &open_ask(), scope);
+        assert_eq!(rc, 1);
+        assert!(err.contains("its end is not known"), "{err}");
+        assert!(scope.unknown.contains_key("A new issue"));
+        writes
+    }
+
+    #[test]
+    fn a_second_open_of_a_title_whose_end_is_not_known_is_refused() {
+        let w = world();
+        let mut scope = Scope::new(3);
+        let mut writes = held_open(&w, &mut scope);
+        let (out, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((out.as_str(), err.as_str(), rc), ("", HELD, 1));
+        assert_eq!(opens(&w), 0);
+        assert!(scope.created.is_empty());
+        assert!(scope.unknown.contains_key("A new issue"));
+    }
+
+    #[test]
+    fn a_second_open_finds_the_first_made_and_answers_its_link() {
+        use tehas_ports::fake::{BlueprintsOp, Clock, Fault, Faulty, Op};
+        let w = world().on_clock(Clock::following(|| At::new(tehas_core::time::now())));
+        let mut scope = Scope::new(3);
+        let mut writes = Faulty::new(FakeSite::new(&w))
+            .on(
+                Op::Blueprints(BlueprintsOp::Open),
+                Fault::TimeoutMaybe { applied: true },
+            )
+            .times(1)
+            .on(Op::Blueprints(BlueprintsOp::Search), Fault::Unreachable)
+            .times(1)
+            .blueprint_writes(
+                &Actor::Ours(tehas_ports::Scope::Cycle),
+                Caller::new("relay"),
+            )
+            .unwrap();
+        let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!(rc, 1);
+        assert!(err.contains("its end is not known"), "{err}");
+        let (out, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((rc, err.as_str()), (0, ""));
+        assert_eq!(scope.created.len(), 1);
+        let n = *scope.created.iter().next().unwrap();
+        assert!(out.trim_end().ends_with(&format!("/{n}")), "{out}");
+        assert!(scope.unknown.is_empty());
+        assert_eq!(opens(&w), 1);
+        // Settled, the title opens again as any title does.
+        let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((rc, err.as_str()), (0, ""));
+        assert_eq!(opens(&w), 2);
+        assert_eq!(scope.created.len(), 2);
+    }
+
+    #[test]
+    fn a_second_open_goes_through_once_the_first_is_known_not_made() {
+        let w = world();
+        let mut scope = Scope::new(3);
+        let mut writes = held_open(&w, &mut scope);
+        // Under a minute an empty list is the index lagging.
+        age(&mut scope, 30);
+        let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((err.as_str(), rc), (HELD, 1));
+        assert_eq!(opens(&w), 0);
+        age(&mut scope, 90);
+        let (out, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((rc, err.as_str()), (0, ""));
+        assert!(out.starts_with("https://fake.test/"), "{out}");
+        assert_eq!(opens(&w), 1);
+        assert!(scope.unknown.is_empty());
+        assert_eq!(scope.created.len(), 1);
+    }
+
+    #[test]
+    fn a_list_without_the_first_open_settles_it_only_after_a_minute() {
+        // A list that answers with only another issue in it, as above.
+        let w = world().blueprint(70, |b| {
+            b.title("A new issue too")
+                .body("Another text.")
+                .author("alice")
+        });
+        let mut scope = Scope::new(3);
+        let mut writes = held_open(&w, &mut scope);
+        let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((err.as_str(), rc), (HELD, 1));
+        assert_eq!(opens(&w), 0);
+        assert!(scope.unknown.contains_key("A new issue"));
+        age(&mut scope, 120);
+        let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
+        assert_eq!((rc, err.as_str()), (0, ""));
+        assert_eq!(opens(&w), 1);
+        assert!(scope.unknown.is_empty());
+    }
+
+    #[test]
+    fn an_open_of_another_title_goes_through_while_one_is_unknown() {
+        let w = world();
+        let mut scope = Scope::new(3);
+        let mut writes = held_open(&w, &mut scope);
+        let other = Ask::Open {
+            title: "Another issue".to_string(),
+            body: "Its text.".to_string(),
+        };
+        let (out, err, rc) = make(&mut *writes, &other, &mut scope);
+        assert_eq!((rc, err.as_str()), (0, ""));
+        assert!(out.starts_with("https://fake.test/"), "{out}");
+        assert_eq!(opens(&w), 1);
+        assert_eq!(scope.created.len(), 1);
+        assert!(scope.unknown.contains_key("A new issue"));
     }
 
     #[test]
