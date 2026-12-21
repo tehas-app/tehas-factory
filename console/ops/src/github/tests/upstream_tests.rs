@@ -774,7 +774,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             err.starts_with("tehas: --read has no route through an upstream"),
             "{err}"
         );
-        assert!(err.contains("the GitHub App mints it alone"), "{err}");
+        assert!(err.contains("the adapter's app mints it alone"), "{err}");
         assert!(!err.contains("adapter-token"), "{err}");
         assert!(f.hits.lock().unwrap().is_empty());
     });
@@ -787,7 +787,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
         let err = String::from_utf8_lossy(&err);
         assert!(
             err.contains(
-                "tehas: --check has no route through an upstream: it asks the GitHub App alone"
+                "tehas: --check has no route through an upstream: it asks the adapter's app alone"
             ),
             "{err}"
         );
@@ -3005,7 +3005,7 @@ fn a_refused_conversion_names_the_fault_and_no_byte_of_the_key() {
     let said = all.join("\n");
     assert_eq!(rc, 1, "the refused conversion stops the run: {said}");
     assert!(
-        said.contains("GitHub did not answer the making of the app from the code")
+        said.contains("the adapter did not answer the making of the app from the code")
             && said.contains("this actor may not do this"),
         "the fault is named: {said}"
     );
@@ -3103,7 +3103,7 @@ fn the_direct_run_names_the_cause_when_the_app_account_read_fails() {
     assert_ne!(rc, 0, "a failed App read is not ok: {all:?}");
     let said = all.join("\n");
     assert!(
-        said.contains("GitHub did not give the ID of") && said.contains("the site failed"),
+        said.contains("the adapter did not give the ID of") && said.contains("the site failed"),
         "the run tells the port's cause for the failed read: {said}"
     );
 }

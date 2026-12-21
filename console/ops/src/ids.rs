@@ -108,10 +108,10 @@ pub fn record(
         asked.push(folded(&key));
         match ask(login) {
             Asked::Missing => faults.push(format!(
-                "tehas: the login {login} does not resolve to a GitHub account; take it out of the settings or correct it"
+                "tehas: the login {login} does not resolve to an account; take it out of the settings or correct it"
             )),
             Asked::Failed(why) => faults.push(format!(
-                "tehas: GitHub could not be asked for the user id of {login}{why}"
+                "tehas: the user id of {login} could not be read{why}"
             )),
             Asked::Id(id) => answers.push((login, key, id)),
         }
@@ -416,14 +416,14 @@ fn give_the_child_the_token(
         missed(
             tehas_core::exit::SETTINGS,
             true,
-            "no GitHub token for the app, so no user id was recorded",
+            "no adapter token for the app, so no user id was recorded",
         )
     })?;
     look("GH_TOKEN").filter(|t| !t.is_empty()).ok_or_else(|| {
         missed(
             tehas_core::exit::SETTINGS,
             true,
-            "no GitHub token for the app, so no user id was recorded",
+            "no adapter token for the app, so no user id was recorded",
         )
     })
 }

@@ -252,7 +252,7 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Pairs, Unreadable> {
         if !crate::settings::rules::is_login(account(&key)) {
             return Err(Unreadable::at(
                 n,
-                "is not `<realm> <login> <id>`: the login is not a GitHub login",
+                "is not `<realm> <login> <id>`: the login is not a valid login",
             ));
         }
         match seen.get(&(ticket_realm, folded(&key))) {
@@ -1260,11 +1260,7 @@ mod tests {
         ] {
             let u = parse_bytes(text.as_bytes()).unwrap_err();
             assert_eq!(u.line, Some(1), "{text:?}");
-            assert!(
-                u.what.contains("not a GitHub login"),
-                "{text:?}: {}",
-                u.what
-            );
+            assert!(u.what.contains("not a valid login"), "{text:?}: {}", u.what);
         }
         assert!(parse("app/acme 1\nacme-2[bot] 2\n").is_ok());
     }
@@ -1942,7 +1938,7 @@ mod upstream_bot_tests {
             .collect();
         assert_eq!(said.len(), 1, "the login is named once: {warned:?}");
         assert!(
-            said[0].contains("old-app[bot]") && said[0].contains("App era"),
+            said[0].contains("old-app[bot]") && said[0].contains("adapter's app login"),
             "{}",
             said[0]
         );
@@ -1983,7 +1979,8 @@ mod upstream_bot_tests {
             "the refused file login is named once: {warned:?}"
         );
         assert!(
-            said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+            said[0].contains("holds no login of the adapter's app")
+                && said[0].contains("acts as no bot"),
             "{}",
             said[0]
         );
@@ -2021,7 +2018,8 @@ mod upstream_bot_tests {
                 .collect();
             assert_eq!(said.len(), 1, "{line:?}: said once: {warned:?}");
             assert!(
-                said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+                said[0].contains("holds no login of the adapter's app")
+                    && said[0].contains("acts as no bot"),
                 "{line:?}: {}",
                 said[0]
             );
@@ -2041,7 +2039,9 @@ mod upstream_bot_tests {
             let (_, warned, got) = loaded(None, d.path());
             assert_eq!(got, Ok(()));
             assert!(
-                warned.iter().all(|l| !l.contains("App login")),
+                warned
+                    .iter()
+                    .all(|l| !l.contains("login of the adapter's app")),
                 "{line:?}: quiet: {warned:?}"
             );
         }

@@ -373,7 +373,7 @@ printf '%s\\n' '{SENTINEL}'
 "
             ),
             ReleaseToken::NotInstalled => format!(
-                "echo \"tehas: the GitHub App is not installed on the repository\" >&2\nexit {}\n",
+                "echo \"tehas: the adapter's app is not installed on the repository\" >&2\nexit {}\n",
                 tehas_core::token_ask::NOT_INSTALLED
             ),
             ReleaseToken::Fails(why) => format!("echo \"{why}\" >&2\nexit 1\n"),

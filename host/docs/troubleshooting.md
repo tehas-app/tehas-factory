@@ -70,7 +70,7 @@ cd ~/tehas/platform && ./install.sh --check
   `instance.env`.
 - A setting you exported in the shell is ignored: `instance.env` wins, and a
   setting it does not assign is dropped.
-- `GH_TOKEN is no longer used: the factory acts as a GitHub App.` (also
+- `GH_TOKEN is no longer used: the factory acts as the adapter's app.` (also
   `GH_CYCLE_TOKEN` and `TEHAS_CYCLE_LOGIN`): take the line out of
   `~/.config/tehas/env` or `instance.env`, then run `tehas setup --new-app`
   or give `--app-id` and `--app-key-file`. See [A GitHub App for a
@@ -514,7 +514,7 @@ does: `. ~/tehas/env.sh; gh api repos/<owner>/<name> --jq .full_name`.
 - `Bad credentials` (401): the token in `~/.config/tehas/env` expired or was
   revoked. With an app, run `tehas adapter check`: it says whether
   the key, the installation and the repository are right.
-- With an app, `the GitHub App's key is not readable`: the key is not at
+- With an app, `the key of the adapter's app is not readable`: the key is not at
   `~/.config/tehas/adapter-app.pem`, or not readable by the tehas user.
 
 ## The dispatcher holds on the slice
@@ -1326,11 +1326,12 @@ run it, and it is not recorded as owed. Run the command it names yourself:
   [Root runs its own copy](/bootstrap#root-runs-its-own-copy).
 - `later: the adapter host's unit, the callers' drop ins and the person's socket
   file are what a plugins run writes for this account; ...`: the factory starts
-  nothing and no call of it reaches GitHub until root has run the commands under
-  the line, all of them and in order. It is printed too where the unit stands and
-  nothing names its socket directory to this account, as on a factory without an
-  upstream where root ran the plugins part of 2.1, and where only some of the
-  files are missing; the reason, with the missing files, is then in brackets.
+  nothing and no call of it reaches the adapter until root has run the commands
+  under the line, all of them and in order. It is printed too where the unit
+  stands and nothing names its socket directory to this account, as on a factory
+  without an upstream where root ran the plugins part of 2.1, and where only some
+  of the files are missing; the reason, with the missing files, is then in
+  brackets.
   Where it says that the unit `is not the one of this version`, the factory goes
   on and only what the new unit brings is missing: root's commands write it and
   restart the adapter host, and an account that has the group already needs no

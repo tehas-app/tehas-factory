@@ -653,7 +653,7 @@ impl Written {
 
 /// The words of a refused way to give the factory an account, as the
 /// settings say them.
-const NO_LONGER_USED: &str = "is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file.";
+const NO_LONGER_USED: &str = "is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file.";
 
 /// Which app the factory acts as.
 enum Way {
@@ -676,7 +676,7 @@ fn app_options_words(g: &Given, upstream_named: bool) -> Option<&'static str> {
         return None;
     }
     Some(
-        "--app-id, --app-key-file and --new-app are not used with an upstream named: no key is installed and no App is made",
+        "--app-id, --app-key-file and --new-app are not used with an upstream named: no key is installed and no app is made",
     )
 }
 
@@ -829,7 +829,7 @@ fn credential_lender(
         &|why| eprintln!("tehas: setup: {why}, so the child dials no host"),
     )
     .ok_or_else(|| {
-        "the release's entry names no host for the child to dial, so the App ask stops: nothing was written"
+        "the release's entry names no host for the child to dial, so the app ask stops: nothing was written"
             .to_string()
     })
 }
@@ -892,14 +892,14 @@ fn make_app(
     // stands only after the code was pasted.
     let mut probe = open(adapter, &repo_name, std::sync::Arc::new(NoKeys), None).map_err(|why| {
         Die(format!(
-            "could not ask GitHub whether {owner} is an organisation: no adapter host answers for {repo} ({why}); nothing was written"
+            "could not ask the adapter whether {owner} is an organisation: no adapter host answers for {repo} ({why}); nothing was written"
         ))
     })?;
     let is_org = probe
         .is_group(&tehas_ports::Login::new(owner))
         .map_err(|why| {
             Die(format!(
-                "could not ask GitHub whether {owner} is an organisation ({}); nothing was written",
+                "could not ask the adapter whether {owner} is an organisation ({}); nothing was written",
                 why.line()
             ))
         })?;
@@ -930,7 +930,8 @@ fn make_app(
     };
     eprintln!();
     eprintln!(
-        "To make the GitHub App {name} for the {account} {owner}, paste this link into your browser's address bar:"
+        "To make the app {name} for the {account} {owner} on {label}, paste this link into your browser's address bar:",
+        label = tehas_core::plugin::adapter_label()
     );
     eprintln!();
     eprintln!("{}", manifest::data_link(&manifest, &action, &state));
@@ -942,9 +943,16 @@ fn make_app(
         );
     }
     eprintln!(
-        "GitHub shows the app's permissions. Create it, and GitHub opens {owner_url}?code=...: copy that address."
+        "{label} shows the app's permissions. Create it, and {label} opens {owner_url}?code=...: copy that address.",
+        label = tehas_core::plugin::adapter_label()
     );
-    let pasted = ask("The address GitHub opened, or the code in it", false);
+    let pasted = ask(
+        &format!(
+            "The address {} opened, or the code in it",
+            tehas_core::plugin::adapter_label()
+        ),
+        false,
+    );
     let code = manifest::checked_code(&pasted, &state).map_err(|why| {
         Bad(format!(
             "{why}; no app was made, run tehas setup --new-app again"
@@ -972,7 +980,7 @@ fn make_app(
             // answer that carries no client pair, so its key goes with
             // the answer and nothing of it is kept.
             let head = format!(
-                "GitHub did not answer the making of the app from the code ({})",
+                "the adapter did not answer the making of the app from the code ({})",
                 why.line()
             );
             if matches!(
@@ -983,16 +991,19 @@ fn make_app(
                 }
             ) {
                 return Die(format!(
-                    "{head}: nothing left this host, so the code is not spent. The app may stand on GitHub already: run tehas setup --new-app again within the code's hour and paste the same code again, making no second app. If the code no longer answers, mend why the host cannot be reached and follow the fresh link the command prints"
+                    "{head}: nothing left this host, so the code is not spent. The app may stand on {label} already: run tehas setup --new-app again within the code's hour and paste the same code again, making no second app. If the code no longer answers, mend why the host cannot be reached and follow the fresh link the command prints",
+                    label = tehas_core::plugin::adapter_label()
                 ));
             }
             if why == tehas_ports::Outcome::Forbidden {
                 return Die(format!(
-                    "{head}: the code is spent or was never taken. If the code was spent, the app may stand: find it among your GitHub Apps, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If the code was never taken, make the app again"
+                    "{head}: the code is spent or was never taken. If the code was spent, the app may stand: find it among your apps on {label}, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If the code was never taken, make the app again",
+                    label = tehas_core::plugin::adapter_label()
                 ));
             }
             Die(format!(
-            "{head}; a code lasts one hour and works once, and it is spent now: the app may stand. Find it among your GitHub Apps, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If GitHub's answer carried no client id and secret, the key went with the answer and nothing of it was kept"
+            "{head}; a code lasts one hour and works once, and it is spent now: the app may stand. Find it among your apps on {label}, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If the adapter's answer carried no client id and secret, the key went with the answer and nothing of it was kept",
+            label = tehas_core::plugin::adapter_label()
         ))
         })?;
     let (id, slug) = keep_new_app(&made, dir, app_key, |slug| {
@@ -1002,7 +1013,7 @@ fn make_app(
         let _ = fs::remove_file(&page_file);
     }
     say(&format!(
-        "made the GitHub App {slug}: TEHAS_ADAPTER_APP_ID={id} written to {}, its key to {}",
+        "made the adapter's app {slug}: TEHAS_ADAPTER_APP_ID={id} written to {}, its key to {}",
         dir.join("instance.env").display(),
         app_key.display()
     ));
@@ -1038,7 +1049,7 @@ fn make_app(
             Ok(_) | Err(tehas_ports::Outcome::NotFound) => {}
             Err(why) => {
                 return Err(Die(format!(
-                    "GitHub did not say where {slug} is installed ({}); a refused app token often means the host's clock is off. Check it, install the app at {install} and run tehas setup again: it finds app {id} and checks it",
+                    "the adapter did not say where {slug} is installed ({}); a refused app token often means the host's clock is off. Check it, install the app at {install} and run tehas setup again: it finds app {id} and checks it",
                     why.line()
                 )));
             }
@@ -1073,7 +1084,7 @@ fn keep_new_app(
     let slug = made.login.as_str();
     let key = made.key.expose();
     if !is_number(id) || !is_login(slug) || !key.starts_with("-----BEGIN") {
-        return Err(Die("GitHub's answer for the new app held no ID, name and key; find the app among your GitHub Apps, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>".to_string()));
+        return Err(Die(format!("the adapter's answer for the new app held no ID, name and key; find the app among your apps on {}, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>", tehas_core::plugin::adapter_label())));
     }
     manifest::write_key(app_key, key).map_err(|e| {
         Die(format!(
@@ -1118,7 +1129,7 @@ fn keep_new_app(
             }
         }
         _ => say(&format!(
-            "GitHub's answer for the new app held no client id and secret; {later}"
+            "the adapter's answer for the new app held no client id and secret; {later}"
         )),
     }
     Ok((id.to_string(), slug.to_string()))
@@ -1165,7 +1176,7 @@ fn check_app(
     let token = mint["token"].as_str().unwrap_or_default().to_string();
     if token.is_empty() {
         return Err(Die(format!(
-            "GitHub's answer for the app's token held no token; {after}"
+            "the code host's answer for the app's token held no token; {after}"
         )));
     }
     for p in ["contents", "issues", "pull_requests"] {
@@ -1178,7 +1189,7 @@ fn check_app(
     let login = app
         .login(scratch)
         .filter(|l| is_login(l.trim_end_matches("[bot]")))
-        .ok_or_else(|| Die(format!("GitHub did not say the app's name; {after}")))?;
+        .ok_or_else(|| Die(format!("the code host did not say the app's name; {after}")))?;
     let slug = login.trim_end_matches("[bot]");
     say(&format!(
         "the app {slug} is installed on {repo} and may write to it"
@@ -1200,14 +1211,14 @@ fn check_app(
     let mut creds = open(adapter, &repo_name, std::sync::Arc::new(NoKeys), Some(holder))
         .map_err(|why| {
             Die(format!(
-                "GitHub did not give the ID of {login}: no adapter host answers for {repo} ({why}); {after}"
+                "the adapter did not give the ID of {login}: no adapter host answers for {repo} ({why}); {after}"
             ))
         })?;
     // The port's end rides the line: a read that failed is told with
     // its cause, never dropped as if the answer had come.
     let facts = creds.app().map_err(|why| {
         Die(format!(
-            "GitHub did not give the ID of {login} ({}); {after}",
+            "the adapter did not give the ID of {login} ({}); {after}",
             why.line()
         ))
     })?;
@@ -1216,16 +1227,20 @@ fn check_app(
         .id
         .map(|id| id.as_str().to_string())
         .filter(|id| is_number(id))
-        .ok_or_else(|| Die(format!("GitHub's answer held no ID for {login}; {after}")))?;
+        .ok_or_else(|| {
+            Die(format!(
+                "the adapter's answer held no ID for {login}; {after}"
+            ))
+        })?;
     let repo_id = github::repository_id(&token, repo)
         .map_err(|why| {
             Die(format!(
-                "GitHub could not answer the id of {repo} ({why}); {after}"
+                "the code host could not answer the id of {repo} ({why}); {after}"
             ))
         })?
         .ok_or_else(|| {
             Die(format!(
-                "GitHub's list of the app's repositories does not name {repo}; {after}"
+                "the code host's list of the app's repositories does not name {repo}; {after}"
             ))
         })?;
     Ok((login, id, token, repo_id))
@@ -1404,14 +1419,14 @@ fn files_in(
     let client = if given_client {
         if !tehas_core::plugin::is_client_value(&g.app_client_id) {
             return Err(Bad(format!(
-                "the App's client id is one word with no space, not: {}",
+                "the app's client id is one word with no space, not: {}",
                 g.app_client_id
             )));
         }
-        let secret = read_secret(&g.app_secret_file, "the App's client secret")?;
+        let secret = read_secret(&g.app_secret_file, "the app's client secret")?;
         if !tehas_core::plugin::is_client_value(&secret) {
             return Err(Bad(format!(
-                "the App's client secret in {} is not one word with no space",
+                "the app's client secret in {} is not one word with no space",
                 g.app_secret_file
             )));
         }
@@ -1425,7 +1440,7 @@ fn files_in(
     ];
     if g.key_file == "-" && g.new_app {
         return Err(Bad(
-            "--new-app reads GitHub's code on standard input: give --model-key-file a file".into(),
+            "--new-app reads the code on standard input: give --model-key-file a file".into(),
         ));
     }
     let tty = g.key_file != "-" && is_tty;
@@ -1441,7 +1456,7 @@ fn files_in(
         }
         if !given_app && !g.new_app && !configured && !upstream_named {
             let answer = ask(
-                "The factory's GitHub App: new to make one, or the ID of one you have",
+                "The adapter's app: new to make one, or the ID of one you have",
                 false,
             );
             if answer == "new" {
@@ -1470,7 +1485,7 @@ fn files_in(
     }
     if !is_logins(&g.labelers) {
         return Err(Bad(format!(
-            "the labelers are GitHub logins separated by spaces, not: {}",
+            "the labelers are logins separated by spaces, not: {}",
             g.labelers
         )));
     }
@@ -1548,9 +1563,7 @@ fn files_in(
                 g.app_name.clone()
             };
             if !is_login(&owner) {
-                return Err(Bad(format!(
-                    "the app's owner is a GitHub login, not: {owner}"
-                )));
+                return Err(Bad(format!("the app's owner is a login, not: {owner}")));
             }
             if !is_app_name(&name) {
                 return Err(Bad(format!(
@@ -1560,7 +1573,7 @@ fn files_in(
             Way::New { owner, name }
         } else {
             return Err(Bad(
-                "no GitHub App: give --new-app to make one, or --app-id <id> --app-key-file <key>"
+                "no adapter's app: give --new-app to make one, or --app-id <id> --app-key-file <key>"
                     .into(),
             ));
         })
@@ -1621,7 +1634,7 @@ fn files_in(
             if client_in(file).is_some_and(|old| old != *value) {
                 conflicts
                     .list
-                    .push(format!("the App's client in {}", file.display()));
+                    .push(format!("the app's client in {}", file.display()));
             }
         }
     }
@@ -1857,7 +1870,7 @@ fn files_in(
             .collect::<Vec<_>>()
             .join(", ");
         say(&format!(
-            "the App {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept"
+            "the adapter's app {kept_id} configured before stays in instance.env beside the upstream: its cached token, token.expires and installation are swept from {where_}, and state/github/login is kept"
         ));
         for dir in dirs {
             let kept = Home::new(&tehas_home).token_dir(dir);
@@ -1874,12 +1887,12 @@ fn files_in(
         if !same {
             keep_client(&config, id, secret).map_err(|e| {
                 Die(format!(
-                    "could not write the App's client to {}: {e}",
+                    "could not write the app's client to {}: {e}",
                     config.display()
                 ))
             })?;
             say(&format!(
-                "the App's client id and secret written to {} and {}",
+                "the app's client id and secret written to {} and {}",
                 client_files[0].display(),
                 client_files[1].display()
             ));
@@ -2857,7 +2870,7 @@ fn give_the_run_the_app_helper(
     act_as_the_app(vars, bash, &libexec.join("../lib/adapter-app.sh"))?;
     if upstream {
         tell(
-            "no App of the factory's: the run drops the person's gh token, and its git asks the factory's credential helper, on the token minted through the upstream",
+            "no app of the factory's: the run drops the person's gh token, and its git asks the factory's credential helper, on the token minted through the upstream",
         );
     }
     Ok(())
@@ -3274,7 +3287,7 @@ fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(
 fn check_the_app_token(vars: &Vars, done: &Written, tehasbot: &Path) -> Result<(), Fail> {
     if done.bot.0.is_empty() {
         tell(
-            "no App token check: with an upstream named there is no App of the factory's to mint one",
+            "no app token check: with an upstream named there is no app of the factory's to mint one",
         );
         return Ok(());
     }
@@ -3366,12 +3379,12 @@ fn the_upstream_pin(
         Ok(Some(id)) => id,
         Ok(None) => {
             return Err(Bad(format!(
-                "GitHub answers no id for {repo} through the token minted through the upstream: the project pin was not recorded"
+                "the code host answers no id for {repo} through the token minted through the upstream: the project pin was not recorded"
             )));
         }
         Err(why) => {
             return Err(Bad(format!(
-                "GitHub could not be asked for the id of {repo} through the token minted through the upstream: {why}"
+                "the code host could not be asked for the id of {repo} through the token minted through the upstream: {why}"
             )));
         }
     };
@@ -3528,9 +3541,9 @@ pub(crate) fn record_the_upstream_pin() -> Result<(), String> {
         }
     })?;
     let id = crate::github::repository_id(&token, &repo)
-        .map_err(|why| format!("GitHub could not be asked for the id of {repo}: {why}"))?
+        .map_err(|why| format!("the code host could not be asked for the id of {repo}: {why}"))?
         .ok_or_else(|| {
-            format!("GitHub answers no id for {repo}: the project pin was not recorded")
+            format!("the code host answers no id for {repo}: the project pin was not recorded")
         })?;
     let changed = record_id(Path::new(&home), &repo, &id).map_err(|fail| match fail {
         Die(words) | Bad(words) => words,
@@ -3579,7 +3592,7 @@ fn pin_at(
     let id = match answer(&token) {
         Ok(Some(id)) => id,
         // No id, or no read: the same debt as no token.
-        _ => return owed("GitHub gave none,"),
+        _ => return owed("the code host gave none,"),
     };
     let changed = record_id(home, repo, &id).map_err(|fail| match fail {
         Die(words) | Bad(words) => words,
@@ -3689,7 +3702,7 @@ fn record_id(home: &Path, repo: &str, id: &str) -> Result<bool, Fail> {
                 None => "not the id on record, which this run could not read".to_string(),
             };
             Err(Die(format!(
-                "GitHub answers {repo} with id {id}, {on} \
+                "the code host answers {repo} with id {id}, {on} \
                  (the project was made again under its name, or the name moved)"
             )))
         }
@@ -5378,7 +5391,7 @@ mod tests {
             args.extend_from_slice(&up);
             match files_law(d.path(), &a(&args), d.path()) {
                 Err(Bad(m))
-                    if m.contains("no GitHub App")
+                    if m.contains("no adapter's app")
                         && m.contains("--new-app")
                         && m.contains("--app-id")
                         && m.contains("--app-key-file") => {}
@@ -5644,7 +5657,7 @@ mod tests {
                 && l.contains("--app-key-file")
                 && l.contains("not used")
                 && l.contains("no key is installed")
-                && l.contains("no App is made")),
+                && l.contains("no app is made")),
             "the run says the given App options are not used: {said:?}"
         );
         assert!(
@@ -5674,7 +5687,7 @@ mod tests {
             "--new-app",
             "not used",
             "no key",
-            "no App",
+            "no app",
         ] {
             assert!(line.contains(part), "{part} missing from: {line}");
         }
@@ -7335,7 +7348,7 @@ mod tests {
         );
         let said = said_lines();
         assert!(
-            !said.iter().any(|l| l.contains("no App of the factory's")),
+            !said.iter().any(|l| l.contains("no app of the factory's")),
             "the direct path does not say the upstream's word of the run: {said:?}"
         );
     }
@@ -7915,7 +7928,7 @@ mod tests {
         let said = said_lines();
         let named: Vec<&String> = said
             .iter()
-            .filter(|l| l.contains("App era") && l.contains("old-app[bot]"))
+            .filter(|l| l.contains("adapter's app login") && l.contains("old-app[bot]"))
             .collect();
         assert_eq!(
             named.len(),
@@ -8077,7 +8090,7 @@ mod tests {
         );
         let said = said_lines();
         assert!(
-            said.iter().any(|l| l.contains("App 7")
+            said.iter().any(|l| l.contains("the adapter's app 7")
                 && l.contains("beside the upstream")
                 && l.contains("token")
                 && l.contains("token.expires")
@@ -8287,7 +8300,10 @@ mod tests {
             "acme-app[bot]",
             "the load answers the kept file's login"
         );
-        let said: Vec<&String> = warned.iter().filter(|l| l.contains("App era")).collect();
+        let said: Vec<&String> = warned
+            .iter()
+            .filter(|l| l.contains("adapter's app login"))
+            .collect();
         assert_eq!(said.len(), 1, "the App era login is named once: {warned:?}");
         assert!(
             said[0].contains("acme-app[bot]")
@@ -8422,8 +8438,8 @@ mod tests {
                         assert!(m.contains(opt), "the words say to give {opt}: {m}");
                     }
                     assert!(
-                        !m.contains("endpoint") && !m.contains("GitHub App"),
-                        "the set rule stops the run before the endpoint and GitHub: {m}"
+                        !m.contains("endpoint") && !m.contains("adapter's app"),
+                        "the set rule stops the run before the endpoint and the app: {m}"
                     );
                 }
                 Err(_) => panic!("a half kept set must stop with 78, cut {cut}"),

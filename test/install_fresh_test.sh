@@ -276,7 +276,7 @@ echo '{"accounts":{}}' >"$T/no-alice.json"
 plant_home_child "$T/no-alice.json"
 t_run "$install"
 t_eq "$t_rc" 78
-t_contains "$t_out" "tehas: the login alice does not resolve to a GitHub account"
+t_contains "$t_out" "tehas: the login alice does not resolve to an account"
 t_contains "$t_out" "tehas: nothing was installed"
 t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
 

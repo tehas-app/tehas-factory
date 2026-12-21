@@ -1243,7 +1243,7 @@ fn with_github_down_the_lists_are_kept_and_health_names_the_failed_calls() {
     has(
         &hr(&w, ".output"),
         &format!(
-            "GitHub failed {failed} calls in the last 10 min, the last: the adapter failed with a server error"
+            "The adapter failed {failed} calls in the last 10 min, the last: the adapter failed with a server error"
         ),
     );
     has(
@@ -1356,11 +1356,11 @@ fn with_github_down_for_three_hours_health_warns_and_the_queue_line_says_how_old
     assert_eq!(hr(&w, ".status"), "warn");
     assert_eq!(
         hr(&w, ".output"),
-        "The queue snapshot is 3 h old: GitHub did not answer the last polls."
+        "The queue snapshot is 3 h old: the adapter did not answer the last polls."
     );
     has(
         &r.out,
-        "factory   warn: The queue snapshot is 3 h old: GitHub did not answer the last polls.",
+        "factory   warn: The queue snapshot is 3 h old: the adapter did not answer the last polls.",
     );
     has(
         &r.out,
@@ -1380,7 +1380,7 @@ fn a_snapshot_of_nine_minutes_passes_and_a_failed_cycle_is_still_said_first() {
     w.health();
     assert_eq!(
         hr(&w, ".output"),
-        "The queue snapshot is 11 min old: GitHub did not answer the last polls."
+        "The queue snapshot is 11 min old: the adapter did not answer the last polls."
     );
     w.cycle(false, "aborted", "develop");
     w.health();
