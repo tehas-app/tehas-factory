@@ -914,7 +914,9 @@ impl Writer {
                 "skip #{n}: {want} is gone from it since the list was read"
             )),
             None => {
-                log.push(format!("ERROR: GitHub's answer for #{n} could not be read"));
+                log.push(format!(
+                    "ERROR: the adapter's answer for #{n} could not be read"
+                ));
                 self.ended = Some(1);
             }
         }

@@ -1406,7 +1406,7 @@ impl Writer {
         match self.send(n, &write) {
             Wrote::Unknown(_) if self.landed(&write) => {
                 log.push(format!(
-                    "#{n} is marked tehas:running: the mark GitHub did not answer was made"
+                    "#{n} is marked tehas:running: the mark the adapter did not answer was made"
                 ));
                 Wrote::Done(String::new())
             }

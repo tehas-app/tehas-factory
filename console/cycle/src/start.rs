@@ -220,7 +220,7 @@ pub struct Text {
 /// the cycle's log.
 fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
     let words = "the issue could not be read for its text";
-    let refused = format!("{words}: GitHub refused the read");
+    let refused = format!("{words}: the adapter refused the read");
     let no = BlueprintNo::new(t.issue).ok_or_else(|| refused.clone())?;
     let e = match h.blueprints.blueprint(no, Depth::Cut { notes: 0 }) {
         Ok(b) => return Ok(b),
@@ -262,7 +262,7 @@ fn keep_outcome(t: &Text, e: &Outcome) {
 
 fn not_open(t: &Text) -> String {
     format!(
-        "#{} is not an open issue, as GitHub answers for it",
+        "#{} is not an open issue, as the adapter answers for it",
         t.issue
     )
 }
@@ -377,7 +377,7 @@ pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>
     let read = handles(home, &t.repo, Duration::from_secs(t.wait))
         .map_err(|e| {
             keep_outcome(t, &e);
-            "the issue could not be read for its text: GitHub refused the read".to_string()
+            "the issue could not be read for its text: the adapter refused the read".to_string()
         })
         .and_then(|mut h| read_issue(t, &mut h));
     let issue = match read {
@@ -474,7 +474,7 @@ mod tests {
         use tehas_ports::fake::{FakeSite, World};
         use tehas_ports::CloseReason;
         let h = home("not-open");
-        let not_open = "#7 is not an open issue, as GitHub answers for it".to_string();
+        let not_open = "#7 is not an open issue, as the adapter answers for it".to_string();
         let closed = World::new().ticket(7, |t| t.text("Words.").closed(CloseReason::Done));
         let site = FakeSite::new(&closed);
         let t = text_in(&h, "Words.", "");
@@ -493,7 +493,7 @@ mod tests {
         let t = text_in(&h, "Words.", "");
         assert_eq!(
             read_issue(&t, &mut handles(&site)).err().as_deref(),
-            Some("the issue could not be read for its text: GitHub refused the read")
+            Some("the issue could not be read for its text: the adapter refused the read")
         );
     }
 
@@ -522,7 +522,7 @@ mod tests {
             (
                 60,
                 Fault::Forbidden,
-                "the issue could not be read for its text: GitHub refused the read",
+                "the issue could not be read for its text: the adapter refused the read",
             ),
         ] {
             t.wait = wait;
