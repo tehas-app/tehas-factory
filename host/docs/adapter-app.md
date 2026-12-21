@@ -483,6 +483,9 @@ to the cycle:
   factory posts that mark, when a start has taken an approval comment;
 - a create without a title and a body, a comment without a body or with a
   title, and an edit with neither;
+- a second create of a title while an earlier create of it has an end that
+  is not known: the agent is told to look through the open issues for the
+  title first;
 - the 51st write of a cycle.
 
 Before an edit the host reads the issue twice, and it edits only if the
