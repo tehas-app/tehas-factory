@@ -821,7 +821,8 @@ fn the_release_ask_tells_an_app_not_installed_apart_with_3() {
 /// not held to the project on record, whose id is TEHAS_REPO's. With a pin
 /// recorded for acme/widget and GitHub answering the release repository's
 /// own id, `--release` prints its token; the product's own rows stay held
-/// to the pin (#5226, #5622).
+/// to the pin: the same answer for `--cycle` is refused, and the
+/// product's own answer gives its token (#5226, #5622).
 #[test]
 fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
     let w = host("release-pinned");
@@ -842,8 +843,68 @@ fn the_release_ask_is_not_held_to_the_pin_of_the_project() {
     );
     let kept = w.at().token_dir(TokenDir::Release).join("token");
     assert_eq!(fs::read_to_string(kept).unwrap().trim_end(), r.out);
+    let releases = r#"{"token":"ghs_other","expires_at":"2099-01-01T00:00:00Z","repositories":[{"id":654321,"full_name":"acme/releases"}]}"#;
+    w.set_env(&[&format!("CURL_ANSWER={releases}")]);
+    let r = token(&w, "--cycle");
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(
+        &r.out,
+        "GitHub answers the token for 654321, not for 123456",
+    );
+    lacks(&r.out, "ghs_other");
+    w.set_env(&[]);
     let r = token(&w, "--cycle");
     assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "ghs_fresh");
+}
+
+/// The release token is kept with the repository it was asked for and
+/// lent for no other (#5647): while TEHAS_RELEASE_REPO stays, the kept
+/// token answers; a change of the name asks a new token for the new
+/// repository, and a change back asks again.
+#[test]
+fn a_change_of_the_release_repository_asks_a_new_token() {
+    let w = host("release-renamed");
+    let named = |repo: &str| {
+        w.instance(&[
+            "TEHAS_REPO=acme/widget",
+            "TEHAS_ADAPTER_APP_ID=5452597",
+            &format!("TEHAS_RELEASE_REPO={repo}"),
+        ])
+    };
+    named("acme/releases");
+    let first = token(&w, "--release");
+    assert_eq!(first.rc, 0, "{}", first.out);
+    let again = token(&w, "--release");
+    assert_eq!(
+        again.out, first.out,
+        "the kept token answers its own repository"
+    );
+    assert_eq!(mints(&w), 1);
+    named("acme/other");
+    let other = token(&w, "--release");
+    assert_eq!(other.rc, 0, "{}", other.out);
+    assert_ne!(
+        other.out, first.out,
+        "the kept token was lent for another repository"
+    );
+    assert_eq!(mints(&w), 2);
+    assert_eq!(
+        mint_bodies(&w)[1],
+        r#"{"repositories":["other"],"permissions":{"contents":"read"}}"#
+    );
+    let kept = w.at().token_dir(TokenDir::Release);
+    assert_eq!(
+        fs::read_to_string(kept.join("token.app"))
+            .unwrap()
+            .trim_end(),
+        "5452597 acme/other"
+    );
+    named("acme/releases");
+    let back = token(&w, "--release");
+    assert_eq!(back.rc, 0, "{}", back.out);
+    assert_ne!(back.out, other.out);
+    assert_eq!(mints(&w), 3);
 }
 
 /// The files of the console that may hold the App's mint road at all:
