@@ -19,7 +19,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use tehas_core::call::{store_try, GH_BOUND};
+use tehas_core::call::{store_try, SITE_BOUND};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
@@ -68,7 +68,7 @@ impl Gh<'_> {
             return Gh {
                 tries: 3,
                 retry_wait: Duration::from_secs(wait),
-                bound: GH_BOUND,
+                bound: SITE_BOUND,
                 again: None,
             };
         }
