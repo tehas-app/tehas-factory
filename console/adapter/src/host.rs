@@ -1877,6 +1877,9 @@ impl wh::Host for Data {
         for line in self.told(before) {
             eprintln!("adapter[{}]: {line}", self.instance);
         }
+        if let Some(words) = self.gate.page_refused() {
+            eprintln!("adapter[{}]: {words}", self.instance);
+        }
         if persisted {
             if let Ok(answer) = &mut out {
                 let repository = self.table.as_ref().and_then(|t| t.repository.clone());
