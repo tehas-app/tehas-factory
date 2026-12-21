@@ -3231,7 +3231,14 @@ pub fn main(given: &[String]) -> u8 {
     } else {
         HeldTo::Project(&home)
     };
-    let token = match token_held(&app, &dir, &lookup, &narrowing, None, held) {
+    // The release token is kept with the App and the repository it was
+    // asked for, and lent for no other: a change of TEHAS_RELEASE_REPO
+    // asks a new one (tehas-app/tehas-factory#5647). GitHub reads a
+    // name in any case of its letters.
+    let kept_for = ask
+        .release
+        .then(|| format!("{} {}", app.id, release.to_ascii_lowercase()));
+    let token = match token_held(&app, &dir, &lookup, &narrowing, kept_for.as_deref(), held) {
         Ok(token) => token,
         // The App not installed is told apart on the release row alone
         // (#5622): every other row answers 1 for it, as before.
