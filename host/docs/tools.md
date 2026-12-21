@@ -591,7 +591,7 @@ Each task is stopped after `TEHAS_TEST_FILE_TIMEOUT` seconds and counts as a
 failure, named with `timed out`. A file that hangs therefore costs the timeout
 and nothing more, and the run still prints its block. Without the setting the
 limit is 300 seconds times the speed of the machine, rounded up. The speed is
-`TEHAS_TEST_SPEED` when it is a number (below 1 counts as 1); otherwise the run
+`TEHAS_TEST_SPEED` when it is a number (below 1 counts as 1, above 1000 as 1000); otherwise the run
 measures it once, after the build: 100 short bash runs that write and read a
 file, three times, the median against the time they take on the CI runner
 that counts as speed 1, from 1 to 4 and rounded up to a tenth. The run prints

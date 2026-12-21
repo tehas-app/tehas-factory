@@ -240,8 +240,8 @@ impl std::fmt::Display for Speed {
     }
 }
 
-/// The speed of this machine: TEHAS_TEST_SPEED when it is a number, at least
-/// 1, and no probe runs; else the median of three probes against
+/// The speed of this machine: TEHAS_TEST_SPEED when it is a number, from 1 to
+/// 1000, and no probe runs; else the median of three probes against
 /// REFERENCE_PROBE_MS, from 1 to 4, rounded up to a tenth. The milliseconds of
 /// the median come back when the probes ran.
 pub fn speed(setting: Option<&str>, mut probe: impl FnMut() -> u128) -> (Speed, Option<u128>) {
@@ -250,7 +250,7 @@ pub fn speed(setting: Option<&str>, mut probe: impl FnMut() -> u128) -> (Speed, 
         .filter(|v| v.is_finite())
     {
         // Less a hair, so 2.6, which is 26.000000000000004 tenths, stays 26.
-        let tenths = (v * 10.0 - 1e-9).ceil().max(10.0) as u128;
+        let tenths = (v * 10.0 - 1e-9).ceil().clamp(10.0, 10_000.0) as u128;
         return (Speed(tenths), None);
     }
     let mut ms = [probe(), probe(), probe()];

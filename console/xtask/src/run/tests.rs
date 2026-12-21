@@ -167,6 +167,15 @@ fn the_speed_is_the_setting_or_the_median_probe_against_the_reference() {
 }
 
 #[test]
+fn a_huge_speed_is_1000_and_its_limit_does_not_overflow() {
+    for huge in ["1e37", "1e300", "5000"] {
+        let (s, probed) = speed(Some(huge), || panic!("a speed that is set runs no probe"));
+        assert_eq!((s, probed), (Speed(10_000), None));
+        assert_eq!(limit(None, s).secs, 300_000);
+    }
+}
+
+#[test]
 fn the_slowest_count_is_the_setting_or_five() {
     assert_eq!(slowest_count(None), 5);
     assert_eq!(slowest_count(Some("")), 5);
