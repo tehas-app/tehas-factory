@@ -1,10 +1,12 @@
 //! `tehas stop` end to end: what a cycle leaves on the host, what a stop
 //! removes, keeps and refuses to touch, and the state store that cannot end,
-//! clear or read the cycle's record. systemctl and docker are stubs. The
-//! cases that reach no GitHub run with gh unstubbed, so a call to it fails
-//! them; the stops that go on to the issue have a stub gh that answers its
-//! REST read. What is asked of the issue's running mark is on the ports'
-//! fake in console/ops/src/stop.rs.
+//! clear or read the cycle's record. systemctl and docker are stubs. A stop
+//! that gets past its settings and its store asks the site for the ticket
+//! writes handle: with no site standing it refuses and fails closed, so the
+//! laws that run one stand the ports' fake on the operator's socket and
+//! seed the issue's marks there. The reads and the take-off of the running
+//! mark are the fake's record; what the code must keep is in
+//! console/ops/src/stop.rs.
 
 mod common;
 
@@ -13,6 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use tehas_ports::{Mark, State, Write};
 
 /// The notes a stop takes away (GO of the shell).
 const GO: &[&str] = &[
@@ -48,10 +51,9 @@ const DOCKER: &str = r#"case "$1 $2" in
   "rm -f") mkdir -p "$T/gone"; : >"$T/gone/$3"; printf "%s\n" "$3" ;;
 esac"#;
 
-/// A host as the shell's reset() leaves it, with gh unstubbed.
+/// A host as the shell's reset() leaves it.
 fn host(name: &str) -> World {
     let w = World::new(&format!("stop-{name}"));
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_IDLE);
     w.stub("docker", DOCKER);
     w
@@ -232,6 +234,7 @@ fn a_marker_holds_the_time_and_the_account_and_a_cycle_left_whole_keeps_it() {
     // a lock that will not free, and leaves every leftover where it is. The
     // marker it wrote before it asked is the record of that stop.
     let w = host("marker");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     fs::remove_file(note(&w, 5, "stopped")).unwrap();
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
@@ -263,15 +266,20 @@ fn a_marker_holds_the_time_and_the_account_and_a_cycle_left_whole_keeps_it() {
 #[test]
 fn a_run_that_finds_nothing_at_all_says_so_and_writes_and_removes_no_marker() {
     let w = host("nothing");
+    let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     let r = stop(&w, &["5"]);
     rc(&r, 0);
     assert_eq!(r.out.lines().last(), Some("nothing to stop for #5"));
     assert!(!note(&w, 5, "stopped").exists());
+    // A run that finds nothing asks the site nothing.
+    assert!(st.asked().is_empty(), "{:?}", st.asked());
+    assert!(st.writes().is_empty(), "{:?}", st.writes());
 }
 
 #[test]
 fn a_cycle_that_still_holds_its_lock_after_the_stop_is_left_whole_with_no_label_changed() {
     let w = host("whole");
+    let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
     let lock = hold_whole(&w, 5);
@@ -287,12 +295,16 @@ fn a_cycle_that_still_holds_its_lock_after_the_stop_is_left_whole_with_no_label_
     there(works(&w).join("widget-5"));
     // The wait for the lock is bounded.
     assert!(began.elapsed() < Duration::from_secs(30));
-    // Nothing was cleared, so the issue was not touched: gh is no stub here.
+    // Nothing was cleared, so the issue was not touched: the fake was
+    // asked nothing and took no write, least of all a mark taken off.
+    assert!(st.asked().is_empty(), "{:?}", st.asked());
+    assert!(st.writes().is_empty(), "{:?}", st.writes());
 }
 
 #[test]
 fn a_cycle_that_holds_its_lock_with_no_unit_behind_it_is_left_whole_too() {
     let w = host("no-unit");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     let lock = hold_whole(&w, 5);
     let r = stop(&w, &["5"]);
@@ -305,6 +317,7 @@ fn a_cycle_that_holds_its_lock_with_no_unit_behind_it_is_left_whole_too() {
 #[test]
 fn a_lock_that_is_no_lock_file_stops_it_and_what_it_points_at_is_not_touched() {
     let w = host("link");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     let target = w.t().join("target");
     fs::write(&target, "a person reads this\n").unwrap();
@@ -323,6 +336,7 @@ fn a_lock_that_is_no_lock_file_stops_it_and_what_it_points_at_is_not_touched() {
 #[test]
 fn a_container_that_will_not_be_removed_is_said_and_the_rest_still_goes_but_the_label_stays() {
     let w = host("container");
+    let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     w.stub(
         "docker",
@@ -335,8 +349,11 @@ esac"#,
     rc(&r, 1);
     has(&r.out, "could not remove the container tehas-work-5");
     assert_eq!(leftovers(&w, 5), Vec::<String>::new());
-    // With a container still at work on the bot's token, tehas:running stays:
-    // gh is no stub here.
+    // With a container still at work on the bot's token, the running mark
+    // stays: the stop ends on a failure, so it asks the site nothing and
+    // the fake takes no mark off.
+    assert!(st.asked().is_empty(), "{:?}", st.asked());
+    assert!(st.writes().is_empty(), "{:?}", st.writes());
 }
 
 #[test]
@@ -363,6 +380,7 @@ fn an_issue_that_is_not_a_number_is_64_before_anything_is_read() {
 #[test]
 fn a_second_stop_finds_nothing_to_do_and_asks_the_store_to_end_nothing() {
     let w = host("second");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     // The record of a cycle a stop already ended, and no lock file left.
     started(&w, 5);
     w.store_ok(&["cycle-end", "5", "--attempt", "1", "--stopped"]);
@@ -377,6 +395,7 @@ fn a_second_stop_finds_nothing_to_do_and_asks_the_store_to_end_nothing() {
 #[test]
 fn a_record_that_cannot_be_ended_leaves_the_lock_file_and_the_rest_says_so_and_exits_1() {
     let w = host("end-busy");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     started(&w, 5);
     fs::remove_file(note(&w, 5, "stopped")).unwrap();
@@ -398,6 +417,7 @@ fn a_record_that_cannot_be_ended_leaves_the_lock_file_and_the_rest_says_so_and_e
 fn a_park_that_cannot_be_cleared_leaves_the_lock_file_and_the_rest_says_so_and_exits_1() {
     for verb in ["question-answered", "park-retry"] {
         let w = host(&format!("park-{verb}"));
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
         cycle_files(&w, 5);
         fs::remove_file(note(&w, 5, "stopped")).unwrap();
         w.store_answers(verb, 1, BUSY, 0);
@@ -417,6 +437,7 @@ fn a_park_that_cannot_be_cleared_leaves_the_lock_file_and_the_rest_says_so_and_e
 #[test]
 fn a_park_that_cannot_be_read_changes_nothing_1_when_busy_78_when_the_store_is_unusable() {
     let w = host("park-read");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     w.store_answers("park-show", 1, BUSY, 0);
     let r = stop(&w, &["5"]);
@@ -440,6 +461,7 @@ fn a_park_that_cannot_be_read_changes_nothing_1_when_busy_78_when_the_store_is_u
 #[test]
 fn a_record_that_cannot_be_read_changes_nothing_1_when_busy_78_when_there_is_no_store() {
     let w = host("record-read");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
     cycle_files(&w, 5);
     w.store_answers("cycle-show", 1, BUSY, 0);
     rc(&stop(&w, &["5"]), 1);
@@ -455,20 +477,8 @@ fn a_record_that_cannot_be_read_changes_nothing_1_when_busy_78_when_there_is_no_
     assert_eq!(unit_stops(&w), 0);
 }
 
-// --- End to end with gh: the stops that go on to the issue ------------------
+// --- End to end on the served site: the stops that go on to the issue ------
 
-/// gh: the issue's REST read answers $T/issue.json, the question of the
-/// ticket it is a part of answers none, and the label's removal answers
-/// nothing.
-const GH: &str = r#"case "$*" in *"parent {"*) acc=""
-  for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
-    k=${kn%%:*}; n=${kn#*:}
-    acc="$acc,\"s$k\":{\"number\":$n,\"parent\":null}"
-  done
-  echo "{\"data\":{\"repository\":{${acc#,}}}}"; exit 0 ;; esac
-case "$1 $2" in
-  "api repos/"*) cat "$T/issue.json" ;;
-esac"#;
 /// systemctl: the unit is active, and its stop ends the process that holds
 /// the issue's lock, as a unit that stopped does.
 const SYSTEMCTL_ENDS: &str = r#"case "$2" in
@@ -476,39 +486,51 @@ const SYSTEMCTL_ENDS: &str = r#"case "$2" in
   stop) kill "$(cat "$T/holder" 2>/dev/null)" 2>/dev/null; : ;;
 esac"#;
 
-/// A host as `host` makes it, with gh answering an issue of no labels: a stop
-/// that stops nothing on this host then asks GitHub for nothing to change.
-fn gh_host(name: &str) -> World {
+/// A host as `host` makes it, with the ports' fake standing on the
+/// operator's socket: a stop reads the issue's marks there and takes the
+/// running one off there. No gh stands on the PATH at all: a stop calls
+/// none, and a host with no site standing refuses its handles.
+fn served_host(name: &str) -> (World, Stand) {
     let w = host(name);
-    w.gh_stub(GH);
-    labelled(&w, &[]);
-    w
+    let st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    (w, st)
 }
 
-/// The label of a running cycle, as host/labels.tsv names it.
+/// The running mark, in the ports' words.
+fn running() -> Mark {
+    Mark::State(State::Running)
+}
+
+/// The mark of an issue that waits for a person.
+fn person() -> Mark {
+    Mark::State(State::NeedsPerson)
+}
+
+/// Issue `n` on the fake: open, titled, carrying these marks. Laws seed it
+/// as the old issue fixture answered it; what the stop does to it reads
+/// back from the fake's record of writes.
+fn seeded(st: &Stand, n: u64, marks: &[Mark]) {
+    let marks = marks.to_vec();
+    st.world.clone().ticket(n, |t| {
+        let mut t = t.title("t");
+        for m in marks {
+            t = t.mark(m);
+        }
+        t
+    });
+}
+
+/// The take-off of the running mark of `n`, as the fake records it.
+fn took_running(st: &Stand, n: u64) -> Write {
+    Write::Unmark {
+        ticket: st.world.key(n),
+        mark: running(),
+    }
+}
+
+/// The word of a running cycle, as host/labels.tsv names it.
 fn running_label() -> String {
-    let table = fs::read_to_string(root().join("host/labels.tsv")).unwrap();
-    table
-        .lines()
-        .map(|l| l.split('\t').collect::<Vec<_>>())
-        .find(|f| f.last() == Some(&"State::Running"))
-        .map(|f| f[0].to_string())
-        .unwrap()
-}
-
-/// The issue gh reports, #5 with these labels.
-fn labelled(w: &World, labels: &[&str]) {
-    let names: Vec<String> = labels
-        .iter()
-        .map(|l| format!(r#"{{"name":"{l}"}}"#))
-        .collect();
-    w.fx(
-        "issue.json",
-        &format!(
-            r#"{{"number":5,"title":"t","state":"open","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/5","labels":[{}]}}"#,
-            names.join(",")
-        ),
-    );
+    label_of("State::Running")
 }
 
 /// The process that holds the lock of a cycle: the stub systemctl's stop
@@ -568,13 +590,13 @@ fn marker(w: &World, n: u32) -> bool {
 
 #[test]
 fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_record_stays() {
-    let w = gh_host("running");
+    let (w, st) = served_host("running");
     cycle_files(&w, 5);
     let _cycle = holder(&w, 5);
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
     w.set_env(&["CONTAINERS=tehas-work-5 tehas-work-51"]);
     let label = running_label();
-    labelled(&w, &[&label, "bug"]);
+    seeded(&st, 5, &[running(), person()]);
     let began = Instant::now();
     let r = stop(&w, &["5"]);
     rc(&r, 0);
@@ -606,22 +628,47 @@ fn a_running_cycle_is_stopped_its_leftovers_go_its_label_comes_off_and_the_recor
     let off = format!("removed {label} from #5");
     assert_eq!(r.out.lines().last(), Some(off.as_str()));
     assert_eq!(unit_stops(&w), 1);
-    // The issue is read once, with the question of its parent, the
-    // repository's name asked once before the write, and its label taken
-    // off once: no other label, no comment. What is asked of the port is on
-    // its fake in console/ops/src/stop.rs.
-    assert_eq!(w.gh().lines().count(), 4, "{}", w.gh());
+    // The mark is read once and taken off once: the two calls the stop
+    // makes on the site, of #5 alone. No other mark comes off, no note is
+    // posted: the fake's record says so.
+    let asks = st.asked();
+    assert_eq!(asks.len(), 2, "{asks:?}");
+    assert_eq!(st.writes(), vec![took_running(&st, 5)]);
+    assert_eq!(st.writes_on(51), Vec::<Write>::new());
+}
+
+#[test]
+fn a_parked_issue_that_still_says_running_gets_the_persons_label_first() {
+    // The cycle parked as it stopped and its write of the person's label was
+    // lost, so the issue carries the running one alone.
+    let (w, st) = served_host("lost-mark");
+    cycle_files(&w, 5);
+    let _cycle = holder(&w, 5);
+    w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
+    seeded(&st, 5, &[running()]);
+    let r = stop(&w, &["5"]);
+    rc(&r, 0);
+    let put = Write::Mark {
+        ticket: st.world.key(5),
+        mark: person(),
+    };
+    assert_eq!(st.writes(), vec![put, took_running(&st, 5)]);
+    has(
+        &r.out,
+        &format!("added {} to #5", label_of("State::NeedsPerson")),
+    );
+    has(&r.out, &format!("removed {} from #5", running_label()));
 }
 
 #[test]
 fn the_marker_of_a_stop_goes_with_the_leftovers_of_the_cycle_it_ended() {
     // What the stop wrote goes with everything else the cycle left, so a
     // cycle started later on this issue reads none of it as its own.
-    let w = gh_host("marker-goes");
+    let (w, st) = served_host("marker-goes");
     cycle_files(&w, 5);
     let _cycle = holder(&w, 5);
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_ENDS);
-    labelled(&w, &[&running_label()]);
+    seeded(&st, 5, &[running()]);
     let r = stop(&w, &["5"]);
     rc(&r, 0);
     has(&r.out, "stopped tehas-cycle@5.service");
@@ -634,10 +681,10 @@ fn the_marker_of_a_stop_goes_with_the_leftovers_of_the_cycle_it_ended() {
 fn a_container_with_no_unit_and_no_lock_behind_it_goes_and_no_marker_is_written() {
     // The marker says a person ended a cycle; a container whose cycle left
     // this host long ago is no cycle.
-    let w = gh_host("orphan");
+    let (w, st) = served_host("orphan");
     cycle_files(&w, 5);
     w.set_env(&["CONTAINERS=tehas-work-5"]);
-    labelled(&w, &[&running_label()]);
+    seeded(&st, 5, &[running()]);
     let r = stop(&w, &["5"]);
     rc(&r, 0);
     has(&r.out, "removed the container tehas-work-5");
@@ -647,8 +694,9 @@ fn a_container_with_no_unit_and_no_lock_behind_it_goes_and_no_marker_is_written(
 
 #[test]
 fn a_marker_left_by_an_earlier_stop_is_a_leftover_and_goes() {
-    let w = gh_host("old-marker");
+    let (w, st) = served_host("old-marker");
     cycle_files(&w, 5);
+    seeded(&st, 5, &[]);
     fs::remove_file(note(&w, 5, "stopped.new")).unwrap();
     w.set_env(&["CONTAINERS=tehas-work-5"]);
     let r = stop(&w, &["5"]);
@@ -659,7 +707,8 @@ fn a_marker_left_by_an_earlier_stop_is_a_leftover_and_goes() {
 
 #[test]
 fn a_run_that_stops_nothing_writes_no_marker_and_takes_one_that_is_there() {
-    let w = gh_host("no-stop");
+    let (w, st) = served_host("no-stop");
+    seeded(&st, 5, &[]);
     write(
         note(&w, 5, "stopped"),
         &format!("{} {}\n", tehas_core::time::now(), whoami()),
@@ -673,7 +722,7 @@ fn a_run_that_stops_nothing_writes_no_marker_and_takes_one_that_is_there() {
 
 #[test]
 fn a_marker_that_cannot_be_written_is_said_and_the_stop_goes_through_all_the_same() {
-    let w = gh_host("unwritable-marker");
+    let (w, st) = served_host("unwritable-marker");
     cycle_files(&w, 5);
     fs::remove_file(note(&w, 5, "stopped")).unwrap();
     let _cycle = holder(&w, 5);
@@ -681,7 +730,7 @@ fn a_marker_that_cannot_be_written_is_said_and_the_stop_goes_through_all_the_sam
     // The write goes through the name beside the marker and is moved onto a
     // name that is a directory, which no move can replace.
     fs::create_dir(note(&w, 5, "stopped")).unwrap();
-    labelled(&w, &[&running_label()]);
+    seeded(&st, 5, &[running()]);
     let r = stop(&w, &["5"]);
     rc(&r, 0);
     has(&r.out, "cycles/5.stopped could not be written");
@@ -695,31 +744,40 @@ fn a_marker_that_cannot_be_written_is_said_and_the_stop_goes_through_all_the_sam
 }
 
 #[test]
-fn stopping_5_touches_nothing_of_51_or_55_and_asks_gh_of_5_alone() {
-    let w = gh_host("siblings");
+fn stopping_5_touches_nothing_of_51_or_55_and_asks_the_port_of_5_alone() {
+    let (w, st) = served_host("siblings");
     for n in [5, 51, 55] {
         cycle_files(&w, n);
     }
     w.set_env(&["CONTAINERS=tehas-work-5 tehas-work-51 tehas-work-55"]);
-    labelled(&w, &[&running_label()]);
+    seeded(&st, 5, &[running(), person()]);
     let r = stop(&w, &["5"]);
     rc(&r, 0);
     assert_eq!(leftovers(&w, 5), Vec::<String>::new());
     assert_eq!(leftovers(&w, 51).len(), LEFTOVERS_N);
     assert_eq!(leftovers(&w, 55).len(), LEFTOVERS_N);
     assert_eq!(removed_containers(&w), "tehas-work-5 ");
-    // The issue's read, its parent, the repository's name and the label off.
-    assert_eq!(w.gh().lines().count(), 4, "{}", w.gh());
+    // The mark's read and its take-off, of #5 alone: the site is asked for
+    // nothing of #51 or #55, and the fake takes no write of theirs.
+    assert_eq!(st.writes(), vec![took_running(&st, 5)]);
+    assert_eq!(st.writes_on(51), Vec::<Write>::new());
+    assert_eq!(st.writes_on(55), Vec::<Write>::new());
+    let key5 = st.world.key(5);
+    for call in st.asked() {
+        if let Some(tehas_ports::Item::Ticket(key)) = call.item {
+            assert_eq!(key, key5, "the stop asked the site for {key:?}");
+        }
+    }
     for other in ["51", "55"] {
-        lacks(&w.gh(), other);
         lacks(&r.out, other);
     }
 }
 
 #[test]
 fn keep_workspace_keeps_the_workspace_and_what_is_beside_it_and_takes_the_rest() {
-    let w = gh_host("keep");
+    let (w, st) = served_host("keep");
     cycle_files(&w, 5);
+    seeded(&st, 5, &[]);
     w.set_env(&["CONTAINERS=tehas-work-5"]);
     let r = stop(&w, &["5", "--keep-workspace"]);
     rc(&r, 0);
@@ -742,8 +800,9 @@ fn keep_workspace_keeps_the_workspace_and_what_is_beside_it_and_takes_the_rest()
 
 #[test]
 fn the_container_of_a_cycle_that_left_no_note_goes_too() {
-    let w = gh_host("bare-container");
+    let (w, st) = served_host("bare-container");
     fs::create_dir_all(state(&w)).unwrap();
+    seeded(&st, 9, &[]);
     w.set_env(&["CONTAINERS=tehas-work-9"]);
     let r = stop(&w, &["9"]);
     rc(&r, 0);
@@ -751,25 +810,28 @@ fn the_container_of_a_cycle_that_left_no_note_goes_too() {
 }
 
 #[test]
-fn a_second_run_finds_nothing_to_do_and_asks_github_for_nothing() {
-    let w = gh_host("again");
+fn a_second_run_finds_nothing_to_do_and_asks_the_port_for_nothing() {
+    let (w, st) = served_host("again");
     cycle_files(&w, 5);
     w.set_env(&["CONTAINERS=tehas-work-5"]);
-    labelled(&w, &[&running_label()]);
+    seeded(&st, 5, &[running()]);
     rc(&stop(&w, &["5"]), 0);
-    let asked = w.gh();
+    let seen = st.mark_time();
     let r = stop(&w, &["5"]);
     rc(&r, 0);
     assert_eq!(r.out, "nothing to stop for #5");
     assert_eq!(unit_stops(&w), 0);
     assert_eq!(removed_containers(&w), "tehas-work-5 ");
-    // A host with nothing to clear is not sent to GitHub.
-    assert_eq!(w.gh(), asked);
+    // A host with nothing to clear asks the site nothing more: the second
+    // run writes nothing and leaves no call on the fake.
+    let since = st.since(&seen);
+    assert!(since.writes().is_empty(), "{:?}", since.writes());
+    assert!(since.asked().is_empty(), "{:?}", since.asked());
 }
 
 #[test]
 fn no_instance_settings_is_78_with_nothing_removed_and_nothing_called() {
-    let w = gh_host("no-instance");
+    let (w, st) = served_host("no-instance");
     w.no_instance();
     cycle_files(&w, 5);
     let r = stop(&w, &["5"]);
@@ -777,12 +839,12 @@ fn no_instance_settings_is_78_with_nothing_removed_and_nothing_called() {
     has(&r.out, "no instance.env");
     assert_eq!(leftovers(&w, 5).len(), LEFTOVERS_N);
     assert_eq!(w.calls(SYSTEMCTL_BIN), "");
-    assert_eq!(w.gh(), "");
+    assert!(st.asked().is_empty(), "the site was asked");
 }
 
 #[test]
 fn help_prints_the_usage_and_does_nothing() {
-    let w = gh_host("help");
+    let (w, _st) = served_host("help");
     cycle_files(&w, 5);
     w.stub(SYSTEMCTL_BIN, SYSTEMCTL_LIVE);
     for flag in ["-h", "--help"] {
@@ -801,7 +863,7 @@ fn help_prints_the_usage_and_does_nothing() {
 
 #[test]
 fn help_among_the_arguments_is_help_with_no_settings_to_load() {
-    let w = gh_host("help-args");
+    let (w, _st) = served_host("help-args");
     w.no_instance();
     let r = stop(&w, &["5", "--help"]);
     rc(&r, 0);
@@ -814,8 +876,9 @@ fn help_among_the_arguments_is_help_with_no_settings_to_load() {
 
 #[test]
 fn it_names_only_the_paths_of_the_issue_it_was_given_never_a_glob() {
-    let w = gh_host("glob");
+    let (w, st) = served_host("glob");
     cycle_files(&w, 5);
+    seeded(&st, 5, &[]);
     let ws = works(&w);
     fs::create_dir_all(ws.join("widget-5x")).unwrap();
     fs::create_dir_all(ws.join("other-5")).unwrap();
@@ -830,7 +893,8 @@ fn it_names_only_the_paths_of_the_issue_it_was_given_never_a_glob() {
 fn a_cycle_killed_outright_has_its_record_ended_as_stopped_before_its_lock_file_goes() {
     // Its start is on record and never reported: no unit, no lock held, and
     // the lock file it left.
-    let w = gh_host("killed");
+    let (w, st) = served_host("killed");
+    seeded(&st, 5, &[]);
     started(&w, 5);
     let lock = note(&w, 5, "lock");
     write(&lock, "");
@@ -866,7 +930,8 @@ fn a_cycle_killed_outright_has_its_record_ended_as_stopped_before_its_lock_file_
 
 #[test]
 fn a_stop_spends_the_retry_a_provider_outage_left_owed() {
-    let w = gh_host("provider");
+    let (w, st) = served_host("provider");
+    seeded(&st, 5, &[]);
     // Started on an approval, not by hand: a start by hand is owed no retry.
     let sha = "0".repeat(64);
     w.store_ok(&[

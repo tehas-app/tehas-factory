@@ -96,7 +96,8 @@ impl GitHub for Ports {
 }
 
 /// Every request's own handle: the identity of the factory's account at
-/// read scope, which signs a person in.
+/// read scope. The person's sign-in crosses the credential port, not
+/// this handle.
 impl Signins for Ports {
     fn handle(&self) -> Got<Box<dyn Identity + Send>> {
         self.site.identity(&READER, CALLER)

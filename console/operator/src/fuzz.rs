@@ -18,6 +18,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -392,8 +393,10 @@ fn build_run_tree(run: &Path, outside: &Path, program: &[u8]) {
                 .expect("a hardlink of the sentinel");
             }
             _ => {
-                std::os::unix::net::UnixListener::bind(run.join(format!("s{n}")))
-                    .expect("a socket");
+                // Named through the open directory: under a long TMPDIR the
+                // whole path has no room in a socket's address.
+                let at = format!("/proc/self/fd/{}/s{n}", run_fd.as_raw_fd());
+                std::os::unix::net::UnixListener::bind(at).expect("a socket");
             }
         }
     }

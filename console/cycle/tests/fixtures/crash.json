@@ -80,7 +80,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -97,7 +98,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -130,7 +131,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://github.com/acme/widget/pull/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -216,7 +217,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -233,7 +235,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -266,7 +268,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://github.com/acme/widget/pull/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -498,7 +500,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "MERGED",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -515,7 +518,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=0 status=merged step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=0 status=merged step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -548,7 +551,7 @@
     ],
     [
      "comment",
-     "Tehas cycle ended: its pull request https://github.com/acme/widget/pull/9 was merged while the cycle ran (last step `feature/issue-7-install-sh-checks-instance-env`, 0 min, runner exit 134). Nothing more is needed here. The workspace is kept at `~/tehas/work/widget-7`."
+     "Tehas cycle ended: its pull request https://fake.test/acme/widget/c/9 was merged while the cycle ran (last step `feature/issue-7-install-sh-checks-instance-env`, 0 min, runner exit 134). Nothing more is needed here. The workspace is kept at `~/tehas/work/widget-7`."
     ]
    ]
   }
@@ -634,7 +637,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "CLOSED",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -683,7 +687,7 @@
     ],
     [
      "comment",
-     "Tehas cycle stopped: its pull request https://github.com/acme/widget/pull/347 was closed without being merged (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. To retry, apply `tehas:ready`."
+     "Tehas cycle stopped: its pull request https://fake.test/acme/widget/c/347 was closed without being merged (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. To retry, apply `tehas:ready`."
     ]
    ]
   }
@@ -1053,7 +1057,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Work on another thing",
       "headRefName": "feature/issue-8-another-branch",
@@ -1406,7 +1411,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `feature/issue-7-install-sh-checks-instance-env` (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). Look for one there before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/issue-7-install-sh-checks-instance-env` (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1775,7 +1780,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-x",
@@ -1799,7 +1805,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1841,7 +1847,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `handoff`, last step `commit-pr`, 0 min (runner exit 2). pi-rukas stopped on the cap `review-incomplete`. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=c5c7e56515dfb3145435958c89059c41ad581ca0459ed389e03dd7681f33d4a2 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `handoff`, last step `commit-pr`, 0 min (runner exit 2). pi-rukas stopped on the cap `review-incomplete`. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=c5c7e56515dfb3145435958c89059c41ad581ca0459ed389e03dd7681f33d4a2 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1932,7 +1938,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -1949,7 +1956,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=137 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=137 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1986,7 +1993,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `killed`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 137). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://github.com/acme/widget/pull/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `killed`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 137). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -2219,7 +2226,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -2236,7 +2244,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2269,7 +2277,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://github.com/acme/widget/pull/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -2355,7 +2363,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -2372,7 +2381,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2405,7 +2414,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://github.com/acme/widget/pull/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -2629,7 +2638,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-install-sh-checks-instance-env",
@@ -2646,7 +2656,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=handoff step=feature/issue-7-install-sh-checks-instance-env minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2679,7 +2689,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://github.com/acme/widget/pull/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -3196,7 +3206,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-installed",
@@ -3220,7 +3231,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=2 status=unknown step=feature/issue-7-installed minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=2 status=unknown step=feature/issue-7-installed minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -3264,7 +3275,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #347 open: status `unknown`, last step `feature/issue-7-installed` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/347\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-installed kind= provider=0 sig=6b2d2c5a801d70c6fedc75335f986ddb50a13ca41dd596cb24a65643f13ea4e6 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #347 open: status `unknown`, last step `feature/issue-7-installed` read from its run log, 0 min (runner exit 134). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/347\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-installed kind= provider=0 sig=6b2d2c5a801d70c6fedc75335f986ddb50a13ca41dd596cb24a65643f13ea4e6 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -3349,7 +3360,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-x",
@@ -3367,7 +3379,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -3398,11 +3410,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/347"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/347"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/347\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| planner | 2 | 3 | 7 | 1 | 0 |\n| coder | 1 | 2 | 3 | 4 | 5 |\n| **total, all dispatches** | 3 | 5 | 10 | 5 | 5 |"
+     "https://fake.test/acme/widget/c/347\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| planner | 2 | 3 | 7 | 1 | 0 |\n| coder | 1 | 2 | 3 | 4 | 5 |\n| **total, all dispatches** | 3 | 5 | 10 | 5 | 5 |"
     ]
    ]
   }
@@ -3483,7 +3495,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/347",
+      "url": "https://fake.test/acme/widget/c/347",
+      "number": 347,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-x",
@@ -3501,7 +3514,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/347 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/347 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -3532,11 +3545,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/347"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/347"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/347\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| planner | 2 | 0 | 7 | 0 | 0 |\n| coder | 1 | 2 | 3 | 4 | 5 |\n| **total, all dispatches** | 0 | 0 | 0 | 0 | 0 |"
+     "https://fake.test/acme/widget/c/347\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| planner | 2 | 0 | 7 | 0 | 0 |\n| coder | 1 | 2 | 3 | 4 | 5 |\n| **total, all dispatches** | 0 | 0 | 0 | 0 | 0 |"
     ]
    ]
   }

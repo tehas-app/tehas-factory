@@ -385,6 +385,52 @@ mod tests {
         assert_eq!(ns[0]["body"], format!("Tick one box.\n\n{ask}"));
     }
 
+    /// The millwright's own question, `asked=` with its key alone, comes
+    /// as a project's marker, which the site names no text for. The
+    /// reader gives the rules the comment's words as they were read, so
+    /// they stand as they did before that marker had a kind: no answer of
+    /// the millwright's to the factory's question, and no ask to finish.
+    /// Without the words as read only the text is left, the marker gone.
+    #[test]
+    fn a_comment_with_the_millwrights_question_keeps_its_words_and_answers_nothing() {
+        let question = Marker::Project {
+            name: tehas_ports::MarkName::new("industry:asked").unwrap(),
+            key: Some(tehas_ports::MarkerKey::new("asked=no-park").unwrap()),
+            fields: vec![("asked".into(), "no-park".into())],
+        };
+        // The millwright's word as its one owner here spells it.
+        let finish = crate::finish::marker(7);
+        let mark = finish.replace("issue=7 action=finish", "asked=no-park");
+        assert_ne!(mark, finish, "the question's own field");
+        let said = format!("{mark}\nWhich way?");
+        let asked = tehas_core::question::question_marker("plan", 7, 1);
+        let world = World::new().ticket(7, |t| {
+            t.comment("tehas-bot", &asked)
+                .comment_marked("mill", "Which way?", vec![question])
+        });
+        let site = FakeSite::new(&world);
+        let mut blueprints = site
+            .blueprints(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        let no = tehas_ports::BlueprintNo::new(7).unwrap();
+        let whole = blueprints.comments(no, super::NEWEST.into()).unwrap();
+        let mut c = whole.into_items().remove(1);
+        assert_eq!(c.markers.len(), 1, "the port's word of it: {c:?}");
+        let unnamed = Words {
+            marker: &|_| String::new(),
+        };
+        assert_eq!(super::body(&c, &unnamed), "Which way?");
+        c.raw = Some(said.clone());
+        assert_eq!(super::body(&c, &unnamed), said);
+        let mut nodes = read(&world, 7).items;
+        nodes[1]["body"] = json!(said);
+        let page = json!({"data": {"repository": {"issue": {"comments": {"nodes": nodes}}}}});
+        let answer = crate::questions::answer(&page, "tehas-bot", None, &[], "", "mill").unwrap();
+        assert_eq!(answer["asked"], json!(true), "the factory's question");
+        assert_eq!(answer["millwright_reply"], json!(null), "{answer}");
+        assert!(!said.starts_with(&finish));
+    }
+
     /// The world's one marker comment of the bot, edited by an outside
     /// account: the read back gives `edit_holds` the history it judged
     /// before, and a read that fails holds and waits, as the fill's did.

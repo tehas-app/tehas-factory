@@ -56,6 +56,14 @@ pub trait Given {
     /// data that keeps no clock of its own (a test's) says nothing.
     fn bounded(&mut self, _end: At, _call: Entered<'_>) {}
 
+    /// The credential export enters the adapter while the host has
+    /// already armed the gate's call for it: every bound `bounded`
+    /// gives, save the ending of the gate and the new begin, so the
+    /// armed call of the credential ports lives from its arming to its
+    /// answer and never stands for the next caller. The data that
+    /// keeps no gate says nothing (tehas-app/tehas-factory#5533).
+    fn bounded_export(&mut self, _end: At) {}
+
     /// The factory's own account id the entry brings, for the comment
     /// edit alone: the gate holds that call's comment write to an author
     /// the answer GitHub gave named a bot of this id. Called before every
@@ -65,12 +73,36 @@ pub trait Given {
     /// comment write. The data that carries no gate says nothing.
     fn owner(&mut self, _bot: Option<std::num::NonZeroU64>) {}
 
+    /// Whether the handle the entry comes on is a stranger's: opened as
+    /// `Actor::Anonymous`, so every call of it begins with no credential
+    /// and no writes. The shim knows the actor and says so here, as it
+    /// says the bot's id, before every port call entry's `bounded`, true
+    /// for a stranger's entry and false for every other. The data that
+    /// keeps no gate says nothing.
+    fn stranger(&mut self, _bare: bool) {}
+
     /// Whether the gate has made a request that left the host in the call
     /// now in flight, counted since the call entered. A late call that
     /// made one answers `sent maybe`, for a retry could send it again.
     /// The data that carries no gate says nothing.
     fn made_request(&self) -> bool {
         false
+    }
+
+    /// What the host read of the standing pair of the standing call in
+    /// flight: the two rows of the standing read of the vetted entry,
+    /// their answers of this call, and the id the caller itself gave as
+    /// the argument, beside the login it asked under where the reading
+    /// stands for a login of its own. None where the call armed no pair:
+    /// the entry carries no such rows, which is a refusal in itself
+    /// (tehas-app/tehas-factory#5243, tehas-app/tehas-factory#5587). The
+    /// data that carries no gate says nothing.
+    fn standing_read(
+        &self,
+        _asked: &str,
+        _login: Option<&str>,
+    ) -> Option<crate::shim::StandingRead> {
+        None
     }
 
     /// The hosts a remote may name: the site's own hosts, and the hosts

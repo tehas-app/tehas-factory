@@ -47,6 +47,6 @@ export function issuesModel(status, props, nowMs, host = NO_HOST) {
       notes: chips(host.notes(it.number)),
       when: ago(it[when] || it.updatedAt, nowMs),
     })),
-    more: items.length > MAX ? { text: "all " + items.length + " on GitHub", href: webHref(obj(s.links)[name]) } : null,
+    more: items.length > MAX ? { text: "all " + items.length, href: webHref(obj(s.links)[name]) } : null,
   };
 }

@@ -427,9 +427,16 @@ fn open_pull(plan: &Plan, ports: &mut Ports, pushed: &str) -> Result<Option<Stri
     Ok(named.or_else(of_issue).map(|c| c.link.as_str().to_string()))
 }
 
+/// The why of a remote the code host refused: the refusal itself is the
+/// adapter's to decide, and this word only carries it to the verb, which
+/// makes its configuration error of it.
+pub const REFUSED_REMOTE: &str = "the remote was refused";
+
 /// Where the work is pushed: the plan's own remote, or the code host's for a
 /// push. A remote the code host cannot give stops the run before anything is
-/// pushed: no URL is made up in its place.
+/// pushed: no URL is made up in its place. A remote it refused is named for
+/// what it is, so the verb ends on the configuration error; every other
+/// failure keeps the words it has always had.
 fn remote_of(plan: &Plan, ports: &mut Ports) -> Result<String, Why> {
     if let Some(r) = &plan.remote {
         return Ok(r.clone());
@@ -439,6 +446,10 @@ fn remote_of(plan: &Plan, ports: &mut Ports) -> Result<String, Why> {
         // push on the host as before. Wiring one in is a change of what the
         // push is given, a stop-and-ask (Decided 80).
         Ok(r) => Ok(r.url.as_str().to_string()),
+        Err(e @ Outcome::Refused(_)) => Err(Why {
+            why: REFUSED_REMOTE.to_string(),
+            said: e.line().to_string(),
+        }),
         Err(e) => Err(Why {
             why: "the remote could not be named".to_string(),
             said: e.line().to_string(),

@@ -196,8 +196,11 @@ pub fn main(given: &[String]) -> u8 {
         after: Some(asked.after),
         issue: None,
     };
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let listing = match history::listing(&home, &repo, &query) {
+    let (reads, said) = history::reads_or_store("export");
+    if let Some(line) = said {
+        eprintln!("{line}");
+    }
+    let listing = match history::listing(&home, &query, &reads) {
         Ok(listing) => listing,
         Err(no) => {
             eprintln!("{}", no.said);

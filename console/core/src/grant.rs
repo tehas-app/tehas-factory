@@ -15,7 +15,7 @@
 //! tests `a_doubted_name_is_on_no_list_of_logins` and
 //! `nobody_is_on_no_list_of_logins`. A label taken off since it was applied grants nothing,
 //! whatever the issue's own labels or the guard of a page
-//! (read::github::dropped_events) say.
+//! (read::queue_shapes::dropped_events) say.
 //!
 //! `last_application` (`events::label_actor`) is who applied the label last,
 //! taken off since or not. It answers a question about the past, such as who

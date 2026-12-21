@@ -2,7 +2,9 @@
 //! `plan_turns.rs` the turns, but both build the same host on the harness's
 //! World: the same product checkout and stubs, one container fixture as the
 //! docker stub, the same runner answers, and the same reads of what a turn
-//! left in `calls/`. One owner of this world (R1).
+//! left in `calls/`. One owner of this world (R1). A third file,
+//! `read_only_writes.rs`, runs a turn on it for its writes.
+#![allow(dead_code)] // each file uses a part of this module
 
 use crate::common::*;
 use crate::docker_args::security_of;
@@ -34,7 +36,6 @@ pub fn quote(word: &str) -> String {
 }
 
 /// Sorted, by value.
-#[allow(dead_code)] // each plan suite uses a part of this module
 pub fn sorted(mut v: Vec<String>) -> Vec<String> {
     v.sort();
     v
@@ -103,14 +104,13 @@ pub fn host_git(w: &World) -> (PathBuf, PathBuf) {
     (upstream, checkout)
 }
 
-/// The host's fixed stubs and files: no gh at all, so a case that reaches
-/// it fails (the image cases stub it themselves), the gh shim for the
-/// attach reads, the CPU count, the git identity, Pi's settings as
-/// install.sh leaves them on a host, systemd behind the slice file, and the
-/// real attachment checker beside the home.
+/// The host's fixed stubs and files: no gh but the denied recorder of the
+/// PATH, which names and fails a case that reaches it (the image cases ask
+/// the ports' fake for their reads), the gh shim for the attach reads, the
+/// CPU count, the git identity, Pi's settings as install.sh leaves them on
+/// a host, systemd behind the slice file, and the real attachment checker
+/// beside the home.
 pub fn host_stubs(w: &World) {
-    fs::remove_file(w.t().join("bin/gh")).unwrap();
-    tehas_core::testing::install_gh_shim(&w.home).unwrap();
     w.stub("nproc", "echo 16");
     w.fx(
         "home/.gitconfig",
@@ -233,11 +233,17 @@ pub fn turn_args(w: &World) -> Vec<String> {
     vec![]
 }
 
-/// How many containers were recorded.
+/// How many containers were started. A start first asks its image whether it
+/// carries git's helper, and that question is no container of a turn.
 pub fn containers(w: &World) -> usize {
-    names(&w.t().join("calls"))
+    docker_calls(w)
         .into_iter()
-        .filter(|n| n.starts_with("docker.args."))
+        .filter(|f| {
+            let text = fs::read_to_string(f).unwrap();
+            !text
+                .lines()
+                .any(|l| l == tehas_core::sandbox::CREDENTIAL_HELPER)
+        })
         .count()
 }
 

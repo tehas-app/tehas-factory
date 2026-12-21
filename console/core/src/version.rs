@@ -59,6 +59,54 @@ pub fn is_prerelease(tag: &str) -> bool {
     is_tag(tag) && prerelease(tag).is_some()
 }
 
+/// Whether one run of digits is below, equal to or over another, as a number:
+/// more significant digits wins, and level digits compare as text.
+fn cmp_digits(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// The parts of a tag that say where it stands: its three base numbers, and
+/// for a prerelease its stage and its number. A tag that [`is_tag`] took
+/// parses here; a caller refuses the others first.
+fn tag_key(tag: &str) -> ([&str; 3], Option<(u8, &str)>) {
+    let (base, pre) = match prerelease(tag) {
+        Some((base, stage, n)) => (base, Some((stage as u8, n))),
+        None => (tag, None),
+    };
+    let mut parts = base.trim_start_matches('v').split('.');
+    (
+        [
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        ],
+        pre,
+    )
+}
+
+/// Whether `tag` is `first` or comes after it. Versions compare as tags do:
+/// the base numbers part by part, and within one release an alpha before a
+/// beta before a release candidate before the release itself.
+pub fn at_least(tag: &str, first: &str) -> bool {
+    let (a_base, a_pre) = tag_key(tag);
+    let (b_base, b_pre) = tag_key(first);
+    for (a, b) in a_base.iter().zip(&b_base) {
+        match cmp_digits(a, b) {
+            std::cmp::Ordering::Equal => continue,
+            o => return o == std::cmp::Ordering::Greater,
+        }
+    }
+    match (a_pre, b_pre) {
+        (_, None) => true,
+        (None, Some(_)) => true,
+        (Some((sa, na)), Some((sb, nb))) => {
+            sa.cmp(&sb).then_with(|| cmp_digits(na, nb)) != std::cmp::Ordering::Less
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

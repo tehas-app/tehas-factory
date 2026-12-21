@@ -10,19 +10,19 @@
 
 t_case "an instance with a missing setting installs nothing and exits 78"
 fresh
-t_instance TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_ADAPTER_APP_ID=1
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: TEHAS_REPO is not set"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_case "no instance at all installs nothing and exits 78"
 rm -rf "$T/instance"
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "no instance.env in"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_case "a model missing from models.json is a finding"
 fresh
@@ -91,7 +91,7 @@ instance PI_ENSEMBLE_MODEL_REVIEWER=test-model
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "PI_ENSEMBLE_MODEL_REVIEWER names no role"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_case "a missing models.json is a finding"
 instance
@@ -117,7 +117,7 @@ t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: TEHAS_BOT_LOGIN is no longer read: the bot is the GitHub App's login"
 t_contains "$t_out" "tehas: TEHAS_GITHUB_APP_INSTALLATION is no longer read: the installation is looked up"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 t_run "$install --check"
 t_eq "$t_rc" 78
 t_contains "$t_out" "INVALID"
@@ -140,7 +140,7 @@ t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "renamed it TEHAS_MAX_CYCLES"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(find "$home" -type f ! -path '*/.config/tehas/env' | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" ! -path '*/.config/tehas/env' | wc -l)" 0
 rm -f "$home/.config/tehas/env"
 instance TEHAS_MAX_CYCLES=3 TEHAS_ASSIGNEE=alice TEHAS_SITE_INDEXING=on
 t_run "$install --check"
@@ -154,7 +154,7 @@ t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: GH_CYCLE_TOKEN is no longer used"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(find "$home" -type f ! -path '*/.config/tehas/env' | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" ! -path '*/.config/tehas/env' | wc -l)" 0
 rm -f "$home/.config/tehas/env"
 
 t_case "the product's session model must be listed too"
@@ -174,7 +174,7 @@ instance TEHAS_CLONES=1
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "TEHAS_CLONES is set and this version of tehas has no database clones"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_case "an instance that asks for previews without a domain installs nothing and exits 78"
 fresh
@@ -182,7 +182,7 @@ instance TEHAS_PREVIEWS=1
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "TEHAS_PREVIEWS is on and TEHAS_DOMAIN is not set"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_case "settings anyone can write are a finding"
 instance

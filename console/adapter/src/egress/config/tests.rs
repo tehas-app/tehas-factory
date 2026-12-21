@@ -24,6 +24,8 @@ use tehas_adapter_api::http::wire::{
 use tehas_adapter_api::http::Gate;
 use tehas_ports::{At, Secret, Sent, Token};
 
+use crate::egress::direct::Direct;
+
 use super::*;
 
 /// A fixture of `tests/fixtures/upstream`, made by its `make.sh`.
@@ -484,7 +486,7 @@ fn year_2200() -> SystemTime {
 }
 
 /// The upstream's name in the laws, as the setting and core both write it.
-const NAME: &str = "upstream.test";
+pub(crate) const NAME: &str = "upstream.test";
 
 /// The answers the laws' upstream gives, by name: a status is never
 /// written as a number in a law.
@@ -495,13 +497,13 @@ const UNCHANGED: u16 = 304;
 const FORM: u16 = 400;
 const DESTINATION: u16 = 403;
 const GATEWAY: u16 = 502;
-const UNSERVED: u16 = 503;
+pub(crate) const UNSERVED: u16 = 503;
 const LATE: u16 = 504;
 const GOING: u16 = 100;
 const SWITCH: u16 = 101;
 
 /// The loopback address the fake upstream listens on.
-const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
+pub(crate) const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 /// A fixture's pin, as the verifier keeps it.
 fn pin(name: &str) -> [u8; 32] {
@@ -509,14 +511,19 @@ fn pin(name: &str) -> [u8; 32] {
 }
 
 /// A clock that reads today.
-fn today() -> SystemTime {
+pub(crate) fn today() -> SystemTime {
     SystemTime::now()
 }
 
 /// The upstream of the laws: `NAME` on `port`, pinning the keys of the
 /// fixtures `pinned`, the factory's client certificate the fixture
 /// `client`, its dates read by `clock`.
-fn upstream_on(port: u16, pinned: &[&str], client: &str, clock: fn() -> SystemTime) -> Upstream {
+pub(crate) fn upstream_on(
+    port: u16,
+    pinned: &[&str],
+    client: &str,
+    clock: fn() -> SystemTime,
+) -> Upstream {
     build(
         NAME.to_string(),
         port,
@@ -577,7 +584,7 @@ impl ClientCertVerifier for ClientPins {
 
 /// How the fake upstream's TLS is set.
 #[derive(Clone, Copy)]
-struct Side {
+pub(crate) struct Side {
     /// The fixture of its certificate and key.
     cert: &'static str,
     /// TLS 1.2 alone, or 1.3 and 1.2.
@@ -592,7 +599,7 @@ struct Side {
 }
 
 /// The upstream on key a, as it is set.
-const A: Side = Side {
+pub(crate) const A: Side = Side {
     cert: "upstream-a",
     tls12_only: false,
     alpn: true,
@@ -660,7 +667,7 @@ fn server_tls(side: Side) -> Arc<ServerConfig> {
 
 /// What the fake upstream does once it has read a request.
 #[derive(Clone)]
-enum Act {
+pub(crate) enum Act {
     /// Answers these bytes and closes.
     Answer(Vec<u8>),
     /// Answers these bytes one at a time, this far apart.
@@ -686,14 +693,14 @@ struct Conn {
 }
 
 /// The fake upstream: a loopback listener, and what it saw.
-struct Fake {
-    port: u16,
+pub(crate) struct Fake {
+    pub(crate) port: u16,
     accepts: Arc<AtomicU32>,
     conns: Arc<Mutex<Vec<Arc<Mutex<Conn>>>>>,
 }
 
 impl Fake {
-    fn accepts(&self) -> u32 {
+    pub(crate) fn accepts(&self) -> u32 {
         self.accepts.load(Ordering::SeqCst)
     }
 
@@ -710,7 +717,7 @@ impl Fake {
     }
 
     /// The application bytes it read, over every connection.
-    fn plain(&self) -> Vec<u8> {
+    pub(crate) fn plain(&self) -> Vec<u8> {
         self.conns().into_iter().flat_map(|c| c.plain).collect()
     }
 }
@@ -756,7 +763,7 @@ fn request_end(bytes: &[u8]) -> Option<usize> {
 
 /// A fake upstream on `HERE` and a port of its own, set as `side`, that
 /// takes one connection per act and answers each by it.
-fn fake(side: Side, acts: Vec<Act>) -> Fake {
+pub(crate) fn fake(side: Side, acts: Vec<Act>) -> Fake {
     let listener = TcpListener::bind((HERE, 0)).expect("a loopback port");
     fake_on(listener, side, acts)
 }
@@ -853,7 +860,7 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
 }
 
 /// An answer of `status` with `headers` and `body`, framed by its length.
-fn answer_bytes(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+pub(crate) fn answer_bytes(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {status} x\r\n").into_bytes();
     for (k, v) in headers {
         out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
@@ -956,6 +963,9 @@ impl Keys for FakeKeys {
     fn secret_in(&self, _bytes: &[u8]) -> bool {
         false
     }
+    fn longest_secret(&self) -> usize {
+        0
+    }
     fn stamp(&self) -> Stamp {
         self.stamp.clone()
     }
@@ -995,7 +1005,7 @@ fn gate_on(up: Upstream) -> Gate<Upstream, FakeKeys> {
     let keys = FakeKeys {
         stamp: Stamp {
             request: Some([7; 16]),
-            bound: None,
+            scope: None,
             resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
         },
         failed: Vec::new(),
@@ -1496,11 +1506,11 @@ fn read_by(f: &Fake) -> String {
 }
 
 /// 10.4: the request leaves byte for byte in the upstream's form: the
-/// path of its class and the supplier's URL, the upstream's own name and
-/// port as its host, the call's id, deadline and port method, the bound
-/// in core's order on an adapter's request alone, the person's token on
-/// a person's alone, the adapter's headers in order, a user agent where
-/// the adapter named none, and the framing.
+/// version two line of its class and the supplier's URL, the upstream's
+/// own name and port as its host, the call's id, deadline and port
+/// method, the table's one scope word on an adapter's request alone,
+/// the person's token on a person's alone, the adapter's headers in
+/// order, a user agent where the adapter named none, and the framing.
 #[test]
 fn the_request_is_byte_exact_in_each_class() {
     let until = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
@@ -1509,11 +1519,20 @@ fn the_request_is_byte_exact_in_each_class() {
         class: Credential::Factory,
         until: Some(until),
         headers: vec![("Accept".to_string(), "application/json".to_string())],
-        bound: Some(vec![
-            ("pull_requests".to_string(), "read".to_string()),
-            ("contents".to_string(), "read".to_string()),
-            ("issues".to_string(), "write".to_string()),
-        ]),
+        bound: Some(
+            [
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ]
+            .into_iter()
+            .map(|(n, l)| (n.to_string(), l.to_string()))
+            .collect(),
+        ),
         ..spec()
     };
     let person = Spec {
@@ -1546,8 +1565,8 @@ fn the_request_is_byte_exact_in_each_class() {
     let cases = [
         (
             adapter,
-            "GET /v1/adapter/api.example.com/repos/items?state=open&page=2 HTTP/1.1\r\n",
-            "tehas-permissions: pull_requests:read contents:read issues:write\r\n\
+            "GET /v2/adapter/api.example.com/repos/items?state=open&page=2 HTTP/1.1\r\n",
+            "tehas-scope: full\r\n\
              accept: application/json\r\n\
              user-agent: tehas-adapter\r\n\
              accept-encoding: gzip\r\n\
@@ -1556,7 +1575,7 @@ fn the_request_is_byte_exact_in_each_class() {
         ),
         (
             person,
-            "POST /v1/person/api.example.com/items HTTP/1.1\r\n",
+            "POST /v2/person/api.example.com/items HTTP/1.1\r\n",
             "authorization: Bearer person-token-bytes\r\n\
              user-agent: own-agent/1\r\n\
              content-type: application/json\r\n\
@@ -1568,7 +1587,7 @@ fn the_request_is_byte_exact_in_each_class() {
         ),
         (
             none,
-            "HEAD /v1/none/api.example.com/items HTTP/1.1\r\n",
+            "HEAD /v2/none/api.example.com/items HTTP/1.1\r\n",
             "user-agent: tehas-adapter\r\n\
              accept-encoding: gzip\r\n\
              connection: close\r\n\
@@ -1747,6 +1766,50 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
                 ..spec()
             },
         ),
+        (
+            "a scope no header of a port call may name".into(),
+            header("tehas-scope", "full"),
+        ),
+        (
+            "a bound that only covers the writer's list".into(),
+            adapter(Some(vec![
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+            ])),
+        ),
+        (
+            "a bound wider than the cycle's list".into(),
+            adapter(Some(vec![
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+                ("metadata", "read"),
+            ])),
+        ),
+        (
+            "the reads of the cycle out of their order".into(),
+            adapter(Some(vec![
+                ("pull_requests", "read"),
+                ("contents", "read"),
+                ("issues", "read"),
+            ])),
+        ),
+        (
+            "the agent's list with a level lowered".into(),
+            adapter(Some(vec![
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ])),
+        ),
     ];
     for name in [
         "host",
@@ -1765,7 +1828,7 @@ fn each_hostile_header_or_url_is_unformed_before_connect() {
         "authorization",
         "cookie",
         "tehas-deadline",
-        "Tehas-Permissions",
+        "Tehas-Scope",
         "tehas-anything",
         "idempotency-key",
         "forwarded",
@@ -1927,6 +1990,179 @@ fn a_gzip_answer_is_inflated_and_its_framing_dropped() {
         got.headers,
         vec![("content-type".to_string(), "text/plain".to_string())]
     );
+}
+
+/// `spec` sent through `up` as a sink: the bytes of a 200 answer go
+/// into `into`, and the caller's own bound is `limit`.
+fn sink_into(
+    up: &mut Upstream,
+    spec: &Spec,
+    limit: u64,
+    into: &mut Vec<u8>,
+) -> Result<Incoming, Fault> {
+    let url = spec.url.parse().expect("the law's URL parses");
+    let token = spec
+        .token
+        .as_ref()
+        .map(|t| Token::new(Secret::new(t.as_str()), At::new(i64::MAX / 2)));
+    let out = Outgoing {
+        origin: "api",
+        method: spec.method,
+        url: &url,
+        headers: &spec.headers,
+        credential: token.as_ref(),
+        body: spec.body.as_deref(),
+        deadline: Instant::now() + spec.wait,
+        answer: spec.answer,
+        class: spec.class,
+        call: &spec.call,
+        until: spec.until.unwrap_or_else(|| SystemTime::now() + spec.wait),
+        request: spec.request.as_ref(),
+        bound: spec.bound.as_deref(),
+        resolved: &spec.resolved,
+    };
+    up.send_into(&out, limit, into)
+}
+
+/// The direct wire of the package law: the entry's one host of no
+/// credential, the shared client's own pinned client (the local TLS
+/// server holds its certificate by pinned keys, which no compiled-in
+/// root store carries), and the port of that server, so `Direct`
+/// itself runs the streamed road end to end.
+fn direct_road(port: u16) -> Direct {
+    let name = ServerName::try_from(NAME).expect("the law's host is a name");
+    let chain = CertificateDer::pem_slice_iter(&fixture("client-long.pem"))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("the law's client certificate reads");
+    let key = PrivateKeyDer::from_pem_slice(&fixture("client-long-key.pem"))
+        .expect("the law's client key reads");
+    let tls = client(
+        Arc::new(provider()),
+        name,
+        vec![pin("upstream-a")],
+        chain,
+        key,
+        today,
+    )
+    .expect("the law's direct client builds");
+    Direct::for_laws(&[(NAME, false)], tls, port)
+}
+
+/// The streamed read the direct road runs brings a whole package into
+/// the writer, and the law judges it on the direct road itself: the
+/// request goes to `Direct` as the Wire it is, whose own locks, whose
+/// plain-encoding request and whose streamed read all stand tried
+/// against the local TLS server. An answer of sixty MiB, far past the
+/// sixteen the plain read holds itself to, arrives whole under the
+/// size the row expects; the request asks its bytes plain; and one
+/// byte over that size is refused with the bytes already written left
+/// written, never to be taken for the file
+/// (tehas-app/tehas-factory#5526).
+#[test]
+fn the_direct_road_streams_a_whole_package_past_the_answer_cap() {
+    const PACKAGE: usize = 60 << 20;
+    const ANSWER_CAP: u32 = 16 << 20;
+    let body = vec![b'p'; PACKAGE];
+    let answer = answer_bytes(FINE, &[("content-type", "application/octet-stream")], &body);
+    let url = "https://upstream.test/package.bin"
+        .parse()
+        .expect("the law's URL parses");
+    let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let out = Outgoing {
+        origin: "api",
+        method: "GET",
+        url: &url,
+        headers: &[],
+        credential: None,
+        body: None,
+        deadline: Instant::now() + Duration::from_secs(120),
+        answer: ANSWER_CAP,
+        class: Credential::None,
+        call: "adapter.download",
+        until: SystemTime::now() + Duration::from_secs(120),
+        request: None,
+        bound: None,
+        resolved: &resolved,
+    };
+    // The whole package, under a row's size that holds it: it arrives
+    // entire through the direct wire, though the plain read would
+    // have refused it at the cap.
+    let f = fake(A, vec![Act::Answer(answer.clone())]);
+    let mut wire = direct_road(f.port);
+    let mut written: Vec<u8> = Vec::new();
+    match wire.send_into(&out, PACKAGE as u64 + (1 << 20), &mut written) {
+        Ok(answered) => assert_eq!(answered.status, FINE, "the package streams through"),
+        Err(why) => panic!("the package streams through: {why:?}"),
+    }
+    assert_eq!(written.len(), PACKAGE, "the whole of it reaches the writer");
+    assert!(
+        written.iter().all(|&b| b == b'p'),
+        "the bytes that came are the bytes written"
+    );
+    // The direct road asks its bytes plain, as the upstream's sink
+    // request does: the stream that reached the writer is the file's
+    // own, not a peer's compression of it.
+    let asked = String::from_utf8_lossy(&f.plain()).to_ascii_lowercase();
+    assert!(
+        asked.contains("accept-encoding: identity"),
+        "the request asked its bytes plain"
+    );
+    drop(f);
+    // One byte over the size the row expects is refused, and what the
+    // stream had already written stays written: the answer never said
+    // it was whole, and those bytes are the caller's to throw away.
+    let f = fake(A, vec![Act::Answer(answer)]);
+    let mut wire = direct_road(f.port);
+    let mut partial: Vec<u8> = Vec::new();
+    assert_eq!(
+        wire.send_into(&out, PACKAGE as u64 - 1, &mut partial)
+            .map(|_| ()),
+        Err(Fault::TooLarge),
+        "one byte over the row's size is refused"
+    );
+    assert!(
+        !partial.is_empty() && (partial.len() as u64) < PACKAGE as u64,
+        "the bytes the stream wrote stay written: {}",
+        partial.len()
+    );
+    drop(f);
+}
+
+/// A sink's gzipped 200 inflates under the gate's own answer cap, never
+/// under the caller's limit: a supplier that compresses a bomb bigger
+/// than the cap is refused there however wide the caller's bound is, and
+/// the host holds no more than a cap's worth before the refusal.
+#[test]
+fn a_gzip_sink_answer_is_inflated_under_the_answer_cap_not_the_callers_limit() {
+    let big = vec![b'a'; (1 << 16) + 7];
+    let body = gzip(&big);
+    let act = Act::Answer(answer_bytes(
+        FINE,
+        &[
+            ("content-type", "application/octet-stream"),
+            ("content-encoding", "gzip"),
+        ],
+        &body,
+    ));
+    let f = fake(A, vec![act]);
+    let mut up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    let s = Spec {
+        answer: 1 << 12,
+        ..spec()
+    };
+    let mut written: Vec<u8> = Vec::new();
+    let got = sink_into(&mut up, &s, 1 << 30, &mut written);
+    assert_eq!(
+        got.map(|_| ()),
+        Err(Fault::TooLarge),
+        "an inflate past the gate's answer cap is refused, however wide the caller's bound"
+    );
+    assert!(
+        written.len() <= (1 << 12) + 1,
+        "the host held no more than a cap's worth before refusing: {}",
+        written.len()
+    );
+    drop(f);
 }
 
 /// An answer marked gzip with no body returns as it came, with its empty
@@ -2231,7 +2467,6 @@ fn a_redirect_is_returned_not_followed() {
 // fault, line or `Debug`.
 
 use super::mint;
-use tehas_adapter_api::stamp::Caller;
 
 /// The factory's own repository: the one the answer may name.
 const REPO: &str = "acme/web";
@@ -2247,30 +2482,35 @@ const FUTURE_SECS: i64 = 32_503_679_999;
 /// The mint's deadline as the laws write it, so its header is one text.
 const UNTIL: u64 = 2_000_000_000;
 
-/// The cycle's bound as the caller's table gives it, the one source the
+/// The cycle's bound as its scope's table gives it, the one source the
 /// request's permissions and the answer's ceiling read from.
 fn cycle_bound(read_only: bool) -> Vec<(String, String)> {
-    Caller::Cycle
-        .permissions(read_only)
+    tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Cycle, read_only)
         .iter()
         .map(|(name, level)| (name.to_string(), level.to_string()))
         .collect()
 }
 
-/// The answer's permissions, within the bound asked, with `metadata` at
-/// read beside them.
-fn perms_within(read_only: bool) -> String {
-    let mut parts: Vec<String> = cycle_bound(read_only)
-        .iter()
-        .map(|(name, level)| format!("\"{name}\": \"{level}\""))
-        .collect();
-    parts.push("\"metadata\": \"read\"".to_string());
-    format!("{{{}}}", parts.join(", "))
+/// The scope word the fixed table gives the cycle's bound at each of
+/// its two asks: the one the mint's route carries and the one its
+/// answer must name.
+fn scope_word(read_only: bool) -> &'static str {
+    if read_only {
+        "read"
+    } else {
+        "session"
+    }
 }
 
-/// One answer's body: four keys of the contract, written as they came.
-fn mint_body(token: &str, expires: &str, perms: &str, repos: &str) -> String {
-    format!("{{\"token\": {token}, \"expires_at\": {expires}, \"permissions\": {perms}, \"repositories\": {repos}}}")
+/// The factory's own project, as the contract writes it: the id is
+/// text, and a JSON number is no id.
+fn project(id: &str, name: &str) -> String {
+    format!("{{\"id\": {id}, \"name\": {name}}}")
+}
+
+/// One answer's body: the four keys of the contract, written as they came.
+fn mint_body(token: &str, expires: &str, scope: &str, project: &str) -> String {
+    format!("{{\"token\": {token}, \"expires_at\": {expires}, \"scope\": {scope}, \"project\": {project}}}")
 }
 
 /// The body of an answer that is the contract's whole.
@@ -2278,8 +2518,8 @@ fn good_body(read_only: bool) -> String {
     mint_body(
         &format!("\"{TOKEN}\""),
         &format!("\"{FUTURE}\""),
-        &perms_within(read_only),
-        &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+        &format!("\"{}\"", scope_word(read_only)),
+        &project("\"123456789\"", &format!("\"{REPO}\"")),
     )
 }
 
@@ -2319,7 +2559,7 @@ fn mint_with(
         repository: Some(REPO),
     };
     let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
-    up.mint(&ask)
+    up.mint(&ask).map(|given| given.token)
 }
 
 /// The mint's failure alone: a token has no equality, by design, so the
@@ -2331,11 +2571,12 @@ fn mint_fault(f: &Fake, bound: &[(String, String)]) -> Fault {
     }
 }
 
-/// The mint's request, byte for byte: the core route, the POST of no
-/// body, the client's own header order with the bound asked, and none
-/// of the names the mint is not: no credential, no idempotency key, no
-/// port method. A request of the host's own still says whose host it
-/// is, in the order every other request of this client keeps.
+/// The mint's request, byte for byte: the contract's route with the
+/// asked scope on the path, the POST of no body, the client's own header
+/// order with no scope header beside the path, and none of the names
+/// the mint is not: no credential, no idempotency key, no port method.
+/// A request of the host's own still says whose host it is, in the
+/// order every other request of this client keeps.
 #[test]
 fn the_mint_request_is_the_core_route_with_the_bound_alone() {
     for read_only in [false, true] {
@@ -2351,23 +2592,18 @@ fn the_mint_request_is_the_core_route_with_the_bound_alone() {
         let got = mint_of(&f, &bound).expect("the contract's answer mints");
         assert_eq!(got.secret.expose(), TOKEN);
         assert_eq!(got.until.secs(), FUTURE_SECS);
-        let joined = bound
-            .iter()
-            .map(|(n, l)| format!("{n}:{l}"))
-            .collect::<Vec<_>>()
-            .join(" ");
         let id = "09".repeat(16);
         let want = format!(
-            "POST /v1/mint/cycle HTTP/1.1\r\n\
+            "POST /v2/mint/{} HTTP/1.1\r\n\
              host: {NAME}:{}\r\n\
              tehas-request-id: {id}\r\n\
              tehas-deadline: {}\r\n\
-             tehas-permissions: {joined}\r\n\
              user-agent: tehas-adapter\r\n\
              accept-encoding: gzip\r\n\
              connection: close\r\n\
              content-length: 0\r\n\
              \r\n",
+            scope_word(read_only),
             f.port,
             tehas_core::time::iso(UNTIL as i64)
         );
@@ -2376,16 +2612,12 @@ fn the_mint_request_is_the_core_route_with_the_bound_alone() {
     }
 }
 
-/// The mint asks the bound of the caller's table and nothing else: the
-/// writable cycle's three pairs and the reading cycle's three, as the
-/// one source writes them, in its order; and none of the names a mint
-/// has no part in.
+/// The mint asks the one word the fixed table gives its bound, on the
+/// path alone, at each of the two asks; no bound text crosses and none
+/// of the names a mint has no part in.
 #[test]
 fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
-    for (read_only, want) in [
-        (false, "contents:write pull_requests:write issues:read"),
-        (true, "contents:read pull_requests:read issues:read"),
-    ] {
+    for (read_only, want) in [(false, "session"), (true, "read")] {
         let f = fake(
             A,
             vec![Act::Answer(answer_bytes(
@@ -2397,9 +2629,18 @@ fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
         mint_of(&f, &cycle_bound(read_only)).expect("minted");
         let saw = read_by(&f);
         assert!(
-            saw.contains(&format!("tehas-permissions: {want}\r\n")),
+            saw.starts_with(&format!("POST /v2/mint/{want} HTTP/1.1\r\n")),
             "{want}: {saw}"
         );
+        assert!(
+            !saw.contains("tehas-permissions"),
+            "the bound crosses as no words: {saw}"
+        );
+        assert!(
+            !saw.contains("tehas-scope"),
+            "the scope rides the path alone: {saw}"
+        );
+        assert!(!saw.contains("contents"), "no bound name crosses: {saw}");
         assert!(!saw.contains("authorization"), "no credential: {saw}");
         assert!(
             !saw.contains("idempotency-key"),
@@ -2419,55 +2660,46 @@ fn the_mint_asks_its_bound_as_the_caller_table_writes_it() {
 /// nothing of what came.
 #[test]
 fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
-    let p = perms_within(false);
-    let e = format!("{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}");
-    let q = |s: &str| format!("\"{s}\"");
+    let s = || "\"session\"".to_string();
+    let own = project("\"123456789\"", &format!("\"{REPO}\""));
+    let q = |x: &str| format!("\"{x}\"");
     let t = || q(TOKEN);
     let answer = |body: String| answer_bytes(FINE, &[], body.as_bytes());
-    let whole = |token: &str, expires: &str, perms: &str, repos: &str| {
-        answer(mint_body(token, expires, perms, repos))
+    let whole = |token: &str, expires: &str, scope: &str, proj: &str| {
+        answer(mint_body(token, expires, scope, proj))
     };
-    let one_repo = |what: &str| format!("[{}]", e.replacen("123456789", what, 1));
+    let id_of = |what: &str| format!("{{\"id\": {what}, \"name\": \"{REPO}\"}}");
     let cases: Vec<(&str, Vec<u8>)> = vec![
         (
             "a token of a number",
-            whole("12345", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("12345", &q(FUTURE), &s(), &own),
         ),
-        (
-            "a token null",
-            whole("null", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
-        (
-            "a token true",
-            whole("true", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
-        (
-            "an empty token",
-            whole("\"\"", &q(FUTURE), &p, &format!("[{e}]")),
-        ),
+        ("a token null", whole("null", &q(FUTURE), &s(), &own)),
+        ("a token true", whole("true", &q(FUTURE), &s(), &own)),
+        ("an empty token", whole("\"\"", &q(FUTURE), &s(), &own)),
         (
             "a token of a space",
-            whole("\"ghs tok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs tok\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a token of a CR",
-            whole("\"ghs\\rtok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs\\rtok\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a token of an LF",
-            whole("\"ghs\\ntok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs\\ntok\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a token of a tab",
-            whole("\"ghs\\ttok\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghs\\ttok\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a token not ASCII",
-            whole("\"ghsé\"", &q(FUTURE), &p, &format!("[{e}]")),
+            whole("\"ghsé\"", &q(FUTURE), &s(), &own),
         ),
         (
             "a key that came twice",
-            answer(mint_body(&t(), &q(FUTURE), &p, &format!("[{e}]")).replacen(
+            answer(mint_body(&t(), &q(FUTURE), &s(), &own).replacen(
                 "{\"token\"",
                 "{\"token\": \"first\", \"token\"",
                 1,
@@ -2488,225 +2720,202 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
         (
             "no token at all",
             answer(format!(
-                "{{\"expires_at\": {}, \"permissions\": {p}, \"repositories\": [{e}]}}",
-                q(FUTURE)
+                "{{\"expires_at\": {}, \"scope\": {}, \"project\": {own}}}",
+                q(FUTURE),
+                s()
             )),
         ),
         (
             "no expiry",
             answer(format!(
-                "{{\"token\": {}, \"permissions\": {p}, \"repositories\": [{e}]}}",
-                t()
+                "{{\"token\": {}, \"scope\": {}, \"project\": {own}}}",
+                t(),
+                s()
             )),
         ),
         (
-            "no permissions",
+            "no scope",
             answer(format!(
-                "{{\"token\": {}, \"expires_at\": {}, \"repositories\": [{e}]}}",
+                "{{\"token\": {}, \"expires_at\": {}, \"project\": {own}}}",
                 t(),
                 q(FUTURE)
             )),
         ),
         (
-            "no repositories",
+            "no project",
             answer(format!(
-                "{{\"token\": {}, \"expires_at\": {}, \"permissions\": {p}}}",
+                "{{\"token\": {}, \"expires_at\": {}, \"scope\": {}}}",
                 t(),
-                q(FUTURE)
+                q(FUTURE),
+                s()
             )),
         ),
         (
             "an expiry of a number",
-            whole(&t(), "99999999999", &p, &format!("[{e}]")),
+            whole(&t(), "99999999999", &s(), &own),
         ),
-        ("an expiry null", whole(&t(), "null", &p, &format!("[{e}]"))),
+        ("an expiry null", whole(&t(), "null", &s(), &own)),
         (
             "an expiry already past",
-            whole(&t(), &q("2000-01-01T00:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2000-01-01T00:00:00Z"), &s(), &own),
         ),
         (
             "a month thirteen",
-            whole(&t(), &q("2999-13-01T00:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-13-01T00:00:00Z"), &s(), &own),
         ),
         (
             "a February thirtieth",
-            whole(&t(), &q("2999-02-30T00:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-02-30T00:00:00Z"), &s(), &own),
         ),
         (
             "a space for the T",
-            whole(&t(), &q("2999-12-31 23:59:59Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31 23:59:59Z"), &s(), &own),
         ),
         (
             "an offset for the Z",
-            whole(&t(), &q("2999-12-31T23:59:59+00:00"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:59+00:00"), &s(), &own),
         ),
         (
             "an hour twenty four",
-            whole(&t(), &q("2999-12-31T24:00:00Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T24:00:00Z"), &s(), &own),
         ),
         (
             "a second sixty",
-            whole(&t(), &q("2999-12-31T23:59:60Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:60Z"), &s(), &own),
         ),
         (
             "a Z left out",
-            whole(&t(), &q("2999-12-31T23:59:59"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:59"), &s(), &own),
         ),
-        (
-            "an expiry of nothing",
-            whole(&t(), &q(""), &p, &format!("[{e}]")),
-        ),
+        ("an expiry of nothing", whole(&t(), &q(""), &s(), &own)),
         (
             "an expiry of a year alone",
-            whole(&t(), &q("2026"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2026"), &s(), &own),
         ),
         (
             "an expiry of a date alone",
-            whole(&t(), &q("2026-12-11"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2026-12-11"), &s(), &own),
         ),
         (
             "an expiry one byte short",
-            whole(&t(), &q("2999-12-31T23:59:5Z"), &p, &format!("[{e}]")),
+            whole(&t(), &q("2999-12-31T23:59:5Z"), &s(), &own),
         ),
         (
-            "an id with a point and no digit",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1.")),
+            "a scope of the writer's word",
+            whole(&t(), &q(FUTURE), &q("full"), &own),
         ),
         (
-            "an id with an exponent and no digit",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1e")),
+            "a scope of the other ask's word",
+            whole(&t(), &q(FUTURE), &q("read"), &own),
         ),
         (
-            "an id with a signed exponent and no digit",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1e+")),
+            "a scope in another case",
+            whole(&t(), &q(FUTURE), &q("Session"), &own),
         ),
         (
-            "an id of a fraction with an exponent",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1.5e3")),
+            "a scope of no table",
+            whole(&t(), &q(FUTURE), &q("everything"), &own),
+        ),
+        ("a scope of nothing", whole(&t(), &q(FUTURE), &q(""), &own)),
+        ("a scope of a number", whole(&t(), &q(FUTURE), "7", &own)),
+        ("a scope null", whole(&t(), &q(FUTURE), "null", &own)),
+        (
+            "a scope of an object",
+            whole(&t(), &q(FUTURE), "{\"x\": \"read\"}", &own),
         ),
         (
-            "a permission of admin",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("\"contents\": \"write\"", "\"contents\": \"admin\"", 1),
-                &format!("[{e}]"),
-            ),
+            "an id of a number",
+            whole(&t(), &q(FUTURE), &s(), &id_of("123456789")),
         ),
-        (
-            "a permission not asked",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("{", "{ \"actions\": \"read\",", 1),
-                &format!("[{e}]"),
-            ),
-        ),
-        (
-            "metadata at write",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("\"metadata\": \"read\"", "\"metadata\": \"write\"", 1),
-                &format!("[{e}]"),
-            ),
-        ),
-        (
-            "no permission at all",
-            whole(&t(), &q(FUTURE), "{}", &format!("[{e}]")),
-        ),
-        (
-            "permissions of no object",
-            whole(&t(), &q(FUTURE), "\"read\"", &format!("[{e}]")),
-        ),
-        (
-            "a permission name twice",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p.replacen("{", "{ \"contents\": \"read\",", 1),
-                &format!("[{e}]"),
-            ),
-        ),
-        ("no repository", whole(&t(), &q(FUTURE), &p, "[]")),
-        (
-            "two repositories",
-            whole(&t(), &q(FUTURE), &p, &format!("[{e}, {e}]")),
-        ),
-        (
-            "a fourth key of a repository",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen("}", ", \"private\": true}", 1)),
-            ),
-        ),
-        (
-            "a repository key twice",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p,
-                &format!(
-                    "[{}]",
-                    e.replacen("\"id\": 123456789", "\"id\": 1, \"id\": 123456789", 1)
-                ),
-            ),
-        ),
-        ("an id of zero", whole(&t(), &q(FUTURE), &p, &one_repo("0"))),
+        ("an id of zero", whole(&t(), &q(FUTURE), &s(), &id_of("0"))),
         (
             "an id of minus five",
-            whole(&t(), &q(FUTURE), &p, &one_repo("-5")),
-        ),
-        (
-            "an id of text",
-            whole(&t(), &q(FUTURE), &p, &one_repo("\"123456789\"")),
+            whole(&t(), &q(FUTURE), &s(), &id_of("-5")),
         ),
         (
             "an id of a fraction",
-            whole(&t(), &q(FUTURE), &p, &one_repo("1.5")),
+            whole(&t(), &q(FUTURE), &s(), &id_of("1.5")),
         ),
         (
-            "a full name of another repository",
+            "an id with a point and no digit",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1.")),
+        ),
+        (
+            "an id with an exponent and no digit",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1e")),
+        ),
+        (
+            "an id with a signed exponent and no digit",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1e+")),
+        ),
+        (
+            "an id of a fraction with an exponent",
+            whole(&t(), &q(FUTURE), &s(), &id_of("1.5e3")),
+        ),
+        (
+            "an id of nothing",
+            whole(&t(), &q(FUTURE), &s(), &id_of("\"\"")),
+        ),
+        (
+            "an id of a space",
+            whole(&t(), &q(FUTURE), &s(), &id_of("\"7 7\"")),
+        ),
+        (
+            "an id not ASCII",
+            whole(&t(), &q(FUTURE), &s(), &id_of("\"s\u{e9}\"")),
+        ),
+        (
+            "no id",
+            whole(&t(), &q(FUTURE), &s(), &format!("{{\"name\": \"{REPO}\"}}")),
+        ),
+        (
+            "no name",
+            whole(&t(), &q(FUTURE), &s(), r#"{"id": "123456789"}"#),
+        ),
+        (
+            "a third key of a project",
             whole(
                 &t(),
                 &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen(REPO, "someone/web", 1)),
+                &s(),
+                &format!("{{\"id\": \"123456789\", \"name\": \"{REPO}\", \"private\": true}}"),
             ),
         ),
         (
-            "a name that is not the tail",
+            "an id twice",
             whole(
                 &t(),
                 &q(FUTURE),
-                &p,
-                &format!(
-                    "[{}]",
-                    e.replacen("\"name\": \"web\"", "\"name\": \"site\"", 1)
-                ),
+                &s(),
+                &format!("{{\"id\": \"1\", \"id\": \"123456789\", \"name\": \"{REPO}\"}}"),
             ),
         ),
         (
-            "a full name of two owners",
+            "a name of another repository",
             whole(
                 &t(),
                 &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen(REPO, "acme/x/web", 1)),
+                &s(),
+                &project("\"1\"", "\"someone/else\""),
             ),
         ),
         (
-            "a full name with no owner",
-            whole(
-                &t(),
-                &q(FUTURE),
-                &p,
-                &format!("[{}]", e.replacen(REPO, "web", 1)),
-            ),
+            "a name that is the tail alone",
+            whole(&t(), &q(FUTURE), &s(), &project("\"1\"", "\"web\"")),
         ),
-        ("repositories of no array", whole(&t(), &q(FUTURE), &p, &e)),
+        (
+            "a name of nothing",
+            whole(&t(), &q(FUTURE), &s(), &project("\"1\"", "\"\"")),
+        ),
+        (
+            "a project of no object",
+            whole(&t(), &q(FUTURE), &s(), "\"read\""),
+        ),
+        ("a project null", whole(&t(), &q(FUTURE), &s(), "null")),
+        (
+            "a project of an array",
+            whole(&t(), &q(FUTURE), &s(), &format!("[{own}]")),
+        ),
         ("a body that is no JSON", answer_bytes(FINE, &[], b"no")),
         ("a body of nothing", answer_bytes(FINE, &[], b"")),
         (
@@ -2739,31 +2948,43 @@ fn every_answer_that_is_not_the_contracts_own_mints_nothing() {
     }
 }
 
-/// A read-only cycle mints no write: the answer's permissions are read
-/// against the bound asked, and a level above it, at any name, refuses.
+/// The answer may name only the scope the asked bound stands for in
+/// the fixed table: the writer's word and the other ask's word each
+/// refuse, wider or narrower or of no table at all, at either ask.
 #[test]
-fn an_answer_wider_than_the_bound_asked_mints_nothing() {
-    let bound = cycle_bound(true);
-    let wider = mint_body(
-        &format!("\"{TOKEN}\""),
-        &format!("\"{FUTURE}\""),
-        "{ \"contents\": \"write\", \"pull_requests\": \"read\", \"issues\": \"read\", \"metadata\": \"read\" }",
-        &format!("[{{\"id\": 1, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
-    );
-    let f = fake(
-        A,
-        vec![Act::Answer(answer_bytes(FINE, &[], wider.as_bytes()))],
-    );
-    assert_eq!(
-        mint_fault(&f, &bound),
-        Fault::Upstream(Sent::Maybe, Cause::MintFailed),
-        "a write the reading bound does not ask"
-    );
+fn an_answer_that_names_another_scope_mints_nothing() {
+    for (read_only, other) in [
+        (false, "read"),
+        (false, "full"),
+        (false, "cycle"),
+        (true, "session"),
+        (true, "full"),
+        (true, "admin"),
+    ] {
+        let body = mint_body(
+            &format!("\"{TOKEN}\""),
+            &format!("\"{FUTURE}\""),
+            &format!("\"{other}\""),
+            &project("\"1\"", &format!("\"{REPO}\"")),
+        );
+        let f = fake(
+            A,
+            vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
+        );
+        assert_eq!(
+            mint_fault(&f, &cycle_bound(read_only)),
+            Fault::Upstream(Sent::Maybe, Cause::MintFailed),
+            "read_only {read_only} answered {other}"
+        );
+    }
 }
 
 /// The upstream's own word names the cause on any status, a whole 200
 /// answer beside it: the header decides before the status and the body,
-/// and the token it would have carried crosses no socket.
+/// and the token it would have carried crosses no socket. `mint` stays
+/// the mint's own cause here, the route's four refusal words each name
+/// their own true cause, the two the shared table names for them, and a
+/// word the table does not know folds as its catch-all.
 #[test]
 fn the_error_header_names_its_cause_on_any_status() {
     let cases = [
@@ -2774,7 +2995,12 @@ fn the_error_header_names_its_cause_on_any_status() {
         ("timeout", GATEWAY, Cause::Supplier),
         ("a word no one knows", FINE, Cause::Other),
         ("mint", GATEWAY, Cause::MintFailed),
-        ("permissions", DESTINATION, Cause::MintFailed),
+        ("permissions", DESTINATION, Cause::NotAllowed),
+        ("scope", DESTINATION, Cause::NotAllowed),
+        ("code", DESTINATION, Cause::NotAllowed),
+        ("absent", FOUND, Cause::NotInstalled),
+        ("signin", FINE, Cause::Other),
+        ("own-app", FINE, Cause::Other),
     ];
     for (word, status, want) in cases {
         let f = fake(
@@ -2993,14 +3219,14 @@ fn the_error_header_names_its_cause_over_an_answer_that_cannot_be_read() {
     refused("busy", "gzip", junk.as_bytes(), Cause::Busy);
 }
 
-/// The contract's words for a mint that did not happen name the mint's
+/// The contract's word for a mint that did not happen names the mint's
 /// own cause on the mint's route alone: an adapter call of another
-/// class answered with the word `mint` or `permissions` leaves the
-/// host's catch-all, as any word the shared table does not know, and
-/// not a mint failure of a call that mints nothing.
+/// class answered with `mint`, or a word of the route the table does
+/// not know, leaves the host's catch-all, and not a mint failure of a
+/// call that mints nothing. The four refusal words are proved beside.
 #[test]
 fn the_mint_words_name_only_the_mint_route() {
-    for word in ["mint", "permissions"] {
+    for word in ["mint", "signin", "own-app"] {
         let act = Act::Answer(answer_bytes(
             UNSERVED,
             &[("tehas-upstream-error", word)],
@@ -3044,13 +3270,15 @@ fn the_mint_dials_only_what_core_resolved() {
     assert_eq!(f.accepts(), 0, "neither asked a connection");
 }
 
-/// A bound that cannot be a header is refused before a socket opens, so
-/// no text of anyone's can ever stand a header up: a name with a comma,
-/// a space, a CR, a capital, forty one bytes or twice; a level that is
-/// neither word; a bound of nothing. Each: unformed, sent no, no
-/// connection, no header made from it.
+/// A bound the fixed table does not name is refused before a socket
+/// opens, so no text of anyone's can ever stand a request up: a name
+/// with a comma, a space, a CR, a capital, forty one bytes or twice; a
+/// level that is neither word; a bound of nothing; a list that only
+/// covers one of the whole lists, one wider than another, the same
+/// pairs out of their order. Each: unformed, sent no, no connection,
+/// no request made from it.
 #[test]
-fn a_bound_that_cannot_be_a_header_is_refused_before_connect() {
+fn a_bound_the_table_does_not_name_is_refused_before_the_socket_opens() {
     for (what, bound) in [
         (
             "a name of a comma and a space",
@@ -3083,6 +3311,41 @@ fn a_bound_that_cannot_be_a_header_is_refused_before_connect() {
             ],
         ),
         ("a bound of nothing", Vec::new()),
+        (
+            "a bound that only covers the cycle's list",
+            vec![
+                ("contents".to_string(), "write".to_string()),
+                ("pull_requests".to_string(), "write".to_string()),
+            ],
+        ),
+        (
+            "a bound wider than the cycle's list",
+            vec![
+                ("contents".to_string(), "write".to_string()),
+                ("pull_requests".to_string(), "write".to_string()),
+                ("issues".to_string(), "read".to_string()),
+                ("metadata".to_string(), "read".to_string()),
+            ],
+        ),
+        (
+            "the reads of the cycle out of their order",
+            vec![
+                ("pull_requests".to_string(), "read".to_string()),
+                ("contents".to_string(), "read".to_string()),
+                ("issues".to_string(), "read".to_string()),
+            ],
+        ),
+        (
+            "the writer's list without its last name",
+            vec![
+                ("contents".to_string(), "write".to_string()),
+                ("issues".to_string(), "write".to_string()),
+                ("pull_requests".to_string(), "write".to_string()),
+                ("metadata".to_string(), "read".to_string()),
+                ("actions".to_string(), "read".to_string()),
+                ("checks".to_string(), "read".to_string()),
+            ],
+        ),
     ] {
         let f = fake(A, vec![fine()]);
         assert_eq!(
@@ -3293,8 +3556,8 @@ fn the_answer_check_never_panics_on_a_malformed_answer() {
         let body = mint_body(
             &format!("\"{TOKEN}\""),
             &format!("\"{expiry}\""),
-            &perms_within(false),
-            &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+            &format!("\"{}\"", scope_word(false)),
+            &project("\"123456789\"", &format!("\"{REPO}\"")),
         );
         bodies.push(body.into_bytes());
     }
@@ -3330,7 +3593,7 @@ fn before_the_example() -> SystemTime {
 /// writable bound.
 #[test]
 fn the_contract_example_answer_is_accepted() {
-    let example = r#"{"token": "ghs_example", "expires_at": "2026-12-11T13:00:00Z", "permissions": {"contents": "write", "pull_requests": "write", "issues": "read", "metadata": "read"}, "repositories": [{"id": 123456789, "name": "web", "full_name": "acme/web"}]}"#;
+    let example = r#"{"token": "ghs_example", "expires_at": "2026-12-11T13:00:00Z", "scope": "session", "project": {"id": "123456789", "name": "acme/web"}}"#;
     let f = fake(
         A,
         vec![Act::Answer(answer_bytes(FINE, &[], example.as_bytes()))],
@@ -3346,21 +3609,21 @@ fn the_contract_example_answer_is_accepted() {
         repository: Some(REPO),
     };
     let up = upstream_on(f.port, &["upstream-a"], "client-long", before_the_example);
-    let got = up.mint(&ask).expect("the contract's example mints");
+    let got = up.mint(&ask).expect("the contract's example mints").token;
     assert_eq!(got.secret.expose(), "ghs_example");
     assert_eq!(got.until.secs(), 1_796_994_000);
 }
 
-/// The answer's one repository is the factory's own, case apart: the
-/// owner written in another case is the same repository, and the answer
-/// is whole.
+/// The answer's project is the factory's own, case apart: the name
+/// written in another case is the same repository, and the answer is
+/// whole.
 #[test]
 fn an_answer_naming_the_repository_in_another_case_is_accepted() {
     let body = mint_body(
         &format!("\"{TOKEN}\""),
         &format!("\"{FUTURE}\""),
-        &perms_within(false),
-        "[{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"ACME/web\"}]",
+        &format!("\"{}\"", scope_word(false)),
+        &project("\"123456789\"", "\"ACME/web\""),
     );
     let f = fake(
         A,
@@ -3370,21 +3633,346 @@ fn an_answer_naming_the_repository_in_another_case_is_accepted() {
     assert_eq!(got.secret.expose(), TOKEN);
 }
 
-/// An answer may ask less than the bound asked: levels below the ones
-/// the bound holds are the upstream narrowing its own token, which the
-/// mint takes at any name.
+// The host's own question of the upstream (tehas-app/tehas-industry
+// #3100): its answer read by the ports' reader of the form.
+
+use super::app::{self, Reply};
+use tehas_ports::APP_ANSWER;
+
+/// The App question of a law, through the laws' upstream on `HERE`,
+/// held to the laws' own repository, capped at `answer` bytes.
+fn ask(f: &Fake, answer: u32) -> Reply {
+    let ask = app::App {
+        request: Some([9; 16]),
+        resolved: &[(NAME.to_string(), vec![IpAddr::V4(HERE)])],
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer,
+        repository: Some(REPO),
+    };
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    up.app(&ask)
+}
+
+fn answer(body: &str) -> Act {
+    Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))
+}
+
+fn refusal(status: u16, word: &str) -> Act {
+    Act::Answer(answer_bytes(status, &[("tehas-upstream-error", word)], b""))
+}
+
+fn facts_of(got: Reply, what: &str) -> tehas_ports::AppFacts {
+    match got {
+        Reply::Facts(facts) => facts,
+        other => panic!("{what}: came {other:?}, not facts"),
+    }
+}
+
+/// The ports' sample answer reads to its fields through the host's own
+/// question, byte for byte, and nothing of it is lost on the way.
 #[test]
-fn an_answer_below_the_asked_level_is_accepted() {
-    let body = mint_body(
-        &format!("\"{TOKEN}\""),
-        &format!("\"{FUTURE}\""),
-        "{ \"contents\": \"read\", \"pull_requests\": \"read\", \"issues\": \"read\", \"metadata\": \"read\" }",
-        &format!("[{{\"id\": 123456789, \"name\": \"web\", \"full_name\": \"{REPO}\"}}]"),
+fn the_sample_answer_reads_to_its_fields_through_the_host() {
+    let f = fake(A, vec![answer(APP_ANSWER)]);
+    let facts = facts_of(ask(&f, 1 << 20), "the sample answer");
+    assert_eq!(facts.account.login.as_str(), "tehas-factory[bot]");
+    assert_eq!(facts.account.id.as_ref().map(|i| i.as_str()), Some("9001"));
+    assert_eq!(facts.grants.len(), 4, "all four permissions of the sample");
+    assert!(facts.here);
+}
+
+/// Not installed is the answer of its own word: facts with their here
+/// of none, never a refusal of any kind.
+#[test]
+fn not_installed_answers_not_installed_through_the_host() {
+    let body = APP_ANSWER.replacen(r#""installed""#, r#""not-installed""#, 1);
+    let f = fake(A, vec![answer(&body)]);
+    let facts = facts_of(ask(&f, 1 << 20), "not installed");
+    assert!(!facts.here);
+    assert_eq!(facts.account.login.as_str(), "tehas-factory[bot]");
+}
+
+/// The refusals stand apart, and the not-served word of a gateway of
+/// the release before is its own kind, never a site that is down.
+#[test]
+fn the_refusals_stand_apart() {
+    let older = fake(A, vec![refusal(UNSERVED, "not-served")]);
+    let got = ask(&older, 1 << 20);
+    assert!(
+        matches!(got, Reply::NotYet),
+        "the not-yet word is its own kind, came {got:?}"
     );
-    let f = fake(
-        A,
-        vec![Act::Answer(answer_bytes(FINE, &[], body.as_bytes()))],
+    assert!(
+        !matches!(got, Reply::Unreachable(..)),
+        "a gateway of the release before is never a site that is down"
     );
-    let got = mint_of(&f, &cycle_bound(false)).expect("narrower is still within");
-    assert_eq!(got.secret.expose(), TOKEN);
+}
+
+/// An answer that does not read whole is unread, and nothing of its
+/// bytes is kept: a name that came twice is no answer, and neither is
+/// an answer past the cap.
+#[test]
+fn an_answer_that_does_not_read_whole_is_unread() {
+    let twice = APP_ANSWER.replacen(
+        r#"{"repository""#,
+        r#"{"state":"installed","repository""#,
+        1,
+    );
+    let f = fake(A, vec![answer(&twice)]);
+    assert!(
+        matches!(ask(&f, 1 << 20), Reply::Unread),
+        "a name that came twice is no answer"
+    );
+    let f = fake(A, vec![answer(APP_ANSWER)]);
+    assert!(
+        matches!(ask(&f, 16), Reply::Unread),
+        "an answer past the cap is no answer"
+    );
+}
+
+// The sign-in's exchange: its one request, and its answer read as
+// strictly as the mint's.
+
+use tehas_ports::Scope;
+
+/// The code and the back of the laws; neither may be told by anything.
+const CODE: &str = "planted-code";
+const BACK: &str = "https://plugins.example/_auth/callback";
+
+fn exchange_of(f: &Fake, code: &str, back: &str, answer: u32) -> Result<signin::Answer, Fault> {
+    let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+    up.sign_in(&signin::SignIn {
+        request: Some([9; 16]),
+        code: &Secret::new(code),
+        back,
+        resolved: &[(NAME.to_string(), vec![IpAddr::V4(HERE)])],
+        until: UNIX_EPOCH + Duration::from_secs(UNTIL),
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer,
+    })
+}
+
+/// The contract's answer, with each value as JSON.
+fn person_body(token: &str, end: &str, account: &str) -> String {
+    format!("{{\"token\": {token}, \"expires_at\": {end}, \"account\": {account}}}")
+}
+
+const ACCOUNT: &str = r#"{"id": 583231, "login": "ann-lee"}"#;
+
+fn good_person() -> String {
+    person_body(&format!("\"{TOKEN}\""), &format!("\"{FUTURE}\""), ACCOUNT)
+}
+
+/// The exchange leaves as one request of the client's own head, its
+/// JSON the code and the back and nothing else, and its answer is the
+/// person: the id as the direct path carries it, a person's account,
+/// and the token with its end.
+#[test]
+fn the_sign_in_request_is_the_exchange_and_its_answer_the_person() {
+    let f = fake(A, vec![answer(&good_person())]);
+    let got = exchange_of(&f, CODE, BACK, 1 << 20).expect("a whole answer signs in");
+    let told = format!("{got:?}");
+    assert!(!told.contains(TOKEN), "the token is told: {told}");
+    let signin::Answer::Person(signed) = got else {
+        panic!("a whole answer is the person, came {told}");
+    };
+    assert_eq!(signed.token.secret.expose(), TOKEN);
+    assert_eq!(signed.token.until.secs(), FUTURE_SECS);
+    assert_eq!(signed.account.login.as_str(), "ann-lee");
+    assert_eq!(signed.account.kind, tehas_ports::AccountKind::Person);
+    let id = signed.account.id.as_ref().map(|id| id.as_str());
+    assert_eq!(id, Some("583231"));
+    let body = format!("{{\"code\":\"{CODE}\",\"back\":\"{BACK}\"}}");
+    let want = format!(
+        "POST /v2/signin/exchange HTTP/1.1\r\n\
+         host: {NAME}:{}\r\n\
+         tehas-request-id: {}\r\n\
+         tehas-deadline: {}\r\n\
+         content-type: application/json\r\n\
+         user-agent: tehas-adapter\r\n\
+         accept-encoding: gzip\r\n\
+         connection: close\r\n\
+         content-length: {}\r\n\
+         \r\n{body}",
+        f.port,
+        "09".repeat(16),
+        tehas_core::time::iso(UNTIL as i64),
+        body.len()
+    );
+    assert_eq!(read_by(&f), want);
+    assert_eq!(f.accepts(), 1, "one exchange, one crossing");
+}
+
+/// A code or a back that would break out of its string stays in it: the
+/// body reads back as the two keys alone, with the very values given.
+#[test]
+fn a_code_never_leaves_its_string() {
+    let (code, back) = ("c\",\"back\":\"x\\", "https://a.example/\"}\r\n{");
+    let f = fake(A, vec![answer(&good_person())]);
+    exchange_of(&f, code, back, 1 << 20).expect("the fake answers whole");
+    let saw = read_by(&f);
+    let (_, body) = saw.split_once("\r\n\r\n").expect("a body follows the head");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).expect("the body reads"),
+        serde_json::json!({"code": code, "back": back}),
+    );
+}
+
+/// Every answer that is not the contract's own signs no one in: each is
+/// a failure of the way after the request left, and none of its bytes
+/// and no part of the request reach the fault.
+#[test]
+fn every_answer_that_is_not_the_exchanges_own_signs_no_one_in() {
+    let t = format!("\"{TOKEN}\"");
+    let end = format!("\"{FUTURE}\"");
+    let of = |account: &str| person_body(&t, &end, account);
+    let token = |token: &str| person_body(token, &end, ACCOUNT);
+    let ends = |end: &str| person_body(&t, end, ACCOUNT);
+    let long = format!(r#"{{"id": 7, "login": "{}"}}"#, "a".repeat(40));
+    let cases: Vec<(&str, String)> = vec![
+        ("no body", String::new()),
+        ("no JSON", "planted".to_string()),
+        ("a list", format!("[{}]", good_person())),
+        ("a trailing byte", format!("{}x", good_person())),
+        (
+            "a fourth key",
+            with_fifth(&good_person(), "scope", "\"read\""),
+        ),
+        (
+            "a token twice",
+            with_fifth(&good_person(), "token", "\"planted\""),
+        ),
+        (
+            "an account twice",
+            with_fifth(&good_person(), "account", ACCOUNT),
+        ),
+        (
+            "no token",
+            format!(r#"{{"expires_at": {end}, "account": {ACCOUNT}}}"#),
+        ),
+        (
+            "no end",
+            format!(r#"{{"token": {t}, "account": {ACCOUNT}}}"#),
+        ),
+        (
+            "no account",
+            format!(r#"{{"token": {t}, "expires_at": {end}}}"#),
+        ),
+        ("an empty token", token("\"\"")),
+        ("a token of a number", token("7")),
+        ("a token with a space", token("\"planted token\"")),
+        ("a token with a line end", token("\"planted\\ntoken\"")),
+        ("a token not ASCII", token("\"planted\u{e9}\"")),
+        ("an end gone by", ends("\"2000-01-01T00:00:00Z\"")),
+        ("an end of a number", ends("32503679999")),
+        (
+            "an end with an offset",
+            ends("\"2999-12-31T23:59:59+00:00\""),
+        ),
+        ("an end null", ends("null")),
+        ("an account of text", of("\"ann-lee\"")),
+        ("an account null", of("null")),
+        ("an id of text", of(r#"{"id": "7", "login": "ann-lee"}"#)),
+        ("an id of zero", of(r#"{"id": 0, "login": "ann-lee"}"#)),
+        ("an id below zero", of(r#"{"id": -7, "login": "ann-lee"}"#)),
+        (
+            "an id of a fraction",
+            of(r#"{"id": 7.5, "login": "ann-lee"}"#),
+        ),
+        (
+            "an id past its bits",
+            of(r#"{"id": 18446744073709551616, "login": "ann-lee"}"#),
+        ),
+        (
+            "an id twice",
+            of(r#"{"id": 7, "id": 8, "login": "ann-lee"}"#),
+        ),
+        (
+            "a login twice",
+            of(r#"{"id": 7, "login": "ann", "login": "lee"}"#),
+        ),
+        ("no id", of(r#"{"login": "ann-lee"}"#)),
+        ("no login", of(r#"{"id": 7}"#)),
+        (
+            "a third key of the account",
+            of(r#"{"id": 7, "login": "ann-lee", "type": "User"}"#),
+        ),
+        ("an empty login", of(r#"{"id": 7, "login": ""}"#)),
+        (
+            "a login with a slash",
+            of(r#"{"id": 7, "login": "ann/lee"}"#),
+        ),
+        (
+            "a login with a space",
+            of(r#"{"id": 7, "login": "ann lee"}"#),
+        ),
+        ("a login too long", of(&long)),
+        ("a bot's login", of(r#"{"id": 7, "login": "ann-lee[bot]"}"#)),
+    ];
+    for (what, body) in cases {
+        let f = fake(A, vec![answer(&body)]);
+        assert_unread(exchange_of(&f, CODE, BACK, 1 << 20), what);
+    }
+    for status in [201, 204, 302, 400, 500] {
+        let act = Act::Answer(answer_bytes(status, &[], good_person().as_bytes()));
+        let f = fake(A, vec![act]);
+        assert_unread(exchange_of(&f, CODE, BACK, 1 << 20), "no 200");
+    }
+    let f = fake(A, vec![answer(&good_person())]);
+    assert_unread(exchange_of(&f, CODE, BACK, 16), "an answer past the cap");
+}
+
+/// One refused answer: the fault of an answer that cannot be read, sent
+/// maybe, and nothing of the answer or the request in its text.
+fn assert_unread(got: Result<signin::Answer, Fault>, what: &str) {
+    let told = format!("{got:?}");
+    assert!(
+        matches!(got, Err(Fault::Upstream(Sent::Maybe, Cause::Other))),
+        "{what}: came {told}"
+    );
+    for secret in [TOKEN, CODE, BACK, "planted", "ann"] {
+        assert!(!told.contains(secret), "{what}: {told} tells {secret}");
+    }
+}
+
+/// The table of scope words and the mint's own permissions agree: the
+/// bound of a scope the gateway mints for is named by that scope's word,
+/// files as the contents read alone, and no other scope has a word.
+#[test]
+fn the_scope_words_are_the_mints_own_permissions() {
+    let word = |scope| {
+        let bound: Vec<(String, String)> = tehas_adapter_api::stamp::permissions(scope, false)
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        send::scope_of(Some(&bound))
+    };
+    assert_eq!(word(Scope::Full), Some("full"));
+    assert_eq!(word(Scope::Session), Some("session"));
+    assert_eq!(word(Scope::Read), Some("read"));
+    assert_eq!(word(Scope::Files), Some("files"));
+    assert_eq!(word(Scope::Agent), Some("agent"));
+    for none in [Scope::CycleMerge, Scope::Unknown] {
+        assert_eq!(word(none), None, "{none:?} has no word of the gateway's");
+    }
+    let contents = |level: &str| vec![("contents".to_string(), level.to_string())];
+    assert_eq!(send::scope_of(Some(&contents("read"))), Some("files"));
+    assert_eq!(send::scope_of(Some(&contents("write"))), None);
+}
+
+/// The agent's permissions are the writer's, pair for pair and in order,
+/// but for the contents, which it reads alone.
+#[test]
+fn the_agents_permissions_are_the_writers_with_contents_read_alone() {
+    use tehas_adapter_api::stamp::permissions;
+    let want: Vec<(&str, &str)> = permissions(Scope::Full, false)
+        .iter()
+        .map(|&(name, level)| match name {
+            "contents" => (name, "read"),
+            _ => (name, level),
+        })
+        .collect();
+    for read_only in [false, true] {
+        assert_eq!(permissions(Scope::Agent, read_only), want);
+    }
 }

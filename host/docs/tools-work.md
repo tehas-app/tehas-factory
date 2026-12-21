@@ -119,17 +119,22 @@ approval of the issue's latest start counts, and with none the run is by hand.
 `tehas work` reads the issue once, whatever the instance gives the cycle, and
 holds its body to the approval's `body_sha256`.
 That one read is also the one its images are fetched from, so a
-start asks GitHub for the issue itself once. It reads the issue through the tickets
+start asks the adapter for the issue itself once. It reads the issue through the tickets
 and blueprints ports, as the rest of the host does. When the issue has changed
 since it was opened, which a label, a comment or an edit does, so in practice
-every issue, the read asks GitHub a second question, for who last edited its
+every issue, the read asks the adapter a second question, for who last edited its
 text. Run by hand with no approval record and no attach program, the start
 reads the issue only for links to images, with the same second question. A
 pull request's number fails that read, and the start stops with `the issue
 could not be read for its images`.
-The read may take `TEHAS_TEXT_WAIT` seconds (60), and every comment that names
+The read may take `TEHAS_TEXT_WAIT` seconds (60), and never more than the 29
+seconds of a call to the adapter host. What a first call pays once, the
+connection to the adapter host, the addresses of the names its calls carry
+and the token, is paid before that time begins, within the adapter host's own
+bounds. Every comment that names
 why a start stopped is bounded the same way: a read that did not end in time is
-said as a timeout and one GitHub refused is said as that. How the read failed is
+said as a timeout, an adapter host that could not be reached as that, and one
+the adapter refused as that. How the read failed is
 kept as one line in `work-<issue>-<stamp>.jsonl.err`: `tehas work: the read of
 the issue:` and the outcome's words.
 A body that is not the approved one, a record that cannot be read,
@@ -138,7 +143,7 @@ read each stop the start with 4, and the issue is
 told which and that `tehas:ready` records a fresh approval. What the issue is
 told names nothing of this host: the path of a record that could not be read is
 said on the command's error stream only. A state store that is not installed
-stops every start with exit 78 before GitHub is asked: `tehas work: ERROR: the
+stops every start with exit 78 before the adapter is asked: `tehas work: ERROR: the
 state store is not installed (run install.sh)`. So does a `state/account-ids`
 that is there but cannot be read, for a start with an approval: one line,
 `tehas work: state/account-ids cannot be read: <what>. <repair>, not starting
@@ -358,7 +363,7 @@ directory with the issue's images, mounted read-only at
 that path. This widens what a cycle is given, and it is off unless the
 instance sets it. The images are fetched before anything else is made:
 
-- **Which.** Links to GitHub's own attachment storage in the issue text.
+- **Which.** Links to the code host's own attachment storage in the issue text.
   A link ends before a part of its path that is `.` or `..`, or holds an
   escaped `.`, `/` or `\`, so it never leaves the attachment folder. curl asks
   for the path as written, and the bot's token goes only with a whole link of
@@ -385,7 +390,7 @@ workspace and not in it, so no patch can commit them. The files are named
 the link it came from, its type, its size and its sha256, the approval it was
 fetched for (`at`, `by` and `how` of the record, or null by hand), and every
 link that was left out with the reason. `linksUnavailable` says why the
-lists are empty when the text links no file of GitHub's storage, and is null
+lists are empty when the text links no file of the code host's storage, and is null
 when every link is listed; the manifest of a cycle given nothing names the
 settings there instead. Every manifest starts with `version`, the format it
 is written in: 1, the format `PI_ENSEMBLE_ISSUE_IMAGES` names. A field is only
@@ -425,7 +430,7 @@ and no variable more. A line `tehas-files: <plugin>/<id> <sha256>` of the
 approved body, the body the start holds to the approval's hash and never a
 fresh read, names a record of the state store. Its files are given only when
 that record was filed in this issue, by an account of
-`TEHAS_ALLOWED_LABELERS` whose login still holds the GitHub id
+`TEHAS_ALLOWED_LABELERS` whose login still holds the user id
 `state/account-ids` records for it, is not closed, and pins the same sha256.
 They are copied from `~/tehas/state/plugin-files/<plugin>/<id>/` into
 `plugin-files/<plugin>/<id>/` of the directory, regular files only and through
@@ -438,7 +443,7 @@ by the sha256 of their `sha256sum` lines, stop the start with
 `tehasbot cycle` reads the note and parks the issue on the reason
 `plugin-files-changed`, not on the reason of any other exit 4. A
 `state/account-ids` that is there but cannot be read stops the start before
-GitHub is asked, as above, so no cycle starts without the files a person
+the adapter is asked, as above, so no cycle starts without the files a person
 filed. A file that is not there records no id, and its lines give nothing.
 No plugin files records yet: no
 plugin has run on a host.
@@ -465,7 +470,7 @@ With `TEHAS_WORK_IMAGES=off` and no comments, a cycle is given nothing:
 no directory is mounted and no `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` is passed on,
 whatever the instance file says. The issue's text is still read once, to
 compare it with the dispatcher's record, and a body that is not the approved
-one stops the start with 4 like anywhere else; with no record GitHub is asked
+one stops the start with 4 like anywhere else; with no record the adapter is asked
 for nothing at all. When the dispatcher's approval record lists
 attachment links, that gap is said rather than left for an agent to find from a
 file that is not there: `tehas work` prints a line naming how many links and

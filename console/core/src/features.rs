@@ -66,6 +66,35 @@ pub struct Feature {
 /// program: a release packs it there and install.sh puts it there.
 pub const ADAPTER_COMPONENT: &str = "adapter/adapter.wasm";
 
+/// Where the adapter host reads its route table, under the directory of
+/// its program: beside the component, under the `dist/` name the plugin's
+/// release carries it at ([`crate::plugin::dist::routes::ROUTES`]). A
+/// release packs it there and install.sh puts it there; a host with no
+/// table has no wire and refuses every request of its component as off
+/// its routes.
+pub const ADAPTER_ROUTES: &str = "adapter/dist/routes.json";
+
+/// Where the adapter host reads the persisted operations beside its route
+/// table, under the directory of its program, as
+/// [`ADAPTER_ROUTES`], carried at the name of
+/// [`crate::plugin::dist::operations::OPERATIONS`].
+pub const ADAPTER_OPERATIONS: &str = "adapter/dist/operations.json";
+
+/// The folder of the release's kit, under the tree as under the home: the
+/// pack lays it beside the component when the pinned package carries one,
+/// the install holds it to the entry before its first write, and the sandbox
+/// build hands it to the image as a context of its own.
+pub const ADAPTER_KIT: &str = "libexec/adapter/kit";
+
+/// Where the release carries the adapter's pin, under the tree's `api/`:
+/// read by the pack, and by the install, which holds the kit folder to the
+/// entry of the component it pins.
+pub const ADAPTER_PIN_FILE: &str = "api/adapter/component.pin";
+
+/// Where the release carries the default vetted entries, under `api/`: the
+/// entry beside the pin, whose `kit_sha256` names the kit ([`ADAPTER_KIT`]).
+pub const PLUGINS_DEFAULT: &str = "api/plugins-default";
+
 /// What api/adapter/component.pin names of the adapter's plugin release:
 /// its tag, its commit, and the sha256 of its release asset and of the
 /// component inside it.
@@ -125,9 +154,216 @@ impl AdapterPin {
     }
 }
 
+/// The one plugin name the release's default entries hold: the file names
+/// the adapter's plugin, and the code carries none of its own. None when
+/// the entries name no plugin or name two, as none is then singled out.
+fn sole_plugin(read: &crate::plugin::vetted::Defaults) -> Option<String> {
+    let mut names: Vec<&str> = read.entries.iter().map(|d| d.plugin.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    (names.len() == 1).then(|| names[0].to_string())
+}
+
+/// The plugin the release's default entries name as their adapter: the
+/// vetted rule's one entry at the pin where it answers, and the file's one
+/// plugin name where it does not. The code carries no adapter name of its
+/// own; entries that single none out are an error that says why. `pin` is
+/// the release's `api/adapter/component.pin` and `defaults` its
+/// `api/plugins-default`, each caller's own copy.
+pub fn release_adapter_plugin(defaults: &[u8], pin: &str) -> Result<String, String> {
+    let pinned = AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = crate::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    adapter_plugin(&read, &pinned)
+}
+
+/// The hosts of the release's default adapter entry, in the entry's order:
+/// what a caller on the direct path brings to the host it dials (spec
+/// 10.3). A pin, entries or entry that do not read, and an entry that
+/// names no origin, are each an Err naming why.
+pub(crate) fn entry_hosts(defaults: &[u8], pin: &str) -> Result<Vec<String>, String> {
+    let pinned = AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = crate::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+        .map_err(|why| format!("the release's adapter entry is held: {why}"))?;
+    let hosts: Vec<String> = one
+        .entry
+        .origins
+        .iter()
+        .flatten()
+        .map(|origin| origin.host.clone())
+        .collect();
+    if hosts.is_empty() {
+        return Err(format!(
+            "the default adapter entry of {} names no origin",
+            one.plugin
+        ));
+    }
+    Ok(hosts)
+}
+
+/// [`entry_hosts`] over the release's own pin and default entries.
+pub fn release_entry_hosts() -> Result<Vec<String>, String> {
+    entry_hosts(
+        include_bytes!("../../../api/plugins-default"),
+        include_str!("../../../api/adapter/component.pin"),
+    )
+}
+
+/// [`release_adapter_plugin`] over entries and a pin already read.
+fn adapter_plugin(
+    read: &crate::plugin::vetted::Defaults,
+    pinned: &AdapterPin,
+) -> Result<String, String> {
+    crate::plugin::vetted::default_adapter(read, pinned)
+        .map(|d| d.plugin.clone())
+        .or_else(|why| {
+            sole_plugin(read).ok_or(format!(
+                "the release's default entries name no entry of the adapter's plugin: {why}"
+            ))
+        })
+}
+
+/// The name the vetted entry gives the adapter's WebAssembly module.
+const ADAPTER_WASM: &str = "dist/wasm/adapter.wasm";
+
+/// The routes hash the host holds the installed routes file to, from the
+/// release's own entry: why the adapter is held when the release itself
+/// gives the host nothing to hold. `pin` is the release's
+/// `api/adapter/component.pin` and `defaults` its `api/plugins-default`:
+/// the adapter host passes its own compiled-in copies, the pack the files
+/// of the tree it packs, and a law its own. `component_sha` is the sha256
+/// of the installed component's own bytes. The entry is not used straight
+/// from the file: it is taken through the vetted list's own acceptance
+/// path ([`crate::plugin::vetted::take_release_default`],
+/// tehas-app/tehas-factory#4792) — the verifier port (the release's own
+/// bytes' verifier, which answers for those bytes and nothing else)
+/// must answer for the list the entry rides, and the accept rule's
+/// serial floor and equal-serial check and the revocation merge run
+/// beside it. The newest entry of the adapter's plugin that is not
+/// revoked is the one taken; an unsigned list is refused, and with no
+/// entry left the adapter is held with the cause named. The checks run
+/// in this order: the release's pin and its default entry are one
+/// release (another commit or version, or a component the entry does not
+/// name, holds the adapter: a build that ships them apart is refused);
+/// the installed component is the release's pinned one (another holds
+/// the adapter, whatever bytes it reads as); and the routes file is the
+/// entry's (its hash is given back for the reader to hold the file
+/// to, and the entry's reach beside it, the reach the gate judges every
+/// call of the table against). An entry of no routes hash holds the
+/// adapter too, and the table is never loaded. An entry whose reach
+/// declares no search rule gives the load no rule to judge a corpus
+/// operation's search with: no operation of its table loads.
+pub fn release_routes_sha256(
+    pin: &str,
+    defaults: &[u8],
+    component_sha: &str,
+) -> Result<(String, Option<tehas_ports::Reach>), String> {
+    let entry = release_entry(pin, defaults, component_sha)?;
+    let routes_sha256 = entry
+        .routes_sha256
+        .clone()
+        .ok_or_else(|| "the release's vetted entry names no routes hash".to_string())?;
+    Ok((routes_sha256, entry.reach.clone()))
+}
+
+/// The vetted entry of the release's pin and default entries, taken through
+/// [`crate::plugin::vetted::take_release_default`] and held to both: one
+/// release, the pin's component named by the entry and installed. The packer
+/// holds its kit to the entry's `kit_sha256` through this, refusing with the
+/// same words as a route table.
+pub fn release_entry(
+    pin: &str,
+    defaults: &[u8],
+    component_sha: &str,
+) -> Result<crate::plugin::vetted::Entry, String> {
+    let pinned = AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = crate::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    // The plugin is named by the entries, never by this code, so the holds
+    // below keep their words for a file that names no adapter at all.
+    let plugin = adapter_plugin(&read, &pinned)?;
+    use crate::plugin::vetted::{AcceptedRecord, Now, TakeCase, TakeRefusal};
+    let port = crate::plugin::vetted::ReleaseDefaultVerifier::new(&read, &plugin);
+    let taken = crate::plugin::vetted::take_release_default(
+        &port,
+        &TakeCase {
+            defaults: &read,
+            plugin: &plugin,
+            bundle: &[],
+            allowed: &[],
+            accepted: &AcceptedRecord::initial(),
+            now: Now(0),
+        },
+    )
+    .map_err(|why| match why {
+        TakeRefusal::NoEntry =>
+            "the release's default entries name no entry of the adapter's plugin".to_string(),
+        TakeRefusal::AllRevoked =>
+            "the release's default entry of the adapter's plugin is revoked: no entry is left to run"
+                .to_string(),
+        TakeRefusal::Discard(d) =>
+            format!("the release's default entry is refused from the vetted list: {d}"),
+    })?;
+    let entry = taken.entry;
+    if entry.commit != pinned.commit {
+        return Err(
+            "the release's adapter pin and its default entry name another commit".to_string(),
+        );
+    }
+    if pinned.tag.strip_prefix('v') != Some(entry.version.as_str()) {
+        return Err(
+            "the release's adapter pin and its default entry name another version".to_string(),
+        );
+    }
+    // One lookup over the entry's rebuilt and external maps alike: a
+    // module of either provenance answers to the entry's hash of it
+    // here, and none is checked by a weaker path of its own.
+    let wasm = entry.module_sha256(ADAPTER_WASM).ok_or(format!(
+        "the release's default entry names no {ADAPTER_WASM}"
+    ))?;
+    if wasm != pinned.component {
+        return Err(
+            "the release's default entry names another component than its adapter pin".to_string(),
+        );
+    }
+    if component_sha != pinned.component {
+        return Err("the component's sha256 is not the one this release pins".to_string());
+    }
+    Ok(entry)
+}
+
 /// Why an install from a checkout leaves the adapter out while it is on, as
 /// install, status and health say it.
 pub const ADAPTER_LEFT_OUT: &str = "tehas-adapter is not installed: the adapter is on, but this tree carries no adapter component, which only a release carries";
+
+/// Why an install leaves the adapter out when a tree that is no release (one
+/// is refused whole, ops/src/update/way.rs) carries the component but not the
+/// table the host reads beside it: the host would
+/// run without a wire and refuse every request of the component as off
+/// its routes (tehas-app/tehas-factory#5102), so no part of the adapter
+/// is installed.
+pub const ADAPTER_TABLE_LEFT_OUT: &str = "tehas-adapter is not installed: the adapter is on, but this tree carries no route table beside the component, which only a release carries";
+
+/// Why the adapter host of `tree`, a release's or a home, has not all it
+/// reads beside its program, None when it has: the component, its route
+/// table and its operations go together, as a host given the component
+/// alone has no wire and refuses every request of it as off its routes
+/// (tehas-app/tehas-factory#5102).
+pub fn adapter_left_out(tree: &Path) -> Option<&'static str> {
+    [
+        (ADAPTER_COMPONENT, ADAPTER_LEFT_OUT),
+        (ADAPTER_ROUTES, ADAPTER_TABLE_LEFT_OUT),
+        (ADAPTER_OPERATIONS, ADAPTER_TABLE_LEFT_OUT),
+    ]
+    .into_iter()
+    .find(|(file, _)| !tree.join("libexec").join(file).is_file())
+    .map(|(_, why)| why)
+}
 
 pub const FEATURES: &[Feature] = &[
     Feature {
@@ -163,7 +399,8 @@ pub const FEATURES: &[Feature] = &[
     },
     // The adapter: the adapter host runs the adapter the selector names,
     // and unset or empty names the one the release ships as its default.
-    // Its selector takes no value yet (settings/rules.rs). The host's
+    // Its selector takes that default's one name and nothing else
+    // (settings/rules.rs). The host's
     // program is built, a release packs it and install.sh installs it
     // while the adapter is on and the tree carries its component, but it
     // has no unit yet.
@@ -273,7 +510,8 @@ fn gh_stub_with(get: &dyn Fn(&str) -> String, tested: bool) -> bool {
 /// The variable the host's own units give a caller the adapter host's
 /// socket directory in. They give it where the plugin part is installed
 /// (`bootstrap.sh plugins <user>` writes each caller's drop in); elsewhere
-/// they give none and the callers read GitHub directly. The adapter API
+/// they give none and the callers are refused or told, asked no GitHub of
+/// their own. The adapter API
 /// reads the same name as its `operator::SOCK_DIR`; the dispatcher's tests
 /// hold the two equal.
 pub const ADAPTER_SOCK_VAR: &str = "TEHAS_ADAPTER_SOCK_DIR";
@@ -287,13 +525,12 @@ pub fn env_lookup(name: &str) -> Option<String> {
     std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
-/// Whether a caller takes the adapter host rather than reading GitHub
-/// directly: not under the gh stub, the adapter on so that install.sh
-/// installs its program, that program in `home`'s libexec, and
-/// [`ADAPTER_SOCK_VAR`] present in `lookup`. Present counts whatever its
-/// bytes: the callers look it up with [`env_lookup`], and only unset is
-/// direct. Present but empty counts too: the caller's preflight then stops
-/// with 78.
+/// Whether a caller takes the adapter host: not under the gh stub, the
+/// adapter on so that install.sh installs its program, that program in
+/// `home`'s libexec, and [`ADAPTER_SOCK_VAR`] present in `lookup`. Present
+/// counts whatever its bytes: the callers look it up with [`env_lookup`],
+/// and only unset is no host. Present but empty counts too: the caller's
+/// preflight then stops with 78.
 pub fn adapter_host_in(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     let get = |name: &str| lookup(name).unwrap_or_default();
     !gh_stub_in(&get) && adapter_installed_in(lookup, home) && lookup(ADAPTER_SOCK_VAR).is_some()
@@ -315,9 +552,9 @@ pub fn adapter_installed_in(lookup: &dyn Fn(&str) -> Option<String>, home: Optio
 /// commit, `None` for any other value. The name follows the plugins'
 /// grammar ([`crate::plugin::is_name`]) and the commit is 40 lower-case hex
 /// digits ([`crate::grammar::commit_id`]). The selector's rule is the owner
-/// of what the load takes, and today it takes no value: this parse is the
-/// expand step's half, read by the wiring beside the rule, never by the
-/// load.
+/// of what the load takes, and today it takes the release's default name
+/// alone: this parse is the pin form the wiring beside the rule reads to
+/// refuse a value that is neither empty nor that name, never the load.
 pub fn adapter_named(value: &str) -> Option<(String, String)> {
     let body = value.strip_prefix("plugin:")?;
     let (name, commit) = body.split_once('@')?;
@@ -327,72 +564,12 @@ pub fn adapter_named(value: &str) -> Option<(String, String)> {
     Some((name.to_string(), commit.to_string()))
 }
 
-/// The adapter plugin a host holds installed, as the row of the installed
-/// plugin answers it: the plugin's name and the whole commit of the release
-/// its component is pinned to.
-#[derive(Debug, PartialEq, Eq)]
-pub struct InstalledAdapter<'a> {
-    pub name: &'a str,
-    pub commit: &'a str,
-}
-
-/// Where a run's ports come from, as the selector and the installed adapter
-/// plugin answer together.
-#[derive(Debug, PartialEq, Eq)]
-pub enum AdapterRun {
-    /// Nothing names an adapter: the line is unset or empty, and the run
-    /// takes the branch it takes today, exactly as [`adapter_host_in`]
-    /// gives it.
-    BuiltIn,
-    /// The line names the installed adapter plugin, name and commit: the
-    /// run's ports come from the plugin the adapter host runs.
-    Plugin,
-    /// The line names an adapter the host does not hold installed. The
-    /// words name the setting and what it accepts.
-    Refused(String),
-}
-
-/// Which adapter answers a run's ports: `lookup` gives the process's
-/// variables the way the callers read them ([`env_lookup`]), and `installed`
-/// is the row of the host's installed adapter plugin, `None` where the host
-/// holds none. Unset or empty leaves the run on today's branch byte for
-/// byte; a value naming the installed plugin sends it to the plugin
-/// adapter; any other value refuses the run with words naming the setting
-/// and what it accepts. This is the choice the expand wiring makes beside
-/// the selector's rule: the load still refuses every value at the rule, so
-/// a run reaches this only through a caller that reads the line as the
-/// environment holds it, which is the shape of the expand step until the
-/// contract step opens the rule.
-pub fn adapter_run_in(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    installed: Option<&InstalledAdapter>,
-) -> AdapterRun {
-    let value = lookup("TEHAS_ADAPTER").unwrap_or_default();
-    if value.is_empty() {
-        return AdapterRun::BuiltIn;
-    }
-    match (adapter_named(&value), installed) {
-        (Some((name, commit)), Some(host)) if name == host.name && commit == host.commit => {
-            AdapterRun::Plugin
-        }
-        (Some(_), Some(host)) => AdapterRun::Refused(format!(
-            "TEHAS_ADAPTER names an adapter that is not installed: expected plugin:{}@{}",
-            host.name, host.commit
-        )),
-        (Some(_), None) => AdapterRun::Refused(
-            "TEHAS_ADAPTER names an adapter that is not installed: this host runs no adapter plugin to name; take the line out to run the default this release names".to_string(),
-        ),
-        (None, _) => AdapterRun::Refused(
-            "TEHAS_ADAPTER names no adapter: expected plugin:<name>@<40 lower-case hex digits>, or the line taken out to run the default this release names".to_string(),
-        ),
-    }
-}
 /// Where the adapter host's socket directory for this instance is, the
 /// three answers a caller of the adapter host acts on: `Ok(Some(dir))`
 /// names the directory its operator is asked at, `Ok(None)` means this
-/// instance has no adapter host and the caller reads GitHub directly, as
-/// the poll's callers do, and `Err` is the line naming what stands in the
-/// way, so a person can act on it.
+/// instance has no adapter host and the caller stops without asking
+/// GitHub, as the poll's callers do, and `Err` is the line naming what
+/// stands in the way, so a person can act on it.
 ///
 /// (a) `TEHAS_ADAPTER_SOCK_DIR`, set and naming a directory in `lookup`:
 ///     that directory, any spaces about the value trimmed away. A value
@@ -472,6 +649,75 @@ pub fn refuse_the_drop_in(path: &std::path::Path, said: &str) -> String {
         ADAPTER_SOCK_VAR,
         path.display(),
     )
+}
+
+/// Whether the direct path may answer from this environment, the law that
+/// keeps a factory behind an industry from being taken for a standalone
+/// one. The instance's own file is what tells the truth of an upstream to
+/// a plain shell that carries no environment of its own, as the drop in
+/// does for the socket directory: `instance.env` in the directory the
+/// settings library names (the environment's name of it, else the first
+/// line of the person's pointer file, else the default folder), the last
+/// line that sets the name read with the renamed reader and judged by the
+/// one decision that names an upstream. Ok when no file names one and
+/// when none stands to be read; Err with the line naming the file when it
+/// names an upstream the stamp could not be made from, so the command
+/// refuses and says what is missing rather than dial the entry direct.
+pub fn direct_allowed(lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let var = |name: &str| lookup(name).unwrap_or_default().into_bytes();
+    let vars = crate::settings::load::Vars::new([
+        (b"HOME".to_vec(), var("HOME")),
+        (b"TEHAS_INSTANCE_DIR".to_vec(), var("TEHAS_INSTANCE_DIR")),
+    ]);
+    // A shell that names none itself, as the setting's own rule reads it,
+    // chose the direct path knowingly: the file is asked only where the
+    // shell knows nothing of an upstream.
+    let named = lookup("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+    if !named.trim().is_empty() && !crate::settings::load::names_upstream(&named) {
+        return Ok(());
+    }
+    let dir = crate::settings::load::instance_dir(&vars, &ReadFiles);
+    let file = std::path::Path::new(&dir).join("instance.env");
+    let read = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(format!(
+                "{}: the instance's own file cannot be read; fix it and run again",
+                file.display()
+            ))
+        }
+    };
+    let value =
+        crate::settings::renamed::value_in(&read, "TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+    if crate::settings::load::names_upstream(&value) {
+        return Err(format!(
+            "TEHAS_ADAPTER_UPSTREAM: {} names the upstream of this instance, which this shell carries nothing of; source the instance's env.sh, or run the command under tehas, so the stamp can be made",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The settings library's host as the direct-path rule asks it: only the
+/// read of a file, which is all `instance_dir` reaches for.
+struct ReadFiles;
+
+impl crate::settings::load::Host for ReadFiles {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+    fn source(
+        &mut self,
+        _file: &str,
+        _env: &crate::settings::load::Vars,
+    ) -> crate::settings::load::Sourced {
+        unreachable!("the direct-path rule sources no file")
+    }
+    fn cpus(&mut self) -> i64 {
+        1
+    }
+    fn warn(&mut self, _line: &str) {}
 }
 
 /// The variable `install.sh --lab-build` sets to `on` while cargo builds, and
@@ -557,19 +803,33 @@ fn asks(feature: &Feature, value: &str) -> bool {
     }
 }
 
-/// Whether a selector's `value` names nothing: the feature's setting
-/// holds the rule that names a word for none, and the load's one
-/// decision on the value, [`crate::settings::load::names_upstream`],
-/// says the value is empty or that word. The check of the row and the
-/// decision on the value together are the registry's half of the one
-/// decision: the load, the setup run and the update's list answer the
-/// same question at the same function, so no reader can part from
-/// another on what an upstream is.
+/// Whether a selector's `value` names nothing: unset and empty always
+/// do; the feature's setting may hold the rule that names a word for
+/// none, which the load's one decision on the value,
+/// [`crate::settings::load::names_upstream`], answers, or it may hold a
+/// plain selector, whose words [`crate::settings::rules::selector_names_nothing`]
+/// answers. The check of the row and the decision on the value together
+/// are the registry's half of the one decision: the load, the setup run
+/// and the update's list answer the same question at the same function,
+/// so no reader can part from another on what an upstream is or on what
+/// a selector names.
 fn names_nothing(feature: &Feature, value: &str) -> bool {
-    value.is_empty()
-        || (crate::settings::rules::TABLE.iter().any(|s| {
-            s.name == feature.setting && matches!(s.rule, crate::settings::rules::Rule::Upstream(_))
-        }) && !crate::settings::load::names_upstream(value))
+    if value.is_empty() {
+        return true;
+    }
+    match crate::settings::rules::TABLE
+        .iter()
+        .find(|s| s.name == feature.setting)
+        .map(|s| s.rule)
+    {
+        Some(crate::settings::rules::Rule::Upstream(_)) => {
+            !crate::settings::load::names_upstream(value)
+        }
+        Some(crate::settings::rules::Rule::Selector) => {
+            crate::settings::rules::selector_names_nothing(value)
+        }
+        _ => false,
+    }
 }
 
 /// The reason the load gives for a building or held feature's setting
@@ -1211,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_is_shipped_and_its_selector_takes_no_value() {
+    fn the_adapter_is_shipped_and_its_registry_refuses_no_value() {
         let name = "adapter";
         let adapter = find(name).unwrap();
         assert_eq!(adapter.shape, Shape::Selector);
@@ -1347,45 +1607,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The expand wiring leaves an unset or empty selector on the built-in
-    /// adapter: whatever the host holds installed and whatever else the
-    /// environment names, a line that names nothing keeps the run's answer
-    /// the built-in one (tehas-app/tehas-factory#3327).
-    #[test]
-    fn an_unset_or_empty_selector_still_reaches_the_builtin_adapter() {
-        let host = InstalledAdapter {
-            name: "github",
-            commit: "0123456789abcdef0123456789abcdef01234567",
-        };
-        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(k, _)| *k == name)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        // Unset, empty, and empty with the adapter host's surroundings in
-        // the environment: none of them names anything.
-        let cases: &[&[(&str, &str)]] = &[
-            &[],
-            &[("TEHAS_ADAPTER", "")],
-            &[("TEHAS_ADAPTER", ""), (ADAPTER_SOCK_VAR, "/run/x")],
-        ];
-        for pairs in cases {
-            assert_eq!(
-                adapter_run_in(&lookup(pairs), None),
-                AdapterRun::BuiltIn,
-                "{pairs:?} with no adapter plugin installed"
-            );
-            assert_eq!(
-                adapter_run_in(&lookup(pairs), Some(&host)),
-                AdapterRun::BuiltIn,
-                "{pairs:?} with the adapter plugin installed"
-            );
-        }
-    }
-
     /// [`on_in`] for a build that reads [`TEST_VAR`] (`tested`) or not.
     fn on_with(name: &str, get: &dyn Fn(&str) -> String, tested: bool) -> bool {
         find(name).is_some_and(|f| usable_in(f, get, tested) && turned_on(f, get))
@@ -1406,8 +1627,10 @@ mod tests {
             (&[named, ("TEHAS_ADAPTER", "")], true, true),
             (&[("TEHAS_ADAPTER", "on")], false, false),
             (&[named, ("TEHAS_ADAPTER", "1")], false, false),
-            (&[("TEHAS_ADAPTER", "off")], false, false),
-            (&[("TEHAS_ADAPTER", "0")], false, false),
+            // The words the 2.0 manual wrote for the default behave as
+            // unset in every reader (tehas-app/tehas-factory#5110).
+            (&[("TEHAS_ADAPTER", "off")], true, true),
+            (&[("TEHAS_ADAPTER", "0")], true, true),
             (&[("TEHAS_ADAPTER", "plugin:github@0123")], false, false),
             (&[(TEST_VAR, "plugins")], true, true),
             (&[(TEST_VAR, "adapter-upstream")], true, true),
@@ -1427,6 +1650,24 @@ mod tests {
         }
         assert!(on_in("adapter", &vars(&[])));
         assert!(on_in("adapter", &vars(&[("TEHAS_ADAPTER", "")])));
+        // Choosing the default does what empty does: the one plugin name
+        // of the default, read from the release's default entries and its
+        // pin, keeps the feature on in every build too (tehas-app/tehas-factory#5094).
+        let chosen = release_adapter_plugin(
+            include_bytes!("../../../api/plugins-default"),
+            include_str!("../../../api/adapter/component.pin"),
+        )
+        .expect("the release's default entries name their adapter");
+        assert!(on_with(
+            "adapter",
+            &vars(&[("TEHAS_ADAPTER", chosen.as_str())]),
+            true
+        ));
+        assert!(on_with(
+            "adapter",
+            &vars(&[("TEHAS_ADAPTER", chosen.as_str())]),
+            false
+        ));
     }
 
     #[test]
@@ -1532,7 +1773,9 @@ mod tests {
             assert!(on_with(name, &get, false), "release {value:?}");
         }
         assert!(on_with(name, &vars(&[]), false));
-        // The adapter's rule takes no value: it is on only unset or empty.
+        // The adapter's rule takes the one name of the release's default
+        // and nothing else: on with that name as with the empty line, off
+        // for every other text (tehas-app/tehas-factory#5094).
         for value in ["", "on", "direct", "builtin", "plugin:github@0123"] {
             let get = vars(&[("TEHAS_ADAPTER", value)]);
             assert_eq!(
@@ -1541,6 +1784,14 @@ mod tests {
                 "{value:?}"
             );
         }
+        let chosen = release_adapter_plugin(
+            include_bytes!("../../../api/plugins-default"),
+            include_str!("../../../api/adapter/component.pin"),
+        )
+        .expect("the release's default entries name their adapter");
+        let get = vars(&[("TEHAS_ADAPTER", chosen.as_str())]);
+        assert!(on_with("adapter", &get, false), "release {chosen:?}");
+        assert!(on_with("adapter", &get, true), "test build {chosen:?}");
         assert!(on_with("adapter", &vars(&[]), false));
     }
 
@@ -1963,7 +2214,11 @@ mod tests {
         // Every ruled name under a feature's setting is the setting or one
         // of the settings of a feature. A family's row may belong to another
         // feature: TEHAS_PLUGIN_ORIGINS_<NAME> reads the plugins' names but
-        // belongs to adapter-egress, which builds the read for it.
+        // belongs to adapter-egress, which builds the read for it. The 2.2
+        // rename put the App's id and the renew cadence under the adapter's
+        // prefix: a carried row's new name counts as listed, for the map
+        // named it, the loaders read it beside its old name, and the old
+        // names are read with a deprecation notice until 2.3 (carry.rs).
         for s in crate::settings::rules::TABLE {
             if FEATURES
                 .iter()
@@ -1972,7 +2227,8 @@ mod tests {
                 assert!(
                     FEATURES
                         .iter()
-                        .any(|f| f.setting == s.name || f.settings.contains(&s.name)),
+                        .any(|f| f.setting == s.name || f.settings.contains(&s.name))
+                        || crate::carry::rows().iter().any(|r| r.new == s.name),
                     "{} is not listed",
                     s.name
                 );
@@ -2165,5 +2421,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    const SHIPPED_PIN: &str = include_str!("../../../api/adapter/component.pin");
+    const SHIPPED_DEFAULTS: &[u8] = include_bytes!("../../../api/plugins-default");
+
+    /// The hosts a direct path caller brings are the origins of the
+    /// checked entry, in the entry's order: no list written by hand.
+    #[test]
+    fn the_entry_hosts_are_the_origins_of_the_checked_entry() {
+        let hosts = entry_hosts(SHIPPED_DEFAULTS, SHIPPED_PIN)
+            .expect("the release's entry names its origins");
+        let read =
+            crate::plugin::vetted::parse_defaults(SHIPPED_DEFAULTS).expect("the entries read");
+        let pinned = AdapterPin::parse(SHIPPED_PIN).expect("the pin reads");
+        let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+            .expect("the release's default entries name their adapter");
+        let origins = one
+            .entry
+            .origins
+            .clone()
+            .expect("an adapter entry names its origins");
+        let want: Vec<String> = origins.iter().map(|origin| origin.host.clone()).collect();
+        assert_eq!(hosts, want, "the hosts of the entry, in the entry's order");
+    }
+
+    /// An entry that names no origin is an Err saying so: its caller
+    /// says its own line rather than handing out a lender of no hosts.
+    #[test]
+    fn an_entry_that_names_no_origin_is_said() {
+        let mut all: serde_json::Value =
+            serde_json::from_slice(SHIPPED_DEFAULTS).expect("the entries read");
+        // Origins and the git root stand together: the read holds an
+        // entry whose root leaves no origin, so both go.
+        all["entries"][0]["entry"]["origins"] = serde_json::json!([]);
+        all["entries"][0]["entry"]["git_root"] = serde_json::Value::Null;
+        let why = entry_hosts(
+            &serde_json::to_vec(&all).expect("the table writes"),
+            SHIPPED_PIN,
+        )
+        .expect_err("an entry of no origins is no hosts");
+        assert!(why.contains("names no origin"), "{why}");
     }
 }

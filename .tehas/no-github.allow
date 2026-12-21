@@ -1,0 +1,57 @@
+# RipHub allowlist, tehas-factory: what may still say GitHub at the final.
+# A gate file held by the PM (plan section 1); a change is an ask, never part
+# of a unit. One glob per line; `*` crosses `/`; a glob ending in `/` is the
+# folder. The comment after ` # ` names the plan's category, 1 to 6.
+# Built 2026-12-14 from the tree at the clone's head. Paths left out on
+# purpose are in QUESTIONS.md.
+
+# 1. The .github folder
+.github/ # 1
+
+# 2. Release tooling: tag and release scripts, the merge train, the
+#    repository-settings check
+scripts/tag-release.sh # 2
+scripts/pack-release.sh # 2
+scripts/release-notes.sh # 2
+scripts/merge-train.py # 2
+scripts/merge_train_test.py # 2
+scripts/check-repo-settings.py # 2
+scripts/check_repo_settings_test.py # 2
+test/tag_release_test.sh # 2
+test/pack_release_test.sh # 2
+test/release_workflow_test.sh # 2
+scripts/riphub-count.py # 2
+scripts/riphub_count_test.py # 2
+.tehas/riphub-graphql-fields.txt # 2
+.tehas/riphub-exceptions.tsv # 2
+
+# 3. The default plugin entry (the plugin's name, data)
+api/plugins-default # 3
+
+# 4. Plugin distribution data: the vetted list
+api/vetted-list.sample.json # 4
+api/vetted-list.revoked.json # 4
+api/plugins-signers # 4 the signers of the list
+api/plugins-signers.sample.json # 4
+api/plugins-hosts # 4 the git hosts the release names
+
+# 5. The loaders' tables of old names
+console/core/src/settings/renamed.rs # 5
+
+# 6. History
+CHANGELOG.md # 6 changelog
+changelog.d/ # 6 changelog fragments
+docs/plans/ # 6 dated plans and their log
+docs/specs/ # 6 dated specs
+docs/audits/ # 6 dated audits
+docs/explorations/ # 6 dated
+console/Cargo.lock # 6 lock file
+fuzz/Cargo.lock # 6 lock file
+tools/vendor-solid/Cargo.lock # 6 lock file
+tools/engine/package-lock.json # 6 lock file
+host/npm/ctx7/package-lock.json # 6 lock file
+host/npm/pi/package-lock.json # 6 lock file
+test/vendor/ # 6 vendored as pulled
+host/fun/kit/vendor/ # 6 vendored as pulled
+api/surface-2.0.txt # 6 earlier surface
+api/surface-2.1.txt # 6 earlier surface

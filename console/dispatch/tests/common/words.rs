@@ -3,7 +3,6 @@
 
 /// The label of the port word `word`, as `host/labels.tsv`, the labels' one
 /// owner, spells it.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn label_of(word: &str) -> &'static str {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -19,7 +18,6 @@ pub fn label_of(word: &str) -> &'static str {
 
 /// The open text of the row of kind `kind` in `host/markers.tsv`, the
 /// markers' one owner.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn open(kind: &str) -> &'static str {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -35,7 +33,6 @@ pub fn open(kind: &str) -> &'static str {
 }
 
 /// The close text of the block row of kind `kind` in `host/markers.tsv`.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn close(kind: &str) -> &'static str {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -74,7 +71,6 @@ fn optional(kind: &str) -> Vec<&'static str> {
 /// given its value. A field the row marks optional (`name?`) and not given
 /// is left out with the space before it; a field not marked optional panics
 /// when not given, so a misspelt name cannot pass a `lacks` check vacuously.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
     let opt = optional(kind);
     open(kind)
@@ -99,7 +95,6 @@ pub fn marker(kind: &str, fields: &[(&str, &str)]) -> String {
 }
 
 /// A question marker's words before its issue: what a gh log line holds.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn ask_words(kind: &str) -> String {
     let m = marker("Question", &[("kind", kind), ("issue", "0"), ("turn", "0")]);
     let body = m.strip_prefix("<!-- ").unwrap_or(&m);
@@ -109,7 +104,6 @@ pub fn ask_words(kind: &str) -> String {
 /// A template of `tests/fixtures/templates/` rendered: the trailing newline
 /// trimmed, each `@TOKEN@` replaced with its value in order, then a check
 /// that no token is left. A token with no pair names itself in the panic.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn render(tpl: &str, pairs: &[(&str, &str)]) -> String {
     let mut out = tpl.trim_end().to_string();
     for (token, value) in pairs {

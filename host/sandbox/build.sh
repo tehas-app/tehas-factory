@@ -142,9 +142,11 @@ fi
 instance_file=$(tehas_instance_dir)/sandbox.Dockerfile
 # A host with an instance may follow another pi-rukas than its release names
 # (PI_RUKAS_FOLLOW in instance.env). Its settings are loaded and checked as
-# every command loads them, and a broken instance builds nothing.
+# every command loads them, and a broken instance builds nothing. Nor does one
+# that follows a pi-rukas this release has no image for.
 if [ -f "$(tehas_instance_dir)/instance.env" ]; then
   tehas_load || exit 78
+  tehas_require_instance_settings
 fi
 
 # The tracked recipe, the copy of it docker is handed (the only file this
@@ -179,8 +181,23 @@ fi
 # values in front of them, like the instance layer's below, so they join neither
 # count of test/build_test.sh: test/sandbox_build_test.sh checks this recipe's.
 # The npm trees pinned beside versions.env are a second context, named npm.
+# vipune and oo come ready made when the installed release carries them
+# (libexec/tools, built once by release.yml, installed by install.sh) and both
+# answer the versions versions.env pins; the base then compiles neither.
+# Otherwise, an older release's left behind among them, it compiles both.
 clone=${TEHAS_HOME:-$HOME/tehas}/repos/pi-rukas
 base=$base_repo:sha-${head:0:12}-uid$uid
+ready=$lib/../libexec/tools
+answers() { "$@" 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1; }
+tools=()
+# vipune is asked with a scratch store, never the host's own.
+scratch=$(mktemp -d)
+if [ -x "$ready/vipune" ] && [ -x "$ready/oo" ] &&
+  [ "$(answers "$ready/vipune" version --db-path "$scratch/v.db")" = "$VIPUNE_VERSION" ] &&
+  [ "$(answers "$ready/oo" --version)" = "$OO_VERSION" ]; then
+  tools=("--build-arg=TOOLS_FROM=prebuilt-tools" "--build-context=prebuilt-tools=$ready")
+fi
+rm -rf "$scratch"
 if ! why=$("$console" rukas fetch "$clone" "$head" 2>&1); then
   echo "build: $why" >&2
   exit 1
@@ -196,8 +213,6 @@ if ! git -C "$clone" archive --add-file="$base_recipe" "$head" |
     "--build-arg=RUSTUP_SHA256=$RUSTUP_SHA256" \
     "--build-arg=NODE_VERSION=$NODE_VERSION" \
     "--build-arg=NODE_SHA256=$NODE_SHA256" \
-    "--build-arg=GH_VERSION=$GH_VERSION" \
-    "--build-arg=GH_SHA256=$GH_SHA256" \
     "--build-arg=BUN_VERSION=$BUN_VERSION" \
     "--build-arg=BUN_SHA256=$BUN_SHA256" \
     "--build-arg=PI_VERSION=$PI_VERSION" \
@@ -206,6 +221,7 @@ if ! git -C "$clone" archive --add-file="$base_recipe" "$head" |
     "--build-arg=CTX7_LOCK_SHA256=$CTX7_LOCK_SHA256" \
     "--build-arg=PARALLEL_CLI_VERSION=$PARALLEL_CLI_VERSION" \
     "--build-arg=PARALLEL_CLI_LOCK_SHA256=$PARALLEL_CLI_LOCK_SHA256" \
+    "${tools[@]}" \
     "--build-context=npm=$here/../npm" -; then
   echo "build: the base $base did not build from $clone at $head" >&2
   exit 1
@@ -256,15 +272,50 @@ smoke_image() { # <image> <what the uid tag names then>
 }
 
 stamp=$(date -u +%y%m%d-%H%M)
+# The kit of the installed release: the folder the pack laid beside the
+# component (console/xtask/src/pack.rs), handed as a context of its own. Its
+# hash is read from the release's vetted ENTRY (console sandbox kit-hash),
+# never from the folder the build is about to check: the image is then held to
+# the release, not to itself. An entry naming a kit whose folder holds none,
+# or naming none with a folder standing, is a refusal, save where the home
+# holds no component at all: an image with no component to run asks no kit,
+# the way the update leaves the adapter out (console/ops/src/update/host.rs).
+# A release of no kit gets an empty context and hash.
+kit_dir=${TEHAS_HOME:-$HOME/tehas}/libexec/adapter/kit
+kit_left=""
+if ! kit_hash=$("$console" sandbox kit-hash); then
+  echo "sandbox: the release's vetted entry does not answer for its kit" >&2
+  exit 1
+fi
+if [ -f "$kit_dir/kit.json" ]; then
+  if [ -z "$kit_hash" ]; then
+    echo "sandbox: the release names no kit and the folder holds one" >&2
+    exit 1
+  fi
+elif [ -n "$kit_hash" ]; then
+  if [ -f "${TEHAS_HOME:-$HOME/tehas}/libexec/adapter/adapter.wasm" ]; then
+    echo "sandbox: the release names a kit and the folder holds none" >&2
+    exit 1
+  fi
+  echo "sandbox: no component stands under the home, so the image is built without a kit"
+  kit_hash=
+fi
+if [ -z "$kit_hash" ] && [ ! -f "$kit_dir/kit.json" ]; then
+  echo "sandbox: the image gets no kit, so it has no gh: a cycle in it cannot open a pull request"
+  kit_left=$(mktemp -d)
+  kit_dir=$kit_left
+fi
 # The copy docker is handed, written from the tracked file just before the build
 # so the two cannot drift. Only once it stands does the name belong to this run:
 # the trap takes back what this run put there and nothing that stood before it.
 "$console" sandbox stage "$here" || exit 1
-trap 'rm -f -- "$uid_recipe"' EXIT HUP INT TERM
+trap 'rm -f -- "$uid_recipe"; rm -rf -- "${kit_left:-}"' EXIT HUP INT TERM
 docker build \
   --build-arg PI_RUKAS_IMAGE="$base" \
   --build-arg PI_RUKAS_COMMIT="$head" \
   --build-arg TEHAS_UID="$uid" \
+  --build-arg KIT_SHA256="$kit_hash" \
+  --build-context kit="$kit_dir" \
   --build-arg SHELLCHECK_VERSION="$SHELLCHECK_VERSION" \
   --build-arg SHELLCHECK_SHA256="$SHELLCHECK_SHA256" \
   --build-arg JQ_VERSION="$JQ_VERSION" \

@@ -1,47 +1,50 @@
 //! The laws of the upstream mint path (#4421 G2b): with
-//! `TEHAS_ADAPTER_UPSTREAM` naming an upstream, `github-token --cycle`
-//! and `--session` mint through the mint port the host serves, the no
+//! `TEHAS_ADAPTER_UPSTREAM` naming an upstream, `adapter-token --cycle`
+//! and `--session` mint through the credential port the host serves,
+//! held to the project and its id (tehas-app/tehas-factory#5638), the no
 //! flag ask answers with the cycle's mint through the same port and
 //! never more than its table, the App is asked nothing and reads no
-//! key, the asks the App mints alone (--access, --release, --login and
-//! --check) refuse with a named reason, and a refusal keeps the token
+//! key, the asks the App answers alone (--read and --check)
+//! refuse with a named reason, and a refusal keeps the token
 //! of its own path in place, keeps no secret in any line, and is not
 //! asked again inside its minute. Without the setting every ask
 //! answers as it did before the port existed.
 //!
 //! The host stands in for the adapter: the five sockets bound in a
-//! directory of their own, each answered by `serve::answer_with` with a
-//! `Minter` of the law's. The frame the mint port saw is what the law
-//! reads: the choice of the cycle's two tables, the bound it carried,
-//! and the addresses resolved for it. A fake GitHub beside every law
+//! directory of their own, each answered by `serve::answer_credentials`
+//! with a credential host of the law's, and asked by the real credential
+//! client. The call the port saw is what the law reads: the scope it
+//! asked, which the read-only setting alone chooses, and the addresses
+//! resolved for it. A fake GitHub beside every law
 //! counts what the App path would have asked: with an upstream named it
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, env_lookup, give_gh_the_app, give_session_tokens, kept_direct, law_resolve,
-    main, no_route, refused_line, release_token, session_token_env, set_law_resolver, time, token,
-    token_env, Caller, Narrowing, UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    clear_law_resolver, credential, env_lookup, give_gh_the_app, host_whole_token, kept_direct,
+    law_resolve, main, no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing,
+    UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
-use super::{app_of, fake, Fake, API, INSTALLED, MINTED, SLUG};
+use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tehas_adapter_api::caller::end_of;
+use tehas_adapter_api::credential::{self as cred, Args, CredentialHost, Method};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::frame::{self, Frame, Kind as FrameKind};
-use tehas_adapter_api::http::wire::{Cause, Fault, Keys, Stamp};
+use tehas_adapter_api::http::wire::{Cause, Fault, Keys};
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::mint::Minter;
 use tehas_adapter_api::{serve, sockets};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{At, Outcome, Passing, Secret, Sent, Token};
+use tehas_ports::{At, Minted, Outcome, Passing, ProjectId, ProjectName, Secret, Sent, Token};
 
 /// A token no law's line, record or file may ever carry but the kept one.
 const PLANTED: &str = "ghs_planted_upstream_4421g2b";
@@ -71,13 +74,13 @@ fn env_names() -> [&'static str; 13] {
     [
         "TEHAS_HOME",
         "TEHAS_REPO",
-        "TEHAS_GITHUB_APP_ID",
-        "TEHAS_GITHUB_APP_KEY",
+        "TEHAS_ADAPTER_APP_ID",
+        "TEHAS_ADAPTER_APP_KEY",
         "TEHAS_ADAPTER_UPSTREAM",
         "TEHAS_ADAPTER_SOCK_DIR",
         "TEHAS_READ_ONLY",
         "TEHAS_RELEASE_REPO",
-        "TEHAS_GITHUB_RENEW_EVERY",
+        "TEHAS_ADAPTER_RENEW_EVERY",
         "TEHAS_TEST_FEATURES",
         "GH_TOKEN",
         "TEHAS_GH_TOKEN",
@@ -94,7 +97,7 @@ impl Env {
     fn upstream(home: &TestDir, sock: &std::path::Path) -> Env {
         Env::base(home);
         let app = app_of(home);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
         std::env::set_var("TEHAS_ADAPTER_UPSTREAM", UPSTREAM);
         std::env::set_var("TEHAS_ADAPTER_SOCK_DIR", sock);
         set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
@@ -111,8 +114,8 @@ impl Env {
         clear_env();
         std::env::set_var("TEHAS_HOME", home.path());
         std::env::set_var("TEHAS_REPO", "acme/widget");
-        std::env::set_var("TEHAS_GITHUB_APP_ID", "77");
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", home.join("no-such-key.pem"));
+        std::env::set_var("TEHAS_ADAPTER_APP_ID", "77");
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", home.join("no-such-key.pem"));
     }
 }
 
@@ -133,7 +136,7 @@ fn clear_env() {
 #[derive(Clone)]
 struct Asked {
     read_only: bool,
-    bound: Option<Vec<(String, String)>>,
+    scope: Option<tehas_ports::Scope>,
     resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
@@ -142,6 +145,10 @@ struct Asked {
 #[derive(Clone)]
 enum Reply {
     Yes(String, i64),
+    /// The planted token for an hour, answered for this project and id,
+    /// of this scope where one is given, else of the scope asked: the
+    /// answer of a host that mints for what it was not asked.
+    For(&'static str, &'static str, Option<tehas_ports::Scope>),
     No(Fault),
 }
 
@@ -159,12 +166,35 @@ impl Rig {
     }
 }
 
-impl Minter for Rig {
-    fn cycle(&self, read_only: bool, stamp: &Stamp, _until: Option<i64>) -> Result<Token, Fault> {
+/// The project every mint of the rig is answered for unless the law
+/// plants another, and its id: the instance's `TEHAS_REPO`, and the id a
+/// law that records a pin records.
+const RIG_PROJECT: &str = "acme/widget";
+const RIG_ID: &str = "123456";
+
+/// The rig answers the credential port's mint, the one call the upstream
+/// road asks of the host (tehas-app/tehas-factory#5638): the scope asked,
+/// the addresses the stamp resolved, and an end that names the project
+/// and its id, as the host's desk names them. A fault of the upstream
+/// rides the end with its cause, as the desk's own does.
+impl CredentialHost for Rig {
+    fn credential(
+        &self,
+        _socket: sockets::Socket,
+        method: Method,
+        args: &Args,
+        _for_project: Option<&str>,
+        _at: Option<At>,
+        desk: &Desk,
+    ) -> Result<Item, Outcome> {
+        if method != Method::Mint {
+            return Err(Outcome::Refused(tehas_ports::Refusal::Unsupported));
+        }
+        let scope = args.scope;
         self.asked.lock().unwrap().push(Asked {
-            read_only,
-            bound: stamp.bound.clone(),
-            resolved: stamp.resolved.clone(),
+            read_only: scope == Some(tehas_ports::Scope::Read),
+            scope,
+            resolved: desk.stamp().resolved,
         });
         let reply = self
             .replies
@@ -173,8 +203,29 @@ impl Minter for Rig {
             .pop_front()
             .unwrap_or(Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed)));
         match reply {
-            Reply::Yes(secret, until) => Ok(Token::new(Secret::new(secret), At::new(until))),
-            Reply::No(fault) => Err(fault),
+            Reply::Yes(secret, until) => cred::end_mint(&Minted::new(
+                Token::new(Secret::new(secret), At::new(until)),
+                scope.unwrap_or(tehas_ports::Scope::Unknown),
+                ProjectName::new(RIG_PROJECT),
+                ProjectId::new(RIG_ID),
+            ))
+            .ok_or(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
+            Reply::For(project, id, answered) => cred::end_mint(&Minted::new(
+                Token::new(
+                    Secret::new(PLANTED.to_string()),
+                    At::new(time::now() + 3600),
+                ),
+                answered.or(scope).unwrap_or(tehas_ports::Scope::Unknown),
+                ProjectName::new(project),
+                ProjectId::new(id),
+            ))
+            .ok_or(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
+            Reply::No(fault) => {
+                if let Fault::Upstream(_, cause) = &fault {
+                    desk.clone().failed(*cause);
+                }
+                Err(cred::outcome(fault))
+            }
         }
     }
 }
@@ -231,7 +282,14 @@ fn host(rig: Arc<Rig>) -> SockDir {
                     let world = World::same_item();
                     let site = FakeSite::new(&world);
                     let desk = Desk::new(Duration::from_secs(540));
-                    serve::answer_with(stream, socket, &site, &desk, Some(rig.as_ref()));
+                    serve::answer_credentials(
+                        stream,
+                        socket,
+                        &site,
+                        &desk,
+                        None,
+                        Some(rig.as_ref()),
+                    );
                 });
             }
         });
@@ -257,28 +315,12 @@ fn rig_with(replies: Vec<Reply>) -> (Arc<Rig>, SockDir) {
 fn law<T>(routes: &[(&str, u16, &str)], run: impl FnOnce(&Fake) -> T) -> T {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
     let f = fake(routes);
-    std::env::set_var("TEHAS_GITHUB_API", &f.url);
+    std::env::set_var("TEHAS_ADAPTER_API", &f.url);
     run(&f)
 }
 
 fn yes() -> Reply {
     Reply::Yes(PLANTED.to_string(), time::now() + 3600)
-}
-
-fn table(read_only: bool) -> Vec<(String, String)> {
-    Caller::Cycle
-        .permissions(read_only)
-        .iter()
-        .map(|(name, level)| (name.to_string(), level.to_string()))
-        .collect()
-}
-
-fn writer_table(read_only: bool) -> Vec<(String, String)> {
-    Caller::Writer
-        .permissions(read_only)
-        .iter()
-        .map(|(name, level)| (name.to_string(), level.to_string()))
-        .collect()
 }
 
 /// One `main` run in a child of this test binary, so its standard error
@@ -342,6 +384,9 @@ impl Keys for Planted {
                 .windows(PLANTED.len())
                 .any(|w| w == PLANTED.as_bytes())
     }
+    fn longest_secret(&self) -> usize {
+        PLANTED.len()
+    }
 }
 
 /// A host that answers the mint frame by hand, ending every call with
@@ -398,16 +443,16 @@ fn hostile_host(cause: &str) -> SockDir {
 fn the_cycle_token_is_minted_through_the_port_and_the_app_is_asked_nothing() {
     let d = law_dir("cycle-mint");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(main(&words(&["--cycle"])), 0);
         let asked = rig.ask();
         assert_eq!(asked.len(), 1, "one mint frame");
         assert!(!asked[0].read_only);
         assert_eq!(
-            asked[0].bound.clone().unwrap(),
-            table(false),
-            "the frame carried the cycle's writable bound"
+            asked[0].scope,
+            Some(tehas_ports::Scope::Session),
+            "the call asked the session's scope, the cycle's writable table"
         );
         assert_eq!(
             asked[0].resolved,
@@ -417,7 +462,7 @@ fn the_cycle_token_is_minted_through_the_port_and_the_app_is_asked_nothing() {
             )],
             "the frame resolved the upstream's name"
         );
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App path asked GitHub"
@@ -451,11 +496,23 @@ fn the_session_token_is_minted_through_the_port_too() {
     assert!(!kept_dir(&d, TokenDir::Cycle).join("token").exists());
 }
 
-/// (b) One permissions source: the bound the frame carries is the one
-/// `Narrowing::body` builds its mint body from, on the cycle's tables,
-/// and the `read_only` ask alone decides which table it is.
+/// The permissions table a scope answers with, sorted: the one table
+/// mint bodies build from.
+fn table(scope: tehas_ports::Scope, read_only: bool) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = tehas_adapter_api::stamp::permissions(scope, read_only)
+        .iter()
+        .map(|(name, level)| (name.to_string(), level.to_string()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// (b) One permissions source: the frame carries the cycle's scope word,
+/// and every narrowing the command can still take builds its mint body
+/// from the one table its scope names; the `read_only` ask alone decides
+/// which table that is.
 #[test]
-fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
+fn the_frame_scope_names_the_body_table_and_the_read_only_ask_alone_decides_it() {
     for read_only in [false, true] {
         let d = law_dir(&format!("bound-{read_only}"));
         let (rig, sock) = rig_with(vec![yes()]);
@@ -468,21 +525,34 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
             let asked = rig.ask();
             assert_eq!(asked.len(), 1);
             assert_eq!(asked[0].read_only, read_only);
-            let body = Narrowing::of("acme/widget", Caller::Cycle, read_only)
-                .unwrap()
-                .body();
-            let json: Value = serde_json::from_str(&body).unwrap();
-            let mut from_body: Vec<(String, String)> = json["permissions"]
+            let scope = asked[0].scope.expect("a scope word");
+            let want = if read_only {
+                tehas_ports::Scope::Read
+            } else {
+                tehas_ports::Scope::Session
+            };
+            assert_eq!(scope, want, "read_only: {read_only}");
+            // The cycle's own mint is the port's; the narrowing the
+            // session asks builds its body from the one table its scope
+            // names, at the read-only setting too.
+            let json: Value = serde_json::from_str(
+                &Narrowing::of("acme/widget", tehas_ports::Scope::Session, read_only)
+                    .unwrap()
+                    .body(),
+            )
+            .unwrap();
+            let mut body: Vec<(String, String)> = json["permissions"]
                 .as_object()
                 .unwrap()
                 .iter()
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
                 .collect();
-            let mut from_frame = asked[0].bound.clone().expect("a bound");
-            from_body.sort();
-            from_frame.sort();
-            assert_eq!(from_frame, from_body, "read_only: {read_only}");
-            assert_eq!(asked[0].bound.clone().unwrap(), table(read_only));
+            body.sort();
+            assert_eq!(
+                table(tehas_ports::Scope::Session, read_only),
+                body,
+                "read_only: {read_only}"
+            );
         });
         if read_only {
             assert!(kept_dir(&d, TokenDir::Cycle).join(READ_ONLY_MARK).exists());
@@ -498,18 +568,15 @@ fn the_frame_carries_the_body_bound_and_the_read_only_ask_alone_decides_it() {
 #[test]
 fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [
-        &["--access"][..],
-        &["--release"][..],
-        &["--login"][..],
+        &["--read"][..],
         &["--check"][..],
+        &["--release"][..],
         &["--cycle", "--check"][..],
         &["--session", "--check"][..],
-        &["--cycle", "--login"][..],
-        &["--session", "--login"][..],
     ] {
         let d = law_dir("no-route");
         let (rig, sock) = rig_with(vec![yes()]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             assert_eq!(main(&words(given)), 78, "{given:?}");
             assert!(rig.ask().is_empty(), "{given:?}: the mint was asked");
@@ -523,7 +590,7 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
             );
         });
     }
-    assert_eq!(no_route("--access"), 78);
+    assert_eq!(no_route("--read"), 78);
 }
 
 /// The no flag ask is answered, not refused, with an upstream named:
@@ -533,14 +600,14 @@ fn the_app_only_asks_have_no_route_and_ask_nothing() {
 fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
     let d = law_dir("noflag-mint");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(main(&words(&[])), 0, "the no flag ask refused");
         let asked = rig.ask();
         assert_eq!(asked.len(), 1, "one mint frame");
         assert!(!asked[0].read_only);
-        assert_eq!(asked[0].bound.clone().unwrap(), table(false));
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Session));
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App path asked GitHub"
@@ -569,13 +636,14 @@ fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
 fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
     let d = law_dir("setup-kept-app");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         // The App era's keeps: the cycle's token unmarked, the App's own
         // token beside its login and installation. Every one of them
         // could answer a path that fell back: none may.
         let cycle = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&cycle).unwrap();
+        fs::write(cycle.join("user"), "acme-factory[bot]\n").unwrap();
         fs::write(cycle.join("token"), "ghs_kept_app_token\n").unwrap();
         fs::write(
             cycle.join("token.expires"),
@@ -584,6 +652,7 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
         .unwrap();
         let app = kept_dir(&d, TokenDir::App);
         fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("user"), "acme-factory[bot]\n").unwrap();
         fs::write(app.join("token"), "ghs_app_kept\n").unwrap();
         fs::write(
             app.join("token.expires"),
@@ -600,7 +669,7 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
         assert_eq!(main(&words(&[])), 0, "the no flag ask refused");
         assert_eq!(token_env(), Ok(PLANTED.to_string()), "the pin's token");
         assert_eq!(rig.ask().len(), 1, "the upstream mint was not asked once");
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
             "the App path asked GitHub"
@@ -614,16 +683,15 @@ fn a_kept_app_beside_an_upstream_is_never_asked_by_the_setup_path() {
     });
 }
 
-/// The no flag ask never yields more than the cycle's table: the frame
-/// carries the cycle's own pairs, writable or read only as the instance
-/// is, and never the Writer's; and the library entry for the host's own
-/// token asks the very same one mint.
+/// The no flag ask never yields more than the cycle's scope: the frame
+/// carries the cycle's own word, and never the host's own; and the
+/// library entry for the host's own token asks the very same one mint.
 #[test]
-fn the_no_flag_ask_never_yields_more_than_the_cycle_table() {
+fn the_no_flag_ask_never_yields_more_than_the_cycle_scope() {
     for read_only in [false, true] {
         let d = law_dir(&format!("noflag-table-{read_only}"));
         let (rig, sock) = rig_with(vec![yes()]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             if read_only {
                 std::env::set_var("TEHAS_READ_ONLY", "1");
@@ -632,19 +700,24 @@ fn the_no_flag_ask_never_yields_more_than_the_cycle_table() {
             let asked = rig.ask();
             assert_eq!(asked.len(), 1, "{read_only}");
             assert_eq!(asked[0].read_only, read_only);
+            let want = if read_only {
+                tehas_ports::Scope::Read
+            } else {
+                tehas_ports::Scope::Session
+            };
             assert_eq!(
-                asked[0].bound.clone().unwrap(),
-                table(read_only),
-                "the no flag ask carried another bound (read only: {read_only})"
+                asked[0].scope,
+                Some(want),
+                "the no flag ask carried another scope (read only: {read_only})"
             );
             assert_ne!(
-                asked[0].bound.clone().unwrap(),
-                writer_table(read_only),
-                "the no flag ask carried the Writer table"
+                asked[0].scope,
+                Some(tehas_ports::Scope::Full),
+                "the no flag ask carried the host's own scope"
             );
             assert_eq!(token_env(), Ok(PLANTED.to_string()), "token_env");
             assert_eq!(rig.ask().len(), 1, "token_env asked a second mint");
-            assert_eq!(f.count(MINTED.0), 0);
+            assert_eq!(f.count(MINTED_WITH_ID.0), 0);
             assert!(f.hits.lock().unwrap().is_empty());
         });
         let kept = kept_dir(&d, TokenDir::Cycle);
@@ -666,7 +739,7 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
         Sent::No,
         Cause::MintFailed,
     ))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, _out, err) = ask_in_child(&[]);
         assert_eq!(rc, 1);
@@ -683,7 +756,7 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
 
 /// The refusal line of an ask with no route names the thing asked under
 /// the shared `tehas:` prefix, never the asking command: a command
-/// other than `github-token` prints its own words beside it. Each ask
+/// other than `adapter-token` prints its own words beside it. Each ask
 /// is worded for what it does: a mint says the App mints it alone, the
 /// check asks the App alone, for it mints nothing, and the login, which
 /// reads the App's own name and mints nothing, says the App answers it
@@ -692,17 +765,17 @@ fn the_no_flag_ask_names_the_cycle_token_when_the_mint_refuses() {
 fn the_no_route_line_names_the_ask_not_the_command() {
     let d = law_dir("no-route-prefix");
     let (_rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        let (rc, _out, err) = ask_in_child(&["--access"]);
+        let (rc, _out, err) = ask_in_child(&["--read"]);
         assert_eq!(rc, 78);
         let err = String::from_utf8_lossy(&err);
         assert!(
-            err.starts_with("tehas: --access has no route through an upstream"),
+            err.starts_with("tehas: --read has no route through an upstream"),
             "{err}"
         );
-        assert!(err.contains("the GitHub App mints it alone"), "{err}");
-        assert!(!err.contains("github-token"), "{err}");
+        assert!(err.contains("the adapter's app mints it alone"), "{err}");
+        assert!(!err.contains("adapter-token"), "{err}");
         assert!(f.hits.lock().unwrap().is_empty());
     });
     let d = law_dir("no-route-check");
@@ -714,7 +787,7 @@ fn the_no_route_line_names_the_ask_not_the_command() {
         let err = String::from_utf8_lossy(&err);
         assert!(
             err.contains(
-                "tehas: --check has no route through an upstream: it asks the GitHub App alone"
+                "tehas: --check has no route through an upstream: it asks the adapter's app alone"
             ),
             "{err}"
         );
@@ -723,45 +796,56 @@ fn the_no_route_line_names_the_ask_not_the_command() {
             "--check mints nothing: {err}"
         );
     });
-    let d = law_dir("no-route-login");
+    // A leaving flag answers before the path is read: a one-line
+    // what-to-use and 64, on the upstream path and the direct one alike.
+    let d = law_dir("leaving-login");
     let (_rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, _out, err) = ask_in_child(&["--login"]);
+        assert_eq!(rc, 64);
+        let err = String::from_utf8_lossy(&err);
+        assert!(
+            err.contains("--login goes out") && err.contains("--check prints the account"),
+            "{err}"
+        );
+    });
+    let d = law_dir("no-route-release");
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        // --release is a token word again (#5622): with an industry named
+        // it has no route, because the gateway mints its own repository
+        // alone; it is not a leaving flag and answers no 64.
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, _out, err) = ask_in_child(&["--release"]);
         assert_eq!(rc, 78);
         let err = String::from_utf8_lossy(&err);
         assert!(
-            err.contains(
-                "tehas: --login has no route through an upstream: the GitHub App answers it alone"
-            ),
+            err.starts_with("tehas: --release has no route through an upstream"),
             "{err}"
-        );
-        assert!(
-            !err.contains("mints it alone"),
-            "--login reads the App's login and mints nothing: {err}"
         );
     });
 }
 
 /// The library entries answer with the cycle's mint on the upstream
 /// path: `token_env` keeps it in the cycle's directory, with the App
-/// asked nothing and the frame carrying only the cycle's table.
+/// asked nothing and the frame carrying only the cycle's scope word.
 #[test]
 fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
     let d = law_dir("lib-token-env");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(token_env(), Ok(PLANTED.to_string()));
         let asked = rig.ask();
         assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].bound.clone().unwrap(), table(false));
+        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Session));
         assert_ne!(
-            asked[0].bound.clone().unwrap(),
-            writer_table(false),
-            "token_env minted on the Writer table"
+            asked[0].scope,
+            Some(tehas_ports::Scope::Full),
+            "token_env minted on the host's own scope"
         );
-        assert_eq!(f.count(MINTED.0), 0);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
     });
     let kept = kept_dir(&d, TokenDir::Cycle);
@@ -777,7 +861,7 @@ fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
 fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
     let d = law_dir("lib-give-gh");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(give_gh_the_app(), Ok(()));
         assert_eq!(std::env::var("GH_TOKEN").ok().as_deref(), Some(PLANTED));
@@ -786,7 +870,7 @@ fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
             Some(PLANTED)
         );
         assert_eq!(rig.ask().len(), 1);
-        assert_eq!(f.count(MINTED.0), 0);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
         // A token of the person's own stands untouched: nothing is asked.
         std::env::set_var("GH_TOKEN", "ghs_of_the_person");
@@ -797,77 +881,6 @@ fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
         );
         assert_eq!(rig.ask().len(), 1, "a mint was asked over a held token");
     });
-}
-
-/// `session_token_env` mints through the rig once on the upstream path
-/// even with no App ID and no key at all, into the session's directory;
-/// the direct path keeps minting from the App as it did.
-#[test]
-fn session_token_env_mints_through_the_rig_without_the_app_id() {
-    let d = law_dir("lib-session-up");
-    let (rig, sock) = rig_with(vec![Reply::Yes(
-        "ghs_session_mint".to_string(),
-        time::now() + 3600,
-    )]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::upstream(&d, &sock_of(&sock));
-        std::env::remove_var("TEHAS_GITHUB_APP_ID");
-        std::env::remove_var("TEHAS_GITHUB_APP_KEY");
-        assert_eq!(session_token_env(), Ok("ghs_session_mint".to_string()));
-        assert_eq!(rig.ask().len(), 1, "the session mint was asked twice");
-        assert_eq!(f.count(MINTED.0), 0);
-        assert!(f.hits.lock().unwrap().is_empty());
-    });
-    let kept = kept_dir(&d, TokenDir::Session);
-    assert_eq!(
-        fs::read_to_string(kept.join("token")).unwrap().trim(),
-        "ghs_session_mint"
-    );
-    assert!(kept.join(UPSTREAM_MARK).exists());
-    // Direct, the same entry mints from the App as before.
-    let d = law_dir("lib-session-down");
-    let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::direct(&d);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
-        assert_eq!(session_token_env(), Ok("ghs_new".to_string()));
-        assert_eq!(f.count(MINTED.0), 1);
-    });
-}
-
-/// `release_token` is an App ask: with an upstream named it gives None
-/// and GitHub is asked nothing at all; direct, it mints its own read.
-#[test]
-fn release_token_gives_nothing_and_asks_github_nothing_with_an_upstream() {
-    let d = law_dir("lib-release-up");
-    let (_rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::upstream(&d, &sock_of(&sock));
-        std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
-        assert_eq!(release_token(), None);
-        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
-    });
-    let d = law_dir("lib-release-down");
-    let app = app_of(&d);
-    law(
-        &[
-            SLUG,
-            INSTALLED,
-            MINTED,
-            (
-                "GET /repos/acme/releases/installation",
-                200,
-                r#"{"id":77,"account":{"login":"acme"}}"#,
-            ),
-        ],
-        |f| {
-            let _env = Env::direct(&d);
-            std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
-            std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
-            assert_eq!(release_token(), Some("ghs_new".to_string()));
-            assert_eq!(f.count(MINTED.0), 1);
-        },
-    );
 }
 
 /// A refused mint of the host's own token is the end of the ask: the App
@@ -881,12 +894,12 @@ fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
         Sent::No,
         Cause::MintFailed,
     ))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         assert_eq!(token_env().unwrap_err(), 1);
         assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
         assert_eq!(
-            f.count(MINTED.0),
+            f.count(MINTED_WITH_ID.0),
             0,
             "the App minted over a refused upstream ask"
         );
@@ -898,281 +911,34 @@ fn token_env_asks_the_app_nothing_when_its_mint_refuses() {
     });
 }
 
-/// The same for the session's entry: a refused mint is the end of the
-/// ask, and the App mints nothing into the session's directory.
+/// The host's git is answered with the cycle's mint through the port, the
+/// App asked nothing, and a refused mint is no answer.
 #[test]
-fn session_token_env_asks_the_app_nothing_when_its_mint_refuses() {
-    let d = law_dir("lib-nofall-session");
-    let (rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(
-        Sent::No,
-        Cause::MintFailed,
-    ))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::upstream(&d, &sock_of(&sock));
-        assert_eq!(session_token_env().unwrap_err(), 1);
-        assert_eq!(rig.ask().len(), 1, "the mint was asked twice");
-        assert_eq!(
-            f.count(MINTED.0),
-            0,
-            "the App minted over a refused upstream ask"
-        );
-        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
-        assert!(
-            !kept_dir(&d, TokenDir::Session).join("token").exists(),
-            "a session token stands"
-        );
-    });
-}
-
-/// `give_session_tokens` with an upstream named gives the container its
-/// own mint alone: the host's name comes down, the container's name
-/// holds the minted token, the rig saw one read-only ask on the cycle's
-/// table, the mint is kept in the session's directory under the
-/// upstream mark, and the App answered nothing at all.
-#[test]
-fn give_session_tokens_with_an_upstream_named_gives_the_container_its_mint_alone() {
-    let d = law_dir("give-upstream");
-    let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::upstream(&d, &sock_of(&sock));
-        std::env::set_var("TEHAS_READ_ONLY", "1");
-        std::env::set_var("GH_TOKEN", "ghs_of_the_host");
-        std::env::set_var(tehas_core::sandbox::CYCLE_TOKEN, "ghs_before");
-        assert_eq!(give_session_tokens("tehas dev"), Ok(()));
-        assert!(
-            std::env::var("GH_TOKEN").is_err(),
-            "the host's name kept a token on the upstream path"
-        );
-        assert_eq!(
-            std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
-                .ok()
-                .as_deref(),
-            Some(PLANTED),
-            "the container's name does not hold the minted token"
-        );
-        let asked = rig.ask();
-        assert_eq!(asked.len(), 1, "one mint frame");
-        assert!(asked[0].read_only, "the ask was not read only");
-        assert_eq!(
-            asked[0].bound.clone().unwrap(),
-            table(true),
-            "the frame did not carry the cycle's read-only bound"
-        );
-        assert_eq!(f.count(MINTED.0), 0, "the App mint was asked");
-        assert!(
-            f.hits.lock().unwrap().is_empty(),
-            "the App path asked GitHub"
-        );
-    });
-    let kept = kept_dir(&d, TokenDir::Session);
-    assert_eq!(
-        fs::read_to_string(kept.join("token")).unwrap().trim(),
-        PLANTED
-    );
-    assert!(kept.join(UPSTREAM_MARK).exists());
-}
-
-/// On a host that keeps the adapter host and names an upstream, core
-/// mints the session's token in the starting process, through the port:
-/// the container's name holds the minted token alone, no name of the
-/// App's own stands in the environment, the App answered nothing at all,
-/// and the mint is kept in the session's directory under the upstream
-/// mark (tehas-factory #4986).
-#[test]
-fn give_session_tokens_on_a_host_that_keeps_the_adapter_mints_through_the_port() {
-    let d = law_dir("give-served");
-    let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::upstream(&d, &sock_of(&sock));
-        // The adapter host stands for this home: the feature names it and
-        // its program is in the home's libexec, beside the socket
-        // directory the upstream law already gave.
-        std::env::set_var(tehas_core::features::TEST_VAR, "adapter");
-        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
-        fs::create_dir_all(d.join("libexec")).unwrap();
-        fs::write(d.join("libexec/tehas-adapter"), "").unwrap();
-        std::env::set_var("GH_TOKEN", "ghs_stale_app");
-        std::env::set_var(tehas_core::sandbox::CYCLE_TOKEN, "ghs_stale_cycle");
-        assert_eq!(give_session_tokens("tehas dev"), Ok(()));
-        assert!(
-            std::env::var("GH_TOKEN").is_err(),
-            "a name of the App's own stood in the environment"
-        );
-        assert_eq!(
-            std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
-                .ok()
-                .as_deref(),
-            Some(PLANTED),
-            "the container's name does not hold the minted token"
-        );
-        assert_eq!(rig.ask().len(), 1, "the session's mint was not asked once");
-        assert!(
-            f.hits.lock().unwrap().is_empty(),
-            "the App was asked on the host that keeps the adapter"
-        );
-    });
-    let kept = kept_dir(&d, TokenDir::Session);
-    assert_eq!(
-        fs::read_to_string(kept.join("token")).unwrap().trim(),
-        PLANTED,
-        "the minted token is not kept beside the mount the container reads"
-    );
-    assert!(kept.join(UPSTREAM_MARK).exists());
-}
-
-/// A refused session mint is the end of the give: status 1, no token
-/// under the container's name (a stale one planted before is gone), one
-/// line naming the session token and the cause the host gave, never a
-/// token, and the App asked nothing. Both the plain mint failure and a
-/// timeout end it the same way.
-#[test]
-fn give_session_tokens_with_a_refused_mint_keeps_nothing_and_names_the_cause() {
-    for (fault, cause) in [
-        (Fault::Upstream(Sent::No, Cause::MintFailed), "mint failed"),
-        (Fault::Timeout(Sent::Maybe), "timed out"),
-    ] {
-        let d = law_dir("give-refuse");
-        let (rig, sock) = rig_with(vec![Reply::No(fault)]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+fn git_s_credential_is_the_cycle_s_mint_and_a_refused_mint_is_no_answer() {
+    const ORIGIN: &str = "https://git.example.org";
+    const ASKED: &str = "protocol=https\nhost=git.example.org\n\n";
+    let refused = Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed));
+    for (n, (reply, answered)) in [(yes(), true), (refused, false)].into_iter().enumerate() {
+        let d = law_dir(&format!("git-credential-{n}"));
+        let (rig, sock) = rig_with(vec![reply]);
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
-            std::env::set_var("GH_TOKEN", "ghs_stale_app");
-            std::env::set_var(tehas_core::sandbox::CYCLE_TOKEN, "ghs_stale_cycle");
-            let (rc, out, err) = give_in_child();
-            assert_eq!(rc, 1, "{cause}");
-            assert_eq!(
-                child_out(&out),
-                vec!["rc=1 cycle=(none)".to_string()],
-                "{cause}: a stale token stood, or the child said more"
-            );
-            let err = String::from_utf8_lossy(&err);
-            assert!(
-                err.contains("the session token was not minted through the upstream"),
-                "{cause}: {err}"
-            );
-            assert!(err.contains(cause), "{cause}: {err}");
-            for secret in [PLANTED, "ghs_stale_app", "ghs_stale_cycle"] {
-                assert!(!err.contains(secret), "a line carries a token: {err}");
+            match credential(ASKED, ORIGIN, token_env) {
+                Ok(Some(said)) => assert!(answered && said.ends_with(PLANTED)),
+                other => assert!(!answered && other == Err(1), "{other:?}"),
             }
-            assert_eq!(rig.ask().len(), 1, "{cause}: the mint was asked twice");
-            assert!(
-                f.hits.lock().unwrap().is_empty(),
-                "{cause}: the App asked GitHub"
-            );
+            let asked = rig.ask();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Session));
+            assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
         });
     }
 }
 
-/// `give_session_tokens` on the direct path mints both tokens from the
-/// App: the command keeps the host's own token, minted with an empty
-/// ask, and the container's name holds the session's mint, its body the
-/// cycle's on the product repository; the rig is asked nothing.
-#[test]
-fn give_session_tokens_on_the_direct_path_mints_both_tokens_from_the_app() {
-    let d = law_dir("give-direct");
-    let app = app_of(&d);
-    let (rig, _sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::direct(&d);
-        std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
-        std::env::set_var("TEHAS_GITHUB_RENEW_EVERY", "3600");
-        assert_eq!(give_session_tokens("tehas plan"), Ok(()));
-        assert_eq!(
-            std::env::var("GH_TOKEN").ok().as_deref(),
-            Some("ghs_new"),
-            "the command's name does not hold the writer's mint"
-        );
-        assert_eq!(
-            std::env::var(tehas_core::sandbox::CYCLE_TOKEN)
-                .ok()
-                .as_deref(),
-            Some("ghs_new"),
-            "the container's name does not hold the session's mint"
-        );
-        let bodies = f.sent(MINTED.0);
-        assert_eq!(bodies.len(), 2, "one mint for each token");
-        assert_eq!(
-            bodies[0], "{}",
-            "the command's token was minted with an ask of its own: {}",
-            bodies[0]
-        );
-        assert_eq!(
-            bodies[1],
-            Narrowing::of("acme/widget", Caller::Cycle, false)
-                .unwrap()
-                .body(),
-            "the container's token was not minted on the cycle's body"
-        );
-        assert!(rig.ask().is_empty(), "the rig was asked on the direct path");
-    });
-    assert_eq!(
-        fs::read_to_string(kept_dir(&d, TokenDir::App).join("token"))
-            .unwrap()
-            .trim(),
-        "ghs_new"
-    );
-    assert_eq!(
-        fs::read_to_string(kept_dir(&d, TokenDir::Session).join("token"))
-            .unwrap()
-            .trim(),
-        "ghs_new"
-    );
-}
-
-/// A refused mint cools down for its minute across the give: a second
-/// `give_session_tokens` inside the minute refuses again without asking
-/// the rig a second time.
-#[test]
-fn give_session_tokens_asks_nothing_again_inside_the_refusal_minute() {
-    let d = law_dir("give-cooldown");
-    let (rig, sock) = rig_with(vec![Reply::No(Fault::Unavailable(Sent::No))]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
-        let _env = Env::upstream(&d, &sock_of(&sock));
-        assert_eq!(give_session_tokens("tehas dev").unwrap_err(), 1);
-        assert_eq!(rig.ask().len(), 1, "the first give did not ask");
-        assert_eq!(give_session_tokens("tehas dev").unwrap_err(), 1);
-        assert_eq!(rig.ask().len(), 1, "the second give asked the mint again");
-        assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
-    });
-}
-
-/// One `give_session_tokens` in a child of this test binary, so its
-/// standard error is the law's to read whole and the container's name
-/// is the child's to report gone. The parent's environment rides.
-fn give_in_child() -> (i32, Vec<u8>, Vec<u8>) {
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "github::tests::upstream_tests::the_child_gives_the_session_tokens",
-            "--nocapture",
-        ])
-        .env("TEHAS_GIVE_CHILD", "1")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the child runs");
-    (out.status.code().unwrap_or(-1), out.stdout, out.stderr)
-}
-
-#[test]
-fn the_child_gives_the_session_tokens() {
-    // Only the law above runs it with the marker; alone it is nothing.
-    if std::env::var("TEHAS_GIVE_CHILD").is_err() {
-        return;
-    }
-    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
-    let rc = match give_session_tokens("tehas dev") {
-        Ok(()) => 0,
-        Err(rc) => rc as i32,
-    };
-    let cycle =
-        std::env::var(tehas_core::sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
-    tehas_core::outln!("rc={rc} cycle={cycle}");
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-    std::process::exit(rc);
-}
-
 /// Without an upstream every ask answers as it did before the port
 /// existed: the App path mints each token into its own directory, the
-/// no flag ask with the empty body (#5118), and the check still checks.
+/// no flag ask with the empty body (#5118), and the check answers from
+/// the installation alone, minting nothing.
 #[test]
 fn the_direct_path_answers_every_ask_as_it_did() {
     let d = law_dir("direct-asks");
@@ -1180,39 +946,34 @@ fn the_direct_path_answers_every_ask_as_it_did() {
     law(
         &[
             SLUG,
-            INSTALLED,
-            MINTED,
             (
-                "GET /repos/acme/releases/installation",
+                "GET /repos/acme/widget/installation",
                 200,
-                r#"{"id":77,"account":{"login":"acme"}}"#,
+                r#"{"id":77,"account":{"login":"acme"},"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             ),
-            (
-                "GET /installation/repositories?per_page=100&page=1",
-                200,
-                r#"{"repositories":[{"full_name":"acme/widget","id":1}]}"#,
-            ),
+            MINTED_WITH_ID,
         ],
         |f| {
             let _env = Env::direct(&d);
-            std::env::set_var("TEHAS_GITHUB_APP_KEY", &app.key);
-            std::env::set_var("TEHAS_RELEASE_REPO", "acme/releases");
+            std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
             assert_eq!(main(&words(&[])), 0, "the no flag ask");
             assert_eq!(main(&words(&["--cycle"])), 0, "--cycle");
             assert_eq!(main(&words(&["--session"])), 0, "--session");
-            assert_eq!(main(&words(&["--access"])), 0, "--access");
-            assert_eq!(main(&words(&["--release"])), 0, "--release");
-            assert_eq!(main(&words(&["--login"])), 0, "--login");
+            assert_eq!(main(&words(&["--read"])), 0, "--read");
             assert_eq!(main(&words(&["--cycle", "--check"])), 0, "--check");
             // The no flag ask is the host's own: it asks nothing, and
             // takes what the installation holds (#5118).
             let first = f
-                .sent(MINTED.0)
+                .sent(MINTED_WITH_ID.0)
                 .first()
                 .expect("the first mint body")
                 .clone();
             assert_eq!(first, "{}", "the no flag ask minted with a body: {first}");
-            assert_eq!(f.count(MINTED.0), 5, "one mint per ask that makes one");
+            assert_eq!(
+                f.count(MINTED_WITH_ID.0),
+                4,
+                "one mint per ask that makes one"
+            );
             assert!(f.count("GET /app") >= 1, "the login was never read");
             // Each token stands in its own directory.
             for t in [
@@ -1220,10 +981,14 @@ fn the_direct_path_answers_every_ask_as_it_did() {
                 TokenDir::Cycle,
                 TokenDir::Session,
                 TokenDir::Access,
-                TokenDir::Release,
             ] {
                 assert!(kept_dir(&d, t).join("token").exists(), "{t:?}");
             }
+            // The check asked the installation and minted nothing.
+            assert!(
+                f.count("GET /repos/acme/widget/installation") >= 1,
+                "the check asked the installation"
+            );
         },
     );
 }
@@ -1236,15 +1001,15 @@ fn the_upstream_ask_needs_no_app_and_the_direct_ask_still_does() {
     let (rig, sock) = rig_with(vec![yes()]);
     law(&[], |_| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        std::env::remove_var("TEHAS_GITHUB_APP_ID");
-        std::env::remove_var("TEHAS_GITHUB_APP_KEY");
+        std::env::remove_var("TEHAS_ADAPTER_APP_ID");
+        std::env::remove_var("TEHAS_ADAPTER_APP_KEY");
         assert_eq!(main(&words(&["--cycle"])), 0);
         assert_eq!(rig.ask().len(), 1);
     });
     let d = law_dir("direct-noapp");
     law(&[], |_| {
         let _env = Env::direct(&d);
-        std::env::remove_var("TEHAS_GITHUB_APP_ID");
+        std::env::remove_var("TEHAS_ADAPTER_APP_ID");
         assert_eq!(main(&words(&["--cycle"])), 78);
     });
 }
@@ -1298,6 +1063,14 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
             "upstream could not reach the supplier",
         ),
         (Fault::Upstream(Sent::No, Cause::Other), "upstream error"),
+        (
+            Fault::Upstream(Sent::Maybe, Cause::NotInstalled),
+            "the app is not installed on this project",
+        ),
+        (
+            Fault::Upstream(Sent::Maybe, Cause::NotAllowed),
+            "the app is installed and may not do this",
+        ),
         // Ends with no cause at all: the fixed line of the outcome is
         // what the ask says, and the command prints that line whole.
         (Fault::TooLarge, "the site failed; it may have been sent"),
@@ -1309,11 +1082,14 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
     for (fault, cause) in cases {
         let d = law_dir("refusal");
         let (rig, sock) = rig_with(vec![Reply::No(fault)]);
-        law(&[SLUG, INSTALLED, MINTED], |f| {
+        law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
             let _env = Env::upstream(&d, &sock_of(&sock));
             // The cause rides the end in the host's own words.
             let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
-            assert_eq!(mint.ask(&sock_of(&sock), false).unwrap_err().1, cause);
+            assert_eq!(
+                mint.ask(&sock_of(&sock), &env_lookup, false).unwrap_err().1,
+                cause
+            );
             rig.asked.lock().unwrap().clear();
             rig.replies.lock().unwrap().clear();
             assert_eq!(main(&words(&["--cycle"])), 1, "{cause}");
@@ -1326,7 +1102,11 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
                 failed.trim().parse::<i64>().is_ok() && !failed.contains("ghs_"),
                 "{cause}: {failed}"
             );
-            assert_eq!(f.count(MINTED.0), 0, "{cause}: the App mint was asked");
+            assert_eq!(
+                f.count(MINTED_WITH_ID.0),
+                0,
+                "{cause}: the App mint was asked"
+            );
             // Inside the minute the next command asks nothing of the host.
             assert_eq!(main(&words(&["--cycle"])), 1, "{cause}");
             assert_eq!(rig.ask().len(), 1, "{cause}: asked again inside the minute");
@@ -1355,6 +1135,36 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
     }
 }
 
+/// The command a person runs says which of the two refusals of the App it
+/// met and what to do, and neither holds the next ask off for longer than
+/// the minute every refusal does. A cause that may pass asks nothing of
+/// the person.
+#[test]
+fn a_refusal_of_the_app_says_which_it_is_and_what_to_do() {
+    for (cause, end) in [
+        (
+            Cause::NotInstalled,
+            "upstream: the app is not installed on this project; install the upstream's app on the repository",
+        ),
+        (
+            Cause::NotAllowed,
+            "upstream: the app is installed and may not do this; accept the permissions the upstream's app asks for on the repository",
+        ),
+        (Cause::Busy, "upstream: upstream busy"),
+    ] {
+        let d = law_dir("refusal-mend");
+        let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::Maybe, cause))]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            let (rc, _out, err) = ask_in_child(&["--cycle"]);
+            assert_eq!(rc, 1, "{cause}");
+            let want = format!("tehas: the cycle token was not minted through the {end}");
+            let said = String::from_utf8_lossy(&err).to_string();
+            assert!(child_out(&err).contains(&want), "{cause}: {said}");
+        });
+    }
+}
+
 /// (e) An answer that carries nothing mints nothing: an empty token and
 /// an expiry that is not ahead are refusals, not tokens.
 #[test]
@@ -1379,6 +1189,162 @@ fn an_answer_carrying_no_token_or_no_expiry_keeps_nothing() {
             );
         });
     }
+}
+
+/// A store of the law's own in `home`'s libexec: `answer` is its whole
+/// script, as the state store a setup recorded the project with would
+/// stand there.
+fn plant_store(home: &TestDir, answer: &str) {
+    let lib = home.join("libexec");
+    fs::create_dir_all(&lib).unwrap();
+    let store = lib.join("store");
+    fs::write(&store, answer).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A store that answers `id` as the project's id on record.
+fn pin_store(id: &str) -> String {
+    format!(
+        "#!/bin/sh\ncase \"$*\" in *--show*) printf '{{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"{id}\"}}\\n' ;; esac\n"
+    )
+}
+
+/// One answer the upstream road must drop (tehas-app/tehas-factory#5638),
+/// asked through the command: it ends 1, keeps no token, no expiry and no
+/// mark, writes the refusal minute, says `why` on its refused line, and
+/// asks again nothing inside the minute.
+fn a_dropped_answer(name: &str, reply: Reply, pin: Option<&str>, why: &str) -> String {
+    let d = law_dir(name);
+    if let Some(pin) = pin {
+        plant_store(&d, &pin_store(pin));
+    }
+    let (rig, sock) = rig_with(vec![reply.clone(), reply]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, out, err) = ask_in_child(&["--cycle"]);
+        assert_eq!(rc, 1, "{why}");
+        assert!(child_out(&out).is_empty(), "{why}: a token was said");
+        let said = String::from_utf8_lossy(&err).to_string();
+        assert!(
+            child_out(&err).contains(&refused_line("cycle token", why)),
+            "{why}: {said}"
+        );
+        assert!(!said.contains(PLANTED), "{why}: the token was said");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        for name in ["token", "token.expires", UPSTREAM_MARK, READ_ONLY_MARK] {
+            assert!(!kept.join(name).exists(), "{why}: {name} stands");
+        }
+        let failed = fs::read_to_string(kept.join(FAILED_FILE)).expect("the minute is kept");
+        assert!(failed.trim().parse::<i64>().is_ok(), "{why}: {failed}");
+        assert_eq!(rig.ask().len(), 1, "{why}");
+        // Inside the minute nothing is asked again: it cooled down.
+        assert_eq!(main(&words(&["--cycle"])), 1, "{why}");
+        assert_eq!(rig.ask().len(), 1, "{why}: asked again inside the minute");
+        said
+    })
+}
+
+/// A host that answers a token of another scope than the one asked has
+/// its answer dropped: nothing is kept, and the minute is written.
+#[test]
+fn an_answer_of_another_scope_keeps_nothing() {
+    a_dropped_answer(
+        "other-scope",
+        Reply::For(RIG_PROJECT, RIG_ID, Some(tehas_ports::Scope::Full)),
+        None,
+        "its answer was a token of another scope",
+    );
+}
+
+/// A host that answers a token for another repository than `TEHAS_REPO`
+/// has its answer dropped; the same repository in other letters is the
+/// same repository, and is kept.
+#[test]
+fn an_answer_for_another_repository_keeps_nothing() {
+    a_dropped_answer(
+        "other-repo",
+        Reply::For("acme/other", RIG_ID, None),
+        None,
+        "its answer was a token for another repository than acme/widget",
+    );
+    let d = law_dir("repo-case");
+    let (_rig, sock) = rig_with(vec![Reply::For("Acme/Widget", RIG_ID, None)]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(main(&words(&["--cycle"])), 0, "the name in other letters");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            PLANTED
+        );
+    });
+}
+
+/// With a pin on record, a host that answers a token for another id has
+/// its answer dropped, and the line says the project was made again
+/// under its name; an answer for the id on record is kept.
+#[test]
+fn an_answer_for_another_id_than_the_one_on_record_keeps_nothing() {
+    let said = a_dropped_answer(
+        "other-id",
+        Reply::For(RIG_PROJECT, "999999", None),
+        Some(RIG_ID),
+        "its answer was not held to the project's id on record",
+    );
+    let made_again = crate::github::made_again_words("999999", RIG_ID);
+    assert!(
+        said.lines().any(|l| l == made_again),
+        "the made-again words: {said}"
+    );
+    let d = law_dir("same-id");
+    plant_store(&d, &pin_store(RIG_ID));
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(main(&words(&["--cycle"])), 0, "the id on record");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            PLANTED
+        );
+    });
+}
+
+/// A store that cannot answer the id on record is no answer for another
+/// project: the token is dropped and kept nowhere, the line names the
+/// record that could not be read and not another id, and no refusal
+/// minute holds the next ask off.
+#[test]
+fn a_store_that_cannot_answer_the_record_is_no_other_id_and_writes_no_minute() {
+    let d = law_dir("store-down");
+    // Exit 0 with no answer: the store's answer is garbled.
+    plant_store(&d, "#!/bin/sh\nexit 0\n");
+    let (rig, sock) = rig_with(vec![yes(), yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, out, err) = ask_in_child(&["--cycle"]);
+        assert_eq!(rc, 1);
+        assert!(child_out(&out).is_empty(), "a token was said");
+        let said = String::from_utf8_lossy(&err).to_string();
+        let want = refused_line(
+            "cycle token",
+            "the project's id on record could not be read: its answer is kept nowhere",
+        );
+        assert!(child_out(&err).contains(&want), "{said}");
+        assert!(
+            !said.contains("not held to the project's id on record")
+                && !said.contains("made again"),
+            "a store failure read as another id: {said}"
+        );
+        assert!(!said.contains(PLANTED), "the token was said");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        for name in ["token", "token.expires", UPSTREAM_MARK, FAILED_FILE] {
+            assert!(!kept.join(name).exists(), "{name} stands");
+        }
+        // No minute: the next ask is asked of the host at once.
+        assert_eq!(main(&words(&["--cycle"])), 1);
+        assert_eq!(rig.ask().len(), 2, "the next ask was held off");
+    });
 }
 
 /// GitHub sets an answer's expiry at its own clock plus one hour, so a
@@ -1427,7 +1393,7 @@ fn an_expiry_no_reader_could_keep_is_no_answer() {
             let _env = Env::upstream(&d, &sock_of(&sock));
             let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
             assert_eq!(
-                mint.ask(&sock_of(&sock), false).unwrap_err().1,
+                mint.ask(&sock_of(&sock), &env_lookup, false).unwrap_err().1,
                 "its answer held an expiry no reader could keep",
                 "{far}"
             );
@@ -1515,7 +1481,7 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
     // Upstream token kept, the instance turns direct: the App mints.
     let d = law_dir("cross-down");
     let (_rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         {
             let _env = Env::upstream(&d, &sock_of(&sock));
             assert_eq!(main(&words(&["--cycle"])), 0);
@@ -1523,12 +1489,13 @@ fn a_cached_token_of_the_other_path_is_never_handed_out() {
         assert!(kept_dir(&d, TokenDir::Cycle).join(UPSTREAM_MARK).exists());
         let _env = Env::direct(&d);
         let app = app_of(&d);
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         let kept = kept_dir(&d, TokenDir::Cycle);
-        let got = token(&app, &kept, &kept, &narrowing).expect("the App mints its own");
+        let got =
+            token(&app, &kept, &kept, &narrowing, None, d.path()).expect("the App mints its own");
         assert_ne!(got, PLANTED, "the upstream token was handed out");
         assert_eq!(got, "ghs_new");
-        assert_eq!(f.count(MINTED.0), 1);
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1);
         assert!(
             !kept.join(UPSTREAM_MARK).exists(),
             "the mark stands on a direct token"
@@ -1548,15 +1515,15 @@ fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
     // new token and the upstream reader hands nothing.
     let d = law_dir("direct-mark");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |_f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |_f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&kept).unwrap();
         fs::write(kept.join("token"), "ghs_upstream_cached").unwrap();
         fs::write(kept.join("token.expires"), (time::now() + 3600).to_string()).unwrap();
         fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
-        let got = token(&app, &kept, &kept, &narrowing).expect("the App mints");
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
+        let got = token(&app, &kept, &kept, &narrowing, None, d.path()).expect("the App mints");
         assert_eq!(got, "ghs_new");
         assert!(
             !kept.join(UPSTREAM_MARK).exists(),
@@ -1577,17 +1544,17 @@ fn the_direct_mint_takes_the_others_mark_down_before_its_token() {
     // is a failure, and no token is handed out beside a foreign mark.
     let d = law_dir("direct-mark-stuck");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |_f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |_f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::DirBuilder::new()
             .recursive(true)
             .create(kept.join(UPSTREAM_MARK))
             .unwrap();
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         assert_eq!(
-            token(&app, &kept, &kept, &narrowing),
-            None,
+            token(&app, &kept, &kept, &narrowing, None, d.path()),
+            Err(1),
             "a token was handed out beside a mark that would not go"
         );
         assert!(
@@ -1622,7 +1589,7 @@ fn the_lines_name_the_path_and_the_cause_and_never_the_token() {
         );
         // The next end refused: its words name the cause and no secret.
         let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
-        let err = mint.ask(&sock_of(&sock), false).unwrap_err().1;
+        let err = mint.ask(&sock_of(&sock), &env_lookup, false).unwrap_err().1;
         assert!(!watcher.secret_in(err.as_bytes()), "{err}");
     });
 }
@@ -1637,7 +1604,7 @@ fn the_captured_error_and_every_error_text_hold_no_secret() {
     // A good ask: the token on standard output, nothing secret on error.
     let d = law_dir("secret-good");
     let (rig, sock) = rig_with(vec![yes()]);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
         let (rc, out, err) = ask_in_child(&[]);
         assert_eq!(rc, 0);
@@ -2005,7 +1972,7 @@ fn a_cause_outside_the_host_vocabulary_prints_one_fixed_word() {
 fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
     let d = law_dir("direct-keep-fails");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&kept).unwrap();
@@ -2014,10 +1981,10 @@ fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
         // The renewal cannot move its first new file into place: a
         // directory stands at the name it writes.
         fs::create_dir(kept.join("token.new")).unwrap();
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         assert_eq!(
-            token(&app, &kept, &kept, &narrowing),
-            None,
+            token(&app, &kept, &kept, &narrowing, None, d.path()),
+            Err(1),
             "a token was handed out beside a failing keep"
         );
         assert!(
@@ -2033,7 +2000,11 @@ fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
             kept.join("token.expires").exists(),
             "the renewal took the expiry away"
         );
-        assert_eq!(f.count(MINTED.0), 1, "the App did not mint the renewal");
+        assert_eq!(
+            f.count(MINTED_WITH_ID.0),
+            1,
+            "the App did not mint the renewal"
+        );
     });
 }
 
@@ -2047,7 +2018,7 @@ fn a_failed_renewal_leaves_the_still_valid_direct_token_in_place() {
 fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
     let d = law_dir("direct-atomic");
     let app = app_of(&d);
-    law(&[SLUG, INSTALLED, MINTED], |_f| {
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |_f| {
         let _env = Env::direct(&d);
         let kept = kept_dir(&d, TokenDir::Cycle);
         fs::create_dir_all(&kept).unwrap();
@@ -2058,9 +2029,11 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
             .status()
             .unwrap();
         assert!(made.success(), "the pipe could not be made");
-        let narrowing = Narrowing::of("acme/widget", Caller::Cycle, false).unwrap();
+        let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
         let dir = kept.clone();
-        let renewal = std::thread::spawn(move || token(&app, &dir, &dir, &narrowing));
+        let pin_home = d.path().to_path_buf();
+        let renewal =
+            std::thread::spawn(move || token(&app, &dir, &dir, &narrowing, None, &pin_home));
         // The renewal reaches its first new file only past the point
         // where an old token could have been taken away: what the kept
         // token holds at that instant is what a reader would have seen.
@@ -2085,7 +2058,7 @@ fn a_good_direct_renewal_never_leaves_the_token_file_absent() {
             Some("ghs_direct_old"),
             "the kept token was absent at the instant between the two kept files"
         );
-        assert_eq!(got.as_deref(), Some("ghs_new"), "the renewal failed");
+        assert_eq!(got, Ok("ghs_new".to_string()), "the renewal failed");
         assert_eq!(
             fs::read_to_string(kept.join("token")).unwrap().trim(),
             "ghs_new",
@@ -2115,19 +2088,38 @@ struct SetupRun {
     /// The model endpoint of the run, on the fake's own port: the
     /// endpoint check of `files_in` asks it once.
     endpoint: String,
+    /// Where the App's child host of the direct path stands, for a run
+    /// whose `check_app` reads the bot's id over the credential port.
+    cred: Option<std::path::PathBuf>,
+    /// The short-named root the cred host's sockets live under, taken
+    /// from the file's own `SockDir`: a console socket under the law's
+    /// directory can grow past the hundred eight bytes a Unix socket
+    /// path holds when the test counter stands at four figures.
+    credroot: Option<SockDir>,
+    /// Whether the made App's setup code is spent: the child host then
+    /// refuses the conversion, as the port refuses a spent code.
+    spent: bool,
+    /// Whether the conversion ends having sent nothing: the child host
+    /// then answers the conversion as a host that could not be reached
+    /// and let nothing out, as the port ends a call with no address.
+    sent_no: bool,
+    /// Whether the read of the App's own account fails: the child host
+    /// then ends the `app` call as a site that failed, as the port ends
+    /// an unreachable host.
+    app_fail: bool,
 }
 
 impl SetupRun {
     fn new(name: &str) -> SetupRun {
         // The answering host, the socket directory known to the person's
         // commands through the file bootstrap.sh writes for them.
-        SetupRun::built(name, vec![yes()], true, true, MINTED)
+        SetupRun::built(name, vec![yes()], true, MINTED_WITH_ID)
     }
 
     /// A run whose instance names no socket directory anywhere, in the
     /// file or in the settings: no adapter host is known to this run.
     fn hostless(name: &str) -> SetupRun {
-        SetupRun::built(name, Vec::new(), false, true, MINTED)
+        SetupRun::built(name, Vec::new(), false, MINTED_WITH_ID)
     }
 
     /// The direct path, with the App kept: instance.env holds the four
@@ -2136,26 +2128,100 @@ impl SetupRun {
     /// answers the App's whole check, the mint with the write
     /// permissions `check_app` holds it to.
     fn direct(name: &str, mint: (&'static str, u16, &'static str)) -> SetupRun {
-        SetupRun::built(name, vec![yes()], true, true, mint)
+        let mut run = SetupRun::built(name, vec![yes()], true, mint);
+        // The bot's id rides the credential port now: the App's child
+        // host stands in libexec as install.sh leaves it, and the run's
+        // process serves its console socket with the bot's account (the
+        // law of `the_setup_run_child`). No gh answers this read.
+        // The sockets of this host stand under a short root, as the
+        // file's other socket hosts do: the child binds and the setup
+        // run connects, and both paths must stay under the socket's
+        // hundred eight bytes.
+        let credroot = SockDir::new("cred");
+        let cred = credroot.path.clone();
+        // The real child makes a directory of its own and takes it away
+        // when it ends: the stub does the same, one `c<n>` per start, so
+        // the handle that lets go of its child never removes the socket
+        // another child still serves.
+        let c = cred.display().to_string();
+        tehas_core::testing::write_exe(
+            run.d.join("libexec/tehas-adapter"),
+            format!(
+                "#!/bin/sh\nn=0\nif [ -f '{c}/count' ]; then n=$(cat '{c}/count'); fi\nn=$((n+1))\necho \"$n\" > '{c}/count'\necho \"ready {c}/c$n\"\ncat >/dev/null\n"
+            ),
+        )
+        .unwrap();
+        // The answered key is a real one: a run that goes on answers with
+        // it and then signs on the App's own road, as a host would.
+        let key = fs::read(app_of(&run.d).key).unwrap();
+        fs::write(run.d.join("scripted-key"), &key).unwrap();
+        run.cred = Some(cred);
+        run.credroot = Some(credroot);
+        run
+    }
+
+    /// The whole-way run: `--new-app` on a pasted code, the instance
+    /// keeping no App. The made App, the group question and the owner
+    /// read all answer from the child host of `direct`; `spent` spends
+    /// the setup code. The code stands in `code` for the run's standard
+    /// input.
+    fn new_app(name: &str, spent: bool) -> SetupRun {
+        let mut run = SetupRun::direct(name, MINTED_WRITE);
+        run.spent = spent;
+        fs::write(run.d.join("code"), "abc123\n").unwrap();
+        // The direct steps' commands, and a gh that would say its name
+        // on the record if any road spoke it.
+        tehas_core::testing::write_exe(
+            run.d.join("stubs/gh"),
+            "#!/bin/sh\necho \"gh $*\" >>\"$TEHAS_INSTANCE_DIR/stub-calls\"\nexit 0\n",
+        )
+        .unwrap();
+        fs::create_dir_all(run.d.join("tehas/bin")).unwrap();
+        tehas_core::testing::write_exe(run.d.join("tehas/bin/tehas"), "#!/bin/sh\nexit 0\n")
+            .unwrap();
+        // The labels' child is lent the run's pair, had from the home's
+        // own token command asked bare, as install.sh leaves it
+        // answering: the made run ends at the labels too, so the stub
+        // gives the one line of a token the road holds it to
+        // (tehas-app/tehas-factory#5237).
+        tehas_core::testing::write_exe(
+            run.d.join("tehas/bin/tehasbot"),
+            "#!/bin/sh\necho ghs_rig_token\n",
+        )
+        .unwrap();
+        fs::create_dir_all(run.d.join("tehas/work/.git")).unwrap();
+        run
+    }
+
+    /// The made path's arguments, run on the scripted world.
+    fn new_app_tail(&self) -> (i32, Vec<String>) {
+        let (rc, all, _) = self.child_tail(
+            " --upstream direct --force --new-app --app-owner acme --app-name widget-factory",
+            &[],
+        );
+        (rc, all)
     }
 
     /// A run with an install.sh beside libexec: the file is the law's
     /// stub, which runs the real `console ids record` as the install
     /// does, writes the record's status to `install-rcs` and goes on.
     /// Whether the real install.sh goes on after that status is the law
-    /// of console/tests/setup_first_install.rs, which runs it. No shim
-    /// stands before the first run: the install makes it, as the first
-    /// install does.
+    /// of console/tests/setup_first_install.rs, which runs it. The home's
+    /// adapter program stands, as a release install puts it: the record
+    /// asks the mint before it starts the program, so this one is never
+    /// started.
     fn install_stub(name: &str, replies: Vec<Reply>) -> SetupRun {
-        let run = SetupRun::built(name, replies, true, false, MINTED);
+        let run = SetupRun::built(name, replies, true, MINTED_WITH_ID);
+        tehas_core::testing::write_exe(
+            run.d.join("tehas/libexec/tehas-adapter"),
+            "#!/bin/sh\nexit 64\n",
+        )
+        .unwrap();
         let exe = std::env::current_exe().unwrap().display().to_string();
         tehas_core::testing::write_exe(
             run.d.join("install.sh"),
             format!(
                 "#!/bin/sh\n\
-                 mkdir -p \"$TEHAS_HOME/shim\"\n\
-                 printf '#!/bin/sh\\nexit 0\\n' > \"$TEHAS_HOME/shim/gh\"\n\
-                 chmod +x \"$TEHAS_HOME/shim/gh\"\n\
                  TEHAS_IDS_RECORD_CHILD=1 \"{exe}\" --exact github::tests::upstream_tests::the_ids_record_child --nocapture >/dev/null 2>&1\n\
                  echo $? >> \"$TEHAS_INSTANCE_DIR/install-rcs\"\n"
             ),
@@ -2168,7 +2234,6 @@ impl SetupRun {
         name: &str,
         replies: Vec<Reply>,
         has_sock: bool,
-        plant_shim: bool,
         mint: (&'static str, u16, &'static str),
     ) -> SetupRun {
         let d = law_dir(name);
@@ -2177,8 +2242,8 @@ impl SetupRun {
         fs::create_dir_all(d.join("lib")).unwrap();
         // The run's act_as_the_app sources the platform's own script.
         fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/github-app.sh"),
-            d.join("lib/github-app.sh"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/adapter-app.sh"),
+            d.join("lib/adapter-app.sh"),
         )
         .unwrap();
         let stubs = d.join("stubs");
@@ -2191,17 +2256,21 @@ impl SetupRun {
             "#!/bin/sh\necho \"STUB-SYSTEMCTL $*\" >> \"$TEHAS_INSTANCE_DIR/calls.log\"\nexit 0\n",
         )
         .unwrap();
-        // The factory's shim, which the optional install would have put:
-        // the run's gh clone and helper calls answer through it.
-        fs::create_dir_all(home.join("shim")).unwrap();
-        if plant_shim {
-            tehas_core::testing::write_exe(home.join("shim/gh"), "#!/bin/sh\nexit 0\n").unwrap();
-        }
+        // The product checkout is there already, as install.sh leaves it:
+        // the laws drive the pin and the ids, not the clone. The stub git
+        // answers no rev-parse, so the fast forward leaves the checkout
+        // before its fetch would ask the road.
+        fs::create_dir_all(home.join("work/.git")).unwrap();
         // The store of the home, as install.sh leaves it, so the pin's
-        // record is the run's own store call.
+        // record is the run's own store call. It answers the pin read with
+        // no record: these laws drive the ids and the App, not the pin, and
+        // a store that stands but pins nothing asks nothing of the run.
         fs::create_dir_all(home.join("libexec")).unwrap();
-        tehas_core::testing::write_exe(crate::store::program(&home), "#!/bin/sh\nexit 1\n")
-            .unwrap();
+        tehas_core::testing::write_exe(
+            crate::store::program(&home),
+            "#!/bin/sh\nif [ \"$1\" = project-pin ]; then echo '{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":null}'; exit 0; fi\nexit 1\n",
+        )
+        .unwrap();
         let made = ::store::call(
             &home,
             &[
@@ -2226,6 +2295,11 @@ impl SetupRun {
             INSTALLED,
             mint,
             (
+                "GET /app/installations",
+                200,
+                r#"[{"id":77,"account":{"login":"acme"}}]"#,
+            ),
+            (
                 "GET /installation/repositories?per_page=100&page=1",
                 200,
                 r#"{"repositories":[{"full_name":"acme/widget","id":123456}]}"#,
@@ -2244,7 +2318,7 @@ impl SetupRun {
                  PI_ENSEMBLE_SUBAGENT_PROVIDER=main\n\
                  TEHAS_HOME={home_s}\n\
                  TEHAS_WORK_REPO={home_s}/work\n\
-                 TEHAS_GITHUB_API={}\n\
+                 TEHAS_ADAPTER_API={}\n\
                  TEHAS_ADAPTER_UPSTREAM={UPSTREAM}\n\
                  TEHAS_ADAPTER_UPSTREAM_SPKI=\"{SETUP_PINS}\"\n\
                  TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt\n\
@@ -2277,6 +2351,11 @@ impl SetupRun {
             fake,
             _sock: sock,
             endpoint,
+            cred: None,
+            credroot: None,
+            spent: false,
+            sent_no: false,
+            app_fail: false,
         }
     }
 
@@ -2311,25 +2390,48 @@ impl SetupRun {
         .env(
             "PATH",
             format!("{}:/usr/bin:/bin", self.d.join("stubs").display()),
-        )
-        .env_remove("TEHAS_HOME")
-        .env_remove("TEHAS_REPO")
-        .env_remove("TEHAS_GITHUB_APP_ID")
-        .env_remove("TEHAS_GITHUB_APP_KEY")
-        .env_remove("TEHAS_ADAPTER_UPSTREAM")
-        .env_remove("TEHAS_ADAPTER_SOCK_DIR")
-        .env_remove("TEHAS_READ_ONLY")
-        .env_remove("TEHAS_RELEASE_REPO")
-        // The fake keeps the URL of GitHub for the child: were the
-        // run to enter the App, the ask would reach the fake and be
-        // counted, not leave for the real API.
-        .env("TEHAS_GITHUB_API", &self.fake.url)
-        .env_remove("TEHAS_BOT_LOGIN")
-        .env_remove("GH_TOKEN")
-        .env_remove("TEHAS_GH_TOKEN")
-        .env_remove("GH_HOST")
-        .env_remove("GH_CONFIG_DIR")
-        .stdin(std::process::Stdio::null());
+        );
+        if let Some(cred) = &self.cred {
+            // The direct run's App asks ride this child host's socket;
+            // each word it answers is recorded where the law reads it.
+            run.env("TEHAS_DIRECT_CRED", cred);
+            run.env("TEHAS_CRED_RECORD", self.d.join("cred-calls"));
+            run.env("TEHAS_SCRIPTED_KEY_FILE", self.d.join("scripted-key"));
+            if self.spent {
+                run.env("TEHAS_NEW_APP_SPENT", "1");
+            }
+            if self.sent_no {
+                run.env("TEHAS_NEW_APP_SENT_NO", "1");
+            }
+            if self.app_fail {
+                run.env("TEHAS_DIRECT_APP_FAIL", "1");
+            }
+        }
+        run.env_remove("TEHAS_HOME")
+            .env_remove("TEHAS_REPO")
+            .env_remove("TEHAS_ADAPTER_APP_ID")
+            .env_remove("TEHAS_ADAPTER_APP_KEY")
+            .env_remove("TEHAS_ADAPTER_UPSTREAM")
+            .env_remove("TEHAS_ADAPTER_SOCK_DIR")
+            .env_remove("TEHAS_READ_ONLY")
+            .env_remove("TEHAS_RELEASE_REPO")
+            // The fake keeps the URL of GitHub for the child: were the
+            // run to enter the App, the ask would reach the fake and be
+            // counted, not leave for the real API.
+            .env("TEHAS_ADAPTER_API", &self.fake.url)
+            .env_remove("TEHAS_BOT_LOGIN")
+            .env_remove("GH_TOKEN")
+            .env_remove("TEHAS_GH_TOKEN")
+            .env_remove("GH_HOST")
+            .env_remove("GH_CONFIG_DIR")
+            // The made path reads the pasted code from standard input; the
+            // other runs read nothing.
+            .stdin(match self.cred {
+                Some(_) if self.d.join("code").is_file() => {
+                    std::process::Stdio::from(fs::File::open(self.d.join("code")).unwrap())
+                }
+                _ => std::process::Stdio::null(),
+            });
         for (name, value) in extra {
             run.env(name, value);
         }
@@ -2367,9 +2469,145 @@ fn the_setup_run_child() {
         Err(_) => return,
     };
     set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    // The direct run's App asks ride the credential port: the law plants
+    // the adapter's program beside libexec and names the directory here,
+    // and this process stands the child's console socket, answering the
+    // App call with the bot's account the gh road used to echo.
+    if let Ok(dir) = std::env::var("TEHAS_DIRECT_CRED") {
+        // The stub names a directory of its own to each child, as the
+        // real child makes one: the law's process stands a console
+        // socket in each of the places a start can name, since the
+        // child that ends takes its own directory with it.
+        let host = std::sync::Arc::new(AppFacts {
+            record: std::env::var("TEHAS_CRED_RECORD")
+                .ok()
+                .map(std::path::PathBuf::from),
+            spent: std::env::var("TEHAS_NEW_APP_SPENT").is_ok(),
+            sent_no: std::env::var("TEHAS_NEW_APP_SENT_NO").is_ok(),
+            key: std::path::PathBuf::from(std::env::var("TEHAS_SCRIPTED_KEY_FILE").unwrap()),
+            app_fail: std::env::var("TEHAS_DIRECT_APP_FAIL").is_ok(),
+        });
+        for n in 1..=8u32 {
+            let folder = std::path::Path::new(&dir).join(format!("c{n}")).join(
+                tehas_adapter_api::child::socket_folder(
+                    &tehas_ports::RepoName::new("acme/widget").unwrap(),
+                ),
+            );
+            fs::create_dir_all(&folder).unwrap();
+            let socket = folder.join("console.sock");
+            // A run before this one in the same law may have left the socket
+            // file where its process ended: a fresh bind takes the name.
+            let _ = fs::remove_file(&socket);
+            let listener = UnixListener::bind(&socket).unwrap();
+            let host = std::sync::Arc::clone(&host);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let world = World::same_item();
+                    let site = FakeSite::new(&world);
+                    let desk = Desk::new(Duration::from_secs(540));
+                    serve::answer_credentials(
+                        stream,
+                        sockets::Socket::Console,
+                        &site,
+                        &desk,
+                        None,
+                        Some(host.as_ref()),
+                    );
+                }
+            });
+        }
+    }
     let rc = crate::setup::main(&given);
     let _ = std::io::Write::flush(&mut std::io::stdout());
     std::process::exit(rc as i32);
+}
+
+/// The client secret of the scripted made App: bytes of the law alone,
+/// read back from the file they reach and from no line.
+const SCRIPTED_SECRET: &str = "scr3t0nly0123abcd";
+
+/// The child host's answers to the App asks: the group question says
+/// yes, the conversion hands back the scripted App (its key read from
+/// `key`, a real one the App's own road can then sign with), and the App
+/// call carries the bot's account and the owner it is installed on. Each word is said to `record`; a
+/// spent setup code answers `Forbidden`, as the port answers a spent code.
+struct AppFacts {
+    record: Option<std::path::PathBuf>,
+    spent: bool,
+    sent_no: bool,
+    key: std::path::PathBuf,
+    app_fail: bool,
+}
+
+impl tehas_adapter_api::credential::CredentialHost for AppFacts {
+    fn credential(
+        &self,
+        _socket: sockets::Socket,
+        method: tehas_adapter_api::credential::Method,
+        _args: &tehas_adapter_api::credential::Args,
+        _for_project: Option<&str>,
+        _at: Option<At>,
+        _desk: &Desk,
+    ) -> Result<frame::Item, Outcome> {
+        use std::io::Write;
+        use tehas_adapter_api::credential as cred;
+        let (word, item) = match method {
+            cred::Method::IsGroup => ("is-group", frame::Item::Bool(true)),
+            cred::Method::AppMade => {
+                if self.sent_no {
+                    return Err(Outcome::Unavailable {
+                        why: Passing::Unreachable,
+                        sent: Sent::No,
+                    });
+                }
+                if self.spent {
+                    return Err(Outcome::Forbidden);
+                }
+                let key = fs::read_to_string(&self.key)
+                    .map_err(|_| Outcome::Refused(tehas_ports::Refusal::Unsupported))?;
+                let mut made = tehas_ports::AppMade::new(
+                    "9".to_string(),
+                    tehas_ports::Login::new("acme-factory"),
+                    tehas_ports::Secret::new(key),
+                );
+                made.client = Some(tehas_ports::Client::new(
+                    "Iv23li0123".to_string(),
+                    tehas_ports::Secret::new(SCRIPTED_SECRET),
+                ));
+                ("app-made", cred::end_app_made(&made))
+            }
+            cred::Method::App => {
+                if self.app_fail {
+                    return Err(Outcome::Unavailable {
+                        why: Passing::Server,
+                        sent: Sent::No,
+                    });
+                }
+                let mut facts = tehas_ports::AppFacts::new(
+                    tehas_ports::Account::new(
+                        tehas_ports::Realm::CodeHost,
+                        tehas_ports::Login::new("acme-factory[bot]"),
+                        tehas_ports::AccountKind::Bot,
+                    ),
+                    Vec::new(),
+                    vec![tehas_ports::Login::new("acme")],
+                );
+                facts.account.id = Some(tehas_ports::AccountId::new("42"));
+                facts.here = true;
+                ("app", cred::end_app(&facts))
+            }
+            _ => return Err(Outcome::Refused(tehas_ports::Refusal::Unsupported)),
+        };
+        if let Some(record) = &self.record {
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(record)
+                .and_then(|mut f| writeln!(f, "{word}"));
+        }
+        Ok(item)
+    }
 }
 
 /// The setup run's own pin, on the run's own wiring: with the upstream
@@ -2386,8 +2624,8 @@ fn the_setup_run_with_an_upstream_named_mints_the_pin_through_the_port() {
     let (rc, all, _) = run.child(&[
         ("TEHAS_HOME", run.d.join("tehas").display().to_string()),
         ("TEHAS_REPO", "acme/widget".to_string()),
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
     ]);
     assert_eq!(rc, 0, "the upstream setup run does not end 78: {all:?}");
     assert_eq!(
@@ -2414,7 +2652,7 @@ fn the_setup_run_with_an_upstream_named_mints_the_pin_through_the_port() {
         "the run recorded the answered id: {all:?}"
     );
     for line in &all {
-        for asked in ["TEHAS_HOME is not set", "TEHAS_GITHUB_APP_ID is not set"] {
+        for asked in ["TEHAS_HOME is not set", "TEHAS_ADAPTER_APP_ID is not set"] {
             assert!(!line.contains(asked), "the run asked the App path: {line}");
         }
     }
@@ -2434,8 +2672,8 @@ fn the_setup_run_never_mints_the_pin_through_a_kept_app() {
     let (rc, all, _) = run.child(&[
         ("TEHAS_HOME", run.d.join("tehas").display().to_string()),
         ("TEHAS_REPO", "acme/widget".to_string()),
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
     ]);
     assert_eq!(rc, 0, "the kept App does not stop the run: {all:?}");
     assert_eq!(
@@ -2472,8 +2710,8 @@ fn the_setup_run_defers_the_pin_to_the_first_update_when_no_adapter_host_answers
     let run = SetupRun::hostless("setup-pin-deferred");
     let app = app_of(&run.d);
     let (rc, all, _) = run.child(&[
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
     ]);
     assert_eq!(rc, 0, "no adapter host does not stop the setup: {all:?}");
     assert_eq!(
@@ -2515,8 +2753,8 @@ fn the_setup_run_stops_at_78_when_the_socket_directory_is_set_but_empty() {
     let run = SetupRun::hostless("setup-sock-empty");
     let app = app_of(&run.d);
     let (rc, all, _) = run.child(&[
-        ("TEHAS_GITHUB_APP_ID", "77".to_string()),
-        ("TEHAS_GITHUB_APP_KEY", app.key.display().to_string()),
+        ("TEHAS_ADAPTER_APP_ID", "77".to_string()),
+        ("TEHAS_ADAPTER_APP_KEY", app.key.display().to_string()),
         ("TEHAS_ADAPTER_SOCK_DIR", String::new()),
     ]);
     assert_eq!(
@@ -2540,7 +2778,7 @@ fn the_setup_run_stops_at_78_when_the_socket_directory_is_set_but_empty() {
 const MINTED_WRITE: (&str, u16, &str) = (
     "POST /app/installations/77/access_tokens",
     201,
-    r#"{"token":"ghs_new","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"write","issues":"write","pull_requests":"write"}}"#,
+    r#"{"token":"ghs_new","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"write","issues":"write","pull_requests":"write"},"repositories":[{"id":123456,"full_name":"acme/widget"}]}"#,
 );
 
 /// A setup run with `--upstream direct` takes the kept upstream lines
@@ -2558,25 +2796,29 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
     // credential file: `--upstream direct` is the App path.
     let inst = run.d.join("instance.env");
     let before = format!(
-        "{}\nTEHAS_GITHUB_APP_ID=5\n",
+        "{}\nTEHAS_ADAPTER_APP_ID=5\n",
         fs::read_to_string(&inst).unwrap()
     );
     fs::write(&inst, &before).unwrap();
     let conf = run.d.join(".config/tehas");
     fs::create_dir_all(&conf).unwrap();
-    fs::copy(&app.key, conf.join("github-app.pem")).unwrap();
+    fs::copy(&app.key, conf.join("adapter-app.pem")).unwrap();
     // The direct steps' commands, as install.sh leaves them: the labels
-    // and the token check stand, the product clone is there already.
-    // check_app asks gh for the bot's id: the stub answers it.
-    tehas_core::testing::write_exe(
-        run.d.join("stubs/gh"),
-        "#!/bin/sh\ncase \"$*\" in\n *users/*) echo 42 ;;\n *) exit 0 ;;\nesac\n",
-    )
-    .unwrap();
+    // and the token check stand, the product clone is there already. The
+    // bot's id rides the credential port now (`SetupRun::direct` stands
+    // the child host); no gh answers this read.
+    tehas_core::testing::write_exe(run.d.join("stubs/gh"), "#!/bin/sh\nexit 0\n").unwrap();
     fs::create_dir_all(run.d.join("tehas/bin")).unwrap();
     tehas_core::testing::write_exe(run.d.join("tehas/bin/tehas"), "#!/bin/sh\nexit 0\n").unwrap();
-    tehas_core::testing::write_exe(run.d.join("tehas/bin/tehasbot"), "#!/bin/sh\nexit 0\n")
-        .unwrap();
+    // The labels' child is lent the run's pair, had from the home's own
+    // token command asked bare, as install.sh leaves it answering: the
+    // run goes on to the labels, so the stub gives the one line of a
+    // token the road holds it to (tehas-app/tehas-factory#5237).
+    tehas_core::testing::write_exe(
+        run.d.join("tehas/bin/tehasbot"),
+        "#!/bin/sh\necho ghs_rig_token\n",
+    )
+    .unwrap();
     fs::create_dir_all(run.d.join("tehas/work/.git")).unwrap();
     // The switch takes --force, as any change of a kept value does; the
     // law of the three lines going out is this run's, force or not.
@@ -2673,6 +2915,199 @@ fn the_direct_setup_run_takes_the_three_upstream_lines_out_of_instance_env() {
     );
 }
 
+/// The whole-way law: `tehas setup --new-app` from the program main, on
+/// the scripted world. The group question, the conversion, the wait for
+/// the installation and the owner read all ride the credential port: the answered key and the client
+/// stand at mode 600 with the answered bytes, the instance holds the ID,
+/// the port answered its three calls, and the roads behind them started
+/// nothing: no `gh`, no conversion, no user read.
+#[test]
+fn the_new_app_made_through_the_port_never_touches_gh_or_the_curl_roads() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = SetupRun::new_app("new-app-port", false);
+    let (rc, all) = run.new_app_tail();
+    assert_eq!(rc, 0, "the new-app run goes on: {all:?}");
+    // The key and the client secret stand in no output of the run that
+    // succeeds: the answered bytes reach their files of 600 and no line
+    // of the run, however the run ends its telling.
+    let said = all.join("\n");
+    let key = String::from_utf8_lossy(&fs::read(run.d.join("scripted-key")).unwrap()).into_owned();
+    let body = key
+        .lines()
+        .find(|l| !l.is_empty() && !l.starts_with("-----"))
+        .expect("the answered key carries a body line")
+        .to_string();
+    assert!(
+        !said.contains(SCRIPTED_SECRET),
+        "the client secret of the made app is said: {said}"
+    );
+    assert!(
+        !said.contains("PRIVATE KEY") && !said.contains(&body),
+        "a byte of the made app's key is said: {said}"
+    );
+    let conf = run.d.join(".config/tehas");
+    let key = conf.join("adapter-app.pem");
+    assert_eq!(
+        fs::read(&key).unwrap(),
+        fs::read(run.d.join("scripted-key")).unwrap(),
+        "the answered key stands in its file"
+    );
+    assert_eq!(
+        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    for name in [
+        tehas_core::plugin::CLIENT_ID_FILE,
+        tehas_core::plugin::CLIENT_SECRET_FILE,
+    ] {
+        assert_eq!(
+            fs::metadata(conf.join(name)).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(run.d.join("cred-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        4,
+        "the group question, the conversion, the wait for the installation and the owner read rode the port"
+    );
+    let record = fs::read_to_string(run.d.join("stub-calls")).unwrap_or_default();
+    assert!(
+        !record.contains("gh "),
+        "gh was spoken on the record: {record}"
+    );
+    assert_eq!(
+        run.fake.count("POST /app-manifests/abc123/conversions"),
+        0,
+        "the curl road made the app"
+    );
+    assert_eq!(
+        run.fake.count("GET /users/acme"),
+        0,
+        "the curl road asked the group"
+    );
+    assert!(fs::read_to_string(run.d.join("instance.env"))
+        .unwrap()
+        .contains("TEHAS_ADAPTER_APP_ID=9"));
+}
+
+/// The refused conversion names the fault and answers no byte of the
+/// key: a spent setup code ends the run with the port's own word, no key
+/// stands anywhere, and no byte of it is said or kept.
+#[test]
+fn a_refused_conversion_names_the_fault_and_no_byte_of_the_key() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = SetupRun::new_app("new-app-refused", true);
+    let (rc, all) = run.new_app_tail();
+    let said = all.join("\n");
+    assert_eq!(rc, 1, "the refused conversion stops the run: {said}");
+    assert!(
+        said.contains("the adapter did not answer the making of the app from the code")
+            && said.contains("this actor may not do this"),
+        "the fault is named: {said}"
+    );
+    // The code is spent whatever came back, and the app may stand: the
+    // words say so and turn the person to the kept way, never to a
+    // second --new-app over a spent code.
+    assert!(
+        said.contains("the app may stand")
+            && said.contains("make a private key for it")
+            && said.contains("--app-id <id> --app-key-file <key>"),
+        "the spent code is told with the way on: {said}"
+    );
+    assert!(
+        !said.contains("run tehas setup --new-app again"),
+        "a spent code is never an advice to make a second app: {said}"
+    );
+    // The refusal is the site's answer for a code spent and a code never
+    // taken alike: the words tell the two apart and send the second one
+    // to make the app again, which is what a code that was never taken
+    // asks for (tehas-app/tehas-factory#5240).
+    assert!(
+        said.contains("spent or was never taken") && said.contains("make the app again"),
+        "both readings of the refusal are given a way on: {said}"
+    );
+    assert!(
+        !said.contains("PRIVATE KEY") && !said.contains(&SCRIPTED_SECRET[..6]),
+        "no byte of the key or the secret is said: {said}"
+    );
+    assert!(!run.d.join(".config/tehas/adapter-app.pem").exists());
+    assert!(
+        !fs::read_to_string(run.d.join("instance.env"))
+            .unwrap()
+            .contains("TEHAS_ADAPTER_APP_ID"),
+        "no app was kept"
+    );
+}
+
+/// An end that sent nothing is told as silence, not as a spent code:
+/// the words say nothing left, keep the code unspent, and send the run
+/// to mend the reach and go again with a fresh link (tehas-app/tehas-factory#5240).
+#[test]
+fn a_conversion_that_sent_nothing_says_the_code_may_live() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let mut run = SetupRun::new_app("new-app-sent-no", false);
+    run.sent_no = true;
+    let (rc, all) = run.new_app_tail();
+    let said = all.join("\n");
+    assert_eq!(
+        rc, 1,
+        "a conversion that sent nothing stops the run: {said}"
+    );
+    assert!(
+        said.contains("nothing left this host") && said.contains("the code is not spent"),
+        "the silent end is told as silence: {said}"
+    );
+    assert!(
+        said.contains("fresh link"),
+        "the way on is a fresh link while the code lives its hour: {said}"
+    );
+    assert!(
+        !said.contains("it is spent now"),
+        "a request that never left is never called spent: {said}"
+    );
+}
+
+/// check_app tells its cause: where the credential port ends the read
+/// of the App's own account as a failed site, the direct run stops with
+/// the port's own word in its line, naming the read that failed. The
+/// end of the call is never dropped and the run never goes on as if the
+/// App had answered (tehas-app/tehas-factory#5240).
+#[test]
+fn the_direct_run_names_the_cause_when_the_app_account_read_fails() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let mut run = SetupRun::direct("app-read-fail", MINTED_WRITE);
+    run.app_fail = true;
+    let app = app_of(&run.d);
+    // The App stands as a kept run leaves it: the read that fails is
+    // the one the direct path owes the port, after the install check.
+    let inst = run.d.join("instance.env");
+    let before = format!(
+        "{}\nTEHAS_ADAPTER_APP_ID=5\n",
+        fs::read_to_string(&inst).unwrap()
+    );
+    fs::write(&inst, &before).unwrap();
+    let conf = run.d.join(".config/tehas");
+    fs::create_dir_all(&conf).unwrap();
+    fs::copy(&app.key, conf.join("adapter-app.pem")).unwrap();
+    tehas_core::testing::write_exe(run.d.join("stubs/gh"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::create_dir_all(run.d.join("tehas/bin")).unwrap();
+    tehas_core::testing::write_exe(run.d.join("tehas/bin/tehas"), "#!/bin/sh\nexit 0\n").unwrap();
+    tehas_core::testing::write_exe(run.d.join("tehas/bin/tehasbot"), "#!/bin/sh\nexit 0\n")
+        .unwrap();
+    fs::create_dir_all(run.d.join("tehas/work/.git")).unwrap();
+    let (rc, all, _) = run.child_tail(" --upstream direct --force", &[]);
+    assert_ne!(rc, 0, "a failed App read is not ok: {all:?}");
+    let said = all.join("\n");
+    assert!(
+        said.contains("the adapter did not give the ID of") && said.contains("the site failed"),
+        "the run tells the port's cause for the failed read: {said}"
+    );
+}
+
 /// The first install, on the upstream path, with an adapter host that
 /// refuses at first: install.sh runs twice, and each run's record ends
 /// 75, the first refused, the second held off by the refusal minute the
@@ -2732,7 +3167,7 @@ fn the_update_gate_records_the_deferred_ids_and_pin_through_the_mint() {
         "one mint served the ids and the pin"
     );
     assert_eq!(
-        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED_WITH_ID.0),
         0,
         "the App was entered neither for the mint nor for the pin"
     );
@@ -2892,8 +3327,10 @@ struct IdsRun {
     fake: Fake,
     /// Held for the law's length: the directory the sockets live in.
     _sock: SockDir,
+    /// Held for the law's length: the child host the home's adapter
+    /// program says ready with, its sockets answered by the fake.
+    _child: (SockDir, serve::Served),
     home: std::path::PathBuf,
-    gh_env: std::path::PathBuf,
     app_key: std::path::PathBuf,
 }
 
@@ -2925,12 +3362,6 @@ impl IdsRun {
         fs::write(home.join(tehas_core::accounts::FILE), "someone 7\n").unwrap();
         let stubs = d.join("stubs");
         fs::create_dir_all(&stubs).unwrap();
-        let gh_env = d.join("gh-env");
-        tehas_core::testing::write_exe(
-            stubs.join("gh"),
-            "#!/bin/sh\nenv >> \"$TEHAS_IDS_GH_ENV\"\ncase \"$*\" in\n *users/alice*) echo 1001 ;;\n *users/bob*) echo 1002 ;;\n *) exit 1 ;;\nesac\n",
-        )
-        .unwrap();
         let app = app_of(&d);
         let (rig, sock) = rig_with(replies);
         // The App routes answer, and so does the read behind a minted
@@ -2938,7 +3369,7 @@ impl IdsRun {
         let fake = fake(&[
             SLUG,
             INSTALLED,
-            MINTED,
+            MINTED_WITH_ID,
             (
                 REPOSITORIES,
                 repositories,
@@ -2946,10 +3377,38 @@ impl IdsRun {
             ),
         ]);
         // The store of the home, as install.sh leaves it: the record of
-        // the pin an update run makes goes through it.
+        // the pin an update run makes goes through it. The pin read of the
+        // run answers no record here; the laws record and read in their
+        // own store call.
         fs::create_dir_all(home.join("libexec")).unwrap();
-        tehas_core::testing::write_exe(crate::store::program(&home), "#!/bin/sh\nexit 1\n")
-            .unwrap();
+        // The home's adapter program, as a release install puts it: a
+        // child start that says ready with a directory whose project
+        // sockets the fake answers (console/adapter-api/src/child.rs).
+        let child = SockDir::new("ids-child");
+        let project = child.path.join("acme/widget");
+        fs::create_dir_all(&project).unwrap();
+        for dir in [child.path.join("acme"), project.clone()] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // The law's child site of the record's own laws: alice and bob
+        // answer with their ids, and no other port is served.
+        use crate::ids::tests::{Answered, ChildOf, Says};
+        let who = Answered::of(&[("alice", Says::Has(1001)), ("bob", Says::Has(1002))]);
+        let served =
+            serve::Served::start(&project, ChildOf::of(&who)).expect("the child's sockets bind");
+        tehas_core::testing::write_exe(
+            home.join("libexec/tehas-adapter"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --child ] || exit 64\necho \"ready {}\"\nexec cat >/dev/null\n",
+                child.path.display()
+            ),
+        )
+        .unwrap();
+        tehas_core::testing::write_exe(
+            crate::store::program(&home),
+            "#!/bin/sh\nif [ \"$1\" = project-pin ]; then echo '{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":null}'; exit 0; fi\nexit 1\n",
+        )
+        .unwrap();
         let made = ::store::call(
             &home,
             &[
@@ -2986,15 +3445,14 @@ impl IdsRun {
             rig,
             fake,
             _sock: sock,
+            _child: (child, served),
             home,
-            gh_env,
             app_key: app.key,
         }
     }
 
     /// `record_here` in a child of this test binary with the person's
-    /// own gh names standing in its environment: what the stub gh wrote
-    /// is what the record gave it.
+    /// own gh names standing in its environment.
     fn record(&self) -> (i32, String) {
         self.child(
             "TEHAS_IDS_RECORD_CHILD",
@@ -3056,9 +3514,9 @@ impl IdsRun {
             .env("TEHAS_HOME", &self.home)
             .env("TEHAS_REPO", "acme/widget")
             .env("TEHAS_ALLOWED_LABELERS", "alice bob")
-            .env("TEHAS_GITHUB_API", &self.fake.url)
-            .env("TEHAS_GITHUB_APP_ID", "77")
-            .env("TEHAS_GITHUB_APP_KEY", &self.app_key)
+            .env("TEHAS_ADAPTER_API", &self.fake.url)
+            .env("TEHAS_ADAPTER_APP_ID", "77")
+            .env("TEHAS_ADAPTER_APP_KEY", &self.app_key)
             .env("TEHAS_ADAPTER_UPSTREAM", UPSTREAM)
             .env("TEHAS_ADAPTER_UPSTREAM_SPKI", SETUP_PINS)
             .env(
@@ -3078,9 +3536,8 @@ impl IdsRun {
                 format!("{}:/usr/bin:/bin", self.d.join("stubs").display()),
             )
             .env("HOME", self.d.path())
-            .env("TEHAS_IDS_GH_ENV", &self.gh_env)
             .env("GH_TOKEN", "personal-gh-token")
-            .env("GITHUB_TOKEN", "personal-github-token")
+            .env("GITHUB_TOKEN", "personal-adapter-token")
             .env("GH_ENTERPRISE_TOKEN", "personal-enterprise-token")
             .env("GITHUB_ENTERPRISE_TOKEN", "personal-enterprise-token")
             .env("TEHAS_GH_TOKEN", "personal-shim-token")
@@ -3155,13 +3612,61 @@ fn the_update_gate_home_child() {
     std::process::exit(rc as i32);
 }
 
-/// With an upstream named `console ids record` gives its gh the minted
-/// token alone: none of the person's gh names stands in the child's
-/// environment, gh gets a config directory of the factory's own, the
-/// mint port is asked once and the App is entered neither for the mint
-/// nor for the record.
+/// The first update from 2.1 with an upstream named: the adapter host that
+/// runs is 2.1's and answers no frame of this release, so the record takes
+/// the token 2.1's updater kept in the folder of its name, asks no mint and
+/// keeps nothing. A kept token that is spent, or that the App made, is none.
 #[test]
-fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
+fn the_ids_record_of_the_first_update_from_2_1_takes_the_token_its_updater_kept() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, left, marked, want) in [
+        ("ids-from-2-1", LEFT + 60, true, 0),
+        (
+            "ids-from-2-1-spent",
+            1,
+            true,
+            i32::from(tehas_core::exit::ids::NO_MINT),
+        ),
+        (
+            "ids-from-2-1-app",
+            LEFT + 60,
+            false,
+            i32::from(tehas_core::exit::ids::NO_MINT),
+        ),
+    ] {
+        let run = IdsRun::refusing(name);
+        let new = Home::new(run.home.clone()).token_dir(TokenDir::Cycle);
+        let kept = new.with_file_name("github-cycle");
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("token"), format!("{PLANTED}\n")).unwrap();
+        fs::write(
+            kept.join("token.expires"),
+            format!("{}\n", time::now() + left),
+        )
+        .unwrap();
+        if marked {
+            fs::write(kept.join(UPSTREAM_MARK), "1\n").unwrap();
+        }
+        let (rc, said) = run.record();
+        assert_eq!(rc, want, "{name}: {said}");
+        assert!(!said.contains(PLANTED), "{name}: {said}");
+        if want != 0 {
+            continue;
+        }
+        assert_eq!(run.rig.ask().len(), 0, "no mint was asked");
+        assert!(
+            !new.join("token").exists(),
+            "the token of 2.1 is kept nowhere"
+        );
+    }
+}
+
+/// With an upstream named `console ids record` lends the child host the
+/// minted token: the mint port is asked once, the App is entered neither
+/// for the mint nor for the record, and the ids the child answers stand
+/// on record.
+#[test]
+fn the_upstream_ids_record_asks_the_child_with_the_minted_token() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
     let run = IdsRun::new("ids-record-clean");
     let (rc, said) = run.record();
@@ -3172,45 +3677,9 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
         "the record minted once through the port"
     );
     assert_eq!(
-        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED_WITH_ID.0),
         0,
         "the App was entered neither for the mint nor for the record"
-    );
-    let seen = fs::read_to_string(&run.gh_env).expect("the stub gh wrote its environment");
-    for name in [
-        "GH_HOST",
-        "GH_ENTERPRISE_TOKEN",
-        "GITHUB_ENTERPRISE_TOKEN",
-        "GITHUB_TOKEN",
-    ] {
-        assert!(
-            !seen.lines().any(|l| l.starts_with(&format!("{name}="))),
-            "the record's gh holds no {name} of the person's: {seen}"
-        );
-    }
-    for line in [
-        format!("GH_TOKEN={PLANTED}"),
-        format!("TEHAS_GH_TOKEN={PLANTED}"),
-        format!("GH_CONFIG_DIR={}/state/gh-config", run.home.display()),
-        "NETRC=/dev/null".to_string(),
-        format!("HOME={}", crate::github::git_home(&run.home).display()),
-    ] {
-        assert!(
-            seen.lines().any(|l| l == line),
-            "the record's gh holds {line}: {seen}"
-        );
-    }
-    assert!(
-        !seen.contains("personal") && !seen.contains("ghs_new"),
-        "no credential of the person's and no App token reaches gh: {seen}"
-    );
-    assert!(
-        run.home.join("state/gh-config").is_dir(),
-        "gh got a config directory of the factory's own"
-    );
-    assert!(
-        run.home.join(tehas_core::accounts::FILE).exists(),
-        "the ids were recorded"
     );
     let kept = fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).unwrap();
     assert!(
@@ -3219,15 +3688,14 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
     );
 }
 
-/// The update's gate on the upstream path gives its own home to the gh
-/// it runs and leaves the process alone: after `the_ids_and_the_pin`
-/// ends 0 the same process still holds the person's HOME, no NETRC and
-/// the person's gh config directory, so the install.sh and the finisher
-/// it goes on to spawn keep the person's environment; the gh child the
-/// record ran still saw the run's own HOME. The socket directory the
+/// The update's gate on the upstream path leaves the process alone:
+/// after `the_ids_and_the_pin` ends 0 the same process still holds the
+/// person's HOME, no NETRC and the person's gh config directory, so the
+/// install.sh and the finisher it goes on to spawn keep the person's
+/// environment. The socket directory the
 /// host wrote in the person's file is no credential: it stands in the
 /// process when it came only from the file, so the finisher's
-/// `tehasbot github-token --cycle` finds the mint port as it did before
+/// `tehasbot adapter-token --cycle` finds the mint port as it did before
 /// the guard.
 #[test]
 fn the_update_gate_leaves_the_process_the_person_environment() {
@@ -3235,13 +3703,6 @@ fn the_update_gate_leaves_the_process_the_person_environment() {
     let run = IdsRun::answering("gate-keeps-person", vec![yes()]);
     let (rc, said) = run.gate_keeps();
     assert_eq!(rc, 0, "the gate went through: {said}");
-    // The gh the record ran still saw the run's own home.
-    let seen = fs::read_to_string(&run.gh_env).expect("the stub gh wrote its environment");
-    assert!(
-        seen.lines()
-            .any(|l| l == format!("HOME={}", crate::github::git_home(&run.home).display())),
-        "the record's gh saw the run's own HOME: {seen}"
-    );
     // The process kept the person's names as they stood before the gate,
     // and gained the host's socket directory the file named.
     let person = run.d.path().display().to_string();
@@ -3285,7 +3746,7 @@ fn the_upstream_ids_record_ends_75_when_no_token_can_be_minted() {
         "the file stays as it was"
     );
     assert_eq!(
-        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED.0),
+        run.fake.count(SLUG.0) + run.fake.count(INSTALLED.0) + run.fake.count(MINTED_WITH_ID.0),
         0,
         "the App was entered for a refused mint"
     );
@@ -3445,4 +3906,120 @@ fn the_update_gate_stops_at_78_with_an_empty_socket_directory() {
         said.contains("TEHAS_ADAPTER_SOCK_DIR"),
         "the stop names the setting over a kept token: {said}"
     );
+}
+
+/// The marker of the arm laws: the command file of the in-process arm is
+/// this very test binary. Had a broken arm started a child of it, the
+/// asker's own word would run the guard below and it would leave its
+/// record, which the ride law reads as the child it must never see.
+const ARM_CHILD: &str = "TEHAS_ARM_LAW_CHILD";
+const ARM_RECORD: &str = "TEHAS_ARM_LAW_RECORD";
+
+/// The row folder of this very process, made to stand: where it is not,
+/// the arm asks nothing of anyone and lends no token. It stands beside
+/// the test binary, under the target and not under the temp root, and is
+/// left there on purpose: the sweep of leftover folders counts what stays
+/// in the temp root only, and taking it away between the two arm laws of
+/// one build would let one pull the ground from under the other.
+fn process_gate() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("the law runs a file");
+    let gate = tehas_core::token_ask::kept_folder(
+        &tehas_core::token_ask::Program::Console(exe),
+        tehas_core::token_ask::Row::Host,
+        None,
+        &|_| None,
+    )
+    .expect("the row's folder of the process");
+    std::fs::create_dir_all(&gate).expect("the gate folder stands");
+    gate
+}
+
+/// The arm's lookup: the console command names this very process, in no
+/// other way.
+fn this_process_lookup() -> impl Fn(&str) -> Option<String> {
+    let cmd = std::env::current_exe()
+        .expect("the law runs a file")
+        .to_str()
+        .expect("the name is plain text")
+        .to_string();
+    move |name| (name == "TEHAS_CONSOLE_CMD").then(|| cmd.clone())
+}
+
+#[test]
+fn the_lender_of_the_very_process_lends_the_kept_pair_and_starts_no_command() {
+    let home = law_dir("arm-ride");
+    let kept = kept_dir(&home, TokenDir::App);
+    std::fs::create_dir_all(&kept).expect("the kept folder stands");
+    std::fs::write(kept.join("user"), "acme-factory[bot]\n").expect("the name stands");
+    std::fs::write(kept.join("token"), format!("{PLANTED}\n")).expect("the token is kept");
+    let until = time::now() + 3600;
+    std::fs::write(kept.join("token.expires"), format!("{until}\n")).expect("the end is kept");
+    process_gate();
+    let record = law_dir("arm-record").join("asked");
+    law(&[], |_| {
+        let _env = Env::direct(&home);
+        std::env::set_var(ARM_CHILD, "1");
+        std::env::set_var(ARM_RECORD, &record);
+        let lender = crate::operator::operator_token(&this_process_lookup())
+            .expect("the row's folder of the process stands, so the desk asks");
+        let token = lender
+            .lend()
+            .expect("the arm lends the kept pair of this process");
+        assert_eq!(
+            token.secret.expose(),
+            PLANTED,
+            "the kept token rides, never a child's answer"
+        );
+        assert_eq!(
+            token.until.secs(),
+            until,
+            "the token comes with the kept end"
+        );
+        assert!(
+            !record.exists(),
+            "the command file was never started as a child"
+        );
+        std::env::remove_var(ARM_CHILD);
+        std::env::remove_var(ARM_RECORD);
+    });
+}
+
+#[test]
+fn the_lender_of_the_very_process_lends_none_when_the_command_gives_no_answer() {
+    let home = law_dir("arm-noans");
+    std::fs::create_dir_all(kept_dir(&home, TokenDir::App)).expect("the row folder stands");
+    process_gate();
+    law(&[], |_| {
+        let _env = Env::direct(&home);
+        let Err(why) = host_whole_token() else {
+            panic!("no kept pair and no readable key answer no token, yet one rode");
+        };
+        assert_eq!(why, "the token command gave no token", "its own line");
+        let lender = crate::operator::operator_token(&this_process_lookup())
+            .expect("the row's folder of the process stands, so the desk asks");
+        assert!(lender.lend().is_none(), "no answer lends no token");
+    });
+}
+
+#[test]
+fn the_tehasbot_command_file_records_a_child_of_the_process() {
+    // The guard's name carries the asker's own word: a child started by a
+    // broken arm runs it, and the line below is the record of that child.
+    // The law's proof that no child stood is that this never writes.
+    if std::env::var(ARM_CHILD).is_err() {
+        return;
+    }
+    if !std::env::args().any(|a| a == "tehasbot") {
+        return;
+    }
+    let record = std::env::var(ARM_RECORD).expect("the marker names its record");
+    let said = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(record)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "asked: {said}");
+    }
 }

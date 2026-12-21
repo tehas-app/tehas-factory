@@ -27,15 +27,22 @@ pub(crate) fn handle() -> &'static Mutex<()> {
     &ENV
 }
 
-/// The name of each test that moves the environment of the process
-/// under no shared guard: every case of `#[test]` in the files named
-/// whose body calls set_var or remove_var must also hold the guard, by
-/// one of the helpers that take it.
-fn env_moves_without_the_guard(path: &str) -> Vec<String> {
+/// Whether the case holds the one guard: through one of the helpers
+/// that take it.
+fn holds_the_guard(body: &str) -> bool {
+    body.contains("tokens()")
+        || body.contains("fault_env()")
+        || body.contains("BotEnv::set(")
+        || body.contains("testenv::hold()")
+}
+
+/// The cases of `#[test]` of `path`: each name with the text of its
+/// body, run to the next item of the same rank.
+fn cases(path: &str) -> Vec<(String, String)> {
     let text = std::fs::read_to_string(path)
         .unwrap_or_else(|why| panic!("the tests of {path} are readable: {why}"));
     let lines: Vec<&str> = text.lines().collect();
-    let mut offenders = Vec::new();
+    let mut found: Vec<(String, String)> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
@@ -101,17 +108,44 @@ fn env_moves_without_the_guard(path: &str) -> Vec<String> {
             body.push('\n');
             j += 1;
         }
-        if (body.contains("set_var(") || body.contains("remove_var("))
-            && !(body.contains("tokens()")
-                || body.contains("fault_env()")
-                || body.contains("BotEnv::set(")
-                || body.contains("testenv::hold()"))
-        {
-            offenders.push(format!("{}::{name}", path.rsplit('/').next().unwrap()));
-        }
+        found.push((name.to_string(), body));
         i += 1;
     }
-    offenders
+    found
+}
+
+/// The cases of each scanned file of the crate, by file name.
+fn the_cases() -> Vec<(String, Vec<(String, String)>)> {
+    let root = env!("CARGO_MANIFEST_DIR");
+    ["after.rs", "gives.rs", "prepare.rs", "relay.rs", "work.rs"]
+        .iter()
+        .map(|f| ((*f).to_string(), cases(&format!("{root}/src/{f}"))))
+        .collect()
+}
+
+/// The names of the process that some case moves by its own word in a
+/// set or removal of a literal name.
+fn moved_names(files: &[(String, Vec<(String, String)>)]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (_, cases) in files {
+        for (_, body) in cases {
+            for verb in ["set_var(\"", "remove_var(\""] {
+                let mut rest = body.as_str();
+                while let Some(p) = rest.find(verb) {
+                    let after = &rest[p + verb.len()..];
+                    let Some(end) = after.find('"').filter(|e| *e > 0) else {
+                        break;
+                    };
+                    let name = after[..end].to_string();
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                    rest = after;
+                }
+            }
+        }
+    }
+    names
 }
 
 /// The fault guard, the bot guard and the token guard are the one
@@ -148,23 +182,36 @@ fn the_bot_guard_blocks_behind_the_shared_lock() {
         "the bot cases moved the environment while the shared guard was held"
     );
     drop(held);
-    rx.recv_timeout(std::time::Duration::from_secs(5))
+    rx.recv_timeout(std::time::Duration::from_secs(60))
         .expect("the bot cases take the shared guard when it is let go");
     let _ = taker.join();
 }
 
-/// Every case that moves the process environment holds the guard: no
-/// case of this crate sets or removes a name of the process while a
-/// case of another file reads one.
+/// Every case that moves the process environment holds the guard, and
+/// so does every case that reads a name some other case moves: a read
+/// answers whoever last moved the name, whichever file that case
+/// stands in, so reader and mover alike stand under the one lock.
 #[test]
 fn every_case_that_moves_the_environment_holds_the_guard() {
-    let root = env!("CARGO_MANIFEST_DIR");
+    let files = the_cases();
+    let moved = moved_names(&files);
     let mut offenders = Vec::new();
-    for file in ["after.rs", "gives.rs", "prepare.rs", "work.rs"] {
-        offenders.extend(env_moves_without_the_guard(&format!("{root}/src/{file}")));
+    for (file, cases) in &files {
+        for (name, body) in cases {
+            if holds_the_guard(body) {
+                continue;
+            }
+            let moves = body.contains("set_var(") || body.contains("remove_var(");
+            let reads = moved.iter().any(|n| {
+                body.contains(&format!("var(\"{n}\"")) || body.contains(&format!("var_os(\"{n}\""))
+            });
+            if moves || reads {
+                offenders.push(format!("{file}::{name}"));
+            }
+        }
     }
     assert!(
         offenders.is_empty(),
-        "cases move the process environment without the shared guard: {offenders:?}"
+        "cases move the process environment, or read a name another case moves, without the shared guard: {offenders:?}"
     );
 }

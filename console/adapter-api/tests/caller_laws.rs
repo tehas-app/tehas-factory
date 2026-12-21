@@ -9,11 +9,12 @@
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tehas_adapter_api::caller::{Connection, End, HOST_NOT_MERGEABLE};
+use tehas_adapter_api::caller::{stop_on, Connection, End, Waits, HOST_NOT_MERGEABLE};
+use tehas_adapter_api::direct;
 use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::site::{AdapterSite, Lender, LinkBook};
@@ -27,9 +28,34 @@ use tehas_ports::{At, Lost, Outcome, Passing, Pool, Realm, Refusal, Secret, Sent
 /// side by side under `RUST_TEST_THREADS`.
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// The folder of a law: it removes the folder when the value drops, as
+/// `TestDir` of tehas-core does, so a law that stops early takes it too.
+struct Law {
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Law {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Law {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Law {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 /// A socket directory of its own, with the listener bound at the name the
 /// socket table gives.
-fn listening(_tag: &str, socket: Socket) -> (PathBuf, UnixListener) {
+fn listening(_tag: &str, socket: Socket) -> (Law, UnixListener) {
     let dir = std::env::temp_dir().join(format!(
         "cl-{}-{}",
         std::process::id(),
@@ -37,7 +63,7 @@ fn listening(_tag: &str, socket: Socket) -> (PathBuf, UnixListener) {
     ));
     std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
     let listener = UnixListener::bind(dir.join(socket.name())).expect("the laws may bind a socket");
-    (dir, listener)
+    (Law { path: dir }, listener)
 }
 
 /// One host over an accepted connection: it reads frames through the
@@ -175,13 +201,14 @@ fn served(mut host: Host, seen: Arc<Mutex<Vec<Frame>>>) {
     }
 }
 
-/// The hung resolver of the two site laws: fast until the law arms it,
-/// then a lookup that sleeps far past any deadline, with the asks
-/// counted.
+/// The hung resolver of the two site laws: it gives `answer` at once until
+/// the law arms it, then a lookup sleeps far past any deadline, with the
+/// asks counted.
 fn hung_lender(
     socket: Socket,
     armed: &Arc<std::sync::atomic::AtomicBool>,
     asked: &Arc<AtomicU32>,
+    answer: Vec<std::net::IpAddr>,
 ) -> Arc<Stamped> {
     let (hang, count) = (armed.clone(), asked.clone());
     Arc::new(stamped(socket, "up.example", move |_| {
@@ -189,7 +216,7 @@ fn hung_lender(
             count.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_secs(60));
         }
-        vec![ip("192.0.2.7")]
+        answer.clone()
     }))
 }
 
@@ -250,7 +277,7 @@ fn held_frames_carry_nothing(seen: &Arc<Mutex<Vec<Frame>>>) {
 /// deadline, not past it: the call takes no longer than the deadline
 /// leaves, plus the margin. And a port call of the same site with
 /// time to spare after the wait reaches the host: its frame carries
-/// the socket's bound with no resolved entry and no token, so the
+/// the socket's scope word with no resolved entry and no token, so the
 /// held call crossed as a stamped port call, never as a call that
 /// fell through to a direct path that stamps nothing.
 #[test]
@@ -258,7 +285,7 @@ fn a_view_deadline_ends_the_lookup_wait_at_its_time() {
     let (dir, listener) = listening("view-until", Socket::Cycle);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::new(AtomicU32::new(0));
-    let keys = hung_lender(Socket::Cycle, &armed, &asked);
+    let keys = hung_lender(Socket::Cycle, &armed, &asked, vec![ip("192.0.2.7")]);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let watching = seen.clone();
     let host = std::thread::spawn(move || served(Host::accept(&listener), watching));
@@ -332,9 +359,9 @@ fn a_view_deadline_ends_the_lookup_wait_at_its_time() {
     let held = opens[1];
     assert_eq!(held.body.text("port"), Some("tickets"));
     assert_eq!(
-        held.body.get("permissions"),
-        Some(levels(&WRITER_BOUND)),
-        "the held call carries the writer socket's own bound"
+        held.body.text("scope"),
+        Some("full"),
+        "the held call carries the writer socket's own scope"
     );
     assert_eq!(
         held.body.get("resolved"),
@@ -358,7 +385,9 @@ fn a_hung_lookup_holds_no_later_call_behind_the_link() {
     let (dir, listener) = listening("hung-link", Socket::Cycle);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::new(AtomicU32::new(0));
-    let keys = hung_lender(Socket::Cycle, &armed, &asked);
+    // No address until then: an answer that names nothing is kept by no
+    // view, so each of the law's calls asks for itself.
+    let keys = hung_lender(Socket::Cycle, &armed, &asked, Vec::new());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let watching = seen.clone();
     let host = std::thread::spawn(move || served(Host::accept(&listener), watching));
@@ -875,6 +904,7 @@ fn without_a_listener_the_words_name_the_socket_that_does_not_answer() {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    let dir = Law { path: dir };
     let got = Connection::connect(&dir, Socket::PluginGate);
     let Err(down) = got else {
         panic!("no listener is down, never allow");
@@ -1113,14 +1143,212 @@ fn the_hosts_outcome_words_read_back_as_the_ports_own() {
     }
 }
 
+/// Waits a law can sit out: the order of the real ones, and no half minute.
+fn short() -> Waits {
+    Waits {
+        quiet: Duration::from_millis(200),
+        served: Duration::from_millis(900),
+        sink: Duration::from_secs(5),
+        sink_quiet: Duration::from_millis(500),
+        grace: Duration::from_millis(100),
+    }
+}
+
+/// `port`'s `method` asked of `conn` with the deadline `until`, and how long
+/// its answer took.
+fn timed(
+    conn: &mut Connection,
+    port: Port,
+    method: &str,
+    until: Option<At>,
+) -> (Result<End, Outcome>, Duration) {
+    let began = Instant::now();
+    let got = conn.call(port, method, Vec::new(), until, None, &mut refused());
+    (got, began.elapsed())
+}
+
+const MAYBE_SENT: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::Maybe,
+};
+
+#[test]
+fn a_caller_waits_as_long_as_the_host_may_work() {
+    use tehas_adapter_api::caller;
+    let w = Waits::default();
+    assert_eq!(w.quiet, Duration::from_secs(5));
+    assert_eq!(w.served, Duration::from_secs(29));
+    assert_eq!(w.sink, tehas_adapter_api::http::SINK_CALL_CAP);
+    assert_eq!(w.sink_quiet, Duration::from_secs(30));
+    assert_eq!(w.grace, Duration::from_secs(2));
+    assert_eq!(w.served, caller::SERVED_CALL_CAP);
+}
+
+#[test]
+fn an_answer_past_five_seconds_arrives_whole_and_the_connection_serves_the_next_call() {
+    // The waits a program has: the host works six seconds on one call.
+    let (dir, listener) = listening("long", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let host = std::thread::spawn(move || {
+        let long = host.recv();
+        std::thread::sleep(Duration::from_secs(6));
+        host.end_ok(long.call, Item::Text("x".repeat(200_000)));
+        let next = host.recv();
+        host.end_ok(next.call, Item::Int(7));
+    });
+    let (first, _) = timed(&mut conn, Port::Tickets, "list", None);
+    assert_eq!(first, Ok(End::Answer(Item::Text("x".repeat(200_000)))));
+    assert!(!conn.is_broken());
+    let (second, _) = timed(&mut conn, Port::Tickets, "list", None);
+    assert_eq!(second, Ok(End::Answer(Item::Int(7))));
+    host.join().expect("the host answers both");
+}
+
+#[test]
+fn a_host_that_never_answers_is_given_up_past_its_own_bound_and_a_write_maybe_went_out() {
+    let (dir, listener) = listening("never", Socket::Dispatch);
+    let mut conn = connect(&dir).waiting(short());
+    let mut host = Host::accept(&listener);
+    let (got, took) = timed(&mut conn, Port::TicketWrites, "mark", None);
+    assert_eq!(got, Err(MAYBE_SENT), "the host has it, so it may be made");
+    let bound = short().served + short().grace;
+    assert!(took >= bound, "given up while the host may work: {took:?}");
+    assert!(took < bound + Duration::from_secs(1), "{took:?}");
+    assert!(conn.is_broken());
+    assert_eq!(host.recv().body.text("method"), Some("mark"));
+}
+
+#[test]
+fn a_call_with_a_near_deadline_gives_up_at_it() {
+    let (dir, listener) = listening("near", Socket::Dispatch);
+    let far = Waits {
+        served: Duration::from_secs(29),
+        ..short()
+    };
+    let mut conn = connect(&dir).waiting(far);
+    let _host = Host::accept(&listener);
+    let until = At::new(aim_under_a_second() + 1);
+    let (got, took) = timed(&mut conn, Port::Tickets, "list", Some(until));
+    assert_eq!(got, Err(MAYBE_SENT));
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+#[test]
+fn what_the_host_answers_by_itself_keeps_the_quiet_limit() {
+    // The realms, the site's other questions and the open of a handle ask
+    // nobody: a host that hangs on one is given up at the quiet limit.
+    for (port, method) in [
+        (Port::Site, "realms"),
+        (Port::Site, "marker-text"),
+        (Port::Tickets, "open"),
+    ] {
+        let (dir, listener) = listening("hangs", Socket::Dispatch);
+        let mut conn = connect(&dir).waiting(short());
+        let _host = Host::accept(&listener);
+        let (got, took) = timed(&mut conn, port, method, None);
+        assert_eq!(got, Err(MAYBE_SENT), "{method}");
+        assert!(took < short().served, "{method}: {took:?}");
+    }
+}
+
+#[test]
+fn a_site_on_a_host_that_hangs_is_down_after_five_seconds() {
+    let (dir, listener) = listening("hangs-site", Socket::Dispatch);
+    let host = std::thread::spawn(move || Host::accept(&listener));
+    let began = Instant::now();
+    let down = AdapterSite::connect(&dir, Socket::Dispatch, Ok(None));
+    let took = began.elapsed();
+    assert!(down.is_err(), "a hanging host is down");
+    assert!(
+        took >= Duration::from_secs(4) && took < Duration::from_secs(8),
+        "{took:?}"
+    );
+    drop(host.join());
+}
+
+#[test]
+fn a_host_that_takes_no_more_connections_is_down_after_five_seconds_or_at_a_stop() {
+    let dir = std::env::temp_dir().join(format!(
+        "cl-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    let dir = Law { path: dir };
+    // A queue of one that nobody takes from: the first caller fills it.
+    use rustix::net::{bind, listen, socket, AddressFamily, SocketAddrUnix, SocketType};
+    let host = socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("a socket");
+    let at = SocketAddrUnix::new(dir.join(Socket::Dispatch.name())).expect("a short path");
+    bind(&host, &at).expect("the laws may bind a socket");
+    listen(&host, 0).expect("the host listens");
+    let _first = connect(&dir);
+    // On a thread of its own, so a connect with no bound fails the law.
+    let dial = |stop: bool| {
+        let (dir, (tell, told)) = (dir.path.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            stop_on(stop.then(|| Arc::new(AtomicBool::new(true))));
+            let began = Instant::now();
+            let down = Connection::connect(&dir, Socket::Dispatch).err();
+            let _ = tell.send((down, began.elapsed()));
+        });
+        told.recv_timeout(Duration::from_secs(9))
+            .expect("the connect has a bound")
+    };
+    let (down, took) = dial(false);
+    let why = down.expect("a host that takes nobody is down").why;
+    assert!(why.contains("it takes no more connections"), "{why}");
+    assert!(took >= Duration::from_secs(4), "{took:?}");
+    let (down, took) = dial(true);
+    assert!(down.is_some());
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn a_stop_ends_a_wait_at_once_and_sends_nothing_after_it() {
+    let (dir, listener) = listening("told", Socket::Dispatch);
+    let mut conn = connect(&dir);
+    let _host = Host::accept(&listener);
+    let stop = Arc::new(AtomicBool::new(false));
+    stop_on(Some(stop.clone()));
+    let told = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::SeqCst);
+    });
+    let (got, took) = timed(&mut conn, Port::TicketWrites, "mark", None);
+    told.join().expect("the stop came");
+    assert_eq!(got, Err(MAYBE_SENT), "the write is out: it may be made");
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    let mut next = connect(&dir);
+    let mut host = Host::accept(&listener);
+    let (got, _) = timed(&mut next, Port::TicketWrites, "mark", None);
+    assert_eq!(
+        got,
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No,
+        }),
+        "a program told to stop sends nothing more"
+    );
+    // A thread that named no flag, as the report's after the stop, is served.
+    stop_on(None);
+    let served = std::thread::spawn(move || {
+        let call = host.recv();
+        host.end_ok(call.call, Item::Null);
+    });
+    let (got, _) = timed(&mut next, Port::TicketWrites, "mark", None);
+    assert_eq!(got, Ok(End::Answer(Item::Null)));
+    served.join().expect("the host answers");
+}
+
 #[test]
 fn a_slow_answer_breaks_the_connection_and_no_later_call_reads_it() {
-    // An answer later than the caller's quiet limit: the call stays maybe
-    // sent, and its late end must never be read as a later call's answer.
-    // The connection is broken for good, and a later call on it goes out
-    // to nobody.
+    // An answer later than the host's own bound of a call: the call stays
+    // maybe sent, and its late end must never be read as a later call's
+    // answer. The connection is broken for good, and a later call on it
+    // goes out to nobody.
     let (dir, listener) = listening("slow", Socket::Dispatch);
-    let conn = connect(&dir);
+    let conn = connect(&dir).waiting(short());
     let mut host = Host::accept(&listener);
     let caller = std::thread::spawn(move || {
         let mut conn = conn;
@@ -1146,7 +1374,7 @@ fn a_slow_answer_breaks_the_connection_and_no_later_call_reads_it() {
     });
     let frame = host.recv();
     assert_eq!(frame.call, 0);
-    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    std::thread::sleep(short().served + short().grace + Duration::from_millis(500));
     // The late end goes out; whoever reads it would read a stale answer.
     host.end_ok(0, Item::Text("late".to_string()));
     let (first, broken, second, _conn) = caller.join().expect("the calls return");
@@ -1193,8 +1421,12 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
         let mut identity = site
             .identity(&by, tehas_ports::Caller::new("test.again"))
             .expect("the host opens identity");
-        let first = identity.is_organisation(&tehas_ports::Login::new("acme"));
-        let second = identity.is_organisation(&tehas_ports::Login::new("acme"));
+        let first = site
+            .until(At::new(aim_under_a_second() + 2))
+            .identity(&by, tehas_ports::Caller::new("test.slow"))
+            .expect("the host opens the near one")
+            .assignable(&tehas_ports::AccountId::new("acme"));
+        let second = identity.assignable(&tehas_ports::AccountId::new("acme"));
         (first, second)
     });
     let mut old = Host::accept(&listener);
@@ -1206,10 +1438,14 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     let open = old.recv();
     assert_eq!(open.body.text("method"), Some("open"));
     old.end_ok(open.call, Item::Int(0));
+    let near = old.recv();
+    assert_eq!(near.body.text("method"), Some("open"));
+    old.end_ok(near.call, Item::Int(1));
     let slow = old.recv();
-    assert_eq!(slow.body.text("method"), Some("is-organisation"));
-    assert_eq!(slow.body.int("handle"), Some(0));
-    std::thread::sleep(tehas_adapter_api::caller::QUIET + Duration::from_secs(1));
+    assert_eq!(slow.body.text("method"), Some("assignable"));
+    assert_eq!(slow.body.int("handle"), Some(1));
+    // Past the near handle's deadline and the caller's grace.
+    std::thread::sleep(Duration::from_secs(5));
     // The late answer of the old connection: a lie for any later call.
     let late = tehas_adapter_api::typed::encode(&tehas_ports::Got::<bool>::Ok(false))
         .expect("an answer in the subset");
@@ -1222,6 +1458,10 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     };
     // The caller may have closed the old connection already.
     let _ = old.stream.write_all(&frame::encode(&stale));
+    assert!(
+        old.try_recv().is_none(),
+        "nothing more goes out on the old connection"
+    );
     let mut new = Host::accept(&listener);
     let reopen = new.recv();
     assert_eq!(reopen.body.text("method"), Some("open"));
@@ -1233,7 +1473,7 @@ fn after_a_slow_answer_the_next_call_reads_its_own_answer() {
     );
     new.end_ok(reopen.call, Item::Int(5));
     let call = new.recv();
-    assert_eq!(call.body.text("method"), Some("is-organisation"));
+    assert_eq!(call.body.text("method"), Some("assignable"));
     assert_eq!(
         call.body.int("handle"),
         Some(5),
@@ -1323,6 +1563,159 @@ fn a_stream_past_the_calls_limit_is_refused_too_large() {
         got,
         Err(Outcome::Unread(Unread::TooLarge)),
         "a stream past the call's own limit is too large, not gathered: {got:?}"
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The tee a stream law writes through: what the caller's writer has
+/// been given, where the host on the other end can read it too.
+#[derive(Clone)]
+struct Tee(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Tee {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("the tee").extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn tag_name(name: &str) -> tehas_ports::TagName {
+    tehas_ports::TagName::new(name).expect("a name the ports accept")
+}
+
+fn file_name(name: &str) -> tehas_ports::FileName {
+    tehas_ports::FileName::new(name).expect("a name the ports accept")
+}
+
+/// The host's handshakes of a new handle, read and answered in order:
+/// the realms question, the open, and the call frame itself.
+fn open_handle(host: &mut Host, method: &str) -> Frame {
+    let realms = host.recv();
+    assert_eq!(realms.body.text("method"), Some("realms"));
+    host.end_ok(
+        realms.call,
+        Item::List(vec![
+            Item::Text("tickets".to_string()),
+            Item::Text("code-host".to_string()),
+        ]),
+    );
+    let open = host.recv();
+    assert_eq!(open.body.text("method"), Some("open"));
+    host.end_ok(open.call, Item::Int(3));
+    let call = host.recv();
+    assert_eq!(
+        call.body.text("method"),
+        Some(method),
+        "the call names the streamed method"
+    );
+    call
+}
+
+/// The socket carries the stream: the ack of a chunk is owed only once
+/// its bytes are written, so the host can see the first half of the
+/// file in the caller's hands before it sends the second. A caller
+/// without the carry could not know a byte had arrived before the
+/// whole file was read; here the file agrees byte for byte on both
+/// sides of the socket, chunk by chunk.
+#[test]
+fn a_sink_stream_is_written_as_it_is_read() {
+    let (dir, listener) = listening("stream-carry", Socket::Dispatch);
+    let at = dir.clone();
+    let have: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let writer = Tee(have.clone());
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&at, Socket::Dispatch, Ok(None))
+            .expect("the host answers the realms");
+        let mut h = site
+            .code_host(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test.caller"),
+            )
+            .expect("the host gives a handle");
+        let mut into = writer;
+        h.download(&tag_name("v1"), &file_name("README"), 1 << 20, &mut into)
+    });
+    let mut host = Host::accept(&listener);
+    let call = open_handle(&mut host, "download");
+    host.send(Kind::Chunk, call.call, Body::bytes(b"abcd".to_vec()));
+    let ack = host.recv();
+    assert_eq!(
+        ack.kind,
+        Kind::Ack,
+        "the credit is owed for the first chunk"
+    );
+    // The ack came after the write: the file's first half stands in the
+    // caller's own hands while the host still holds the second.
+    assert_eq!(
+        *have.lock().expect("the tee"),
+        b"abcd".to_vec(),
+        "the chunk was written before its ack, not gathered for an end that has not come"
+    );
+    host.send(Kind::Chunk, call.call, Body::bytes(b"efgh".to_vec()));
+    let ack = host.recv();
+    assert_eq!(
+        ack.kind,
+        Kind::Ack,
+        "the credit is owed for the second chunk"
+    );
+    let did = tehas_adapter_api::typed::encode(&tehas_ports::Did::Ok(()))
+        .expect("an answer in the subset");
+    host.end_ok(call.call, did);
+    assert_eq!(caller.join().expect("the call returns"), Ok(()));
+    assert_eq!(
+        *have.lock().expect("the tee"),
+        b"abcdefgh".to_vec(),
+        "the file crossed byte for byte, in order"
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A host that streams past the limit the call named is cut where the
+/// caller reads it: the answer is the ports' too large, what was written
+/// stays written, and the connection ends with the call. A caller
+/// without the bound cannot stop: it would write the host's whole
+/// stream and call that the file.
+#[test]
+fn a_sink_cut_at_the_calls_limit_keeps_what_was_written() {
+    let (dir, listener) = listening("stream-cut", Socket::Dispatch);
+    let at = dir.clone();
+    let have: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let writer = Tee(have.clone());
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&at, Socket::Dispatch, Ok(None))
+            .expect("the host answers the realms");
+        let mut h = site
+            .code_host(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test.caller"),
+            )
+            .expect("the host gives a handle");
+        let mut into = writer;
+        h.download(&tag_name("v1"), &file_name("README"), 8, &mut into)
+    });
+    let mut host = Host::accept(&listener);
+    let call = open_handle(&mut host, "download");
+    host.send(Kind::Chunk, call.call, Body::bytes(b"abcd".to_vec()));
+    let ack = host.recv();
+    assert_eq!(ack.kind, Kind::Ack);
+    // Nine bytes across two chunks, past the eight the call named: the
+    // second is the cut, and the first stays where it was written.
+    host.send(Kind::Chunk, call.call, Body::bytes(b"efghi".to_vec()));
+    let got = caller.join().expect("the call returns");
+    assert_eq!(
+        got,
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "a stream past the call's own limit is too large: {got:?}"
+    );
+    assert_eq!(
+        *have.lock().expect("the tee"),
+        b"abcd".to_vec(),
+        "what was written before the cut stays written"
     );
     drop(host);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1796,9 +2189,9 @@ fn linked_site<R: Send + 'static>(
     tag: &str,
     book: Option<Arc<Turns>>,
     work: impl FnOnce(&AdapterSite) -> R + Send + 'static,
-) -> (PathBuf, Host, std::thread::JoinHandle<R>) {
+) -> (Law, Host, std::thread::JoinHandle<R>) {
     let (dir, listener) = listening(tag, Socket::Dispatch);
-    let site_dir = dir.clone();
+    let site_dir = dir.to_path_buf();
     let site = std::thread::spawn(move || {
         let site = match book {
             Some(book) => {
@@ -1918,9 +2311,9 @@ fn a_board_call_carries_its_books_rows_or_same_item_without_a_book() {
     }
 }
 
-/// A lender that lends no token and gives a bound and addresses.
+/// A lender that lends no token and gives a scope and addresses.
 struct Stamps {
-    bound: Option<Vec<(String, String)>>,
+    scope: Option<tehas_ports::Scope>,
     resolved: Vec<(String, Vec<std::net::IpAddr>)>,
 }
 
@@ -1928,8 +2321,8 @@ impl Lender for Stamps {
     fn lend(&self) -> Option<Token> {
         None
     }
-    fn bound(&self) -> Option<Vec<(String, String)>> {
-        self.bound.clone()
+    fn scope(&self) -> Option<tehas_ports::Scope> {
+        self.scope
     }
     fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<std::net::IpAddr>)> {
         self.resolved.clone()
@@ -2025,7 +2418,7 @@ fn every_call_carries_a_fresh_request_id_of_its_own() {
     for keys in [
         None,
         Some(Arc::new(Stamps {
-            bound: None,
+            scope: None,
             resolved: Vec::new(),
         }) as Arc<dyn Lender>),
     ] {
@@ -2053,24 +2446,19 @@ fn every_call_carries_a_fresh_request_id_of_its_own() {
     }
 }
 
-/// 10.4: the lender's bound rides each port call and no site question;
-/// the addresses ride every call. A lender's defaults carry neither.
+/// 10.4: the lender's scope word rides each port call and no site
+/// question; the addresses ride every call. A lender's defaults carry
+/// neither.
 #[test]
-fn a_lenders_bound_rides_port_calls_alone_and_addresses_every_call() {
+fn a_lenders_scope_rides_port_calls_alone_and_addresses_every_call() {
     let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
     let six: std::net::IpAddr = "2001:db8::7".parse().expect("an address");
     let keys = Arc::new(Stamps {
-        bound: Some(vec![
-            ("contents".to_string(), "read".to_string()),
-            ("issues".to_string(), "write".to_string()),
-        ]),
+        scope: Some(tehas_ports::Scope::Read),
         resolved: vec![("up.example".to_string(), vec![at, six])],
     });
     let frames = stamped_frames(Some(keys));
-    let bound = Item::Map(vec![
-        ("contents".to_string(), Item::Text("read".to_string())),
-        ("issues".to_string(), Item::Text("write".to_string())),
-    ]);
+    let word = Item::Text("read".to_string());
     let resolved = Item::Map(vec![(
         "up.example".to_string(),
         Item::List(vec![
@@ -2078,18 +2466,18 @@ fn a_lenders_bound_rides_port_calls_alone_and_addresses_every_call() {
             Item::Text("2001:db8::7".to_string()),
         ]),
     )]);
-    assert_eq!(frames[0].body.get("permissions"), None);
+    assert_eq!(frames[0].body.get("scope"), None);
     assert_eq!(frames[0].body.get("resolved"), None);
     for open in &frames[1..3] {
         assert_eq!(open.body.text("method"), Some("open"));
-        assert_eq!(open.body.get("permissions"), Some(bound.clone()));
+        assert_eq!(open.body.get("scope"), Some(word.clone()));
         assert_eq!(open.body.get("resolved"), Some(resolved.clone()));
     }
     assert_eq!(frames[3].body.text("port"), Some("site"));
     assert_eq!(
-        frames[3].body.get("permissions"),
+        frames[3].body.get("scope"),
         None,
-        "a site question carries no bound"
+        "a site question carries no scope"
     );
     assert_eq!(frames[3].body.get("resolved"), Some(resolved));
     // A lender's defaults, and no lender, carry neither.
@@ -2101,21 +2489,21 @@ fn a_lenders_bound_rides_port_calls_alone_and_addresses_every_call() {
         }) as Arc<dyn Lender>),
     ] {
         for f in stamped_frames(keys) {
-            assert_eq!(f.body.get("permissions"), None);
+            assert_eq!(f.body.get("scope"), None);
             assert_eq!(f.body.get("resolved"), None);
         }
     }
 }
 
-/// A bound of no permission, and a name of no address, say nothing core
-/// could send: the call carries no bound then, and no entry of that
+/// A scope of no word, and a name of no address, say nothing core could
+/// send: the call carries no scope entry then, and no entry of that
 /// name, so the host never refuses a call for what its own lender left
 /// empty.
 #[test]
-fn an_empty_bound_or_address_list_is_not_sent() {
+fn an_unworded_scope_or_empty_address_list_is_not_sent() {
     let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
     let keys = Arc::new(Stamps {
-        bound: Some(Vec::new()),
+        scope: Some(tehas_ports::Scope::Unknown),
         resolved: vec![
             ("empty.example".to_string(), Vec::new()),
             ("up.example".to_string(), vec![at]),
@@ -2127,16 +2515,189 @@ fn an_empty_bound_or_address_list_is_not_sent() {
         Item::List(vec![Item::Text("192.0.2.7".to_string())]),
     )]);
     for f in &frames[1..4] {
-        assert_eq!(f.body.get("permissions"), None, "no empty bound");
+        assert_eq!(f.body.get("scope"), None, "no wordless scope");
         assert_eq!(f.body.get("resolved"), Some(resolved.clone()));
     }
     let keys = Arc::new(Stamps {
-        bound: None,
+        scope: None,
         resolved: vec![("empty.example".to_string(), Vec::new())],
     });
     for f in stamped_frames(Some(keys)) {
         assert_eq!(f.body.get("resolved"), None, "no name of no address");
     }
+}
+
+/// The frames of two calls of a site that lends through `keys`, each on a
+/// view of its own with seven handles of its own, as the report of a
+/// stopped cycle makes them: for each view its seven opens, then its call.
+fn two_calls_of_seven_handles(keys: Arc<dyn Lender>) -> [Vec<Frame>; 2] {
+    let (dir, listener) = listening("names", Socket::Cycle);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = AdapterSite::connect_lending(&site_dir, Socket::Cycle, Ok(None), keys)
+            .expect("the site connects");
+        let by = full();
+        // The handles stay until both calls are made, so no drop frame
+        // stands between the frames the law reads.
+        let mut held: Vec<Box<dyn std::any::Any>> = Vec::new();
+        for _ in 0..2 {
+            let view = site.until(in_a_minute());
+            let mut board = view.board(&by, LINKS).expect("a handle");
+            held.push(Box::new(view.ticket_writes(&by, LINKS).expect("a handle")));
+            held.push(Box::new(view.blueprint_writes(&by, LINKS).expect("one")));
+            held.push(Box::new(view.code_host_writes(&by, LINKS).expect("one")));
+            held.push(Box::new(view.tickets(&by, LINKS).expect("a handle")));
+            held.push(Box::new(view.blueprints(&by, LINKS).expect("a handle")));
+            held.push(Box::new(view.code_host(&by, LINKS).expect("a handle")));
+            let _ = board.as_blockers(&[std::num::NonZeroU64::new(3).unwrap()]);
+            held.push(Box::new(board));
+        }
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    let mut number = 0;
+    let views = [(); 2].map(|()| {
+        let mut frames = Vec::new();
+        for _ in 0..7 {
+            let open = host.recv();
+            assert_eq!(open.body.text("method"), Some("open"));
+            host.end_ok(open.call, Item::Int(number));
+            number += 1;
+            frames.push(open);
+        }
+        let call = host.recv();
+        assert_eq!(call.body.text("method"), Some("as-blockers"));
+        host.end_ok(call.call, Item::List(Vec::new()));
+        frames.push(call);
+        frames
+    });
+    site.join().expect("the calls return");
+    views
+}
+
+/// A minute on from now, in the whole seconds of a deadline.
+fn in_a_minute() -> At {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock");
+    At::new(now.as_secs() as i64 + 60)
+}
+
+/// The names are asked once for the handles of one call and the call
+/// itself, on the direct path and behind an upstream alike: every frame of
+/// the view carries that one answer, so the host checks the addresses of
+/// each. The next call asks anew and carries where the names moved to.
+#[test]
+fn one_call_and_its_handles_ask_each_name_once() {
+    for upstream in [false, true] {
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let count = asked.clone();
+        // A name answers 192.0.2.1 the first time, 192.0.2.2 the second.
+        let resolve = move |name: &str| {
+            let mut asked = count.lock().expect("one lock");
+            asked.push(name.to_string());
+            let times = asked.iter().filter(|had| *had == name).count() as u8;
+            vec![std::net::IpAddr::from([192, 0, 2, times])]
+        };
+        let names: &[&str] = match upstream {
+            true => &["up.example"],
+            false => &["api.example", "files.example"],
+        };
+        let keys: Arc<dyn Lender> = match upstream {
+            true => Arc::new(stamped(Socket::Cycle, names[0], resolve)),
+            false => direct::over(
+                names.iter().map(|name| name.to_string()).collect(),
+                None,
+                Arc::new(resolve),
+            ),
+        };
+        let views = two_calls_of_seven_handles(keys);
+        for (frames, at) in views.iter().zip(["192.0.2.1", "192.0.2.2"]) {
+            let list = || Item::List(vec![Item::Text(at.to_string())]);
+            let want = Item::Map(names.iter().map(|n| (n.to_string(), list())).collect());
+            for f in frames {
+                assert_eq!(f.body.get("resolved"), Some(want.clone()), "{upstream}");
+            }
+        }
+        let mut asked = asked.lock().expect("one lock").clone();
+        asked.sort();
+        let mut twice = [names, names].concat();
+        twice.sort();
+        assert_eq!(asked, twice, "each name once for each call");
+    }
+}
+
+/// A view made of a view with a deadline takes the names the first asked:
+/// a caller asks them on a view of the host's own bound, and the time of
+/// the view made of it, its open and its call, is spent on no resolver.
+/// A view made of the site itself asks anew.
+#[test]
+fn a_view_of_a_view_with_a_deadline_takes_its_names() {
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let count = asked.clone();
+    let resolve = move |name: &str| {
+        count.lock().expect("one lock").push(name.to_string());
+        vec![std::net::IpAddr::from([192, 0, 2, 1])]
+    };
+    let names = ["api.example", "files.example"];
+    let keys = direct::over(
+        names.iter().map(|name| name.to_string()).collect(),
+        None,
+        Arc::new(resolve),
+    );
+    let (dir, listener) = listening("names-kept", Socket::Cycle);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = AdapterSite::connect_lending(&site_dir, Socket::Cycle, Ok(None), keys)
+            .expect("the site connects");
+        let by = full();
+        let first = site.until(in_a_minute());
+        let warm = first.tickets(&by, LINKS).expect("a handle");
+        let view = first.until(in_a_minute());
+        let mut board = view.board(&by, LINKS).expect("a handle");
+        let _ = board.as_blockers(&[std::num::NonZeroU64::new(3).unwrap()]);
+        let again = site.until(in_a_minute());
+        let other = again.tickets(&by, LINKS).expect("a handle");
+        (warm, board, other)
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    let mut frames = Vec::new();
+    for (number, method) in [(0, "open"), (1, "open"), (-1, "as-blockers"), (2, "open")] {
+        let f = host.recv();
+        assert_eq!(f.body.text("method"), Some(method));
+        match number {
+            -1 => host.end_ok(f.call, Item::List(Vec::new())),
+            n => host.end_ok(f.call, Item::Int(n)),
+        }
+        frames.push(f);
+    }
+    let _held = site.join().expect("the calls return");
+    let list = || Item::List(vec![Item::Text("192.0.2.1".to_string())]);
+    let want = Item::Map(names.iter().map(|n| (n.to_string(), list())).collect());
+    for f in &frames {
+        assert_eq!(f.body.get("resolved"), Some(want.clone()));
+    }
+    let mut asked = asked.lock().expect("one lock").clone();
+    asked.sort();
+    let mut twice: Vec<String> = [names, names]
+        .concat()
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    twice.sort();
+    assert_eq!(
+        asked, twice,
+        "once for the first view and its view, once for the other"
+    );
 }
 
 /// The five sockets, in the order the host binds them.
@@ -2147,35 +2708,6 @@ const EVERY_SOCKET: [Socket; 5] = [
     Socket::Mcp,
     Socket::PluginGate,
 ];
-
-/// The bound the writer sockets stamp: the host's own token's
-/// permissions.
-const WRITER_BOUND: [(&str, &str); 7] = [
-    ("contents", "write"),
-    ("issues", "write"),
-    ("pull_requests", "write"),
-    ("metadata", "read"),
-    ("actions", "read"),
-    ("checks", "read"),
-    ("statuses", "read"),
-];
-
-/// The bound the read sockets stamp: the adapter's reads, nothing
-/// written.
-const READ_BOUND: [(&str, &str); 3] = [
-    ("contents", "read"),
-    ("issues", "read"),
-    ("pull_requests", "read"),
-];
-
-fn levels(pairs: &[(&str, &str)]) -> Item {
-    Item::Map(
-        pairs
-            .iter()
-            .map(|(name, level)| (name.to_string(), Item::Text(level.to_string())))
-            .collect(),
-    )
-}
 
 /// The addresses one law's resolver gives, under the upstream's name.
 fn addresses_item(name: &str, texts: &[&str]) -> Item {
@@ -2217,18 +2749,18 @@ fn direct_lookup(word: &str) -> impl Fn(&str) -> Option<String> {
 }
 
 /// G1 (a): with an upstream named, every socket's port call carries
-/// that socket's bound and the addresses the factory resolved for the
-/// upstream's name, and lends no token. The site's own questions carry
-/// the addresses and no bound, and the preflight neither.
+/// that socket's scope word and the addresses the factory resolved for
+/// the upstream's name, and lends no token. The site's own questions
+/// carry the addresses and no scope, and the preflight neither.
 #[test]
-fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
+fn an_upstream_path_call_carries_the_scope_the_addresses_and_no_token() {
     let v4 = ip("192.0.2.7");
     let six = ip("2001:db8::7");
     let want = addresses_item("up.example", &["192.0.2.7", "2001:db8::7"]);
     for socket in EVERY_SOCKET {
-        let (name, bound) = match socket {
-            Socket::Mcp | Socket::PluginGate => ("the read socket", &READ_BOUND[..]),
-            _ => ("the writer socket", &WRITER_BOUND[..]),
+        let (name, word) = match socket {
+            Socket::Mcp | Socket::PluginGate => ("the read socket", "read"),
+            _ => ("the writer socket", "full"),
         };
         let keys = Arc::new(stamped(socket, "up.example", move |host| {
             assert_eq!(host, "up.example", "{socket:?}: the upstream's own name");
@@ -2237,7 +2769,7 @@ fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
         let frames = stamped_frames_on(socket, Some(keys));
         assert_eq!(frames[0].body.text("method"), Some("realms"));
         assert_eq!(
-            frames[0].body.get("permissions"),
+            frames[0].body.get("scope"),
             None,
             "{name}: the preflight stamps nothing"
         );
@@ -2245,9 +2777,9 @@ fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
         for open in &frames[1..3] {
             assert_eq!(open.body.text("method"), Some("open"), "{name}");
             assert_eq!(
-                open.body.get("permissions"),
-                Some(levels(bound)),
-                "{name}: the bound is the caller's own"
+                open.body.get("scope"),
+                Some(Item::Text(word.to_string())),
+                "{name}: the scope is the caller's own"
             );
             assert_eq!(
                 open.body.get("resolved"),
@@ -2263,27 +2795,24 @@ fn an_upstream_path_call_carries_the_bound_the_addresses_and_no_token() {
         let site = &frames[3];
         assert_eq!(site.body.text("port"), Some("site"), "{name}");
         assert_eq!(
-            site.body.get("permissions"),
+            site.body.get("scope"),
             None,
-            "{name}: a site question carries no bound"
+            "{name}: a site question carries no scope"
         );
         assert_eq!(site.body.get("resolved"), Some(want.clone()), "{name}");
     }
 }
 
 /// A drop names its handle alone, whoever the calls are stamped for: on
-/// the lending site, where the port calls carry the lender's bound and
-/// the resolved addresses, a drop still carries its port, its method
-/// and its handle, and no request id, no bound, no addresses and no
-/// token entry.
+/// the lending site, where the port calls carry the lender's scope word
+/// and the resolved addresses, a drop still carries its port, its
+/// method and its handle, and no request id, no scope, no addresses and
+/// no token entry.
 #[test]
 fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
     let at: std::net::IpAddr = "192.0.2.7".parse().expect("an address");
     let keys = Arc::new(Stamps {
-        bound: Some(vec![
-            ("contents".to_string(), "read".to_string()),
-            ("issues".to_string(), "write".to_string()),
-        ]),
+        scope: Some(tehas_ports::Scope::Read),
         resolved: vec![("up.example".to_string(), vec![at])],
     });
     let frames = stamped_frames(Some(keys));
@@ -2307,7 +2836,7 @@ fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
             "a drop carries its port, its method and its handle, and nothing else"
         );
         assert_eq!(drop.body.get("request"), None, "no request id");
-        assert_eq!(drop.body.get("permissions"), None, "no bound");
+        assert_eq!(drop.body.get("scope"), None, "no scope");
         assert_eq!(drop.body.get("resolved"), None, "no addresses");
         assert_eq!(drop.body.get("token"), None, "no token");
     }
@@ -2315,16 +2844,16 @@ fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
 
 /// G1 (b), the bytes themselves: the direct path's frames are these
 /// fixed bodies, entry for entry, on every socket a connect site uses.
-/// On the direct path a frame carries no bound, no resolved and no
+/// On the direct path a frame carries no scope, no resolved and no
 /// token entry without a lender, and the one wire change of the
-/// lender's bound is a filter the encoder never calls, so what is
+/// lender's scope word is a filter the encoder never calls, so what is
 /// written here is what the direct path sends. A handle let go of
 /// sends a `drop` frame of its own, at the law's end: the six frames
 /// read are the four calls and the two drops, a drop carrying its
 /// port, its method and its handle alone. The request id is fixed
 /// out by taking it away (`unrequested`): it is fresh by its own law,
 /// and nothing else moves.
-/// A frame that grew an empty `resolved` or `permissions` entry, a
+/// A frame that grew an empty `resolved` or `scope` entry, a
 /// request id or a token on a drop, or any other byte, is red here.
 #[test]
 fn the_direct_frames_are_these_fixed_bytes() {
@@ -2524,63 +3053,57 @@ fn a_resolver_that_ignores_the_clock_leaves_the_call_no_address() {
     );
 }
 
-/// The bound the stamping lender gives is one the host's own reader
-/// takes: one to sixteen permissions, each of one or forty lower case
-/// letters and underscores, no name with a comma, a space or a colon,
-/// and a level of `read` or `write` alone. Nothing a caller sends can
-/// widen it: it comes from the lender, never from the frame.
+/// The scope the stamping lender gives is one the host's own reader
+/// takes: a word of one to forty lower case letters and hyphens, no
+/// word with a comma, a space or a colon, and the word reads back as
+/// the very scope it names. Nothing a caller sends can widen it: it
+/// comes from the lender, never from the frame.
 #[test]
-fn a_stamped_bound_is_a_bound_the_host_reads() {
+fn a_stamped_scope_is_a_word_the_host_reads() {
     for socket in EVERY_SOCKET {
         let keys = stamped(socket, "up.example", |_| Vec::new());
-        let bound = keys.bound().expect("every stamped socket has a bound");
+        let scope = keys.scope().expect("every stamped socket has a scope");
+        let word = tehas_adapter_api::words::scope_word(scope)
+            .unwrap_or_else(|| panic!("{socket:?}: {scope:?} names no word"));
         assert!(
-            !bound.is_empty() && bound.len() <= 16,
-            "{socket:?}: {bound:?}"
+            (1..=40).contains(&word.len())
+                && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+            "{socket:?}: {word:?} is no word"
         );
-        for (name, level) in &bound {
-            assert!(
-                (1..=40).contains(&name.len())
-                    && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
-                "{socket:?}: {name:?} is no permission name"
-            );
-            assert!(
-                matches!(level.as_str(), "read" | "write"),
-                "{socket:?}: {level:?} is no level"
-            );
-            assert!(
-                !name.contains([',', ' ', ':']),
-                "{socket:?}: {name:?} could break out of its header"
-            );
-        }
-        let mut names: Vec<&String> = bound.iter().map(|(n, _)| n).collect();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), bound.len(), "{socket:?}: a permission twice");
+        assert!(
+            !word.contains([',', ' ', ':']),
+            "{socket:?}: {word:?} could break out of its header"
+        );
+        assert_eq!(
+            tehas_adapter_api::words::scope_of(word),
+            Some(scope),
+            "{socket:?}: {word:?} is no word's scope"
+        );
     }
 }
 
-/// G1 (f): the MCP server and the plugin gate stamp read levels alone;
-/// a write level is no word either of them ever puts on the frame, and
-/// the host's own reader holds one it is sent as Forbidden.
+/// G1 (f): the MCP server and the plugin gate stamp the reading scope
+/// alone; a writing scope is no word either of them ever puts on the
+/// frame, and the host's own reader holds one it is sent as Forbidden.
 #[test]
-fn the_read_sockets_stamp_read_levels_alone() {
+fn the_read_sockets_stamp_the_reading_scope_alone() {
     for socket in [Socket::Mcp, Socket::PluginGate] {
-        let bound = stamped(socket, "up.example", |_| Vec::new())
-            .bound()
-            .expect("a bound");
+        let scope = stamped(socket, "up.example", |_| Vec::new())
+            .scope()
+            .expect("a scope");
         assert!(
-            bound.iter().all(|(_, level)| level == "read"),
-            "{socket:?} is a reader: {bound:?}"
+            matches!(scope, tehas_ports::Scope::Read | tehas_ports::Scope::Files),
+            "{socket:?} is a reader: {scope:?}"
         );
     }
     for socket in [Socket::Dispatch, Socket::Cycle, Socket::Console] {
-        let bound = stamped(socket, "up.example", |_| Vec::new())
-            .bound()
-            .expect("a bound");
-        assert!(
-            bound.iter().any(|(_, level)| level == "write"),
-            "{socket:?} is a writer: {bound:?}"
+        let scope = stamped(socket, "up.example", |_| Vec::new())
+            .scope()
+            .expect("a scope");
+        assert_eq!(
+            scope,
+            tehas_ports::Scope::Full,
+            "{socket:?} is a writer: {scope:?}"
         );
     }
 }
@@ -2601,7 +3124,7 @@ fn the_stamping_lender_lends_no_token_and_says_no_token() {
 }
 
 /// An upstream named whose name does not read is still the upstream
-/// path: the lender stamps the bound, gives no addresses, so the host
+/// path: the lender stamps the scope, gives no addresses, so the host
 /// holds the call, and lends nothing: there is no fallback to the
 /// direct path and no mint.
 #[test]
@@ -2644,8 +3167,8 @@ fn a_named_upstream_that_does_not_read_stamps_no_address() {
         );
         assert!(keys.lend().is_none(), "{bad}");
         assert!(
-            keys.bound().is_some(),
-            "{bad}: the bound is the caller's own"
+            keys.scope().is_some(),
+            "{bad}: the scope is the caller's own"
         );
     }
     // The good form, read once at connect: the name the addresses come
@@ -2661,4 +3184,197 @@ fn a_named_upstream_that_does_not_read_stamps_no_address() {
         vec![("up.example".to_string(), vec![ip("192.0.2.7")])],
         "the name is read from the setting, once"
     );
+}
+
+/// A host that miscounts its own text is trusted nowhere in it: one
+/// name past the end is no names, whole. And a host that cannot answer
+/// the marker question is answered as the port says a site that cannot
+/// tell is: the text holds a marker.
+#[test]
+fn a_lying_hosts_name_past_its_text_is_no_name_and_its_silence_holds_a_marker() {
+    let (dir, listener) = listening("lying-names", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site =
+        std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
+    let host = std::thread::spawn(move || {
+        let mut host = Host::accept(&listener);
+        let realms = host.recv();
+        host.end_ok(
+            realms.call,
+            Item::List(vec![Item::Text("tickets".to_string())]),
+        );
+        host.stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("the host reads with a long clock");
+        while let Some(frame) = host.try_recv() {
+            match frame.body.text("method") {
+                Some("names-in") => {
+                    // The name stands past the text the call gave, at
+                    // `12 + 20` in a text eighteen bytes long.
+                    let bad = vec![tehas_ports::Named::new(
+                        tehas_ports::ProjectName::new("fake/project"),
+                        true,
+                        tehas_ports::Item::Ticket(tehas_ports::TicketKey::Number(
+                            std::num::NonZeroU64::new(7).unwrap(),
+                        )),
+                        tehas_ports::WebLink::new("https://fake.test/fake/project/t/7").unwrap(),
+                        12,
+                        20,
+                    )];
+                    host.end_ok(frame.call, encode(&bad).expect("the batch writes"));
+                }
+                Some("holds-marker") => {
+                    host.end_outcome(
+                        frame.call,
+                        vec![("outcome", Item::Text("unavailable".into()))],
+                    );
+                }
+                _ => {
+                    host.end_ok(frame.call, Item::Text(String::new()));
+                }
+            }
+        }
+    });
+    let site = site
+        .join()
+        .expect("the preflight returns")
+        .expect("the site connects");
+    assert!(
+        site.names_in("read ticket 7 here").is_empty(),
+        "a name past the text the call gave is no names"
+    );
+    assert!(
+        site.holds_marker("any text at all"),
+        "a host that cannot tell is a site that holds a marker"
+    );
+    let _ = host;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A host of the release before the readings knows the two new requests
+/// no more and refuses them as it refuses any method of no word,
+/// `refused` of `unsupported`. The refusal is a failure of the reading
+/// and comes back as it came: the caller waits, and the host is restarted
+/// by the same upgrade that knows the request. The client never turns the
+/// refusal into the site's own empty answer, which would end a turn on
+/// nothing and lose what was filed. Nothing of the rest of the socket
+/// changes, and the client asks the old way again never.
+#[test]
+fn the_refusal_of_an_older_host_comes_back_as_it_came() {
+    let (dir, listener) = listening("old-host-reads", Socket::Dispatch);
+    let site_dir = dir.clone();
+    let site =
+        std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Dispatch, Ok(None)));
+    let host = std::thread::spawn(move || {
+        let mut host = Host::accept(&listener);
+        let realms = host.recv();
+        host.end_ok(
+            realms.call,
+            Item::List(vec![Item::Text("tickets".to_string())]),
+        );
+        host.stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("the host reads with a long clock");
+        while let Some(frame) = host.try_recv() {
+            match frame.body.text("method") {
+                Some("read-names") | Some("read-page") => host.end_outcome(
+                    frame.call,
+                    vec![
+                        ("outcome", Item::Text("refused".into())),
+                        ("why", Item::Text("unsupported".into())),
+                    ],
+                ),
+                _ => {
+                    host.end_ok(frame.call, Item::Text(String::new()));
+                }
+            }
+        }
+    });
+    let site = site
+        .join()
+        .expect("the preflight returns")
+        .expect("the site connects");
+    let refused = Outcome::Refused(Refusal::Unsupported);
+    assert_eq!(
+        site.read_names("read ticket 7 here").err(),
+        Some(refused.clone()),
+        "a host too old for the request fails the reading, it does not answer the site's own none"
+    );
+    assert_eq!(
+        site.read_page(&tehas_ports::SitePage::Project).err(),
+        Some(refused),
+        "and the page's refusal comes back the same way, never as no page"
+    );
+    let _ = host;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lender with nothing to lend, for the credential client's laws.
+struct NoLend;
+
+impl Lender for NoLend {
+    fn lend(&self) -> Option<Token> {
+        None
+    }
+}
+
+/// The credential client tells by what it saw itself whether a host
+/// took its call: a socket no host listens on, and a refusal as
+/// unsupported that does not say it was taken, are the two calls no
+/// host took; every other end is a host's that took it, the unsent
+/// unreachable of a host that could not mount its plugin among them
+/// (tehas-app/tehas-factory#5226).
+#[test]
+fn the_credential_client_tells_a_call_no_host_took_from_one_a_host_took() {
+    use tehas_adapter_api::caller::TAKEN;
+    use tehas_adapter_api::credential::{AdapterCredentials, Untaken};
+    use tehas_ports::{Credentials as _, Scope};
+    let (dir, listener) = listening("untaken", Socket::Cycle);
+    let unsupported = || {
+        vec![
+            ("outcome", Item::Text("refused".into())),
+            ("why", Item::Text("unsupported".into())),
+        ]
+    };
+    let unreachable = || {
+        vec![
+            ("outcome", Item::Text("unavailable".into())),
+            ("why", Item::Text("unreachable".into())),
+            ("sent", Item::Text("no".into())),
+        ]
+    };
+    let taken = |mut entries: Vec<(&'static str, Item)>| {
+        entries.push((TAKEN, Item::Bool(true)));
+        entries
+    };
+    let ends = [
+        (unsupported(), Some(Untaken::NoPort)),
+        (taken(unsupported()), None),
+        (taken(unreachable()), None),
+    ];
+    for (n, (end, want)) in ends.into_iter().enumerate() {
+        let path = dir.to_path_buf();
+        let asked = std::thread::spawn(move || {
+            let mut creds = AdapterCredentials::new(&path, Socket::Cycle, Arc::new(NoLend), None);
+            let got = creds.mint(Scope::Full);
+            (got.is_err(), creds.untaken())
+        });
+        let mut host = Host::accept(&listener);
+        let frame = host.recv();
+        host.end_outcome(frame.call, end);
+        let (failed, untaken) = asked.join().expect("the call returns");
+        assert!(failed, "end {n} is no token");
+        assert_eq!(untaken, want, "end {n}");
+    }
+    drop(listener);
+    let _ = std::fs::remove_file(dir.join(Socket::Cycle.name()));
+    let mut creds = AdapterCredentials::new(&dir, Socket::Cycle, Arc::new(NoLend), None);
+    assert_eq!(
+        creds.mint(Scope::Full).err(),
+        Some(Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        })
+    );
+    assert_eq!(creds.untaken(), Some(Untaken::NoConnection));
 }

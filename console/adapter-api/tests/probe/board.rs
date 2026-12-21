@@ -240,7 +240,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]board.take-reports",
         |mut s: Ctx<'_>, (h,): (H,)| {
-            let reports = board(&mut s, &h)?.take_reports();
+            let reports = board(&mut s, &h)?.take_reports().unwrap();
             Ok((reports.iter().map(to::report).collect::<Vec<_>>(),))
         },
     )?;
@@ -249,7 +249,10 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, ask, n): (H, w::BoardAsk, u32)| {
             let ask = arg(from::board_ask(ask))?;
             let lie = s.data().lie().clone();
-            let answer = board(&mut s, &h)?.open_work(&ask, bound(n)?);
+            let gate = s.data().gate();
+            let site = board(&mut s, &h)?;
+            let bound = bound(n)?;
+            let answer = gate.and_then(|()| site.open_work(&ask, bound));
             let answer = answer.map(|mut o| {
                 o.items = twice_whole(&lie, Ok(o.items)).unwrap_or_default();
                 let items = work_items(&lie, &ask, o.items.into_items());

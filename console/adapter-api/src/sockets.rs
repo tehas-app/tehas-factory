@@ -1,5 +1,7 @@
 //! The five sockets, one per caller, and their fixed port sets (plugin
-//! spec 10.5: "One socket per caller, no confused deputy"). Callers are
+//! spec 10.5: "One socket per caller, no confused deputy"), beside the
+//! agent's socket the host binds in a folder of its own where the unit
+//! names the agent's uid ([`bind_agent`]). Callers are
 //! separated by socket path; each socket serves a fixed set of port
 //! methods, so a program that uses only its own socket, such as the MCP
 //! server or the plugin gate, can't be made to act with another caller's
@@ -12,6 +14,13 @@
 //! login user, the holder of that group, can connect; the operator's user
 //! holds no such group and reaches none of them. A stale socket from a
 //! run that did not clean up is unlinked at start.
+//!
+//! Beside that folder stands the folder of the MCP server's own
+//! ([`MCP_DIR`]), which the instance's bootstrap makes and which holds
+//! the server's socket alone: the host binds it at bind time, answering
+//! it as it answers the server's socket of the five, and the server's
+//! container is given that folder, read only, and nothing of the folder
+//! the other four stand in.
 
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -24,6 +33,37 @@ pub const NAMES: [&str; 5] = [
     "console.sock",
     "mcp.sock",
     "plugin-gate.sock",
+];
+
+/// The agent's socket file, bound not in the socket folder but in the
+/// folder of the agent's own beside it, and only where the unit names
+/// the agent's uid: the host admits that uid and root there alone.
+pub const AGENT_NAME: &str = "agent.sock";
+
+/// The folder of the MCP server's socket of its own, beside the socket
+/// folder and made by the instance's bootstrap with the instance's group
+/// and mode 2711. It holds `mcp.sock` alone, the one socket the server's
+/// container is given, and no other. Where the folder is not there, the
+/// host binds no such socket and the container is given no folder: the
+/// server's answers then carry no links, as they do with no adapter host.
+pub const MCP_DIR: &str = "mcp";
+
+/// The scope words the agent's socket knows, and no others. A frame on
+/// the agent's socket that carries a word outside this list is refused
+/// before any credential of it is read: the host holds the scope, never
+/// the frame text.
+pub const AGENT_SCOPES: [&str; 2] = ["agent", "read"];
+
+/// The writes of the code host that the agent's socket serves, and no
+/// others. The list is closed: a write that it does not name is refused
+/// there, one added to the port later too, until it is named here.
+pub const AGENT_CHANGE_WRITES: [&str; 6] = [
+    "open-change",
+    "edit-change",
+    "mark-change",
+    "unmark-change",
+    "comment-change",
+    "close-change",
 ];
 
 /// One caller's socket.
@@ -74,6 +114,13 @@ pub enum Port {
     /// the plugin gate also hold. No caller on a read socket can ask
     /// the host for a token.
     Mint,
+    /// The credential calls: `app`, `is-group`, `mint`, `signed-in` and
+    /// `app-made`, answered by the credential port. No handle and no
+    /// site method. A connection that asks it serves nothing else, and
+    /// the host closes it when the call ends. The cycle and the console
+    /// serve all five; the plugin gate the sign-in alone, which is the
+    /// host's answer there; the dispatcher and the MCP server none.
+    Credential,
 }
 
 impl Port {
@@ -92,6 +139,7 @@ impl Port {
             "identity" => Port::Identity,
             "board" => Port::Board,
             "mint" => Port::Mint,
+            "credential" => Port::Credential,
             _ => return None,
         })
     }
@@ -109,6 +157,7 @@ impl Port {
             Port::Identity => "identity",
             Port::Board => "board",
             Port::Mint => "mint",
+            Port::Credential => "credential",
         }
     }
 }
@@ -142,31 +191,105 @@ impl Socket {
 /// `cycle` and `console` take every handle the world exports. `mcp` is
 /// reads only: no ticket-writes, no blueprint-writes, no code-host-writes.
 /// `plugin-gate` is identity and access only: `identity` plus the pure
-/// site methods. `board` stays off the gate's set until a call needs it
+/// site methods, plus the `credential` port for the sign-in alone.
+/// `board` stays off the gate's set until a call needs it
 /// (the host answers `board` by the ports' default join over handles the
 /// gate holds none of).
 pub fn serves(socket: Socket, port: Port) -> bool {
     match socket {
+        // The cycle's and the console's sockets serve every handle the
+        // world exports (10.5) beside the cycle mint (#4421 G2a) and the
+        // credential port: the five calls are the world's own answer,
+        // the desk answers them on these sockets, and their peer is any
+        // process of the instance's login user
+        // (tehas-app/tehas-factory#5179).
         Socket::Cycle | Socket::Console => true,
-        // The mint is no dispatcher's port: only the two sockets a cycle
-        // works on serve it (10.5, #4421 G2a).
-        Socket::Dispatch => port != Port::Mint,
+        // The mint and the credential calls are no dispatcher's ports.
+        Socket::Dispatch => !matches!(port, Port::Mint | Port::Credential),
         Socket::Mcp => !matches!(
             port,
-            Port::TicketWrites | Port::BlueprintWrites | Port::CodeHostWrites | Port::Mint
+            Port::TicketWrites
+                | Port::BlueprintWrites
+                | Port::CodeHostWrites
+                | Port::Mint
+                | Port::Credential
         ),
-        Socket::PluginGate => matches!(port, Port::Site | Port::Identity),
+        // The gate's socket holds the credential port for the person's
+        // sign-in alone: the desk answers that one call there and turns
+        // the other four away, so no other credential crosses the gate.
+        Socket::PluginGate => matches!(port, Port::Site | Port::Identity | Port::Credential),
     }
 }
 
-/// The ten port words the world exports, in the order the mains' laws of
-/// their sockets walk them when they open every port on their own socket.
+/// The port set of the agent's socket: the reads the world exports and
+/// their writes, the identity and the board, and no mint, no credential.
+/// Of the code host's writes it serves [`AGENT_CHANGE_WRITES`] alone. The
+/// agent reads and writes its own work; it mints no token and answers
+/// none of the credential port's five calls, on any frame.
+pub fn serves_agent(port: Port) -> bool {
+    matches!(
+        port,
+        Port::Site
+            | Port::Tickets
+            | Port::TicketWrites
+            | Port::Blueprints
+            | Port::BlueprintWrites
+            | Port::CodeHost
+            | Port::CodeHostWrites
+            | Port::Identity
+            | Port::Board
+    )
+}
+
+/// Which socket of the host answers a connection: one of the five caller
+/// sockets, or the agent's own. The socket decides the port set, never
+/// the frame text (10.5). The agent's socket is no [`Socket`] of the
+/// five: a caller dials it by this name, in the folder of the agent's
+/// own, and the host's peer check says who may stand on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Serve {
+    /// One of the five caller sockets.
+    Caller(Socket),
+    /// The agent's socket, in the folder of the agent's own.
+    Agent,
+}
+
+impl From<Socket> for Serve {
+    fn from(socket: Socket) -> Serve {
+        Serve::Caller(socket)
+    }
+}
+
+impl Serve {
+    /// The socket's file name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Serve::Caller(socket) => socket.name(),
+            Serve::Agent => AGENT_NAME,
+        }
+    }
+
+    /// Whether this socket serves `port`: the table of 10.5 for the
+    /// callers, [`serves_agent`] for the agent.
+    pub fn serves(self, port: Port) -> bool {
+        match self {
+            Serve::Caller(socket) => serves(socket, port),
+            Serve::Agent => serves_agent(port),
+        }
+    }
+}
+
+/// The eleven port words the world's sockets serve, in the order the
+/// mains' laws of their sockets walk them when they open every port on
+/// their own socket. The credential port is the world's own answer, not
+/// a handle the world exports: it joins the list because the socket
+/// table holds it (tehas-app/tehas-factory#5179).
 ///
 /// The laws' own reading, named for their builds alone: the default-off
 /// `test-ports` feature of this crate, which the four binaries enable for
 /// their test builds, opens this name and [`opened_port`].
 #[cfg(any(feature = "test-ports", test))]
-pub const WORLD_PORTS: [&str; 10] = [
+pub const WORLD_PORTS: [&str; 11] = [
     "site",
     "tickets",
     "ticket-writes",
@@ -177,6 +300,7 @@ pub const WORLD_PORTS: [&str; 10] = [
     "identity",
     "board",
     "mint",
+    "credential",
 ];
 
 /// Whether one port, opened as `caller` over `socket` on a host served
@@ -249,10 +373,45 @@ pub fn opened_port(
                 )
             }
         }
+        Port::Credential => {
+            // The probe is the reading that asks no credential and holds
+            // no secret: `signed-in` with a code and a back of probe
+            // words, on a connection of its own. The table rules the gate
+            // to answer the sign-in alone, so the sign-in is the call
+            // that reads an opened port wherever the port is served; a
+            // socket that does not serve it refuses it whole.
+            let mut conn =
+                crate::caller::Connection::connect(sock_dir, socket).expect("the host is up");
+            let asked = conn.call(
+                Port::Credential,
+                "signed-in",
+                vec![(
+                    "args".to_string(),
+                    crate::frame::Item::Map(vec![
+                        (
+                            "code".to_string(),
+                            crate::frame::Item::Text("tehas-probe".to_string()),
+                        ),
+                        (
+                            "back".to_string(),
+                            crate::frame::Item::Text("http://127.0.0.1/probe".to_string()),
+                        ),
+                    ]),
+                )],
+                None,
+                None,
+                &mut |_| None,
+            );
+            !matches!(
+                asked,
+                Ok(crate::caller::End::Outcome(Outcome::Forbidden, None))
+            )
+        }
     }
 }
 
-/// The listeners of the five sockets, in [`NAMES`]' order.
+/// The listeners of the five sockets, in [`NAMES`]' order, with the
+/// listener of the server's folder socket last where that folder stands.
 pub struct Listeners {
     bound: Vec<(Socket, std::os::unix::net::UnixListener)>,
 }
@@ -285,6 +444,12 @@ impl Listeners {
 /// 0700, given its mode there, and only then moved into place, so it is
 /// never reachable with the mode the umask gave it, and no link is
 /// followed when its mode is set.
+///
+/// Where the instance's bootstrap made the folder of the MCP server's
+/// own beside `dir`, the server's socket is bound in it at the same
+/// time, as [`bind_sole`] does for the agent's ([`MCP_DIR`]). A folder
+/// that is not there is not made here: it is the bootstrap's to make,
+/// and the host binds the five alone until it stands.
 pub fn bind(dir: &Path) -> io::Result<Listeners> {
     let refuse = |why: &str| {
         Err(io::Error::new(
@@ -308,7 +473,23 @@ pub fn bind(dir: &Path) -> io::Result<Listeners> {
     std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
     let bound = bind_staged(dir, &stage, meta.uid());
     let _ = std::fs::remove_dir_all(&stage);
-    bound
+    let mut bound = bound?;
+    // The server's folder of its own, beside this one: its one socket is
+    // bound at the same time as these, and answering it takes a thread of
+    // the host's own on the server's port set. The folder stays over a
+    // start of the host: only its socket is replaced, for the container
+    // holds the folder by its inode. The folder is sought only beside a
+    // directory named `sock`, the one name the instance layout gives the
+    // socket folder: a child host, or a test one, binds where it is told
+    // and never in a folder that happens to stand beside it.
+    if dir.file_name().is_some_and(|name| name == "sock") {
+        if let Some(run) = dir.parent().filter(|run| !run.as_os_str().is_empty()) {
+            if let Some(listener) = bind_sole(&run.join(MCP_DIR), Socket::Mcp.name(), false)? {
+                bound.bound.push((Socket::Mcp, listener));
+            }
+        }
+    }
+    Ok(bound)
 }
 
 fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
@@ -351,4 +532,269 @@ fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
         bound.push((socket, listener));
     }
     Ok(Listeners { bound })
+}
+
+/// Binds the agent's socket in the folder of the agent's own, `dir`, the
+/// folder the host holds beside the socket folder, making the folder
+/// when the unit first names the agent ([`bind_sole`]). The host's peer
+/// check admits the agent's uid and root alone on it.
+pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
+    bind_sole(dir, AGENT_NAME, true)
+        .map(|bound| bound.expect("the folder was made above when it was absent"))
+}
+
+/// Binds the one socket `name` in the folder `dir` of the host's own,
+/// beside the socket folder. The folder is refused when it stands as a
+/// link or a file, as a directory its group or others may write to, or as
+/// a directory another account owns. When it is nowhere to be seen,
+/// `make` says whether this command makes it, 0711: others may pass it
+/// on their way to a path they already know, and list nothing in it.
+/// With `make` off, a folder that is not there gives `None` and no
+/// socket is bound: such a folder is the instance's bootstrap's to make
+/// ([`MCP_DIR`]). The file is made 0606: it stands reachable, and the
+/// host's peer check admits its caller's accounts alone, so a connection
+/// of any other account is closed before it reads a frame. As [`bind`],
+/// the file is bound in a stage of the host's own and moved into place,
+/// a stale file is unlinked and a live host's is refused.
+fn bind_sole(
+    dir: &Path,
+    name: &str,
+    make: bool,
+) -> io::Result<Option<std::os::unix::net::UnixListener>> {
+    let refuse = |why: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} {why}", dir.display()),
+        ))
+    };
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return refuse("is not a directory, and a link is not followed");
+            }
+            if meta.mode() & 0o022 != 0 {
+                return refuse("may be written by its group or by others");
+            }
+        }
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            if !make {
+                return Ok(None);
+            }
+            std::fs::DirBuilder::new().mode(0o711).create(dir)?;
+            // The mode is set outright, whatever the umask gave.
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o711))?;
+        }
+        Err(why) => return Err(why),
+    }
+    let path = dir.join(name);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        // A socket another live host answers is not ours to unlink:
+        // only a file whose process is gone is stale.
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a live host answers {}", path.display()),
+            ));
+        }
+        std::fs::remove_file(&path)?;
+    }
+    let stage = dir.join(".b");
+    if std::fs::symlink_metadata(&stage).is_ok() {
+        std::fs::remove_dir_all(&stage).or_else(|_| std::fs::remove_file(&stage))?;
+    }
+    std::fs::DirBuilder::new().mode(0o700).create(&stage)?;
+    // The stage was made in this folder: if the folder is not the host's
+    // own, the stage is not either, and nothing is bound in it.
+    if std::fs::symlink_metadata(&stage)?.uid() != std::fs::symlink_metadata(dir)?.uid() {
+        let _ = std::fs::remove_dir_all(&stage);
+        return refuse("is not owned by the host's user");
+    }
+    let staged = stage.join("a");
+    let listener = std::os::unix::net::UnixListener::bind(&staged)?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o606))?;
+    std::fs::rename(&staged, &path)?;
+    let _ = std::fs::remove_dir_all(&stage);
+    Ok(Some(listener))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::net::UnixStream;
+
+    /// A fresh instance directory of the host's own.
+    fn temp_run(name: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let run = std::env::temp_dir().join(format!(
+            "sk-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&run).expect("the instance directory is made");
+        run
+    }
+
+    /// The socket folder of a fresh instance, mode as the bootstrap gives
+    /// it. `folder` says whether the server's folder of its own stands
+    /// beside it, as the bootstrap makes it.
+    fn sockets(name: &str, folder: bool) -> PathBuf {
+        let run = temp_run(name);
+        let dir = run.join("sock");
+        for (d, mode) in [(dir.as_path(), 0o750), (run.join(MCP_DIR).as_path(), 0o711)] {
+            if d == run.join(MCP_DIR) && !folder {
+                continue;
+            }
+            std::fs::create_dir_all(d).expect("the directory is made");
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(mode))
+                .expect("its mode is set");
+        }
+        dir
+    }
+
+    #[test]
+    fn the_servers_folder_holds_its_one_socket_alone() {
+        let dir = sockets("one", true);
+        let run = dir.parent().unwrap();
+        let bound = bind(&dir).expect("the host binds");
+        assert_eq!(
+            bound.bound.len(),
+            NAMES.len() + 1,
+            "the five and the server's"
+        );
+        assert_eq!(
+            bound.socket(NAMES.len()),
+            Socket::Mcp,
+            "the sixth answers as the server's"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(run.join(MCP_DIR))
+            .expect("the folder lists")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [Socket::Mcp.name().to_string()],
+            "one socket and nothing else"
+        );
+        let file = run.join(MCP_DIR).join(Socket::Mcp.name());
+        assert!(std::fs::symlink_metadata(&file)
+            .expect("the socket")
+            .file_type()
+            .is_socket());
+        assert_eq!(
+            std::fs::metadata(run.join(MCP_DIR))
+                .expect("the folder")
+                .mode()
+                & 0o022,
+            0,
+            "written by no group or other"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&file).expect("the socket").mode() & 0o777,
+            0o606,
+            "the agent's road"
+        );
+        drop(bound);
+        std::fs::remove_dir_all(run).ok();
+    }
+
+    #[test]
+    fn no_folder_binds_the_five_alone() {
+        let dir = sockets("five", false);
+        let bound = bind(&dir).expect("the host binds");
+        assert_eq!(
+            bound.bound.len(),
+            NAMES.len(),
+            "no sixth socket without the folder"
+        );
+        drop(bound);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_second_start_binds_the_same_path_again_and_reaches_it() {
+        let dir = sockets("again", true);
+        let run = dir.parent().unwrap();
+        let folder = run.join(MCP_DIR);
+        let held = std::fs::symlink_metadata(&folder)
+            .expect("the folder")
+            .ino();
+        let first = bind(&dir).expect("the host binds");
+        drop(first);
+        let again = bind(&dir).expect("the start again binds");
+        assert_eq!(again.socket(NAMES.len()), Socket::Mcp);
+        assert_eq!(
+            std::fs::symlink_metadata(&folder)
+                .expect("the folder")
+                .ino(),
+            held,
+            "the folder stands over a start: only its socket is replaced"
+        );
+        UnixStream::connect(folder.join(Socket::Mcp.name()))
+            .expect("the server reaches the socket");
+        drop(again);
+        std::fs::remove_dir_all(run).ok();
+    }
+
+    #[test]
+    fn a_live_host_on_the_folder_socket_is_refused() {
+        let dir = sockets("live", true);
+        let bound = bind(&dir).expect("the host binds");
+        let again = bind_sole(
+            &dir.parent().unwrap().join(MCP_DIR),
+            Socket::Mcp.name(),
+            false,
+        );
+        let why = match again {
+            Err(why) => why,
+            Ok(_) => panic!("a live host's file is not ours to unlink"),
+        };
+        assert_eq!(why.kind(), io::ErrorKind::AlreadyExists);
+        drop(bound);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_folder_written_by_its_group_is_refused() {
+        let dir = sockets("written", true);
+        let folder = dir.parent().unwrap().join(MCP_DIR);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o770))
+            .expect("the folder is written by its group");
+        let why = match bind(&dir) {
+            Err(why) => why,
+            Ok(_) => panic!("a written folder is refused"),
+        };
+        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn the_folder_socket_writes_mints_and_credentials_nothing() {
+        // The folder's socket answers on the server's port set, so over
+        // it a write, a mint and a credential call are refused by the
+        // table of 10.5, each by its own line.
+        assert!(
+            !serves(Socket::Mcp, Port::TicketWrites),
+            "a ticket write reaches it not"
+        );
+        assert!(
+            !serves(Socket::Mcp, Port::BlueprintWrites),
+            "nor a blueprint write"
+        );
+        assert!(
+            !serves(Socket::Mcp, Port::CodeHostWrites),
+            "nor a code host write"
+        );
+        assert!(!serves(Socket::Mcp, Port::Mint), "nor a mint");
+        assert!(
+            !serves(Socket::Mcp, Port::Credential),
+            "nor a credential call"
+        );
+    }
 }

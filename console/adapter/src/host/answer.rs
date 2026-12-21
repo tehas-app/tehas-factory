@@ -9,137 +9,130 @@
 // The proof is the request, at two layers the adapter cannot reach: the
 // gate fills the repository's owner and name from the instance alone,
 // and the table sends only the corpus's own text, whose rooted reads ask
-// `repository(owner: $owner, name: $name)`. So the root of the answer is
-// the instance's by construction, and the walk starts there: it reads
-// the whole answer with the host's own strict reader (mint's, which
-// keeps a name that came twice rather than quietly keeping the last),
-// and classifies every key of the data by what the request reaches.
+// the repository by the instance's owner and name. So the root of the
+// answer is the instance's by construction, and the walk starts there:
+// it reads the whole answer with the host's own strict reader (mint's,
+// which keeps a name that came twice rather than quietly keeping the
+// last), and classifies every key of the data by what the request
+// reaches. The names of the keys the walk reads are the reach's: the
+// walk holds no word of its own and reads them from the [`Answers`] the
+// entry of the release gives it. A reach with no answers holds every
+// persisted answer back unproved: the walk never guesses a word.
+//
 // Nodes under the root inherit its proof: they are read as the instance
 // says they are. A reference to another repository passes as a stub of
 // its coordinates alone, for the frozen port carries those, and the
 // adapter cannot choose them; with content under them the answer is
-// refused. An account carries its typename, login, number and date
-// alone, each of them a scalar, and proves nothing, no one's. The
-// `viewer` passes as the account of the credential the host itself
-// attaches, of its typename, login and number alone, each a scalar.
-// An item of `nodes(ids:)` is refused whoever it is, for the ids come
-// from the adapter and no request anchored them. A `repository`, a
-// `baseRepository` or a `nameWithOwner` met under an anchored node must
-// name the instance's own, by the root's number or, where the root
-// carries none, the instance's name apart from ASCII case. Anything else
-// of the answer, a root the request has no anchor for as much as a node
-// of another repository, refuses the whole answer. The reason names the
-// count alone: no id value, no name of another repository and nothing
-// else of the answer reaches a line or the adapter.
+// refused. An account carries its own keys alone, each of them a
+// scalar, and proves nothing, no one's. The self root passes as the
+// account of the credential the host itself attaches, of its own keys
+// alone, each of them a scalar. An item of the ids root is refused
+// whoever it is, for the ids come from the adapter and no request
+// anchored them. An identity of a repository, or the name of one, met
+// under an anchored node must name the instance's own, by the root's
+// number or, where the root carries none, the instance's name apart
+// from ASCII case. Anything else of the answer, a root the request has
+// no anchor for as much as a node of another repository, refuses the
+// whole answer. The reason names the count alone: no id value, no name
+// of another repository and nothing else of the answer reaches a line
+// or the adapter.
 //
-// A node of another repository under `closedByPullRequestsReferences`
-// is a closing pull request of that repository, and content under it
-// refuses the whole page today. No reader of the factory shows a field
-// of such a closer beyond its coordinates, so the host cuts the node
-// down to them: its stub keys of scalars, its identity reduced to a
-// number and a name or kept as null, and nothing else of it. The rest
-// of the answer then passes, from the very bytes the origin answered.
-// Only the closer nodes themselves are cut: an issue of another
-// repository that lists its own closers is no closer, and any other
-// node the check cannot prove holds the whole answer as before. A cut
-// answer is read by the check again, and it is refused whole unless
-// that reading proves every node.
+// A foreign node at a closing position, the one the reach names as its
+// cut or the second name documents give it (`CLOSERS`), comes with its
+// content. No reader of the factory shows a field of such a node beyond
+// its coordinates, so the host cuts the node down to them: its stub keys
+// of scalars, its identity reduced to a number and a name or kept as
+// null, and nothing else of it. The rest of the answer then passes, from
+// the very bytes the origin answered. Documents may ask a node for its
+// repository under two keys; where both name the same one it is one
+// owner's. A node that claims two owners, by two identities or by the
+// instance's name under another number than the root's, is never passed.
+//
+// A foreign node at any other reference position, an issue's part of
+// another repository with its title for one, is cut the same way under
+// a stricter rule: its identity must be one plain number and one plain
+// name that is not the instance's, and everything else it carries must
+// be a scalar. A node of another repository that lists nodes of its own
+// is no plain reference, and it and any other node the check cannot
+// prove hold the whole answer as before. A cut answer is read by the
+// check again, and it is refused whole unless that reading proves every
+// node.
 
 use crate::egress::config::mint::{read, Number, Word};
+use tehas_ports::{AnswerRoot, Answers};
 
-/// The response keys of reference positions: nodes that other
-/// repositories may link to the instance's, which pass as stubs of
-/// their coordinates alone and carry nothing else foreign.
-const REFERENCE_KEYS: [&str; 9] = [
-    "closingIssuesReferences",
-    "closers",
-    "closedByPullRequestsReferences",
-    "blockedBy",
-    "subIssues",
-    "parent",
-    "source",
-    "closer",
-    "blockingIssue",
-];
+/// The three a walk reads an answer against: the instance's owner and
+/// name, and the reach's words for an answer. Carried as one proof so
+/// the walk's steps stay short; a walk runs only when all three stand.
+struct Proof<'a> {
+    owner: &'a str,
+    name: &'a str,
+    a: &'a Answers,
+}
 
-/// The response keys of accounts: actors of content, whose objects
-/// carry a typename, a login, a number and a date, each a scalar, and
-/// prove nothing.
-const ACCOUNT_KEYS: [&str; 7] = [
-    "author", "editor", "actor", "assignee", "assignees", "mergedBy", "tagger",
-];
+impl Proof<'_> {
+    /// Whether `key` is one of the fields the reach says carry an
+    /// identity.
+    fn is_identity(&self, key: &str) -> bool {
+        self.a.identity.at.iter().any(|k| k == key)
+    }
 
-/// The keys an account object may carry.
-const ACCOUNT_VALUE_KEYS: [&str; 4] = ["__typename", "login", "databaseId", "date"];
+    /// Whether `key` is one of the two the reach says an identity may
+    /// carry.
+    fn is_identity_key(&self, key: &str) -> bool {
+        key == self.a.identity.number || key == self.a.identity.name
+    }
 
-/// The keys a foreign reference may carry to pass as a stub: coordinates
-/// and links, no content.
-const STUB_KEYS: [&str; 7] = [
-    "__typename",
-    "number",
-    "state",
-    "merged",
-    "url",
-    "repository",
-    "baseRepository",
-];
+    /// Whether `key` is a closing position: the one the reach names its
+    /// cut, or the second name documents give it.
+    fn closes(&self, key: &str) -> bool {
+        self.a
+            .cut
+            .as_deref()
+            .is_some_and(|cut| key == cut || key == CLOSERS)
+    }
 
-/// The keys an identity of a repository may carry.
-const IDENTITY_KEYS: [&str; 2] = ["databaseId", "nameWithOwner"];
+    /// Whether `name` is the instance's own, apart from ASCII case.
+    fn is_own_name(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(&format!("{}/{}", self.owner, self.name))
+    }
 
-/// The one reference position whose nodes are closing pull requests:
-/// the only position the host cuts at. Its foreign nodes are cut to
-/// their coordinates rather than refused, and a node whose repository
-/// key is present but null, of a repository deleted or unseen, is
-/// treated as foreign and cut the same way.
-const CLOSER_POSITION: &str = "closedByPullRequestsReferences";
-
-/// The shape of a connection around a list of nodes, and of a count of
-/// them, named once beside the corpus: the keys are data the check is
-/// given, not keys it writes.
-const CONNECTION: &str = include_str!("fixtures/connection.json");
-
-/// The keys of a connection, read from [`CONNECTION`]: the text array
-/// of its `"keys"`. A table that does not read, or a key of no text,
-/// gives no keys: nothing of an answer then reads as a connection, and
-/// its nodes are held. The check fails closed on its own words.
-fn connection_keys() -> Vec<String> {
-    match read(CONNECTION.as_bytes()) {
-        Some(Word::Object(entries)) => match entries.iter().find(|(k, _)| k == "keys") {
-            Some((_, Word::Array(items))) if items.iter().all(|i| matches!(i, Word::Text(_))) => {
-                items
-                    .iter()
-                    .map(|i| match i {
-                        Word::Text(t) => t.clone(),
-                        _ => unreachable!("checked whole"),
-                    })
-                    .collect()
-            }
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
+    /// Whether `id` holds the two keys of an identity alone, neither of
+    /// them twice: a name that came twice may say two owners.
+    fn names_one(&self, id: &[(String, Word)]) -> bool {
+        id.iter().all(|(k, _)| self.is_identity_key(k))
+            && [&self.a.identity.number, &self.a.identity.name]
+                .iter()
+                .all(|key| id.iter().filter(|(k, _)| k == *key).count() < 2)
     }
 }
 
-/// The keys the `viewer` may carry: the credential's own account, which
-/// no argument reaches.
-const VIEWER_KEYS: [&str; 3] = ["login", "databaseId", "__typename"];
-
-/// The keys a node with no identity may carry: a commit is no node, and
-/// a typename alone is none either.
-const COMMIT_KEYS: [&str; 2] = ["__typename", "oid"];
-
 /// Why the answer of a persisted read is refused, or None when every
 /// node of it can be proved from the request. `repository` is the
-/// instance's, `owner/name`, as the loaded table holds it. The reason
-/// names the count of the nodes the check could not prove and nothing
-/// else of the answer.
-fn refused_persisted_answer(body: &[u8], repository: Option<&str>) -> Option<String> {
+/// instance's, `owner/name`, as the loaded table holds it; `answers`
+/// are the reach's words for an answer, and None holds the answer back
+/// whole: without them no node can be proved. The reason names the
+/// count of the nodes the check could not prove and nothing else of
+/// the answer.
+fn refused_persisted_answer(
+    body: &[u8],
+    repository: Option<&str>,
+    answers: Option<&Answers>,
+) -> Option<String> {
     let (owner, name) = match repository.and_then(|r| r.split_once('/')) {
         Some(parts) => parts,
         None => {
             return Some(
                 "the answer of a persisted read is held: the host knows no repository of the instance to prove it against"
+                    .to_string(),
+            )
+        }
+    };
+    let p = match answers {
+        Some(a) => Proof { owner, name, a },
+        None => {
+            return Some(
+                "the answer of a persisted read is held: the reach gives the host no answers to prove it against"
                     .to_string(),
             )
         }
@@ -152,17 +145,17 @@ fn refused_persisted_answer(body: &[u8], repository: Option<&str>) -> Option<Str
             )
         }
     };
-    // The `data` alone is walked: an `errors` entry names a node the
-    // upstream did not resolve, an `extensions` one is the upstream's
-    // own, and a `data` of none, or of none at all, resolves to nothing
+    // The body's own field alone is walked: an entry beside it names a
+    // node the upstream did not resolve, one more is the upstream's
+    // own, and a body of none, or of none at all, resolves to nothing
     // there is to prove.
     let mut foreign = 0;
     for (key, value) in &top {
-        if key != "data" {
+        if *key != p.a.data {
             continue;
         }
         foreign += match value {
-            Word::Object(entries) => held_root(entries, owner, name),
+            Word::Object(entries) => held_root(entries, &p),
             Word::Null => 0,
             _ => 1,
         };
@@ -176,44 +169,44 @@ fn refused_persisted_answer(body: &[u8], repository: Option<&str>) -> Option<Str
 }
 
 /// The count of nodes the check cannot prove at the root of the data:
-/// each key is checked as the request anchors it, and an entry of a name
-/// that came twice is checked as twice.
-fn held_root(entries: &[(String, Word)], owner: &str, name: &str) -> usize {
+/// each key is checked as the request anchors it, by the root the reach
+/// gives it, and an entry of a name that came twice is checked as twice.
+fn held_root(entries: &[(String, Word)], p: &Proof) -> usize {
     let mut foreign = 0;
     for (key, value) in entries {
-        match key.as_str() {
-            "repository" => match value {
+        match p.a.roots.get(key.as_str()) {
+            Some(AnswerRoot::Own) => match value {
                 Word::Null => {}
                 Word::Object(repo) => {
-                    let here = number_of(repo, "databaseId");
-                    foreign += own_root(repo, here, owner, name);
+                    let here = number_of(repo, &p.a.identity.number);
+                    foreign += own_root(repo, here, p);
                 }
                 _ => foreign += 1,
             },
-            "search" => match value {
+            Some(AnswerRoot::Found) => match value {
                 Word::Null => {}
-                Word::Object(search) => foreign += own(search, None, owner, name),
+                Word::Object(search) => foreign += own(search, None, p),
                 _ => foreign += 1,
             },
-            "viewer" => foreign += held_viewer(value),
-            "nodes" => foreign += held_ids(value),
-            _ => foreign += 1,
+            Some(AnswerRoot::This) => foreign += held_viewer(value, p),
+            Some(AnswerRoot::Ids) => foreign += held_ids(value),
+            None => foreign += 1,
         }
     }
     foreign
 }
 
-/// The count within the root's own object. Its `nameWithOwner`,
-/// `repository` and `baseRepository` are not read again: the request
-/// named this repository by owner and name, and reading its name off the
-/// answer again would refuse a repository the instance renamed.
-fn own_root(entries: &[(String, Word)], here: Option<u64>, owner: &str, name: &str) -> usize {
+/// The count within the root's own object. Its identity keys and its
+/// name are not read again: the request named this repository by owner
+/// and name, and reading its name off the answer again would refuse a
+/// repository the instance renamed.
+fn own_root(entries: &[(String, Word)], here: Option<u64>, p: &Proof) -> usize {
     let mut foreign = 0;
     for (key, value) in entries {
-        if matches!(key.as_str(), "repository" | "baseRepository" | "nameWithOwner") {
+        if p.is_identity(key) || *key == p.a.identity.name {
             continue;
         }
-        foreign += own_entry(key, value, here, owner, name);
+        foreign += own_entry(key, value, here, p);
     }
     foreign
 }
@@ -221,72 +214,69 @@ fn own_root(entries: &[(String, Word)], here: Option<u64>, owner: &str, name: &s
 /// The count within an object the request proved: a reference position
 /// and an account are read as their own classes, an identity met here
 /// must name the instance, and anything else is read under it, deeper.
-fn own(entries: &[(String, Word)], here: Option<u64>, owner: &str, name: &str) -> usize {
+fn own(entries: &[(String, Word)], here: Option<u64>, p: &Proof) -> usize {
     let mut foreign = 0;
     for (key, value) in entries {
-        foreign += own_entry(key, value, here, owner, name);
+        foreign += own_entry(key, value, here, p);
     }
     foreign
 }
 
 /// The count within one key and value of a proven object.
-fn own_entry(key: &str, value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
-    if REFERENCE_KEYS.contains(&key) {
-        return reference(value, key == CLOSER_POSITION, here, owner, name);
+fn own_entry(key: &str, value: &Word, here: Option<u64>, p: &Proof) -> usize {
+    if p.a.references.iter().any(|k| k == key) {
+        return reference(value, p.closes(key), here, p);
     }
-    if ACCOUNT_KEYS.contains(&key) {
-        return account(value);
+    if p.a.accounts.iter().any(|k| k == key) {
+        return account(value, p);
     }
-    match key {
-        "repository" | "baseRepository" => {
-            if identity_owns(value, here, owner, name) {
-                0
-            } else {
-                1
-            }
-        }
-        "nameWithOwner" => match value {
-            Word::Text(t) if t.eq_ignore_ascii_case(&format!("{owner}/{name}")) => 0,
+    if p.is_identity(key) {
+        return if identity_owns(value, here, p) {
+            0
+        } else {
+            1
+        };
+    }
+    if key == p.a.identity.name {
+        return match value {
+            Word::Text(t) if p.is_own_name(t) => 0,
             _ => 1,
-        },
-        _ => held_value(value, here, owner, name),
+        };
     }
+    held_value(value, here, p)
 }
 
 /// The count of nodes the check cannot prove within `value`, seen under
 /// an object the request proved.
-fn held_value(value: &Word, here: Option<u64>, owner: &str, name: &str) -> usize {
+fn held_value(value: &Word, here: Option<u64>, p: &Proof) -> usize {
     match value {
-        Word::Object(entries) => own(entries, here, owner, name),
-        Word::Array(items) => items
-            .iter()
-            .map(|i| held_value(i, here, owner, name))
-            .sum(),
+        Word::Object(entries) => own(entries, here, p),
+        Word::Array(items) => items.iter().map(|i| held_value(i, here, p)).sum(),
         _ => 0,
     }
 }
 
 /// The count within a reference position: a connection of nodes, a count
 /// of them, or the one node the position names. `closer` says the
-/// position is the closers position of an instance issue, whose foreign
-/// nodes the host may cut to their coordinates.
-fn reference(value: &Word, closer: bool, here: Option<u64>, owner: &str, name: &str) -> usize {
+/// position is a closing one, where an identity may be null.
+fn reference(value: &Word, closer: bool, here: Option<u64>, p: &Proof) -> usize {
     match value {
         Word::Null => 0,
         Word::Object(entries) => {
-            let conn = connection_keys();
-            let connection = entries.iter().all(|(k, _)| conn.iter().any(|c| c == k));
+            let connection = entries
+                .iter()
+                .all(|(k, _)| p.a.connection.iter().any(|c| c == k));
             if connection {
-                match entries.iter().find(|(k, _)| k == "nodes").map(|(_, v)| v) {
+                match entries.iter().find(|(k, _)| *k == p.a.items).map(|(_, v)| v) {
                     Some(Word::Array(items)) => items
                         .iter()
-                        .map(|i| reference_node(i, closer, here, owner, name))
+                        .map(|i| reference_node(i, closer, here, p))
                         .sum(),
                     Some(Word::Null) | None => 0,
                     _ => 1,
                 }
             } else {
-                reference_node(value, closer, here, owner, name)
+                reference_node(value, closer, here, p)
             }
         }
         _ => 1,
@@ -295,37 +285,32 @@ fn reference(value: &Word, closer: bool, here: Option<u64>, owner: &str, name: &
 
 /// The count within one node of a reference position. The instance's
 /// own, by the root's number or by its name where the root carries none,
-/// is read under itself. A node of no identity at all is a commit or a
-/// typename, and no node. A foreign one passes as a stub of coordinates
-/// alone, each of them a scalar; a key beyond them, or one of them
-/// carrying an object or an array, is unproven. At the closers position
-/// the identity of a repository the instance cannot see arrives as
-/// null: such a closer is a foreign one for the stub, its null kept as
-/// its coordinates give it, and it is the host's to cut.
-fn reference_node(
-    item: &Word,
-    closer: bool,
-    here: Option<u64>,
-    owner: &str,
-    name: &str,
-) -> usize {
+/// is read under itself. A node of no identity at all is a bare thing,
+/// and no node. A foreign one passes as a stub of coordinates alone,
+/// each of them a scalar; a key beyond them, or one of them carrying an
+/// object or an array, is unproven, and so is a node of two owners.
+/// At a closing position the identity of a repository the instance
+/// cannot see arrives as null: such a closer is a foreign one for the
+/// stub, its null kept as its coordinates give it, and it is the host's
+/// to cut.
+fn reference_node(item: &Word, closer: bool, here: Option<u64>, p: &Proof) -> usize {
     let entries = match item {
         Word::Object(entries) => entries,
         Word::Null => return 0,
         _ => return 1,
     };
-    let id = entries
-        .iter()
-        .find(|(k, _)| k == "repository" || k == "baseRepository");
+    let id = entries.iter().find(|(k, _)| p.is_identity(k));
     match id {
-        Some((_, v)) if identity_owns(v, here, owner, name) => own(entries, here, owner, name),
+        Some((_, v)) if identity_owns(v, here, p) => own(entries, here, p),
         Some(_) => {
-            let stub = entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()))
-                && entries.iter().all(|(k, v)| match k.as_str() {
-                    "repository" | "baseRepository" => {
-                        stub_identity(v) || (closer && matches!(v, Word::Null))
+            let stub = one_stranger(entries, here, p)
+                && entries.iter().all(|(k, _)| p.a.stub_keys.iter().any(|s| s == k))
+                && entries.iter().all(|(k, v)| {
+                    if p.is_identity(k) {
+                        stub_identity(v, p) || (closer && matches!(v, Word::Null))
+                    } else {
+                        scalar(v)
                     }
-                    _ => scalar(v),
                 });
             if stub {
                 0
@@ -335,8 +320,8 @@ fn reference_node(
         }
         None => {
             let values = entries.iter().all(|(_, v)| scalar(v));
-            let shape = entries.iter().all(|(k, _)| COMMIT_KEYS.contains(&k.as_str()))
-                || entries.iter().all(|(k, _)| STUB_KEYS.contains(&k.as_str()));
+            let shape = entries.iter().all(|(k, _)| p.a.bare_keys.iter().any(|b| b == k))
+                || entries.iter().all(|(k, _)| p.a.stub_keys.iter().any(|s| s == k));
             if values && shape {
                 0
             } else {
@@ -346,25 +331,26 @@ fn reference_node(
     }
 }
 
-/// The count within an account: its typename, login, number and date
-/// alone, each of them a scalar, or a connection of accounts so shaped.
-/// An id, an object or an array, or a proof key under an account, is
-/// unproven: an account proves nothing, whoever it is.
-fn account(value: &Word) -> usize {
+/// The count within an account: its own keys alone, each of them a
+/// scalar, or a connection of accounts so shaped. An id, an object or an
+/// array, or a proof key under an account, is unproven: an account
+/// proves nothing, whoever it is.
+fn account(value: &Word, p: &Proof) -> usize {
     match value {
         Word::Null => 0,
         Word::Object(entries) => {
-            // Read once for the arm: the connection shape, from the table.
-            let conn = connection_keys();
             if entries
                 .iter()
-                .all(|(k, _)| ACCOUNT_VALUE_KEYS.contains(&k.as_str()))
+                .all(|(k, _)| p.a.account_keys.iter().any(|x| x == k))
                 && entries.iter().all(|(_, v)| scalar(v))
             {
                 0
-            } else if entries.iter().all(|(k, _)| conn.iter().any(|c| c == k)) {
-                match entries.iter().find(|(k, _)| k == "nodes").map(|(_, v)| v) {
-                    Some(Word::Array(items)) => items.iter().map(account).sum(),
+            } else if entries
+                .iter()
+                .all(|(k, _)| p.a.connection.iter().any(|c| c == k))
+            {
+                match entries.iter().find(|(k, _)| *k == p.a.items).map(|(_, v)| v) {
+                    Some(Word::Array(items)) => items.iter().map(|i| account(i, p)).sum(),
                     Some(Word::Null) | None => 0,
                     _ => 1,
                 }
@@ -376,14 +362,16 @@ fn account(value: &Word) -> usize {
     }
 }
 
-/// The count for a root `viewer`: the credential's own account, which no
-/// argument reaches, of its typename, login and number alone, each of
-/// them a scalar.
-fn held_viewer(value: &Word) -> usize {
+/// The count for the self root: the credential's own account, which no
+/// argument reaches, of the keys the reach gives it alone, each of them
+/// a scalar.
+fn held_viewer(value: &Word, p: &Proof) -> usize {
     match value {
         Word::Null => 0,
         Word::Object(entries) => {
-            let keys = entries.iter().all(|(k, _)| VIEWER_KEYS.contains(&k.as_str()));
+            let keys = entries
+                .iter()
+                .all(|(k, _)| p.a.self_keys.iter().any(|s| s == k));
             let scalars = entries
                 .iter()
                 .all(|(_, v)| !matches!(v, Word::Object(_) | Word::Array(_)));
@@ -397,52 +385,77 @@ fn held_viewer(value: &Word) -> usize {
     }
 }
 
-/// The count for a root `nodes(ids:)`: the ids come from the adapter, so
-/// every item the upstream resolved is unproven, and only items of none
+/// The count for the ids root: the ids come from the adapter, so every
+/// item the upstream resolved is unproven, and only items of none
 /// resolved pass.
 fn held_ids(value: &Word) -> usize {
     match value {
         Word::Null => 0,
-        Word::Array(items) => items
-            .iter()
-            .filter(|i| !matches!(i, Word::Null))
-            .count(),
+        Word::Array(items) => items.iter().filter(|i| !matches!(i, Word::Null)).count(),
         _ => 1,
     }
 }
 
-/// Whether `value` is the identity of the instance's own repository: a
-/// `databaseId` equal to the root's, or, where the root carries none or
-/// the identity does not, a `nameWithOwner` that is the instance's
-/// apart from ASCII case. An identity of any other key proves nothing.
-fn identity_owns(value: &Word, here: Option<u64>, owner: &str, name: &str) -> bool {
+/// Whether `value` is the identity of the instance's own repository: the
+/// number the reach names, equal to the root's, or, where the root
+/// carries none or the identity does not, the name the reach names as
+/// the instance's apart from ASCII case. An identity of any other key,
+/// or of a key that came twice, proves nothing.
+fn identity_owns(value: &Word, here: Option<u64>, p: &Proof) -> bool {
     let entries = match value {
         Word::Object(entries) => entries,
         _ => return false,
     };
-    if !entries
-        .iter()
-        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str()))
-    {
+    if !p.names_one(entries) {
         return false;
     }
-    if let (Some(here), Some(id)) = (here, number_of(entries, "databaseId")) {
+    if let (Some(here), Some(id)) = (here, number_of(entries, &p.a.identity.number)) {
         return id == here;
     }
     matches!(
-        entries.iter().find(|(k, _)| k == "nameWithOwner").map(|(_, v)| v),
-        Some(Word::Text(t)) if t.eq_ignore_ascii_case(&format!("{owner}/{name}"))
+        entries.iter().find(|(k, _)| *k == p.a.identity.name).map(|(_, v)| v),
+        Some(Word::Text(t)) if p.is_own_name(t)
     )
 }
 
-/// Whether `value` is an identity of the keys a stub's may carry, each
-/// of them a scalar: the number and name of a repository, never a whole
-/// object in their place.
-fn stub_identity(value: &Word) -> bool {
-    matches!(value, Word::Object(entries) if entries
+/// Whether the identities of a node name one repository and not the
+/// instance's: each key once and an object or null, and those that are
+/// not null of the same number and the same name where they are several.
+fn one_stranger(entries: &[(String, Word)], here: Option<u64>, p: &Proof) -> bool {
+    let ids: Vec<_> = entries.iter().filter(|(k, _)| p.is_identity(k)).collect();
+    let clean = ids.iter().enumerate().all(|(i, (key, v))| {
+        matches!(v, Word::Null | Word::Object(_))
+            && !identity_owns(v, here, p)
+            && ids[..i].iter().all(|(k, _)| k != key)
+    });
+    let mut named = ids
         .iter()
-        .all(|(k, _)| IDENTITY_KEYS.contains(&k.as_str()))
-        && entries.iter().all(|(_, v)| scalar(v)))
+        .filter(|(_, v)| !matches!(v, Word::Null))
+        .map(|(_, v)| coordinates(v, p));
+    let first = named.next().flatten();
+    clean && named.all(|other| other.is_some() && other == first)
+}
+
+/// The number and the name of the identity `value`, where it has both.
+fn coordinates<'w>(value: &'w Word, p: &Proof) -> Option<(u64, &'w str)> {
+    let Word::Object(id) = value else {
+        return None;
+    };
+    let name = id.iter().find(|(k, _)| *k == p.a.identity.name);
+    match name {
+        Some((_, Word::Text(name))) => Some((number_of(id, &p.a.identity.number)?, name)),
+        _ => None,
+    }
+}
+
+/// Whether `value`, an identity that is not the instance's, is one a stub
+/// may carry: the number and the name of a repository, each once and a
+/// scalar, never a whole object in their place. The instance's own name
+/// under another number claims two owners and is no stub's.
+fn stub_identity(value: &Word, p: &Proof) -> bool {
+    matches!(value, Word::Object(entries) if p.names_one(entries)
+        && entries.iter().all(|(_, v)| scalar(v)
+            && !matches!(v, Word::Text(t) if p.is_own_name(t))))
 }
 
 /// Whether `value` is neither an object nor an array: a stub's
@@ -463,7 +476,7 @@ fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
 // ------------------------------------------------------------ the cut
 //
 // The check above counts; the cut below mends what it counted, and only
-// the foreign closers of an instance issue among it. The cut splices
+// the foreign nodes at a reference position among it. The cut splices
 // the original bytes: the host has no JSON writer, and a `Word` keeps
 // neither a bool's value nor a number that is not a positive integer,
 // so a rewritten answer would lose what the answer said. What the cut
@@ -474,8 +487,8 @@ fn number_of(entries: &[(String, Word)], key: &str) -> Option<u64> {
 
 /// What the host does with a persisted read's answer once the check has
 /// spoken. `Checked::Pass` hands on the bytes as they came,
-/// `Checked::Cut` the answer with the foreign closers of an instance
-/// issue the check refuses spliced down to their coordinates, and
+/// `Checked::Cut` the answer with the foreign references the check
+/// refuses spliced down to their coordinates, and
 /// `Checked::Refused` the whole answer back with the reason naming the
 /// count alone. The shape has no `Debug` on purpose: a cut holds the
 /// answer's bytes, and nothing may print them.
@@ -485,33 +498,38 @@ enum Checked {
     Refused { why: String },
 }
 
-/// The host's line for a cut: the count of the closers cut, with the
+/// The host's line for a cut: the count of the references cut, with the
 /// noun and the pronoun agreed to it, and nothing else of the answer.
 fn cut_line(cut: usize) -> String {
     format!(
-        "{cut} closing {} of another repository cut to {} coordinates",
-        if cut == 1 { "pull request" } else { "pull requests" },
+        "{cut} {} to another repository cut to {} coordinates",
+        if cut == 1 { "reference" } else { "references" },
         if cut == 1 { "its" } else { "their" }
     )
 }
 
 /// The answer of a persisted read as the host hands it on: unchanged
 /// where the check proves every node; cut, and handed on cut, where
-/// the check refuses and the closers can be cut so that it proves every
-/// node of the cut body; and refused whole where no cut is open or the
-/// cut body still holds a node the check cannot prove. The reason
-/// names the count of the unproven nodes of the answer as it came, the
-/// same line the check names on its own.
-fn checked_persisted_answer(body: &[u8], repository: Option<&str>) -> Checked {
-    let why = match refused_persisted_answer(body, repository) {
+/// the check refuses and the references can be cut so that it proves every
+/// node of the cut body; and refused whole where no cut is open, the
+/// cut body still holds a node the check cannot prove, or the reach
+/// gives no answers to walk by. The reason names the count of the
+/// unproven nodes of the answer as it came, the same line the check
+/// names on its own.
+fn checked_persisted_answer(
+    body: &[u8],
+    repository: Option<&str>,
+    answers: Option<&Answers>,
+) -> Checked {
+    let why = match refused_persisted_answer(body, repository, answers) {
         None => return Checked::Pass,
         Some(why) => why,
     };
-    let (cut_body, cut) = match cut_plan(body, repository) {
+    let (cut_body, cut) = match cut_plan(body, repository, answers) {
         Some(cut) => cut,
         None => return Checked::Refused { why },
     };
-    match refused_persisted_answer(&cut_body, repository) {
+    match refused_persisted_answer(&cut_body, repository, answers) {
         None => Checked::Cut {
             body: cut_body,
             cut,
@@ -520,16 +538,23 @@ fn checked_persisted_answer(body: &[u8], repository: Option<&str>) -> Checked {
     }
 }
 
-/// The marks of the cut within an answer: the byte span of each closer
+/// The marks of the cut within an answer: the byte span of each node
 /// to cut and the bytes it keeps, in body order, spliced into the body.
-/// None where the answer cannot be read twice the same way, or holds no
-/// closer to cut: the answer is refused whole, as the check said.
-fn cut_plan(body: &[u8], repository: Option<&str>) -> Option<(Vec<u8>, usize)> {
+/// None where the answer cannot be read twice the same way, holds no
+/// node to cut, or is walked without the reach's answers: the answer
+/// is refused whole, as the check said.
+fn cut_plan(
+    body: &[u8],
+    repository: Option<&str>,
+    answers: Option<&Answers>,
+) -> Option<(Vec<u8>, usize)> {
     let (owner, name) = repository?.split_once('/')?;
+    let a = answers?;
+    let p = Proof { owner, name, a };
     let top = read(body)?;
     let spans = read_spans(body)?;
     let mut marks: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-    plan_answer(&top, &spans, owner, name, &mut marks)?;
+    plan_answer(&top, &spans, &p, &mut marks)?;
     if marks.is_empty() {
         return None;
     }
@@ -555,50 +580,50 @@ fn cut_plan(body: &[u8], repository: Option<&str>) -> Option<(Vec<u8>, usize)> {
 fn plan_answer(
     top: &Word,
     span: &Spanned,
-    owner: &str,
-    name: &str,
+    p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
     let Word::Object(pairs) = top else {
         return Some(());
     };
-    let (_, w, e) = zip_obj(pairs, span)?.into_iter().find(|(k, _, _)| *k == "data")?;
-    plan_data(w, &e.value, owner, name, marks)
+    let (_, w, e) = zip_obj(pairs, span)?
+        .into_iter()
+        .find(|(k, _, _)| *k == p.a.data)?;
+    plan_data(w, &e.value, p, marks)
 }
 
 /// The data root, walked as [`held_root`] walks it: only the roots the
-/// request anchors hold a closer to cut.
+/// request anchors hold a node to cut.
 fn plan_data<'s>(
     w: &Word,
     s: &'s Spanned<'s>,
-    owner: &str,
-    name: &str,
+    p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
     let Word::Object(pairs) = w else {
         return Some(());
     };
     for (key, vw, ve) in zip_obj(pairs, s)? {
-        match key {
-            "repository" => {
+        match p.a.roots.get(key) {
+            Some(AnswerRoot::Own) => {
                 if let Word::Object(rp) = vw {
                     let repo = zip_obj(rp, &ve.value)?;
                     let here = repo
                         .iter()
-                        .find(|(k, _, _)| *k == "databaseId")
+                        .find(|(k, _, _)| *k == p.a.identity.number.as_str())
                         .and_then(|(_, w, _)| match w {
                             Word::Number(Number::Pos(n)) => Some(*n),
                             _ => None,
                         });
                     for (k, kw, ke) in &repo {
-                        if matches!(*k, "repository" | "baseRepository" | "nameWithOwner") {
+                        if p.is_identity(k) || *k == p.a.identity.name {
                             continue;
                         }
-                        plan_entry(k, kw, &ke.value, here, owner, name, marks)?;
+                        plan_entry(k, kw, &ke.value, here, p, marks)?;
                     }
                 }
             }
-            "search" => plan_own(vw, &ve.value, None, owner, name, marks)?,
+            Some(AnswerRoot::Found) => plan_own(vw, &ve.value, None, p, marks)?,
             _ => {}
         }
     }
@@ -611,20 +636,19 @@ fn plan_entry(
     w: &Word,
     s: &Spanned,
     here: Option<u64>,
-    owner: &str,
-    name: &str,
+    p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
-    if REFERENCE_KEYS.contains(&key) {
-        return plan_reference(key == CLOSER_POSITION, w, s, here, owner, name, marks);
+    if p.a.references.iter().any(|k| k == key) {
+        return plan_reference(p.closes(key), w, s, here, p, marks);
     }
-    if ACCOUNT_KEYS.contains(&key) {
+    if p.a.accounts.iter().any(|k| k == key) {
         return Some(());
     }
-    match key {
-        "repository" | "baseRepository" | "nameWithOwner" => Some(()),
-        _ => plan_value(w, s, here, owner, name, marks),
+    if p.is_identity(key) || key == p.a.identity.name {
+        return Some(());
     }
+    plan_value(w, s, here, p, marks)
 }
 
 /// The value under a proven object, walked as [`held_value`] walks it.
@@ -632,18 +656,17 @@ fn plan_value<'s>(
     w: &Word,
     s: &'s Spanned<'s>,
     here: Option<u64>,
-    owner: &str,
-    name: &str,
+    p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
     match w {
-        Word::Object(_) => plan_own(w, s, here, owner, name, marks),
+        Word::Object(_) => plan_own(w, s, here, p, marks),
         Word::Array(items) => {
             if items.len() != s.items.len() {
                 return None;
             }
             for (iw, is) in items.iter().zip(&s.items) {
-                plan_value(iw, is, here, owner, name, marks)?;
+                plan_value(iw, is, here, p, marks)?;
             }
             Some(())
         }
@@ -673,68 +696,84 @@ fn plan_reference(
     w: &Word,
     s: &Spanned,
     here: Option<u64>,
-    owner: &str,
-    name: &str,
+    p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
     let Word::Object(pairs) = w else {
         return Some(());
     };
     let z = zip_obj(pairs, s)?;
-    let conn = connection_keys();
-    if z.iter().all(|(k, _, _)| conn.iter().any(|c| c == k)) {
-        if let Some((_, Word::Array(items), ne)) = z.iter().find(|(k, _, _)| *k == "nodes") {
+    if z.iter()
+        .all(|(k, _, _)| p.a.connection.iter().any(|c| c == *k))
+    {
+        if let Some((_, Word::Array(items), ne)) = z.iter().find(|(k, _, _)| *k == p.a.items) {
             if items.len() != ne.value.items.len() {
                 return None;
             }
             for (iw, is) in items.iter().zip(&ne.value.items) {
-                plan_reference_node(closer, iw, is, here, owner, name, marks)?;
+                plan_reference_node(closer, iw, is, here, p, marks)?;
             }
         }
     } else {
-        plan_reference_node(closer, w, s, here, owner, name, marks)?;
+        plan_reference_node(closer, w, s, here, p, marks)?;
     }
     Some(())
 }
 
 /// One node of a reference position, walked as [`reference_node`]
-/// walks it. An own node is walked under itself: its own closers, if it
-/// lists any, may cut. At the closers position a node marks its cut
-/// only where [`reference_node`] counts it as one the check refuses: a
-/// node the check passes, a clean stub of coordinates, keeps every byte
-/// it came with, whitespace and all, and one whose identity is none at
-/// all, or a scalar, marks nothing: the check refuses it whole, as
-/// today.
+/// walks it. An own node is walked under itself: its own references, if
+/// it lists any, may cut. A foreign node marks its cut only where
+/// [`reference_node`] counts it as one the check refuses: a node the
+/// check passes, a clean stub of coordinates, keeps every byte it came
+/// with, whitespace and all, and one whose identity is none at all, or a
+/// scalar, marks nothing: the check refuses it whole. Outside a closing
+/// position, only a [`plain_reference`] is cut.
 fn plan_reference_node(
     closer: bool,
     w: &Word,
     s: &Spanned,
     here: Option<u64>,
-    owner: &str,
-    name: &str,
+    p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
     let Word::Object(entries) = w else {
         return Some(());
     };
     let z = zip_obj(entries, s)?;
-    let Some((_, iv, _)) = z.iter().find(|(k, _, _)| *k == "repository" || *k == "baseRepository")
-    else {
+    let Some((_, iv, _)) = z.iter().find(|(k, _, _)| p.is_identity(k)) else {
         return Some(());
     };
-    if identity_owns(iv, here, owner, name) {
-        return plan_own(w, s, here, owner, name, marks);
+    if identity_owns(iv, here, p) {
+        return plan_own(w, s, here, p, marks);
     }
-    if !closer || !matches!(iv, Word::Null | Word::Object(_)) {
+    let cuttable = if closer {
+        matches!(iv, Word::Null | Word::Object(_))
+    } else {
+        plain_reference(entries, iv, p)
+    };
+    if !cuttable || !one_stranger(entries, here, p) || reference_node(w, closer, here, p) != 1 {
         return Some(());
     }
-    if reference_node(w, true, here, owner, name) != 1 {
-        return Some(());
-    }
-    if let Some(kept) = kept_bytes(&z, s) {
+    if let Some(kept) = kept_bytes(&z, s, p) {
         marks.push((s.from, s.to, kept));
     }
     Some(())
+}
+
+/// Whether a foreign node is a reference and no more: its identity
+/// `id` is one plain number and one plain name, not the instance's, and
+/// every other value it carries is a scalar.
+fn plain_reference(entries: &[(String, Word)], id: &Word, p: &Proof) -> bool {
+    let Word::Object(id) = id else {
+        return false;
+    };
+    let named = id
+        .iter()
+        .any(|(k, v)| *k == p.a.identity.name && matches!(v, Word::Text(t) if !p.is_own_name(t)));
+    id.len() == 2
+        && named
+        && number_of(id, &p.a.identity.number).is_some()
+        && entries.iter().all(|(k, v)| p.is_identity(k) || scalar(v))
 }
 
 /// An own object, walked as [`own`] walks it.
@@ -742,44 +781,36 @@ fn plan_own<'s>(
     w: &Word,
     s: &'s Spanned<'s>,
     here: Option<u64>,
-    owner: &str,
-    name: &str,
+    p: &Proof,
     marks: &mut Vec<(usize, usize, Vec<u8>)>,
 ) -> Option<()> {
     let Word::Object(pairs) = w else {
         return Some(());
     };
     for (k, kw, ke) in zip_obj(pairs, s)? {
-        plan_entry(k, kw, &ke.value, here, owner, name, marks)?;
+        plan_entry(k, kw, &ke.value, here, p, marks)?;
     }
     Some(())
 }
 
-/// The bytes a foreign closer node keeps: the original bytes of its
+/// The bytes a foreign node keeps: the original bytes of its
 /// coordinate entries alone, in the order they came, wrapped in braces;
 /// the identity of another repository keeps its number and name, each a
 /// scalar, and a null identity is kept as null. None where the node is
-/// no clean closer to cut, and the whole answer is refused instead: a
-/// key that came twice, a stub key carrying an object or an array, or
-/// two identity keys are no closer's coordinates.
-fn kept_bytes<'s>(z: &[(&str, &Word, &SpanEntry<'s>)], s: &'s Spanned<'s>) -> Option<Vec<u8>> {
+/// no clean node to cut, and the whole answer is refused instead: a
+/// key that came twice and a stub key carrying an object or an array are
+/// no coordinates.
+fn kept_bytes(z: &[(&str, &Word, &SpanEntry)], s: &Spanned, p: &Proof) -> Option<Vec<u8>> {
     let mut names = std::collections::HashSet::with_capacity(z.len());
     for (k, _, _) in z {
         if !names.insert(*k) {
             return None;
         }
     }
-    if z.iter()
-        .filter(|(k, _, _)| matches!(*k, "repository" | "baseRepository"))
-        .count()
-        > 1
-    {
-        return None;
-    }
     let mut kept: Vec<Vec<u8>> = Vec::new();
     for (k, w, e) in z {
-        match *k {
-            "repository" | "baseRepository" => match w {
+        if p.is_identity(k) {
+            match w {
                 Word::Null => kept.push(s.body[e.from..e.value.to].to_vec()),
                 Word::Object(inner) => {
                     let iz = zip_obj(inner, &e.value)?;
@@ -789,7 +820,7 @@ fn kept_bytes<'s>(z: &[(&str, &Word, &SpanEntry<'s>)], s: &'s Spanned<'s>) -> Op
                             return None;
                         }
                     }
-                    if iz.iter().all(|(k, w, _)| IDENTITY_KEYS.contains(k) && scalar(w)) {
+                    if iz.iter().all(|(k, w, _)| p.is_identity_key(k) && scalar(w)) {
                         kept.push(s.body[e.from..e.value.to].to_vec());
                         continue;
                     }
@@ -797,7 +828,7 @@ fn kept_bytes<'s>(z: &[(&str, &Word, &SpanEntry<'s>)], s: &'s Spanned<'s>) -> Op
                     id.push(b'{');
                     let mut first = true;
                     for (k, w, ke) in &iz {
-                        if IDENTITY_KEYS.contains(k) && scalar(w) {
+                        if p.is_identity_key(k) && scalar(w) {
                             if !first {
                                 id.push(b',');
                             }
@@ -809,14 +840,12 @@ fn kept_bytes<'s>(z: &[(&str, &Word, &SpanEntry<'s>)], s: &'s Spanned<'s>) -> Op
                     kept.push(id);
                 }
                 _ => {}
-            },
-            key if STUB_KEYS.contains(&key) => {
-                if !scalar(w) {
-                    return None;
-                }
-                kept.push(s.body[e.from..e.value.to].to_vec());
             }
-            _ => {}
+        } else if p.a.stub_keys.iter().any(|x| x == k) {
+            if !scalar(w) {
+                return None;
+            }
+            kept.push(s.body[e.from..e.value.to].to_vec());
         }
     }
     let mut out = Vec::new();

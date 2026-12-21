@@ -38,7 +38,7 @@ nobin=$T/nobin
 # The runner started here would otherwise add another set of test files to the
 # CPUs the outer run already keeps busy. Its records go in a directory of this
 # file's own, so a fake test file can reach its own record by name.
-T_ENV=(TEHAS_TEST_JOBS=1 TMPDIR="$recs")
+T_ENV=(TEHAS_TEST_JOBS=1 TMPDIR="$recs") T_ENV_ALWAYS+=(TEHAS_TEST_SPEED=1)
 
 # The lines scripts/verify.sh keeps of a failing step, read from the line that
 # does the cutting (a tail piped into the indent) rather than from any text in
@@ -1060,8 +1060,8 @@ run
 # runner passes the paths as it built them, with $root resolved to the checkout.
 lintglobs=()
 for g in "$repo"/bin/* "$repo"/libexec/* "$repo"/lib/*.sh "$repo"/scripts/*.sh "$repo"/test/*.sh \
-  "$repo"/install.sh "$repo"/bootstrap.sh "$repo"/host/env.sh "$repo"/host/shim/gh \
-  "$repo"/host/sandbox/build.sh "$repo"/host/sandbox/gh-shim "$repo"/host/login/tehas; do
+  "$repo"/install.sh "$repo"/bootstrap.sh "$repo"/host/env.sh \
+  "$repo"/host/sandbox/build.sh "$repo"/host/login/tehas; do
   [ -f "$g" ] || continue
   case "$g" in */scripts/publish-lib.sh) continue ;; esac
   lintglobs+=("$g")

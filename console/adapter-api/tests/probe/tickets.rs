@@ -5,9 +5,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
-use tehas_ports::{
-    AccountId, At, Bound, ChangeToken, CommentId, Cursor, Got, MarkerKey, TargetId, Tickets, Window,
-};
+use tehas_ports::{AccountId, At, Bound, CommentId, Cursor, Got, MarkerKey, Tickets, Window};
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
 use super::{arg, got, twice_took, twice_whole, Ctx, HeldTickets, Host, Lie};
@@ -56,7 +54,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]tickets.take-reports",
         |mut s: Ctx<'_>, (h,): (H,)| {
-            let reports = tickets(&mut s, &h)?.take_reports();
+            let reports = tickets(&mut s, &h)?.take_reports().unwrap();
             Ok((reports.iter().map(to::report).collect::<Vec<_>>(),))
         },
     )?;
@@ -139,19 +137,12 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, filter, n): (H, w::Filter, u32)| {
             let filter = arg(from::filter(filter))?;
             let lie = s.data().lie().clone();
-            let answer = tickets(&mut s, &h)?.recent(&filter, first(n)?);
+            let gate = s.data().gate();
+            let site = tickets(&mut s, &h)?;
+            let first = first(n)?;
+            let answer = gate.and_then(|()| site.recent(&filter, first));
             Ok(got(twice_took(&lie, answer), |t| {
                 to::took_ticket_digest(&t)
-            }))
-        },
-    )?;
-    i.func_wrap(
-        "[method]tickets.recently-closed",
-        |mut s: Ctx<'_>, (h, n): (H, u32)| {
-            let lie = s.data().lie().clone();
-            let answer = tickets(&mut s, &h)?.recently_closed(first(n)?);
-            Ok(got(twice_took(&lie, answer), |t| {
-                to::took_closed_ticket(&t)
             }))
         },
     )?;
@@ -160,7 +151,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         |mut s: Ctx<'_>, (h, filter): (H, w::Filter)| {
             let filter = arg(from::filter(filter))?;
             let lie = s.data().lie().clone();
-            let answer = tickets(&mut s, &h)?.count(&filter);
+            let gate = s.data().gate();
+            let site = tickets(&mut s, &h)?;
+            let answer = gate.and_then(|()| site.count(&filter));
             if let Lie::Count(text) = lie {
                 return Ok((Ok(text),));
             }
@@ -306,22 +299,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let lie = s.data().lie().clone();
             let answer = tickets(&mut s, &h)?.targets(bound(b)?);
             Ok(whole(twice_whole(&lie, answer), to::target))
-        },
-    )?;
-    i.func_wrap(
-        "[method]tickets.members",
-        |mut s: Ctx<'_>, (h, target, b): (H, String, u32)| {
-            let lie = s.data().lie().clone();
-            let answer = tickets(&mut s, &h)?.members(&TargetId::new(target), bound(b)?);
-            Ok(whole(twice_whole(&lie, answer), to::ticket_digest))
-        },
-    )?;
-    i.func_wrap(
-        "[method]tickets.changed",
-        |mut s: Ctx<'_>, (h, since): (H, Option<String>)| {
-            let since = since.map(ChangeToken::new);
-            let answer = tickets(&mut s, &h)?.changed(since.as_ref());
-            Ok(got(answer, |(c, t)| (c, t.as_str().to_string())))
         },
     )?;
     i.func_wrap(

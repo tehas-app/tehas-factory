@@ -13,7 +13,7 @@ tehas status [--json]
 
 ```
 factory   pass: Idle, taking work. (40 s ago)
-poll      last 24 s wall, 3.1 s CPU, 12 gh (0 writes); last hour 14 polls, 41 s CPU, 2 writes
+poll      last 24 s wall, 3.1 s CPU, 12 calls (0 writes); last hour 14 polls, 41 s CPU, 2 writes
 queue     2 in line, 0 building, 1 in review, 0 stopped (40 s ago)
 cycle     #12 handoff at step review, 3 min ago
 plan      #7 turn 2 running, started 12 min ago
@@ -38,13 +38,22 @@ pause flag is set it adds one line:
 pause     flag, written 4 min ago: waiting for the gate
 ```
 
-When the last snapshot kept a part from an earlier read, and while GitHub calls
-failed in the last ten minutes (`checks.github`):
+When the last snapshot kept a part from an earlier read, and while calls to the
+adapter failed in the last ten minutes (`checks.adapter`):
 
 ```
-queue     stale: queue and completed kept from an earlier read, GitHub did not answer
-github    4 failed calls in the last 10 min, the last 40 s ago: GitHub failed with a server error
+queue     stale: queue and completed kept from an earlier read, the adapter did not answer
+adapter   4 failed calls in the last 10 min, the last 40 s ago: the adapter failed with a server error
 ```
+
+When the site refused the read, the stale line says so, in the port's
+words for the refusal:
+
+```
+queue     stale: queue kept from an earlier read, refused: an input is not valid
+```
+
+The site's own text and error type are not shown.
 
 While [refreshes](/operating#refreshes) are held on this host, with requests
 waiting:
@@ -94,9 +103,17 @@ adapter   tehas-adapter is not installed: the adapter is on, but this tree carri
 ```
 
 An `adapter` line of `on` says the adapter host is installed and the
-feature is selected, not that the callers use it: until the host's units
-give the dispatcher, the cycle supervisor, the MCP server and the plugins'
-gate their socket directory, they read GitHub directly.
+feature is selected, not that the callers reach it: until the host's units
+give the dispatcher, the cycle supervisor, the MCP server and the plugins' gate
+their socket directory, none of them reads or writes an issue or a pull
+request, and none asks the code host another way. The poll stops with 78, says what
+to do and starts nothing. The cure is a run of `bootstrap.sh plugins` by root, which stands up the
+adapter host and writes the callers' drop ins; the first run names the
+repository with `--repo`, and a factory behind an upstream gives the options
+of the upstream too (see [the plugins part](/bootstrap)).
+The MCP server goes on without the folder: its answers carry no links, and it
+says nothing about it. It writes one line in its log only where a folder is
+given and the host does not answer there.
 
 On a host that runs a release (`~/tehas/current`), the `platform` line names
 that release and the newest there is, instead of a commit:
@@ -113,7 +130,7 @@ newest release it last read, even though it is older than the prerelease.
 
 It reads
 that one file and nothing
-else: no GitHub call, no instance settings, and it writes nothing. So it is as fresh as the dispatcher's last poll, and the first
+else: no call to the adapter, no instance settings, and it writes nothing. So it is as fresh as the dispatcher's last poll, and the first
 line says how old that is.
 
 A stopped dispatcher cannot report itself: its file just stops changing. A
@@ -141,7 +158,7 @@ repo        tehas-app/tehas-factory
 features    status limit drain history export analytics state-move mcp-dashboard-keys clean disk state-check finish
 flags       plugins=off adapter=on adapter-upstream=on
 millwright  none
-poll        last 24 s wall, 1.5 s CPU, 12 gh; last hour 14 polls, 41 s CPU
+poll        last 24 s wall, 1.5 s CPU, 12 calls; last hour 14 polls, 41 s CPU
 ```
 
 What this factory speaks: the API version, the release and commit it was
@@ -225,7 +242,7 @@ tehas preview --json       # the list as one object
 The previews of the open pull requests and of the default branch, as the
 preview supervisor last wrote them to `live/previews.json`: each one's
 state, commit and reason, and the figures of the disk. Nothing is asked of
-GitHub or Docker, nothing is written, and no instance settings are loaded.
+the adapter or Docker, nothing is written, and no instance settings are loaded.
 Before the previews have written their first list it exits 3, and prints
 `{"api":1,"state":"none"}` with `--json`. See
 [`tehas preview`](/api#tehas-preview) for every field of `--json`, and
@@ -254,7 +271,7 @@ the console of a cycle - asks `systemctl --user` about its units, and reads the
 host's own numbers from `/proc`, through the console beside the commands
 (`~/tehas/libexec/console top`, which also puts the snapshot together;
 without it there is no snapshot and the command says to run `install.sh`). No
-GitHub call, no model call, no Docker call,
+adapter call, no model call, no Docker call,
 no instance settings, and nothing is written. What it shows is as old as those
 files, and every section that has an age prints it. A file older than ten
 minutes is not believed, the same rule `tehas status` uses.
@@ -316,7 +333,7 @@ non-empty lines are kept. Without `--json` the lines print
 one per line. The object, its fields and the samples stand in
 [`api/console.schema.json`](/api#tehas-console) and
 [api.md](/api#tehas-console); the command loads no settings, as `tehas top`
-does not. No GitHub call, no model call, no Docker call, and nothing is
+does not. No adapter call, no model call, no Docker call, and nothing is
 written.
 
 Exit 0 when the lines printed; 1 when there is no console file of that

@@ -286,7 +286,7 @@ serving. It is listed first under Previews as `main`, its log line starts
 against `TEHAS_PREVIEW_MAX`, a full disk stops its builds like the others, no
 notice is written anywhere for it, and nothing removes it: the branch is never
 closed. A commit without a recipe has no main preview and the state says
-`no-recipe`. If GitHub does not answer, what runs keeps running. A proxy in
+`no-recipe`. If the adapter does not answer, what runs keeps running. A proxy in
 front of the router has to pass the name `uat-main` as well as `uat-<pr>`.
 
 Merge or close it, and at the next run the log has
@@ -346,16 +346,16 @@ preview network`.
 
 Only a pull request whose branch is in the product repository gets one, and
 only when an owner, member or collaborator of the repository opened it, or
-the factory's own GitHub App did. Pushing a branch there needs write access,
+the adapter's app did. Pushing a branch there needs write access,
 and a pull request from a fork never gets a preview. Opening a pull request
 needs no access: on a public repository anyone can open one between two
 branches that are already there. Such a pull request is not built and takes
 no place from the others.
 
-A factory that acts as a GitHub App (`TEHAS_GITHUB_APP_ID`) opens its cycles'
-pull requests as `<slug>[bot]`, which GitHub's `author_association` calls
+A factory that acts as the adapter's app (`TEHAS_ADAPTER_APP_ID`) opens its cycles'
+pull requests as `<slug>[bot]`, which `author_association` calls
 `NONE`. That login is the one in `state/github/login`, which the lookup of the
-App's installation writes, and only that App can push a branch here and open
+app's installation writes, and only that app can push a branch here and open
 a pull request under its name, so its pull requests are built like a
 member's. Any other bot's are not. Before the login is recorded, none is.
 
@@ -449,12 +449,12 @@ view.
   cycles. A `FROM` image is still pulled. While a build runs, its container
   counts against the room the dispatcher sees in the slice. Not yet seen on a
   host.
-- Who opened a pull request is what GitHub says in `author_association`. A
-  member of the organisation whose membership is private may be shown as
-  less than a member to the bot's token. That was not tried. If it is so,
-  that person's pull requests get no preview and are counted as opened by
-  someone outside the repository. Making the membership public, or adding
-  the person to the repository as a collaborator, is the way round it.
+- Who opened a pull request is what the adapter says in `author_association`. A
+  member of the organisation whose membership is private is not shown as a
+  member to the bot's token, so that person's pull requests get no preview
+  and are counted as opened by someone outside the repository. Seen on a
+  host on 2026-12-20. Making the membership public, or adding the person to
+  the repository as a collaborator, is the way round it.
 - A preview's output is capped at two files of 10 MB by options of Docker's
   `json-file` and `local` log drivers, so the host's Docker must log through
   one of those. `docker info --format '{{.LoggingDriver}}'` says which.
@@ -504,10 +504,10 @@ view.
   there. A checkout whose address carries a credential would have that
   credential written to a second file. Keep credentials in a credential
   helper, not in the address.
-- The open pull requests are read in pages of 100, newest first, until GitHub
-  ends. Past ten pages - more than a thousand open pull requests - the run has
+- The open pull requests are read in pages of 100, newest first, until the
+  adapter ends. Past ten pages - more than a thousand open pull requests - the run has
   not read the list and builds and removes nothing, and the log says so.
 - Each page is an answer of its own, taken at its own moment, and so this list
   can move while it is read. Before it removes anything of a pull request a run
-  asks GitHub about that pull request on its own, as `tehasbot preview --sweep`
+  asks the adapter about that pull request on its own, as `tehasbot preview --sweep`
   does, and a pull request that comes back on two pages counts once.

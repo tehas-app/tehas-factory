@@ -54,7 +54,7 @@
 //!    a session open, and this step holds it through the removal; one that is
 //!    a link, a directory or a file no one can open is the same as held, and so
 //!    is a docker that will not say whether the session's container stands.
-//! 8. A caller's token no session holds: `state/github-logins/<login>`, the
+//! 8. A caller's token no session holds: `state/adapter-logins/<login>`, the
 //!    directory of a login whose session lock (`<login>.lock` beside it) no
 //!    one holds, which a session killed before its end left (#3426). It goes
 //!    under that lock, taken, and under the lock of the login's writes.
@@ -437,9 +437,15 @@ fn scratch_made(given: &[String]) -> u8 {
 /// create is no refusal, and once it is held the directory is made and asked
 /// again. `tehas dev` holds what it returns for the session's life. The words
 /// go to standard error, and name who else holds the lock. `wait` is in
-/// seconds.
+/// seconds; the wait asks `stop` at each of its turns and gives up when
+/// stopped.
 #[allow(clippy::result_unit_err)]
-pub fn open_session(home: &str, name: &str, wait: u64) -> Result<Held, ()> {
+pub fn open_session(
+    home: &str,
+    name: &str,
+    wait: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Held, ()> {
     let devs = Path::new(home).join("dev");
     let state = devs.join(format!("{name}.state"));
     let target = state.join("target");
@@ -485,6 +491,10 @@ pub fn open_session(home: &str, name: &str, wait: u64) -> Result<Held, ()> {
                     eprintln!("tehas clean: {shown} is held{why}, waiting {wait} seconds for it");
                     said = true;
                 }
+                if stop() {
+                    eprintln!("tehas clean: {shown} is held{why}, and the wait for it was stopped");
+                    return Err(());
+                }
                 if Instant::now() >= deadline {
                     eprintln!("tehas clean: {shown} is held{why}");
                     return Err(());
@@ -496,7 +506,7 @@ pub fn open_session(home: &str, name: &str, wait: u64) -> Result<Held, ()> {
 }
 
 /// The lock a session that acts as `login` holds for its life (#3426):
-/// `state/github-logins/<login>.lock`. A write of the login's token is
+/// `state/adapter-logins/<login>.lock`. A write of the login's token is
 /// taken only while a session holds it.
 pub fn login_session_lock(home: &Home, login: &str) -> PathBuf {
     home.token_dir(TokenDir::Logins)
@@ -536,7 +546,7 @@ pub fn take_login_session_lock(home: &Home, login: &str) -> Result<Option<Held>,
 }
 
 /// The lock of the writes of `login`'s token and of its removal, waited for:
-/// `state/github-logins/<login>.write.lock`. A write asks under it whether a
+/// `state/adapter-logins/<login>.write.lock`. A write asks under it whether a
 /// session of the login runs, and the removal holds it, so no write puts a
 /// token back once the session's end removed it. A link or anything else
 /// that is not a plain file at its name is refused.
@@ -560,13 +570,24 @@ pub fn login_write_lock(home: &Home, login: &str) -> io::Result<Held> {
 }
 
 /// What is kept for `login` removed under the lock of its writes: its
-/// directory, token and all. True when nothing of it stays.
+/// directory, token and all. True when nothing of it stays. A caller that
+/// also holds the login's session lock uses [`remove_login_token_under`]
+/// instead and keeps the lock of the writes until its session lock is
+/// given back, so no write waiting on it finds the session held and
+/// writes after the removal.
 pub fn remove_login_token(home: &Home, login: &str) -> bool {
+    let Ok(writes) = login_write_lock(home, login) else {
+        let dir = home.login_token_dir(login);
+        return fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    };
+    remove_login_token_under(home, login, &writes)
+}
+
+/// [`remove_login_token`] with the lock of the writes already held by the
+/// caller. The caller keeps that lock until its session lock is gone.
+pub fn remove_login_token_under(home: &Home, login: &str, _writes: &Held) -> bool {
     let dir = home.login_token_dir(login);
     let gone = || fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-    let Ok(_writes) = login_write_lock(home, login) else {
-        return gone();
-    };
     fs::remove_dir_all(&dir).is_ok() || gone()
 }
 
@@ -601,10 +622,23 @@ pub fn sweep_login_tokens(home: &Home, dry: bool) -> Vec<(String, bool)> {
             swept.push((shown, false));
             continue;
         }
-        let Ok(Some(_session)) = take_login_session_lock(home, &login) else {
+        let Ok(Some(session)) = take_login_session_lock(home, &login) else {
             continue;
         };
-        swept.push((shown, remove_login_token(home, &login)));
+        // The lock of the writes stays held until the session lock of
+        // this sweep is gone: a write waiting on it then asks under it
+        // and finds no session running, so nothing comes back after the
+        // removal.
+        let gone = match login_write_lock(home, &login) {
+            Ok(writes) => {
+                let gone = remove_login_token_under(home, &login, &writes);
+                drop(session);
+                drop(writes);
+                gone
+            }
+            Err(_) => remove_login_token(home, &login),
+        };
+        swept.push((shown, gone));
     }
     swept
 }
@@ -2815,7 +2849,8 @@ mod tests {
             .unwrap();
         cleaner.try_lock().unwrap();
         let shown = home.display().to_string();
-        let session = std::thread::spawn(move || open_session(&shown, "frank", 30).is_ok());
+        let session =
+            std::thread::spawn(move || open_session(&shown, "frank", 30, &|| false).is_ok());
         let begun = Instant::now();
         while !target.is_dir() {
             assert!(begun.elapsed() < Duration::from_secs(30), "no target made");
@@ -2841,7 +2876,8 @@ mod tests {
             .unwrap();
         cleaner.try_lock().unwrap();
         let shown = home.display().to_string();
-        let session = std::thread::spawn(move || open_session(&shown, "frank", 30).is_ok());
+        let session =
+            std::thread::spawn(move || open_session(&shown, "frank", 30, &|| false).is_ok());
         let begun = Instant::now();
         while !target.is_dir() {
             assert!(begun.elapsed() < Duration::from_secs(30), "no target made");

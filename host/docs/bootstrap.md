@@ -14,8 +14,8 @@ checkouts and tehas itself come after it, on the [new project page](/new-project
 
 - Ubuntu 26.04 on x86_64. The script stops on anything else.
 - One Unix user for tehas, and root once, for the first step.
-- A private network to reach the dashboard on, and outbound HTTPS to GitHub,
-  the package and release hosts.
+- A private network to reach the dashboard on, and outbound HTTPS to the code
+  host, the package and release hosts.
 - An OpenAI-compatible model endpoint it can reach.
   [viiwork](https://github.com/janit/viiwork) is one, and the one the example
   instance uses.
@@ -61,19 +61,56 @@ credentials section first; create that key by hand and come back.
 ### Root runs its own copy
 
 Root runs `bootstrap.sh` only from a copy of the platform that root owns and
-no other account can write, such as `/opt/tehas` above. Never run it as root
-from the tehas user's checkout or from `~/tehas/current`: the tehas user, and so
-anything that runs as that user, can change those files, and root would run
-what they hold. A command tehas prints for root, such as
-`sudo <root-owned copy>/bootstrap.sh dev boss`, means that copy.
+no other account can write: `/opt/tehas`, the one place tehas looks for it.
+Never run it as root from the tehas user's checkout, from `~/tehas/versions` or
+from `~/tehas/current`: the tehas user, and so anything that runs as that user,
+can change those files, and root would run what they hold.
 
-Before each later run, bring root's copy to the version the host runs, from the
-platform repository and not from the tehas user's files:
+`tehas update`, `tehas setup` and `install.sh` print the commands of a step root
+owes, in order and with the names of this host filled in. On a host with no
+copy of root's, for the account `boss`:
 
 ```
-sudo git -C /opt/tehas fetch --tags origin
-sudo git -C /opt/tehas checkout --detach vX.Y.Z   # the host's version; on a checkout host, origin/main
+  sudo git clone https://github.com/tehas-app/tehas-factory /opt/tehas
+  sudo git -C /opt/tehas checkout --detach v2.2.0 && sudo /opt/tehas/bootstrap.sh plugins boss --repo acme/widget
+  then reboot, or run sudo loginctl terminate-user boss and log in again, either of which ends the cycles that run: what runs as boss now does not have the group this puts it in
 ```
+
+Where root's copy stands already, the first line is this one, and the rest is
+the same:
+
+```
+  sudo git -C /opt/tehas fetch --tags origin
+```
+
+- The address is the repository this host takes its releases from:
+  `TEHAS_RELEASE_REPO` where `instance.env` names one, else the one built in.
+- The version is the one just installed: the release's tag, or the commit of a
+  checkout. It stands on one line with the part, so the part runs only once that
+  version is reached. Do not leave it out: the `plugins` part of an older version
+  ends well and takes away files that this version needs.
+- An upstream in `instance.env` adds its options to the `plugins` line. The
+  `dev` and `slice` parts are printed the same way, without the last line.
+- A name that has not got its shape is printed as a word in capitals, such as
+  `TEHAS_REPO`, for you to fill in. The command refuses the word itself.
+
+A copy that root's own umask closed to the tehas user, as one of `077` or `027`
+does, cannot be looked at. The one command printed then is
+`sudo chmod -R go+rX /opt/tehas`: run it, and the same tehas command again for
+the rest.
+
+Clone without a token in the address. `.git/config` keeps the address as it was
+given, and every account on the host can read a copy that stands open.
+
+A copy in `/opt/tehas` that is not root's, that another account or a group can
+write in any file or in a folder above it, or that was cloned from somewhere
+else than the releases come from, gets no command: the line says what is wrong
+with it. Put that right as root, or move the copy away and start with the clone,
+and ask again.
+
+On a fresh host run `tehas setup` first and this step after it. Setup runs
+`install.sh`, which puts the adapter host's program in place, and a unit of a
+program that is not there stays down until `install.sh` restarts it.
 
 ### 1. `root <user>`
 
@@ -158,7 +195,19 @@ From then on the record counts, not the hash. For each instance it makes:
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
   there. Each sees an empty home but for the programs, read-only, with
   `~/.config/tehas`, `~/tehas/state` and the instance directory hidden.
-  The operator has no network;
+  The adapter host is ordered before `user@<uid>.service`, the user manager
+  of `<user>`, so at a shutdown it stops after that manager and the cycles
+  under it, and a cycle can still report its end through it. It is an order
+  only: an adapter host that fails or is not there holds back neither the
+  manager nor a login. A login that comes while the host is being stopped
+  waits for its end, 5 seconds at most. A host whose unit has no such line, from
+  2.2.0-beta.1 or before, works on as it did and gets it from the next
+  `plugins` run, which `tehas update` and `./install.sh` name;
+  [Limit and drain](/operating#limit-and-drain) says what a shutdown leaves.
+  The operator has no network. The timer is enabled only where the
+  instance names an upstream: the fetch it starts has a job only there,
+  a run that names none takes out a timer an earlier run enabled, and
+  the run that names an upstream enables it again;
 - `/etc/sudoers.d/tehas-<id>`: `<user>` may start, stop and restart the
   adapter host and the operator, and start the fetch-only run, as one full
   `/usr/bin/systemctl` command each, and nothing else. `install.sh` restarts
@@ -181,14 +230,13 @@ From then on the record counts, not the hash. For each instance it makes:
   so the person's commands find the adapter host's socket without the
   units' environment. Clearing the drop ins removes this file too.
 
-The drop ins and the person's file come with an upstream, and with it
-alone: the GitHub plugin serves a factory only where the instance's
-adapter host unit names an upstream. `--upstream direct`, or a run that
-names none and reads none from the unit, writes no drop in and no socket
-file and takes out the ones an earlier run wrote; such a factory reads
-GitHub directly, as in 2.0. Where `root` has no upstream option and no
-repository to keep, it leaves the adapter host's unit out too and names
-the `plugins` run that adds it.
+The drop ins and the person's file come with the adapter host's unit,
+and there is no other road: every call of a factory goes through the
+adapter host, and its callers reach it through the socket directory. A
+run that leaves the unit out writes no drop in and no socket file and
+takes out the ones an earlier run wrote. Where `root` has no upstream
+option and no repository to keep, it leaves the adapter host's unit out
+too and names the `plugins` run that adds it.
 
 The mode `2750`, owned by `<user>` with group `tehas-op-<id>`, is exactly
 the view root core accepts: core refuses one that is not setgid, that has
@@ -231,6 +279,15 @@ that names none gets the default `33554432`. `install.sh` stops with 78
 when the unit's line and the instance's setting name different numbers, and
 names the `plugins` run with `--component-max` that pairs them.
 
+`TEHAS_ADAPTER_AGENT_UID` in the adapter host's unit names the uid of an
+agent that gets a socket of its own. No run of `bootstrap.sh` writes that
+line, and without it there is no such socket. Two things hold where somebody
+adds it. The adapter host does not know `TEHAS_READ_ONLY`, so an agent that
+writes its own frames to the socket can write to the code host from a read-only
+instance. And the uid may be that of `<user>` only where `/etc/group` does not
+list `<user>` in the group `tehas-<id>`. This command does list it, so on an
+instance it made the agent needs a uid of its own.
+
 The path through an adapter upstream is still being built, does no work in
 this release, and a factory that has to work names no upstream.
 
@@ -267,16 +324,32 @@ values ([tehas setup](/tools-setup#tehas-setup)).
 The unit then carries `Environment=TEHAS_ADAPTER_UPSTREAM=<url>`,
 `Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=<pins>"`,
 `LoadCredential=upstream-cert:<cert path>` and
-`LoadCredential=upstream-key:<key path>`: systemd reads the two files as
-root when the unit starts and hands the adapter host copies it alone can
-read. `--upstream direct` takes the four lines out. Without an upstream
-option, a run keeps the four lines of the installed unit, read as the
-repository is read; a unit with some of them, or a value out of its form,
-stops the run. The upstream also settles whether the part hands the adapter
-host to the factory: only a unit that names one brings the callers' drop
-ins and the person's socket file (above), and every other factory reads
-GitHub directly, as in 2.0. Every adapter host unit stops for good, with no restart, on
-78 and on 243, systemd's exit when it cannot load a credential.
+`LoadCredential=upstream-key:<key path>`, and `bootstrap.sh` writes a
+drop in beside it, `tehas-ad-<id>.service.d/zzzz-tehas.conf`, which says
+both `LoadCredential=` sources and the four protections `NoNewPrivileges`,
+`ProtectProc`, `ProtectKernelTunables` and `ProtectControlGroups` again.
+An image built with distrobuilder writes a drop in of its own for every
+service at each start of a system container, an empty `LoadCredential=`
+and those four protections open, and a line written on the unit loses to
+it; the drop in's name sorts after the image's, so the adapter host keeps
+its credentials directory and its fences. On a plain host the drop in
+says what the unit says. systemd reads the two files as root when the
+unit starts and hands the adapter host copies it alone can read.
+`--upstream direct` takes the four lines out. Without an upstream option,
+a run keeps the four lines of the installed unit and its drop in, read as
+the repository is read; the two `LoadCredential=` sources are read from
+the drop in alone, so unit and drop in take them from one render and can
+never disagree. A unit or a drop in with some of the four lines, or a
+value out of its form, stops the run with no change, and the message
+names the `plugins` run with the instance's upstream settings, which
+names the upstream again and writes the drop in. Where the run proves the
+adapter host up it reads `NoNewPrivs` of the running process too. systemd sets
+it some moments after the process begins, so the run looks again for about 5
+seconds, at the process that is the main one then, and goes on at the first 1.
+It stops when the value stays 0 or cannot be read. The unit of the adapter host settles the rest: wherever its unit stands the part brings the callers' drop ins and the person's socket file (above), upstream named or none. Every adapter host unit stops
+for good, with no
+restart, on 78 and on 243, systemd's exit when it cannot load a
+credential.
 
 Keep the two files in `/etc/tehas/upstream/<user>/`: the directory root's
 and 0700, the key root's and 0600, the certificate root's and 0644 or 0600.
@@ -297,6 +370,13 @@ instance's settings, `direct` and no line counting as no upstream. Its
 message names the line that differs and the `plugins` run with the
 instance's values. It reads the unit text, never the files; an instance
 with no record or no adapter host unit is not checked.
+
+When it is done it compares the whole unit with the one its own version
+writes, and where they differ it names the `plugins` run in a `later:` line.
+The text comes from `./bootstrap.sh adapter-unit <id> <instance directory>
+<owner/name>`, which any account may run and which changes nothing. A drop in
+of root's is no difference. After `tehas update --to` an older version nothing
+is said: the unit of the newer one stays.
 
 Root reads the instance path as `<user>`: the first line of
 `~/.config/tehas/instance-dir`, trimmed of spaces and tabs as the settings
@@ -510,7 +590,7 @@ with both:
 - **chrony stepping.** chrony's own default is `makestep 1 3`: it steps the
   clock only in its first three updates after boot, and slews the difference
   after that. A slew of hours takes hours, and a clock behind real time is
-  enough for GitHub to refuse the App's JWT, which stops the queue. The step
+  enough for the code host to refuse the JWT of the adapter's app, which stops the queue. The step
   writes `/etc/chrony/conf.d/tehas.conf`:
 
   ```
@@ -563,7 +643,6 @@ group. What a member can and cannot do is on [The host](/host).
 | Tool                              | Where                                  | From                          |
 | --------------------------------- | -------------------------------------- | ----------------------------- |
 | Node and npm                      | `~/tehas/tools/node`                   | Release archive, checksum     |
-| `gh`                              | `~/tehas/bin/gh`                       | Release archive, checksum     |
 | `jq`                              | `~/tehas/bin/jq`                       | Release binary, checksum      |
 | `tsc`                             | `~/tehas/tools/tsc`, linked as `~/tehas/bin/tsc` | npm's tarball, checksum |
 | Bun                               | `~/.bun/bin`                           | Release archive, checksum     |
@@ -572,8 +651,9 @@ group. What a member can and cannot do is on [The host](/host).
 | `codebase-memory-mcp`             | `~/.local/bin`                         | Its installer, pinned release |
 | pi-rukas                          | `~/tehas/repos/pi-rukas`, the commit `PI_RUKAS_FOLLOW` names (the instance's in `instance.env`; else from a checkout the newest tag of the line in `versions.env`, from a release the commit it pinned) | Its repository, then its `install.sh` |
 
-Every release archive is checked against a SHA-256 in `versions.env` before it
-is unpacked. The directories it makes under the home are `bin/`, `tools/`,
+It installs no `gh`: a `gh` on the host is the person's own, and the update
+removes the `~/tehas/bin/gh` an older `user` put there. Every release archive
+is checked against a SHA-256 in `versions.env` before it is unpacked. The directories it makes under the home are `bin/`, `tools/`,
 `repos/` and `tmp/`, and `install.sh` counts them, beside the ones it makes
 itself, as a home tehas owns: a home prepared by `bootstrap.sh user` and not yet
 installed is accepted rather than refused. `tools/` is one of them for the same
@@ -634,8 +714,13 @@ checkout that fails says which, and gives git's own words, before
 [The host](/host#pi-rukas-comes-from-upstream) says how the sandbox image
 follows the same commit.
 
-Compiling `vipune` and `oo` takes a few minutes. The rest is quick. Rust is
-also what `install.sh` builds the cycle console with.
+A release carries `vipune` and `oo` ready made, in `libexec/tools/` of its
+tarball, built once on Ubuntu 24.04 under the release's signature.
+`bootstrap.sh user` puts them where `cargo install` would, and keeps them when
+they answer their pinned version here. On an older glibc they do not start,
+and `bootstrap.sh` compiles them instead, which takes a few minutes; so does a
+checkout, which carries none. The rest is quick. Rust is also what
+`install.sh` builds the cycle console with.
 
 Deno is no longer installed. A host set up before that still has `~/.deno`;
 nothing uses it and `bootstrap.sh` does not remove it.
@@ -702,18 +787,18 @@ them; they are here so the error is recognisable if it comes back.
 Not created by the script. All of them go in `~/.config/tehas/`, mode 600,
 never in git.
 
-**The factory's GitHub identity.** A [GitHub App](/github-app). `tehas setup
+**The factory's identity.** [The adapter's app](/adapter-app). `tehas setup
 --new-app` makes it in your browser, and `tehas setup --app-id <id>
 --app-key-file <key>` takes one you have. Its key goes in
-`~/.config/tehas/github-app.pem`, mode 600, and its ID in `instance.env` as
-`TEHAS_GITHUB_APP_ID`. tehas makes the app's tokens itself, an hour each, and
-nothing on the host holds a long-lived GitHub token. A `GH_TOKEN` in
+`~/.config/tehas/adapter-app.pem`, mode 600, and its ID in `instance.env` as
+`TEHAS_ADAPTER_APP_ID`. tehas makes the app's tokens itself, an hour each, and
+nothing on the host holds a long-lived adapter token. A `GH_TOKEN` in
 `~/.config/tehas/env` is refused. The app is used for reading the queue and
 label events, relabelling and commenting, editing the description of a pull
 request to say where its preview is, pushing the cycle's branch and opening
 the pull request.
 
-- Check it with `tehas github check`: it must say the installation
+- Check it with `tehas adapter check`: it must say the installation
   reaches the product repository.
 - The key never enters a cycle's container. A cycle gets a token narrowed to the
   product repository, with Contents and Pull requests write and Issues read,

@@ -597,7 +597,7 @@ pub const LONG_LIVED: [&str; 6] = [
     "logs/refresh.log",
     "logs/preview.log",
     "logs/clean.log",
-    State::GithubWrites.relative(),
+    State::AdapterWrites.relative(),
 ];
 
 /// Whether one long-lived log is due to be cut: a plain file over `cap`, so

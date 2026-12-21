@@ -23,7 +23,7 @@ set -euo pipefail
 target=$1 out=$2
 musl=x86_64-unknown-linux-musl
 host_programs=(console analytics store attach tehas-dispatch tehas-cycle tehas-plugin-gate tehas-adapter)
-musl_programs=(tehas-mcp tehas-front tehas-gh)
+musl_programs=(tehas-mcp tehas-front)
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 export CC_x86_64_unknown_linux_musl=${CC_x86_64_unknown_linux_musl:-musl-gcc}

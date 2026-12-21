@@ -348,7 +348,10 @@ pub enum Verb {
         issue: u64,
         turn: String,
     },
-    /// `plan-end <n> --turn <n>`: a planning turn's end on record.
+    /// `plan-end <n> --turn <n>`: a planning turn's end on record. Each
+    /// `filed` entry is one `--filed` marker `<number>=<address>`, the item
+    /// as the site named it: the caller has a site, and the store reads no
+    /// address back on its own.
     PlanEnd {
         issue: u64,
         turn: String,
@@ -365,6 +368,12 @@ pub enum Verb {
     },
     /// `plan-end <n> --close`: the session is ended.
     PlanEndClosed {
+        issue: u64,
+    },
+    /// `plan-wait <n>`: the polls a waiting turn has waited on a reading
+    /// of the site, kept with the waiting turn. The bump answers the count
+    /// after it; the answer to the session's question takes it back.
+    PlanWait {
         issue: u64,
     },
     /// `approval-record`, as a start claims an approval: the whole input
@@ -402,8 +411,10 @@ pub enum Verb {
     PollRecord {
         started: String,
         cpu_ms: String,
-        gh: String,
-        writes_log: String,
+        calls: String,
+        adapter: String,
+        /// The writes by kind, as `poll_cost::Writes` spells them.
+        writes: String,
         starts: String,
     },
     /// `sweep-locks`: the unused cycle locks go, or, dry, the list.
@@ -488,6 +499,7 @@ impl Verb {
             Verb::PlanEnd { .. } | Verb::PlanEndPosted { .. } | Verb::PlanEndClosed { .. } => {
                 "plan-end"
             }
+            Verb::PlanWait { .. } => "plan-wait",
             Verb::ApprovalClaim { .. } => "approval-record",
             Verb::PollRecord { .. } => "poll-record",
             Verb::SweepLocks { .. } => "sweep-locks",
@@ -914,6 +926,9 @@ impl Verb {
                 a.issue(*issue);
                 a.switch("--close", true);
             }
+            Verb::PlanWait { issue } => {
+                a.issue(*issue);
+            }
             Verb::ApprovalClaim {
                 issue,
                 at,
@@ -957,14 +972,16 @@ impl Verb {
             Verb::PollRecord {
                 started,
                 cpu_ms,
-                gh,
-                writes_log,
+                calls,
+                adapter,
+                writes,
                 starts,
             } => {
                 a.flag("--started", started);
                 a.flag("--cpu-ms", cpu_ms);
-                a.flag("--gh", gh);
-                a.flag("--writes-log", writes_log);
+                a.flag("--calls", calls);
+                a.flag("--adapter", adapter);
+                a.flag("--writes", writes);
                 a.flag("--starts", starts);
             }
             Verb::SweepLocks { dry_run } => a.switch("--dry-run", *dry_run),
@@ -1138,7 +1155,7 @@ mod tests {
                 rc: Some("1".into()),
                 session: None,
                 options: vec!["a b".into()],
-                filed: vec!["https://x/1".into()],
+                filed: vec!["1=https://x/1".into()],
                 out: Some("/tmp/7.out".into()),
             }
             .args(),
@@ -1154,7 +1171,7 @@ mod tests {
                 "--option",
                 "a b",
                 "--filed",
-                "https://x/1",
+                "1=https://x/1",
                 "--out",
                 "/tmp/7.out"
             ]

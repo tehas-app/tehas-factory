@@ -1,5 +1,5 @@
 [Unit]
-Description=Tehas: the gate of the plugins' views, behind a GitHub sign-in
+Description=Tehas: the gate of the plugins' views, behind a sign-in
 
 [Service]
 NoNewPrivileges=yes

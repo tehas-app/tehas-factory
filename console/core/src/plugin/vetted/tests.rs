@@ -58,9 +58,14 @@ fn after_expiry() -> Now {
 /// names it.
 const SIGNER_ID: &str = "1468331042";
 
+/// The web address `api/plugins-signers` names beside the issuer: the
+/// certificate writes it before the repository (tehas-app/tehas-factory#5087).
+const SIGNER_ADDRESS: &str = concat!("https:", "//github.com/");
+
 fn allowed() -> AllowedIdentity {
     AllowedIdentity {
         issuer: ISSUER.to_string(),
+        address: SIGNER_ADDRESS.to_string(),
         repository: PRODUCER.to_string(),
         repository_id: SIGNER_ID.to_string(),
         workflow: WORKFLOW.to_string(),
@@ -662,6 +667,15 @@ fn a_revoked_adapter_falls_back_to_the_default_and_holds_when_none() {
             host: "crates.io".to_string(),
             credential: true,
         }]),
+        label: None,
+        operations: None,
+        reach: None,
+        docs: None,
+        git_root: None,
+        container_hosts: None,
+        kit_sha256: None,
+        kit_names: None,
+        token_shapes: None,
         grants: vec![],
         policy: adapter_world(),
         tests: "passed".to_string(),
@@ -793,6 +807,28 @@ fn the_shipped_default_entry_admits_the_adapter_it_runs_by() {
     .expect("the shipped entry admits the adapter, it does not refuse it");
     assert_eq!(run.source, EntrySource::ReleaseDefault);
     assert_eq!(run.commit, d.entries[0].entry.commit);
+}
+
+/// The shipped `api/plugins-default` names, for the adapter it runs,
+/// the label a person sees: one to twenty four characters, no control or
+/// hidden character, none of the markup characters. Nothing calls the
+/// reader of the label on the path that picks the entry yet; this law is
+/// what makes the compiled entry answer to it.
+#[test]
+fn the_shipped_default_entry_names_a_label_the_reader_accepts() {
+    let d = parse_defaults(api("plugins-default").to_string().as_bytes())
+        .expect("the shipped default entries parse");
+    let label = d.entries[0]
+        .entry
+        .label
+        .as_deref()
+        .expect("the shipped entry names its label");
+    assert!(
+        is_label(label),
+        "the shipped entry's label is refused: it must be one to twenty \
+         four characters, no control or hidden character, none of the \
+         markup characters"
+    );
 }
 
 fn entry_json_adapter(commit: &str) -> String {
@@ -2194,7 +2230,7 @@ fn auto_approval_refuses_what_4_1_names() {
 // ---- the identity rule of part 4 ----
 
 fn full_match_is_taken() {
-    assert_eq!(match_identity(&signer(), &[allowed()]), Ok(()));
+    assert!(match_identity(&signer(), &[allowed()]).is_ok());
 }
 
 #[test]
@@ -2302,11 +2338,111 @@ fn any_one_allowed_identity_accepts() {
         repository: "someone/else".to_string(),
         ..allowed()
     };
-    assert_eq!(
+    assert!(matches!(
         match_identity(&signer(), &[other.clone(), allowed()]),
-        Ok(())
-    );
+        Ok(a) if a.repository == PRODUCER
+    ));
     assert!(match_identity(&signer(), &[other]).is_err());
+}
+
+#[test]
+fn a_certificate_under_another_address_matches_no_entry() {
+    // The certificate writes the whole address before the repository, and
+    // only the address of its own row bares it: the answers under another
+    // address match no entry, and an entry whose address is only the
+    // prefix of the true host, or has the true host as its prefix, strips
+    // nothing and so matches nothing (tehas-app/tehas-factory#5087).
+    let certificate = |host: &str| SigningIdentity {
+        repository: format!("{host}{PRODUCER}"),
+        workflow: format!("{host}{WORKFLOW}"),
+        ..signer()
+    };
+    let true_host = certificate("https://github.com/");
+    assert!(match_identity(&true_host, &[allowed()]).is_ok());
+    assert!(match_identity(&certificate("https://gitlab.com/"), &[allowed()]).is_err());
+    let beyond = AllowedIdentity {
+        address: "https://github.com.evil/".to_string(),
+        ..allowed()
+    };
+    assert!(match_identity(&true_host, &[beyond]).is_err());
+    let cut_short = AllowedIdentity {
+        address: "https://github.co/".to_string(),
+        ..allowed()
+    };
+    assert!(match_identity(&true_host, &[cut_short]).is_err());
+}
+
+/// The released list of today verifies with the shipped file, byte for
+/// byte as the shipped file has always answered it
+/// (tehas-app/tehas-factory#5087): the file parses and answers exactly
+/// the identity the hand-built rows hold, and the certificate that
+/// verifies today verifies with it.
+#[test]
+fn the_released_list_verifies_with_the_shipped_file_byte_for_byte() {
+    let shipped = parse_signers(api("plugins-signers").to_string().as_bytes())
+        .expect("the shipped file parses");
+    assert_eq!(
+        shipped,
+        vec![allowed()],
+        "the shipped file answers the released identity"
+    );
+    assert!(
+        match_identity(&signer(), &shipped).is_ok(),
+        "the released list of today verifies with the shipped file"
+    );
+}
+
+/// The SHIPPED file fits its schema and gives the address
+/// (tehas-app/tehas-factory#5087): no rule of schema or reader leaves the
+/// release's own file outside.
+#[test]
+fn the_shipped_signers_file_fits_its_schema_and_gives_the_address() {
+    let shipped = api("plugins-signers");
+    assert!(
+        fits(&shipped, &api("plugins-signers.schema.json")),
+        "the shipped file fits its schema"
+    );
+    let rows = parse_signers(shipped.to_string().as_bytes()).expect("the shipped file parses");
+    assert_eq!(
+        rows[0].address, SIGNER_ADDRESS,
+        "the shipped row gives the address"
+    );
+}
+
+/// Two rows with their addresses swapped match nothing: the certificate
+/// stands on one host and its repository on another's rows, where each
+/// row's own address bares only its own certificate
+/// (tehas-app/tehas-factory#5087).
+#[test]
+fn two_rows_with_their_addresses_swapped_match_nothing() {
+    let other = AllowedIdentity {
+        address: "https://git.example/".to_string(),
+        repository: "someone/else".to_string(),
+        workflow: "someone/else/.github/workflows/vet.yml@refs/heads/main".to_string(),
+        repository_id: "99".to_string(),
+        ..allowed()
+    };
+    let certificate = SigningIdentity {
+        repository: format!("https://github.com/{PRODUCER}"),
+        workflow: format!("https://github.com/{WORKFLOW}"),
+        ..signer()
+    };
+    assert!(
+        match_identity(&certificate, &[allowed(), other.clone()]).is_ok(),
+        "the certificate matches its own row"
+    );
+    let first_swap = AllowedIdentity {
+        address: other.address.clone(),
+        ..allowed()
+    };
+    let second_swap = AllowedIdentity {
+        address: SIGNER_ADDRESS.to_string(),
+        ..other.clone()
+    };
+    assert!(
+        match_identity(&certificate, &[first_swap, second_swap]).is_err(),
+        "rows with their addresses swapped match no certificate"
+    );
 }
 
 // ---- the release's default entries ----
@@ -2464,7 +2600,14 @@ fn the_entry_names_its_version_one_way() {
 
 #[test]
 fn a_version_may_carry_one_pre_release() {
-    for good in ["1.0.0", "1.0.0-rc.6", "2.1.0-beta.4", "1.0.0-rc.0"] {
+    for good in [
+        "1.0.0",
+        "1.0.0-rc.6",
+        "2.1.0-beta.4",
+        "1.0.0-rc.0",
+        "1.0.0-alpha.1",
+        "2.0.0-alpha.4",
+    ] {
         assert!(version_parts(good).is_some(), "{good}");
     }
     for bad in [
@@ -2472,7 +2615,10 @@ fn a_version_may_carry_one_pre_release() {
         "1.0.0-rc.",
         "1.0.0-rc.06",
         "1.0.0-RC.1",
-        "1.0.0-alpha.1",
+        "1.0.0-alpha",
+        "1.0.0-alpha.01",
+        "1.0.0-ALPHA.1",
+        "1.0.0-alpine.1",
         "1.0.0-rc.1.2",
         "1.0.0-rc.1-x",
         "1.0.0-rc.1+b",
@@ -2491,6 +2637,9 @@ fn a_version_may_carry_one_pre_release() {
 fn a_pre_release_sorts_below_its_release() {
     let want = [
         "0.9.9",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.9",
+        "1.0.0-alpha.10",
         "1.0.0-beta.1",
         "1.0.0-beta.9",
         "1.0.0-rc.1",
@@ -2515,8 +2664,13 @@ fn an_entry_version_may_carry_a_pre_release() {
         list.plugins[0].vetted.as_ref().expect("vetted").version,
         "1.0.0-rc.6"
     );
-    let err = parse(list_with_version("1.0.0-alpha.1").as_bytes())
-        .expect_err("no other pre-release word");
+    let alpha = parse(list_with_version("1.0.0-alpha.1").as_bytes()).expect("an alpha entry");
+    assert_eq!(
+        alpha.plugins[0].vetted.as_ref().expect("vetted").version,
+        "1.0.0-alpha.1"
+    );
+    let err =
+        parse(list_with_version("1.0.0-zeta.1").as_bytes()).expect_err("no other pre-release word");
     assert!(err.contains("is not <major>.<minor>.<patch>"), "{err}");
 }
 
@@ -2712,6 +2866,26 @@ fn full_list() -> VettedList {
                     host: "api.example.com".to_string(),
                     credential: true,
                 }]),
+                label: Some("Fixture".to_string()),
+                operations: Some(BTreeMap::from([(
+                    "open_shed".to_string(),
+                    HASH.to_string(),
+                )])),
+                reach: Some(fixture_reach()),
+                docs: Some("https://docs.example/adapter".to_string()),
+                git_root: Some("https://api.example.com/".to_string()),
+                container_hosts: Some(vec!["depot.example".to_string()]),
+                kit_sha256: Some(HASH.to_string()),
+                kit_names: Some(vec!["fixture-kit".to_string()]),
+                token_shapes: Some(vec![TokenShape {
+                    prefix: "fix_".to_string(),
+                    rest: TokenRest::Base64Url,
+                    least: 20,
+                    // The mark of the kind a person may bring: the field
+                    // the reader has, so the full value must carry it and
+                    // a no would drop it on the way back out.
+                    person: true,
+                }]),
                 grants: vec!["view".to_string()],
                 policy: adapter_world(),
                 tests: "passed".to_string(),
@@ -2724,6 +2898,214 @@ fn full_list() -> VettedList {
                 refusal: Some("kept for the record".to_string()),
             }),
         }],
+    }
+}
+
+/// The fixture reach: one depot origin, the root of its yards and
+/// sheds, the row a search reads, the document it keeps and the words
+/// that read it. The same shape the ports' laws hold, as the entry
+/// holds it.
+fn fixture_reach() -> tehas_ports::Reach {
+    use tehas_ports::{
+        Answer, AnswerIdentity, AnswerRoot, Answers, AppSpec, Authored, Carrier, Chosen, Class,
+        Exact, Form, Headers, Member, Page, Pages, Persisted, Reach, Root, Search, Shape, Source,
+        StandingLevel, Var,
+    };
+    let w = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let text = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let take = |pairs: &[(&str, &[&str])]| -> BTreeMap<String, Vec<Member>> {
+        pairs
+            .iter()
+            .map(|(k, p)| {
+                (
+                    k.to_string(),
+                    p.iter().map(|m| Member::Word(m.to_string())).collect(),
+                )
+            })
+            .collect()
+    };
+    let mut roots_map = BTreeMap::new();
+    roots_map.insert("note".to_string(), AnswerRoot::Own);
+    let mut order = BTreeMap::new();
+    order.insert("order".to_string(), w(&["asc", "desc"]));
+    order.insert("sort".to_string(), w(&["created-asc", "updated-desc"]));
+    let mut vars = BTreeMap::new();
+    vars.insert(
+        "term".to_string(),
+        Var {
+            ty: "text(200)".to_string(),
+            source: Source::Argument,
+            after: Some("[bot]".to_string()),
+        },
+    );
+    let mut keys = BTreeMap::new();
+    keys.insert("q".to_string(), "text(2000)".to_string());
+    keys.insert("sort".to_string(), "text(16)".to_string());
+    // The row that reads an answer is one of the credential ports, and
+    // it carries the App's shape, its grant tables and the entry's
+    // pages: every field the reader has, so the schema names them all.
+    let page = |path: &str, query: &[(&str, &str)]| Page {
+        origin: "depot.example".to_string(),
+        path: path.to_string(),
+        query: text(query),
+    };
+    Reach {
+        roots: vec![Root {
+            origin: "depot".to_string(),
+            path: "/v9/yards/{owner}/sheds/{name}".to_string(),
+            barred: w(&["yards"]),
+        }],
+        locators: w(&["shedName"]),
+        exact: vec![Exact {
+            origin: "depot".to_string(),
+            method: "GET".to_string(),
+            path: "/v9/seek".to_string(),
+            vars,
+            keys,
+            body: None,
+            credential: Class::Person,
+            search: Some(true),
+            methods: w(&["credentials.seek"]),
+            at: Some(vec![Member::Word("note".to_string())]),
+            answer: Some(Answer {
+                take: take(&[
+                    ("granted", &["permissions"]),
+                    ("level", &["role"]),
+                    ("account-id", &["id"]),
+                    ("account-login", &["login"]),
+                ]),
+                equal: text(&[("kind", "seeking")]),
+                standings: {
+                    let mut s = BTreeMap::new();
+                    s.insert("member".to_string(), StandingLevel::Read);
+                    s.insert("admin".to_string(), StandingLevel::Admin);
+                    s
+                },
+                show: Some(w(&["kind"])),
+            }),
+            app: Some(AppSpec {
+                assertion: "jwt-rs256".to_string(),
+                levels: w(&["read", "write", "admin"]),
+                beside: text(&[("metadata", "read")]),
+            }),
+            grants: {
+                let mut g = BTreeMap::new();
+                g.insert(
+                    "full".to_string(),
+                    text(&[
+                        ("contents", "write"),
+                        ("issues", "write"),
+                        ("metadata", "read"),
+                    ]),
+                );
+                g.insert(
+                    "session".to_string(),
+                    text(&[("contents", "read"), ("issues", "read")]),
+                );
+                g.insert("read".to_string(), text(&[("contents", "read")]));
+                Some(g)
+            },
+            needs: Some(text(&[("contents", "write"), ("issues", "write")])),
+            pages: Some(Pages {
+                sign_in: Some(page(
+                    "/login/oauth/authorize",
+                    &[("client_id", "{client-id}"), ("state", "{state}")],
+                )),
+                new_app: Some(page("/settings/apps/new", &[("manifest", "config")])),
+                new_app_group: Some(page(
+                    "/organizations/{owner}/settings/apps/new",
+                    &[("manifest", "config")],
+                )),
+                install: Some(page(
+                    "/apps/{login}/installations/new",
+                    &[("client_id", "{client-id}")],
+                )),
+                app: Some(page(
+                    "/settings/apps/depot",
+                    &[("client_id", "{client-id}")],
+                )),
+                app_group: Some(page(
+                    "/organizations/{owner}/settings/apps/depot",
+                    &[("client_id", "{client-id}")],
+                )),
+                home: Some(page("/", &[("tab", "apps")])),
+            }),
+            form: Some(Form {
+                field: "config".to_string(),
+                state: "state".to_string(),
+                body: Shape::Map(
+                    [("name", "depot")]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), Shape::Text(v.to_string())))
+                        .collect(),
+                ),
+            }),
+        }],
+        chosen: vec![Chosen {
+            method: "POST".to_string(),
+            path: "/v9/comment".to_string(),
+            // The schema names the carrier of the chosen write, so the
+            // fixture fills it: the figure of the write's path variable
+            // comes from the answer of the read, under its own field.
+            carried: Some(Carrier {
+                variable: "note-id".to_string(),
+                read: "credentials.seek".to_string(),
+                field: "account-id".to_string(),
+                read_arg: "term".to_string(),
+                write_arg: "note".to_string(),
+            }),
+        }],
+        persisted: Some(Persisted {
+            origin: "depot".to_string(),
+            path: "/v9/ask".to_string(),
+        }),
+        search: Some(Search {
+            scope: "shed".to_string(),
+            plain: w(&["is", "label", "in"]),
+            dated: w(&["closed", "created", "updated"]),
+            refused: w(&["org", "account"]),
+            field: Some("seek".to_string()),
+            argument: Some("query".to_string()),
+            key: Some("q".to_string()),
+            order: Some(order),
+        }),
+        authored: Some(Authored {
+            path: "/v9/note/self".to_string(),
+            write: "PUT".to_string(),
+            id: w(&["path"]),
+            author: w(&["by"]),
+            kind: Some(w(&["kind"])),
+            own: Some("ours".to_string()),
+        }),
+        answers: Some(Answers {
+            data: "note".to_string(),
+            roots: roots_map,
+            identity: AnswerIdentity {
+                at: w(&["at"]),
+                number: "no".to_string(),
+                name: "who".to_string(),
+            },
+            references: w(&["ref"]),
+            accounts: w(&["account"]),
+            account_keys: w(&["accountId"]),
+            self_keys: w(&["mine"]),
+            stub_keys: w(&["stub"]),
+            bare_keys: w(&["bare"]),
+            connection: w(&["page"]),
+            items: "nodes".to_string(),
+            linked: w(&["links"]),
+            cut: Some("cursor".to_string()),
+        }),
+        headers: Headers {
+            send: Some(w(&["accept"])),
+            read: Some(w(&["x-total"])),
+            request_id: Some("request_id".to_string()),
+        },
     }
 }
 
@@ -3012,6 +3394,7 @@ macro_rules! signers_json {
             "api": 1,
             "signers": [{
                 "issuer": ISSUER,
+                "address": SIGNER_ADDRESS,
                 "repository": {"name": PRODUCER, "id": SIGNER_ID},
                 "workflow": WORKFLOW,
                 "source_ref": "refs/heads/main",
@@ -3065,9 +3448,26 @@ fn the_signers_schema_names_the_readers_fields() {
         );
     }
     assert!(!fits(&json!(["pull_request"]), &signer["triggers"]));
+    // One https address of one host, ending with a slash.
+    for address in ["https://github.com/", "https://actions.example.org/"] {
+        assert!(fits(&json!(address), &signer["address"]), "{address}");
+    }
+    for address in [
+        "https://github.com",
+        "http://github.com/",
+        "https://GitHub.com/",
+        "https://github.com/x/",
+        "https://127.0.0.1/",
+    ] {
+        assert!(!fits(&json!(address), &signer["address"]), "{address}");
+    }
     let description = s["description"].as_str().expect("a description");
     assert!(!description.contains("PLACEHOLDER"), "{description}");
     assert!(description.contains("frozen at 2.1"), "{description}");
+    assert!(
+        description.contains("prefix of the true host"),
+        "{description}"
+    );
 }
 
 #[test]
@@ -3079,6 +3479,7 @@ fn parse_signers_reads_the_sample() {
         signers_of(&sample),
         Ok(vec![AllowedIdentity {
             issuer: ISSUER.to_string(),
+            address: SIGNER_ADDRESS.to_string(),
             repository: PRODUCER.to_string(),
             repository_id: SIGNER_ID.to_string(),
             workflow: WORKFLOW.to_string(),
@@ -3114,6 +3515,7 @@ fn parse_signers_refuses_what_names_no_signer() {
     // Each field empty.
     for pointer in [
         "/signers/0/issuer",
+        "/signers/0/address",
         "/signers/0/repository/name",
         "/signers/0/repository/id",
         "/signers/0/workflow",
@@ -3136,6 +3538,29 @@ fn parse_signers_refuses_what_names_no_signer() {
     ] {
         let doc = set("/signers/0/workflow", json!(workflow));
         assert!(signers_of(&doc).is_err(), "{workflow}");
+    }
+    // The address: no signer is read as one without the key, never as a
+    // default, and only the file's shape stands (tehas-app/tehas-factory#5087).
+    {
+        let mut doc = signers_json!();
+        doc["signers"][0]
+            .as_object_mut()
+            .expect("a signer")
+            .remove("address");
+        assert!(signers_of(&doc).is_err(), "a signer with no address key");
+    }
+    for address in [
+        "https://github.com",
+        "http://github.com/",
+        "https://GitHub.com/",
+        "https://github.com/x/",
+        "https://user@github.com/",
+        "https://github.com./",
+        "https:///x/",
+        "https://-github.com/",
+    ] {
+        let doc = set("/signers/0/address", json!(address));
+        assert!(signers_of(&doc).is_err(), "{address}");
     }
     // Another issuer, another source ref, another api.
     assert!(signers_of(&set("/signers/0/issuer", json!("https://evil.example"))).is_err());
@@ -4033,7 +4458,7 @@ fn a_rebuilt_record_keeps_the_releases_its_caller_holds() {
 fn a_signer_workflow_is_vet_yml_on_main_only() {
     let file = |workflow: &str| {
         format!(
-            "{{\"api\":1,\"signers\":[{{\"issuer\":\"{ISSUER}\",\"repository\":{{\"name\":\"{PRODUCER}\",\"id\":\"{SIGNER_ID}\"}},\
+            "{{\"api\":1,\"signers\":[{{\"issuer\":\"{ISSUER}\",\"address\":\"{SIGNER_ADDRESS}\",\"repository\":{{\"name\":\"{PRODUCER}\",\"id\":\"{SIGNER_ID}\"}},\
              \"workflow\":\"{workflow}\",\"source_ref\":\"refs/heads/main\",\"triggers\":[\"push\"]}}]}}"
         )
     };
@@ -5448,6 +5873,15 @@ impl MDomain {
                     wasm: BTreeMap::new(),
                     external: None,
                     origins: None,
+                    label: None,
+                    operations: None,
+                    reach: None,
+                    docs: None,
+                    git_root: None,
+                    container_hosts: None,
+                    kit_sha256: None,
+                    kit_names: None,
+                    token_shapes: None,
                     grants: m_strings(M_GRANTS[r.grants]),
                     policy: plugin_world(),
                     tests: "passed".to_string(),
@@ -6620,4 +7054,463 @@ fn the_release_verifier_takes_the_release_bytes_and_refuses_other_bytes() {
     let taken = taken_by(&port, &defaults, &AcceptedRecord::initial())
         .expect("the release answers for its own entry");
     assert_eq!(taken.entry.commit, COMMIT);
+}
+
+// ---- the declared fields of an adapter's entry, and the one default ----
+
+/// The entry of the full list: an adapter's, with every field.
+fn adapter_entry() -> Entry {
+    full_list()
+        .plugins
+        .remove(0)
+        .vetted
+        .expect("the fixture entry")
+}
+
+fn defaults_of(entries: Vec<DefaultEntry>) -> Defaults {
+    Defaults { api: 1, entries }
+}
+
+fn default_of(plugin: &str, entry: Entry) -> DefaultEntry {
+    DefaultEntry {
+        plugin: plugin.to_string(),
+        list_serial: 1,
+        expires: None,
+        entry,
+    }
+}
+
+fn pin_at(commit: &str) -> crate::features::AdapterPin {
+    crate::features::AdapterPin {
+        tag: "v1.2.0".to_string(),
+        commit: commit.to_string(),
+        asset: HASH.to_string(),
+        component: HASH.to_string(),
+    }
+}
+
+#[test]
+fn the_default_adapter_is_the_pins_entry_and_one() {
+    let e = adapter_entry();
+    let d = defaults_of(vec![default_of("fixture", e.clone())]);
+    let got = super::default_adapter(&d, &pin_at(COMMIT)).expect("the pinned entry");
+    assert_eq!(got.entry, e, "the entry whose commit is the pin's");
+    // None at the pin's commit is an error that holds the host.
+    assert!(super::default_adapter(&d, &pin_at(&"1".repeat(40)))
+        .expect_err("no entry at another commit")
+        .contains("no adapter entry"));
+    // The plugin's world is no adapter's.
+    let mut ordinary = e.clone();
+    ordinary.policy = plugin_world();
+    assert!(super::default_adapter(
+        &defaults_of(vec![default_of("fixture", ordinary)]),
+        &pin_at(COMMIT)
+    )
+    .expect_err("a plugin's entry is no adapter")
+    .contains("no adapter entry"));
+    // Two adapter entries at one commit are none either.
+    let two = defaults_of(vec![
+        default_of("fixture", e.clone()),
+        default_of("fixture-two", e.clone()),
+    ]);
+    let why = super::default_adapter(&two, &pin_at(COMMIT)).expect_err("two are none");
+    assert!(why.contains("2 adapter entries"), "{why}");
+    // The fields the host requires, each refused by name.
+    let mut mute = e.clone();
+    mute.label = None;
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", mute)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("no label");
+    assert!(why.contains("no label"), "{why}");
+    let mut mute = e.clone();
+    mute.reach = None;
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", mute)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("no reach");
+    assert!(why.contains("no reach"), "{why}");
+    // The reach's laws are the host's too.
+    let mut broken = e.clone();
+    broken.reach.as_mut().expect("the reach").roots = vec![];
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", broken)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("a refused reach holds the host");
+    assert!(why.contains("reach is refused"), "{why}");
+    // Persisting names its operations; without a document none are asked.
+    let mut mute = e.clone();
+    mute.operations = None;
+    let why = super::default_adapter(
+        &defaults_of(vec![default_of("fixture", mute)]),
+        &pin_at(COMMIT),
+    )
+    .expect_err("a document with no operation");
+    assert!(why.contains("persists with no operations"), "{why}");
+    let mut lean = e.clone();
+    lean.reach.as_mut().expect("the reach").persisted = None;
+    lean.operations = None;
+    lean.label = Some("Lean".to_string());
+    lean.kit_sha256 = None;
+    lean.kit_names = None;
+    lean.docs = None;
+    lean.git_root = None;
+    lean.container_hosts = None;
+    lean.token_shapes = None;
+    assert!(
+        super::default_adapter(
+            &defaults_of(vec![default_of("fixture", lean)]),
+            &pin_at(COMMIT)
+        )
+        .is_ok(),
+        "the fields the entry may drop, it may drop"
+    );
+}
+
+#[test]
+fn an_ordinary_plugins_entry_has_no_reach() {
+    let reach_json =
+        r#""reach":{"roots":[{"origin":"depot","path":"/v9/yards/{owner}/{repo}","barred":[]}]}"#;
+    for extra in [
+        reach_json.to_string(),
+        r#""label":"Fixture""#.to_string(),
+        r#""operations":{"open_shed":"aa"}"#.to_string(),
+        r#""docs":"https://docs.example/adapter""#.to_string(),
+        r#""git_root":"https://crates.io/""#.to_string(),
+        r#""container_hosts":["depot.example"]"#.to_string(),
+        format!(r#""kit_sha256":"{HASH}""#),
+        r#""kit_names":["fixture-kit"]"#.to_string(),
+        r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":20}]"#.to_string(),
+    ] {
+        let entry = with_fields(
+            &entry_json(COMMIT, &["view"], &plugin_world()),
+            &extra.replace("\"open_shed\":\"aa\"", &format!("\"open_shed\":\"{HASH}\"")),
+        );
+        let why = parsed_with(&entry).expect_err("an ordinary plugin carries none of them");
+        assert!(
+            why.contains("belongs to an adapter only"),
+            "{why} for {extra}"
+        );
+    }
+    // The same fields read on an adapter's entry.
+    let entry = with_fields(&entry_json(COMMIT, &["view"], &adapter_world()), reach_json);
+    parsed_with(&entry).expect("an adapter's entry carries its reach");
+}
+
+#[test]
+fn a_list_of_before_the_reach_still_reads() {
+    let list = parse(&fixture_list(3)).expect("a list before the reach");
+    assert!(list.plugins.iter().all(|p| p
+        .vetted
+        .as_ref()
+        .is_none_or(|e| e.reach.is_none() && e.label.is_none())));
+    // An adapter's entry reads with none of the new fields: the reader
+    // takes them, and the host asks them when it runs the adapter.
+    let entry = entry_json(COMMIT, &["view"], &adapter_world());
+    parsed_with(&entry).expect("an adapter entry before the reach still reads");
+}
+
+#[test]
+fn the_manifest_and_the_entry_have_one_reach_schema() {
+    let list = api("vetted-list.schema.json");
+    let manifest = api("plugin-manifest.schema.json");
+    let at_list =
+        &list["properties"]["plugins"]["items"]["properties"]["vetted"]["properties"]["reach"];
+    let at_manifest = &manifest["properties"]["adapter"]["properties"]["reach"];
+    assert!(
+        at_list.get("properties").is_some() && at_manifest.get("properties").is_some(),
+        "both schemas hold the reach, not a bare reference"
+    );
+    assert_eq!(
+        serde_json::to_string(at_list).expect("the list's bytes"),
+        serde_json::to_string(at_manifest).expect("the manifest's bytes"),
+        "one reach, one shape, one spelling"
+    );
+}
+
+#[test]
+fn a_git_root_with_a_shell_word_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let with = |root: &str| with_fields(&good, &format!("\"git_root\":{root}"));
+    parsed_with(&with(r#""https://crates.io/""#)).expect("the origins' own host, plainly");
+    for bad in [
+        r#""https://crates.io/; rm -rf /tmp""#,
+        r#""https://crates.io/$(id)""#,
+        r#""https://crates.io/`id`""#,
+        r#""https://crates.io""#,
+        r#""https://CRATES.IO/""#,
+        r#""http://crates.io/""#,
+        r#""https:///""#,
+    ] {
+        assert!(parsed_with(&with(bad)).is_err(), "{bad}");
+    }
+    let why = parsed_with(&with(r#""https://crates.io/; rm -rf /tmp""#))
+        .expect_err("a line a shell reads");
+    assert!(why.contains("git root"), "{why}");
+}
+
+#[test]
+fn a_git_root_off_the_origins_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let with = |root: &str| with_fields(&good, &format!("\"git_root\":{root}"));
+    let why = parsed_with(&with(r#""https://evil.example/""#)).expect_err("a host no origin names");
+    assert!(why.contains("off its origins"), "{why}");
+}
+
+#[test]
+fn the_declared_shapes_are_held_to_their_words() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    for bad in [
+        // The label: 1 to 24, no control character.
+        r#""label":"""#,
+        r#""label":"LLLLLLLLLLLLLLLLLLLLLLLLL""#,
+        r#""label":"a\u0007b""#,
+        // The operations: a name and its hash, at least one.
+        r#""operations":{}"#,
+        r#""operations":{"1bad":"aa"}"#,
+        r#""operations":{"open_shed":"nothash"}"#,
+        // The document's address: https alone.
+        r#""docs":"http://docs.example/""#,
+        r#""docs":"https://docs.example/?q=1""#,
+        // The container hosts: lowercase domains, at most eight.
+        r#""container_hosts":[]"#,
+        r#""container_hosts":["localhost"]"#,
+        r#""container_hosts":["Depot.example"]"#,
+        r#""container_hosts":["depot.example","depot.example"]"#,
+        // The kit: a hash, and words for names.
+        &format!(r#""kit_sha256":"{HASH}","kit_names":["Bad Kit"]"#) as &str,
+        // The token shapes: a prefix, a rest, a least.
+        r#""token_shapes":[{"prefix":"fi","rest":"base64url","least":20}]"#,
+        r#""token_shapes":[{"prefix":"fix_","rest":"hex","least":20}]"#,
+        r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":9}]"#,
+        r#""token_shapes":[{"prefix":"fix_","rest":"base64url","least":65}]"#,
+    ] {
+        let entry = with_fields(&good, bad);
+        assert!(parsed_with(&entry).is_err(), "{bad}");
+    }
+    // And the same fields, well-formed, read.
+    let entry = with_fields(
+        &good,
+        &format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20}}]"
+        ),
+    );
+    let list = parsed_with(&entry).expect("the fields well-formed");
+    let e = list.plugins[0].vetted.as_ref().expect("the entry");
+    assert_eq!(e.label.as_deref(), Some("Fixture"));
+    assert_eq!(e.container_hosts.as_ref().expect("hosts").len(), 2);
+    assert_eq!(
+        e.token_shapes,
+        Some(vec![TokenShape {
+            prefix: "fix_".to_string(),
+            rest: TokenRest::Base64Url,
+            least: 20,
+            person: false,
+        }])
+    );
+}
+
+/// The mark of a person's kind is a plain yes or no in the entry too:
+/// a null is refused, as the schema has it.
+#[test]
+fn a_person_mark_of_null_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let entry = with_fields(
+        &good,
+        &format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20,\"person\":null}}]"
+        ),
+    );
+    assert!(parsed_with(&entry).is_err(), "a null mark is refused");
+}
+
+/// An absent mark and a false mark are one thing, no: both read the
+/// same, and what read as no is not written out again.
+#[test]
+fn an_absent_person_mark_and_a_false_one_are_one_thing() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let fields = |mark: &str| {
+        format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20{mark}}}]"
+        )
+    };
+    let absent = parsed_with(&with_fields(&good, &fields(""))).expect("no mark reads");
+    let no = parsed_with(&with_fields(&good, &fields(",\"person\":false")))
+        .expect("a false mark reads as the absent one");
+    let of = |l: &VettedList| {
+        l.plugins[0]
+            .vetted
+            .as_ref()
+            .expect("the entry")
+            .token_shapes
+            .clone()
+    };
+    assert_eq!(
+        of(&absent),
+        of(&no),
+        "absent and false are one thing for the derive"
+    );
+    let back = serde_json::to_value(of(&absent)).expect("the shapes write back");
+    assert!(
+        back[0].get("person").is_none(),
+        "a no is left out, not written"
+    );
+}
+
+/// A shape the entry marks keeps its true through the derive: in as a
+/// true, and out again as one.
+#[test]
+fn the_derive_carries_a_person_mark_of_true() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    let entry = with_fields(
+        &good,
+        &format!(
+            "\"label\":\"Fixture\",\"operations\":{{\"open_shed\":\"{HASH}\"}},\
+             \"docs\":\"https://docs.example/adapter\",\"git_root\":\"https://crates.io/\",\
+             \"container_hosts\":[\"depot.example\",\"kit.example\"],\"kit_sha256\":\"{HASH}\",\
+             \"kit_names\":[\"fixture-kit\"],\
+             \"token_shapes\":[{{\"prefix\":\"fix_\",\"rest\":\"base64url\",\"least\":20,\"person\":true}}]"
+        ),
+    );
+    let list = parsed_with(&entry).expect("a true mark reads");
+    let shapes = list.plugins[0]
+        .vetted
+        .as_ref()
+        .expect("the entry")
+        .token_shapes
+        .clone();
+    assert_eq!(
+        shapes,
+        Some(vec![TokenShape {
+            prefix: "fix_".to_string(),
+            rest: TokenRest::Base64Url,
+            least: 20,
+            person: true,
+        }]),
+        "the mark of a person's kind is carried in"
+    );
+    let back = serde_json::to_value(&shapes).expect("the shapes write back");
+    assert_eq!(
+        back[0]["person"],
+        json!(true),
+        "the mark of a person's kind is carried out"
+    );
+}
+
+/// The label is shown on pages and in people's words: markup a page
+/// would read and a character a reader does not see are no name. A
+/// plain name of a person's words, spaces kept, reads.
+#[test]
+fn a_label_with_markup_or_a_hidden_character_is_refused() {
+    let good = entry_json(COMMIT, &["view"], &adapter_world());
+    for bad in [
+        r#""label":"Forge & Co""#,
+        r#""label":"a<b>""#,
+        r#""label":"a>b""#,
+        r#""label":"a\u0022b""#,
+        r#""label":"a`b""#,
+        r#""label":"a\u202eb""#,
+        r#""label":"a\u2060b""#,
+        r#""label":"a\u00adb""#,
+    ] {
+        let why = parsed_with(&with_fields(&good, bad))
+            .expect_err("a page would misread this as more than a name");
+        assert!(why.contains("label"), "{why} for {bad}");
+    }
+    for ok in [r#""label":"Forge""#, r#""label":"Forge Pro""#] {
+        parsed_with(&with_fields(&good, ok)).expect("a plain label reads");
+    }
+}
+
+/// The default adapter's label answers from the entries' bytes, and a
+/// refusal keeps the reader's reason words: the missing label names the
+/// entry, a malformed label is refused by the parse under the label's
+/// name, and none or two adapter entries say how many they found.
+#[test]
+fn the_default_adapter_label_answers_or_names_its_refusal() {
+    let e = adapter_entry(); // the fixture entry, labelled "Fixture"
+    let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", e.clone())]))
+        .expect("the fixture bytes");
+    assert_eq!(
+        default_adapter_label(&bytes).expect("the entry's own label"),
+        "Fixture",
+        "the answer is the entry's label"
+    );
+    let mut mute = e.clone();
+    mute.label = None;
+    let bytes =
+        serde_json::to_vec(&defaults_of(vec![default_of("fixture", mute)])).expect("fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("no label, no answer");
+    assert!(why.contains("names no label"), "{why}");
+    assert!(
+        why.contains("fixture"),
+        "the refusal names the entry: {why}"
+    );
+    let mut hidden = e.clone();
+    hidden.label = Some("a\u{202e}b".to_string());
+    let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", hidden)]))
+        .expect("the fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("a hidden character is no label");
+    assert!(
+        why.contains("label"),
+        "the parse keeps the label's name: {why}"
+    );
+    let mut ordinary = e.clone();
+    ordinary.policy = plugin_world();
+    // A plugin's entry carries none of the adapter's fields, so the
+    // reader reads it and finds no adapter among the entries.
+    ordinary.routes_sha256 = None;
+    ordinary.origins = None;
+    ordinary.label = None;
+    ordinary.operations = None;
+    ordinary.reach = None;
+    ordinary.docs = None;
+    ordinary.git_root = None;
+    ordinary.container_hosts = None;
+    ordinary.kit_sha256 = None;
+    ordinary.kit_names = None;
+    ordinary.token_shapes = None;
+    let bytes = serde_json::to_vec(&defaults_of(vec![default_of("fixture", ordinary)]))
+        .expect("the fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("a plugin's entry is no adapter's");
+    assert!(why.contains("no adapter entry"), "{why}");
+    let bytes = serde_json::to_vec(&defaults_of(vec![
+        default_of("fixture", e.clone()),
+        default_of("fixture-two", e),
+    ]))
+    .expect("the fixture bytes");
+    let why = default_adapter_label(&bytes).expect_err("two are none");
+    assert!(why.contains("2 adapter entries"), "{why}");
+}
+
+/// The entry's bytes with `extra` added to the entry's object.
+fn with_fields(entry: &str, extra: &str) -> String {
+    let at = entry.rfind('}').expect("an object");
+    format!("{},{extra}}}", &entry[..at])
+}
+
+fn parsed_with(entry: &str) -> Result<VettedList, String> {
+    parse(
+        list_json(
+            3,
+            "2026-12-31T00:00:00Z",
+            &[row_json("fixture", "vetted", Some(entry))],
+        )
+        .as_bytes(),
+    )
 }

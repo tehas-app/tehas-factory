@@ -1,6 +1,7 @@
 //! A cycle's report, decided: what is done once tehas work has
-//! ended, from what the cycle left (`Facts`) and the questions it asks
-//! GitHub on the way (`Ask`). It writes nothing. Its answer is the lines it
+//! ended, from what the cycle left (`Facts`) and the questions it asks the
+//! site on the way (`Ask`). A pull request's number comes from the digest
+//! the port gave it, never from a call of its own. It writes nothing. Its answer is the lines it
 //! logs while it reads, the writes in their order, and what goes on the
 //! cycle's record and in the analytics.
 //!
@@ -15,7 +16,7 @@ use crate::loose::Node;
 use crate::runner::{self, cut, kept, names_issue};
 use serde_json::{json, Map, Value};
 use tehas_core::driver::Driver;
-use tehas_core::question::{q_clean, q_render, Kind};
+use tehas_core::question::{close_open_fence, q_clean, q_render, Kind};
 use tehas_core::text::disarm;
 use tehas_core::verb::{EndByReport, Verb};
 use tehas_ports::{BlueprintNo, Mark, Marker, MarkerWord, ParkMarker, Sha256, State};
@@ -83,10 +84,9 @@ impl Ask for Given {
 /// Whether the image this cycle ran gives a retry the comments, as tehas work
 /// wrote it in `<issue>.comments`. No note offers no comments retry.
 pub fn comments_box(f: &Facts) -> bool {
-    matches!(
-        f.file("comments").text().map(str::trim),
-        Some("native" | "polyfill")
-    )
+    f.file("comments")
+        .text()
+        .is_some_and(tehas_core::cycle_notes::gives_comments)
 }
 
 /// What the end comment says of the comments a comments retry was given: the
@@ -285,7 +285,9 @@ impl Park {
         } else {
             " To retry, apply `tehas:ready`."
         };
-        let words = q_clean(
+        // What the handed-back usage leaves open is closed before the
+        // park's marker goes in after it.
+        let words = close_open_fence(&q_clean(
             &format!(
                 "{}{retry}{}\n\n{}",
                 self.parked(stuck, on_record),
@@ -293,7 +295,7 @@ impl Park {
                 self.usage
             ),
             60000,
-        );
+        ));
         let park = if self.park_marker.is_empty() {
             String::new()
         } else {
@@ -435,23 +437,28 @@ pub struct Report {
     /// A few words of why tehas work refused the start before its runner ran,
     /// for the notice the end keeps. Empty for any other end.
     pub refused_why: String,
+    /// The number of the pull request this report names, as the code host's
+    /// port answered it in its own change digest: never read back on the
+    /// site, so one failed call cannot lose it. None when no pull request
+    /// was named or its list came without digests.
+    pub pr_number: Option<u64>,
 }
 
 fn re(pattern: &str, s: &str) -> bool {
     regex::Regex::new(pattern).unwrap().is_match(s)
 }
 
-/// The number of pull request `url` of `repo`, for the store's `--pr`.
-/// GitHub matches the owner and the name in any case, and an address may
-/// end in a slash.
-fn pr_number(repo: &str, url: &str) -> Option<String> {
-    let url = url.trim_end_matches('/');
-    let head = format!("https://github.com/{repo}/pull/");
-    let n = url
-        .get(..head.len())
-        .filter(|h| h.eq_ignore_ascii_case(&head))
-        .and(url.get(head.len()..))?;
-    re(r"^[1-9][0-9]{0,9}$", n).then(|| n.to_string())
+/// The number of the change `pr` names among the list the port read, given
+/// as its addresses and the numbers their digests carried: the digest
+/// carries its own number, so the report carries it and asks the site
+/// nothing. No entry, no number.
+fn number_of(read: &[(String, Option<u64>)], pr: &str) -> Option<u64> {
+    if pr.is_empty() {
+        return None;
+    }
+    read.iter()
+        .find(|(url, _)| url == pr)
+        .and_then(|(_, no)| *no)
 }
 
 /// `tr -cd 'A-Za-z0-9_./-'`, how a branch is said.
@@ -499,14 +506,6 @@ fn refresh_pr_of(c: &Value) -> Value {
             .unwrap_or(Value::Null),
         Some(x) => x.clone(),
     }
-}
-
-/// Whether `url` is the address of pull request `number` (`""`: none).
-fn is_pull(url: &str, number: &str) -> bool {
-    !number.is_empty()
-        && url
-            .strip_suffix(number)
-            .is_some_and(|rest| rest.ends_with("/pull/"))
 }
 
 /// The fields jq gives as `def v`: no NUL, no line ends at the end.
@@ -1300,19 +1299,29 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         })
         .filter(|n| re(r"^[1-9][0-9]{0,9}$", n))
         .unwrap_or_default();
+    let url_of = |p: &Value| v(p.get("url").and_then(Value::as_str).unwrap_or(""));
+    // The numbers of the list's pull requests are the ones their digests
+    // carried: the port gave each entry its own number, so the report asks
+    // the site nothing for a number and a failed call cannot lose one.
+    let read: Vec<(String, Option<u64>)> = prs
+        .iter()
+        .map(|p| (url_of(p), p.get("number").and_then(Value::as_u64)))
+        .collect();
+    let number_is = |p: &Value, n: &str| {
+        p.get("number")
+            .and_then(Value::as_u64)
+            .is_some_and(|no| no.to_string() == n)
+    };
     let takes = |p: &Value, st: &str| {
         p.is_object()
             && text(p, "state").to_ascii_uppercase() == st
             && names_issue(p, issue)
-            && (st == "OPEN"
-                || opened_at_or_after(p, f.started)
-                || is_pull(&text(p, "url"), &refresh_of))
+            && (st == "OPEN" || opened_at_or_after(p, f.started) || number_is(p, &refresh_of))
             && p.get("url")
                 .and_then(Value::as_str)
                 .is_some_and(|u| re(r"^https://[A-Za-z0-9./_-]+$", u))
     };
     let taken = |st: &'static str| prs.iter().filter(move |p| takes(p, st));
-    let url_of = |p: &Value| v(p.get("url").and_then(Value::as_str).unwrap_or(""));
     let mut pr = taken("OPEN").next().map(url_of).unwrap_or_default();
     let pr_draft = !pr.is_empty()
         && prs.iter().any(|p| {
@@ -1523,7 +1532,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             attempt: f.attempt.to_string(),
             reason: why,
             step: (!step.is_empty()).then(|| step.to_string()),
-            pr: pr_number(&f.repo, pr),
+            pr: number_of(&read, pr).map(|n| n.to_string()),
         }
     };
     let park = |call: Verb, text: String, auto: String| {
@@ -1673,7 +1682,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.arm = "prs-unread";
         parked_now = true;
         r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
-            "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `{}` ({summary}, runner exit {runner_rc}). Look for one there before you retry. {kept_said}; {log_where}.{killed}",
+            "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `{}` ({summary}, runner exit {runner_rc}). Look for one on the code host before you retry. {kept_said}; {log_where}.{killed}",
             said_branch(&branch)
         ), String::new()));
     } else if rc == 0 && status == "merged" {
@@ -1772,7 +1781,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.actions.push(comment(&|s| {
             format!(
                 "{marker_line}{}",
-                q_clean(&format!("Tehas cycle handed off with its pull request open and its review unfinished: {summary} (runner exit {runner_rc}). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: {pr}. Read the pull request before you retry: a retry starts over and redoes what it already holds. {kept_said}; {log_where}.{killed}{s}"), 60000)
+                q_clean(&format!("Tehas cycle handed off with its pull request open and its review unfinished: {summary} (runner exit {runner_rc}). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: {pr}. Read the pull request before you retry: a retry starts over and redoes what it already holds. {kept_said}; {log_where}.{killed}{s}"), 60000)
             )
         }));
         status = "handoff".into();
@@ -1816,10 +1825,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         let stopped = if pr.is_empty() {
             "without a pull request".to_string()
         } else {
-            let n = pr
-                .rsplit_once("/pull/")
-                .map(|(_, n)| n)
-                .filter(|n| re(r"^[1-9][0-9]{0,9}$", n));
+            let n = number_of(&read, &pr);
             let draft = if pr_draft { " (draft)" } else { "" };
             match n {
                 Some(n) => format!("with pull request #{n} open{draft}"),
@@ -1970,7 +1976,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         stalled: (stalled_secs != "0").then(|| stalled_secs.clone()),
         timed: timed_secs != "0",
         branch: (!branch.is_empty()).then(|| branch.clone()),
-        pr: pr_number(&f.repo, &pr),
+        pr: number_of(&read, &pr).map(|n| n.to_string()),
         result: None,
         progress: None,
         cap: (!cap.is_empty()).then(|| cap.clone()),
@@ -2028,6 +2034,15 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         "--forks".into(),
         forks.clone(),
     ]);
+    r.pr_number = number_of(&read, &pr);
+    if !pr.is_empty() && r.pr_number.is_none() {
+        // The digest of the list carries no number for this pull request:
+        // the report says so once and asks the site nothing.
+        warn(
+            &mut r,
+            "the pull request number is not in the digest".to_string(),
+        );
+    }
     r.after = After {
         ended: Ended {
             issue,
@@ -2190,6 +2205,14 @@ fn for_host(body: &str, comments: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The site of these fixtures: the fake naming `acme/widget`, whose own
+    /// project the addresses below stand in.
+    fn test_site() -> crate::facts::ReportSite {
+        crate::facts::ReportSite(Some(std::sync::Arc::new(tehas_ports::fake::FakeSite::new(
+            &tehas_ports::fake::World::new().named("acme/widget"),
+        ))))
+    }
+
     /// #2637: pi-rukas's interactive `/work` command becomes what a person
     /// does on a tehas host.
     #[test]
@@ -2241,27 +2264,124 @@ mod tests {
         assert!(!said.is_empty());
     }
 
+    /// The fallback note of a park whose handed-back text leaves a code
+    /// fence open: the fence is closed where the text ends, before the
+    /// marker that travels beside it; a closed fence stays as it is. The
+    /// law of the marker reader taking such a note is the GitHub plugin's.
     #[test]
-    fn the_pr_number_is_read_whatever_the_case_and_a_trailing_slash() {
-        let n = |url| pr_number("acme/widget", url);
-        for url in [
-            "https://github.com/acme/widget/pull/21",
-            "https://github.com/Acme/Widget/pull/21",
-            "https://github.com/acme/widget/pull/21/",
-        ] {
-            assert_eq!(n(url).as_deref(), Some("21"), "{url}");
-        }
-        for url in [
-            "",
-            "https://github.com/acme/other/pull/21",
-            "https://github.com/acme/widget/pull/",
-            "https://github.com/acme/widget/pull/021",
-            "https://github.com/acme/widget/pull/21#top",
-            "https://github.com/acme/widget/pull/12345678901",
-            "https://github.com/acme/widget/issues/21",
-        ] {
-            assert_eq!(n(url), None, "{url}");
-        }
+    fn a_park_note_closes_an_open_fence_before_its_marker() {
+        let open = Park {
+            text: "Stopped.".into(),
+            usage: "It stopped here:\n```sh\nmake test".into(),
+            park_marker: park_marker(7, "develop", "cap", "why", "kind", "cause", false),
+            park: park_typed(7, "develop", "cap", "why", "kind", "cause", false),
+            ..Park::default()
+        };
+        let (said, markers) = open.comment_parts(false, true);
+        assert_eq!(markers.len(), 1);
+        // The line closing the fence ends the text: the marker travels
+        // beside it, outside the fence.
+        assert!(said.ends_with("make test\n```"));
+        // A genuinely closed fence is left byte for byte: the note holds
+        // its two fence lines and no other.
+        let closed = Park {
+            usage: "It stopped here:\n```sh\nmake test\n```".into(),
+            ..open
+        };
+        let (said, _) = closed.comment_parts(false, true);
+        assert!(said.ends_with("make test\n```"));
+        assert_eq!(said.lines().filter(|l| l.starts_with("```")).count(), 2);
+    }
+
+    /// The number the report leaves for the hooks is the one the code
+    /// host's port gave in its own digest: no site call, so a failed call
+    /// cannot lose it, and no address is judged by its text.
+    #[test]
+    fn the_number_of_the_reported_change_is_the_ones_the_digest_carries() {
+        let prs = vec![
+            ("https://fake.test/acme/widget/c/9".to_string(), Some(9)),
+            ("https://fake.test/acme/widget/c/10".to_string(), Some(10)),
+        ];
+        assert_eq!(
+            number_of(&prs, "https://fake.test/acme/widget/c/9"),
+            Some(9)
+        );
+        assert_eq!(
+            number_of(&prs, "https://fake.test/acme/widget/c/10"),
+            Some(10),
+            "the address is compared as the report cleaned it"
+        );
+        assert_eq!(number_of(&prs, ""), None);
+        assert_eq!(number_of(&prs, "https://fake.test/acme/widget/c/11"), None);
+        assert_eq!(
+            number_of(
+                &[("https://fake.test/acme/widget/c/9".to_string(), None)],
+                "https://fake.test/acme/widget/c/9"
+            ),
+            None,
+            "a list the port gave without a number carries none"
+        );
+    }
+
+    /// A cycle that handed off at `awaiting-human-merge` with these pull
+    /// requests on its branch, reported beside a site whose reads are
+    /// counted.
+    fn on_site<S: serde::Serialize>(prs: S) -> (tehas_ports::fake::World, Report) {
+        let prs = serde_json::to_value(prs).expect("the rows stand");
+        let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
+            {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": "awaiting-human-merge"}]});
+        let facts = json!({
+            "issue": 7,
+            "repo": "acme/widget",
+            "signalled": false,
+            "home": "/home/tehas",
+            "rc": 10,
+            "started": 1000,
+            "now": 2620,
+            "start": { "attempt": 1 },
+            "files": {"result.json": result.to_string(), "runner_exit": "10\n",
+                "progress.json": "{\"roles\":[],\"reason\":\"\",\"reviewHeld\":false}\n"},
+            "record": { "cycle": { "attempt": 1 } },
+            "approval": {},
+            "github": { "prs": prs, "attention": false },
+        });
+        let world = tehas_ports::fake::World::new().named("acme/widget");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = crate::facts::ReportSite(Some(std::sync::Arc::new(
+            tehas_ports::fake::FakeSite::new(&world),
+        )));
+        (world, report(&f, &mut Given(facts["github"].clone())))
+    }
+
+    /// The number is the digest's: a report run asks the site nothing for
+    /// it, not once and not once per pull request.
+    #[test]
+    fn the_pull_request_number_comes_from_the_digest_and_the_site_is_asked_nothing() {
+        let (world, r) = on_site(json!([{"url": "https://fake.test/acme/widget/c/9",
+            "number": 9, "state": "OPEN", "body": "Fixes #7"}]));
+        assert_eq!(r.pr_number, Some(9), "{:?}", r.log);
+        assert_eq!(
+            world.names_asks(),
+            0,
+            "the report asks the site nothing for the number"
+        );
+        assert_eq!(world.page_asks(), 0);
+    }
+
+    /// A digest that carries no number: the report says so in one WARN
+    /// line and nothing else, and claims no number.
+    #[test]
+    fn a_digest_without_a_number_prints_exactly_one_warn_line() {
+        let (_world, r) = on_site(json!([{"url": "https://fake.test/acme/widget/c/9",
+            "state": "OPEN", "body": "Fixes #7"}]));
+        let warns: Vec<&String> = r.log.iter().filter(|l| l.starts_with("WARN")).collect();
+        assert_eq!(
+            warns,
+            vec!["WARN: the pull request number is not in the digest"],
+            "{:?}",
+            r.log
+        );
+        assert_eq!(r.pr_number, None);
     }
 
     #[test]
@@ -2302,7 +2422,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [], "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         report(&f, &mut Given(facts["github"].clone()))
     }
 
@@ -2338,7 +2459,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [], "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         report(&f, &mut Given(facts["github"].clone()))
     }
 
@@ -2555,7 +2677,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [], "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         let r = report(&f, &mut Given(facts["github"].clone()));
         for what in ["stall", "time limit", "tehas stop"] {
             let said = format!("WARN: the {what} note of #7 could not be read");
@@ -2745,7 +2868,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [], "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         let r = report(&f, &mut Given(facts["github"].clone()));
         assert_eq!(stalled_arg(&r), None, "{:?}", r.end);
         assert!(!end_words(&r).iter().any(|a| a == "--timed"), "{:?}", r.end);
@@ -2764,7 +2888,7 @@ mod tests {
             entry["cap"] = json!(c);
         }
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [entry]});
-        let pr = json!({"url": "https://github.com/acme/widget/pull/9", "state": "OPEN", "isDraft": true,
+        let pr = json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": true,
                         "body": "Fixes #7", "title": "x", "headRefName": "feature/x"});
         let facts = json!({
             "issue": 7,
@@ -2784,7 +2908,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [pr], "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         report(&f, &mut Given(facts["github"].clone()))
     }
 
@@ -2797,7 +2922,7 @@ mod tests {
     fn handed_at(cap: &str, progress: Option<&str>) -> Report {
         let result = json!({"schemaVersion": runner::RESULT_SCHEMA, "issues": [
             {"issue": 7, "status": "handoff", "branch": "feature/x", "cap": cap}]});
-        let pr = json!({"url": "https://github.com/acme/widget/pull/9", "state": "OPEN", "isDraft": false,
+        let pr = json!({"url": "https://fake.test/acme/widget/c/9", "number": 9, "state": "OPEN", "isDraft": false,
                         "body": "Fixes #7", "title": "x", "headRefName": "feature/x"});
         let mut files = json!({"result.json": result.to_string(), "runner_exit": "10\n"});
         if let Some(p) = progress {
@@ -2816,7 +2941,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [pr], "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         report(&f, &mut Given(facts["github"].clone()))
     }
 
@@ -2826,7 +2952,7 @@ mod tests {
         let prs: Vec<Value> = pulls
             .iter()
             .map(|&(no, state, at)| {
-                json!({"url": format!("https://github.com/acme/widget/pull/{no}"), "state": state,
+                json!({"url": format!("https://fake.test/acme/widget/c/{no}"), "number": no, "state": state,
                     "isDraft": false, "body": "Fixes #7", "headRefName": "feature/x", "createdAt": iso(at)})
             })
             .collect();
@@ -2846,7 +2972,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": prs, "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         report(&f, &mut Given(facts["github"].clone()))
     }
 
@@ -2855,7 +2982,7 @@ mod tests {
         let r = handed_with(&[(8, "MERGED", 1100), (9, "OPEN", 1200)]);
         assert_eq!(r.arm, "awaiting-merge", "{:?}", r.log);
         assert!(
-            r.done.contains("pr=https://github.com/acme/widget/pull/9"),
+            r.done.contains("pr=https://fake.test/acme/widget/c/9"),
             "{}",
             r.done
         );
@@ -2875,8 +3002,8 @@ mod tests {
         assert_ne!(r.arm, "merged-outside", "{:?}", r.log);
         assert_eq!(r.arm, "pr-closed", "{:?}", r.log);
         let said = comments(&r).join("\n");
-        assert!(said.contains("pull/8"), "{said}");
-        assert!(!said.contains("pull/9"), "{said}");
+        assert!(said.contains("widget/c/8"), "{said}");
+        assert!(!said.contains("widget/c/9"), "{said}");
     }
 
     // A review whose progress does not say it held nothing is not taken for
@@ -3063,7 +3190,8 @@ mod tests {
             "record": { "cycle": { "attempt": 1 } },
             "github": { "prs": [], "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         let r = report(&f, &mut Given(facts["github"].clone()));
         let log = r.log.join("\n");
         assert!(
@@ -3099,14 +3227,15 @@ mod tests {
             "record": { "cycle": { "attempt": 2 } },
             "github": { "prs": prs, "attention": false },
         });
-        let f = Facts::from_json(&facts).expect("the facts read");
+        let mut f = Facts::from_json(&facts).expect("the facts read");
+        f.site = test_site();
         report(&f, &mut Given(facts["github"].clone()))
     }
 
     /// One pull request of the bot on the branch of the cycle above, opened at
     /// `at` (`None`: gh says nothing of when) in the state `state`.
     fn on_branch(state: &str, at: Option<&str>) -> Value {
-        let mut p = json!({"url": "https://github.com/acme/widget/pull/3",
+        let mut p = json!({"url": "https://fake.test/acme/widget/c/3", "number": 3,
                            "state": state, "body": "Fixes #7",
                            "headRefName": "feature/issue-7-x"});
         if let Some(at) = at {

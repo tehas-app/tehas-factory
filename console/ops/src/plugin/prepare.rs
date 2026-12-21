@@ -13,7 +13,7 @@ use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dist, requires, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, hosts, requires, skill, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -259,7 +259,7 @@ pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
             Err(why) => r.refusals.push(why),
         }
     }
-    let v = dist::vet(m, &got);
+    let v = dist::vet(m, &got, hosts::shipped());
     r.refusals.extend(v.refusals);
     r.dist_sha256 = Some(v.sha256);
     r.dist_files = got;

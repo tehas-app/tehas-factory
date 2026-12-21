@@ -12,7 +12,7 @@
 use super::{text, word, Writer, Wrote};
 use crate::decide::{in_window, iso, window_order};
 use crate::read::host::held;
-use crate::read::run::{gh_env, run_grace_env, run_quiet};
+use crate::read::run::{run_grace_env, run_quiet};
 use crate::settings::account;
 use serde_json::{json, Map, Value};
 use std::io::Write as _;
@@ -22,18 +22,15 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tehas_core::credit::{Credit, GrantLabel};
 use tehas_core::cycle_notes::Note;
-use tehas_core::home::{Home, State};
+use tehas_core::home::Home;
 use tehas_core::issue_pull::names_change;
 use tehas_core::time::from_iso;
 use tehas_core::units;
 use tehas_core::verb::Verb;
 use tehas_ports::{
-    At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, TicketKey, Window, Write, ALL_MAX,
+    At, Author, ChangeFilter, ChangeNo, ChangeStates, Login, Outcome, TicketKey, Window, Write,
+    ALL_MAX,
 };
-
-/// What a claim answers when a poll before T4.7 made it whole: its parts
-/// after the mark are done already.
-const CLAIMED_1X: &str = "claimed whole";
 
 /// The name the status reads to know the poll ran it, and the value that means
 /// so. It is one of the names the load of the settings keeps.
@@ -96,16 +93,6 @@ pub struct Host {
     pub index_start_cmd: Option<String>,
     /// TEHAS_FETCH_WAIT: the bound of the checkout's fetch.
     pub fetch_wait: Duration,
-    /// TEHAS_PUSH_PROBE_CMD, a test's stand-in for the container that asks
-    /// whether the sandbox can push; none on a host, which runs the words
-    /// `tehas_core::sandbox::push_check` makes. Run when a push fault has aged
-    /// out, before any start.
-    pub push_probe_cmd: Option<String>,
-    /// TEHAS_PREFLIGHT_WAIT, the bound of a cycle's own push check, which
-    /// bounds the probe too [300].
-    pub push_probe_wait: Duration,
-    /// PI_ENSEMBLE_HOST_ALIASES: the probe's container has the cycle's network.
-    pub aliases: String,
     /// TEHAS_PLAN_CMD, or `bin/tehas plan`: what a turn's unit runs.
     pub plan_cmd: Vec<String>,
     /// TEHAS_PLAN_START_CMD, which a test sets in place of systemd-run.
@@ -134,11 +121,10 @@ pub struct Host {
 /// them: how long it has to end, and how long it then has after TERM before
 /// it is killed. The poll holds `state/dispatch.lock` while it runs a host
 /// command, and the commands bound themselves only one call at a time -
-/// `console tidy run` each gh by `TEHAS_TIDY_WAIT`, `tehasbot health` each call of
-/// the store by `tehas_store_bound` - so the poll bounds the whole run. The
-/// bound is the status's, and not a short one: a health file the poll cut off
-/// at two seconds is a worse report than one written late, which is what the
-/// bash did with a bound of nothing at all.
+/// `tehasbot health` each call of the store by `tehas_store_bound` - so the
+/// poll bounds the whole run. The bound is the status's, and not a short one: a
+/// health file the poll cut off at two seconds is a worse report than one
+/// written late, which is what the bash did with a bound of nothing at all.
 struct Term {
     bound: Duration,
     grace: Duration,
@@ -379,125 +365,6 @@ fn bounded(items: Vec<Value>) -> (Vec<Value>, usize) {
 }
 
 impl Writer {
-    /// Ask the sandbox whether it can push, when the fault of
-    /// `state/push-fault.json` has aged out: the dry-run container a cycle's
-    /// start runs (`tehas_core::sandbox::push_check`), with the cycle's own
-    /// token, network and git configuration, in a fresh copy of the checkout
-    /// as the cycle's workspace is (`tehas_core::sandbox::clone`), so no
-    /// container is given the host's checkout. The caller reads the file back
-    /// and the rules decide on it.
-    ///
-    /// A pass takes the file off. A refusal writes it fresh with git's line, so
-    /// the hold starts again. A probe the host could not run records nothing,
-    /// and the poll starts as it did before there was a probe: the start's own
-    /// check decides. `TEHAS_PUSH_PROBE_CMD` stands in for the token and the
-    /// container in a test. A dry run asks nothing and keeps the hold, and
-    /// so does a poll whose site is the operator's, with a line.
-    ///
-    /// The lines it says, and whether the record on file still holds the poll.
-    pub fn push_probe(&mut self, dry: bool) -> (Vec<String>, bool) {
-        if dry {
-            return (Vec::new(), true);
-        }
-        // The probe hands the App's cycle token to a container: none is
-        // asked where the site is the operator's.
-        if !self.gh_on_host {
-            let line = "push probe: not run where the site is the operator's: the fault holds";
-            return (vec![line.into()], true);
-        }
-        let tree = Home::new(&self.home).state(State::PushProbe);
-        let said = self.push_probe_in(&tree);
-        let _ = std::fs::remove_dir_all(&tree);
-        said
-    }
-
-    fn push_probe_in(&mut self, tree: &std::path::Path) -> (Vec<String>, bool) {
-        let not_asked = |why: &str| {
-            format!("WARN: the sandbox could not be asked whether it can push: {why}: no fault recorded")
-        };
-        let (words, token) = match self.push_probe_words(tree) {
-            Ok(w) => w,
-            Err(why) => return (vec![not_asked(&why)], false),
-        };
-        // Beside the poll's other check's log, `logs/dispatch-index.log`; not
-        // `<log>.preflight`, which names a session's transcript.
-        let log = self.home.join("logs/dispatch-preflight.log");
-        if std::fs::create_dir_all(self.home.join("logs")).is_err() {
-            return (vec![not_asked("no place to write the check's log")], false);
-        }
-        let wait = self.host.push_probe_wait;
-        let said = tehas_core::sandbox::probe_push(&words, token.as_deref(), wait, &log);
-        let _ = std::fs::remove_file(&log);
-        if !said.ran {
-            return (vec![not_asked(&said.line)], false);
-        }
-        let login = tehas_core::settings::bot_login(&self.home).unwrap_or_default();
-        if said.ok {
-            tehas_core::sandbox::write_push_fault(&self.home, "", 0, &login);
-            return (
-                vec!["push probe: the sandbox can push: the fault is off".into()],
-                true,
-            );
-        }
-        let now = tehas_core::time::now();
-        tehas_core::sandbox::write_push_fault(&self.home, &said.line, now, &login);
-        let line = format!("push probe: the sandbox cannot push: {}", said.line);
-        (vec![line], true)
-    }
-
-    /// The probe's command and the token it is given as GH_TOKEN, or why the
-    /// host cannot ask. Every reason is a fault of the host, not an answer of
-    /// the sandbox. `tree` is where the copy of the checkout is made.
-    fn push_probe_words(
-        &self,
-        tree: &std::path::Path,
-    ) -> Result<(Vec<String>, Option<String>), String> {
-        if let Some(cmd) = &self.host.push_probe_cmd {
-            return Ok((vec![cmd.clone()], None));
-        }
-        if self.host.image.is_empty() {
-            return Err("no sandbox image to ask".into());
-        }
-        let Some(security) = tehas_core::sandbox::security(self.host.container_mb) else {
-            return Err("tehas.slice gives a container less than the 10m it needs".into());
-        };
-        let network = tehas_core::sandbox::network(&self.host.aliases)?;
-        let Some(token) = crate::read::run::read_cycle_token(&self.home, self.bound) else {
-            return Err("no cycle token from the app".into());
-        };
-        // A dry run of the default branch's tip, which GitHub already holds,
-        // needs no history behind it.
-        let tree_s = tree.to_string_lossy().into_owned();
-        let _ = std::fs::remove_dir_all(tree);
-        let copied = tree
-            .parent()
-            .is_some_and(|p| std::fs::create_dir_all(p).is_ok())
-            && tehas_core::sandbox::clone(&self.host.checkout, &tree_s, &self.host.branch, 1);
-        if !copied {
-            return Err("the checkout could not be copied for the check".into());
-        }
-        let who = tehas_core::sandbox::Identity {
-            tree: &tree_s,
-            name: "",
-            email: "",
-        };
-        let env =
-            tehas_core::sandbox::env_options(tehas_core::sandbox::Kind::Cycle, &who, &[], &[]);
-        let mut words = tehas_core::sandbox::push_check(
-            &security,
-            &tehas_core::sandbox::user(),
-            &env,
-            &network,
-            &tree_s,
-            &tree_s,
-            &self.host.image,
-        );
-        // The poll's own docker in place of the bare name. The check never
-        // pulls, so the image is the host's own.
-        words[0] = self.docker.clone();
-        Ok((words, Some(token)))
-    }
-
     /// start_cycles: a run of start actions. The poll's exit status when it
     /// ends there, None when every start was done or skipped.
     pub(super) fn starts(
@@ -515,7 +382,14 @@ impl Writer {
         }
         let mut failed = false;
         let mut marked = false;
+        let mut one_start = self.one_start.take();
         for a in starts {
+            if let Some(at) = one_start.as_deref() {
+                let n = a.get("start").and_then(Value::as_u64).unwrap_or(0);
+                log.push(format!(
+                    "starting #{n} alone: the sandbox could not push at {at}, and this start asks again"
+                ));
+            }
             match self.start(a, &mut marked, log) {
                 Then::Started => self.read_only_record(a, log),
                 Then::Skipped => {}
@@ -527,6 +401,13 @@ impl Writer {
                     failed = true;
                     break;
                 }
+            }
+            if one_start.take().is_some() {
+                // The released one is spent: begun or refused before it
+                // began, it used up itself and nothing more. The rest of the
+                // poll's starts stand held by the file that still stands,
+                // and the next poll frees again as its age says.
+                break;
             }
         }
         self.status(printed, log);
@@ -590,13 +471,9 @@ impl Writer {
 
     /// The host's command `cmd` run under a bound, with the grace between
     /// TERM and KILL its caller gives, and its output in a file the poll's log
-    /// then prints - as status's, tidy's and health's. The poll's token goes
-    /// with it as `TEHAS_GH_TOKEN`, the one name the poll adds: the grant is
-    /// the poll's own environment plus that name, since `Command::env` does not
-    /// clear what the poll holds. The token is never an argument of the command
-    /// and the poll never writes it anywhere; what the command prints is its
-    /// stdout, which the poll's log prints as the bash's did, so a host command
-    /// the poll runs must print no secret of its own.
+    /// then prints - as status's, tidy's and health's. What the command prints
+    /// is its stdout, which the poll's log prints as the bash's did, so a host
+    /// command the poll runs must print no secret of its own.
     ///
     /// Its exit status, None when it did not end in its bound.
     pub fn status_of(
@@ -609,8 +486,8 @@ impl Writer {
     }
 
     /// status_of under the bound and the TERM-to-KILL grace of `term`: the
-    /// pair a `timeout -k` of those two durations would give, plus `extra`
-    /// names beyond the token the poll gives every host command it runs.
+    /// pair a `timeout -k` of those two durations would give, plus the `extra`
+    /// names the caller gives with the command.
     fn status_of_grace(
         &mut self,
         cmd: &str,
@@ -624,16 +501,14 @@ impl Writer {
         // running. With no file to write it still runs, and the line says so:
         // the caller cannot tell a command that printed nothing from one whose
         // output the poll could not keep.
-        let mut token = gh_env(self.calls.gh_token.as_deref());
-        token.extend_from_slice(extra);
         let out = self
             .scratch("status")
             .and_then(|p| std::fs::File::create(&p).ok().map(|f| (p, f)));
         let Some((path, f)) = out else {
             log.push(format!("WARN: no file to write in for {cmd}"));
-            return run_grace_env(cmd, args, None, term.bound, term.grace, &token);
+            return run_grace_env(cmd, args, None, term.bound, term.grace, extra);
         };
-        let rc = run_grace_env(cmd, args, Some(f), term.bound, term.grace, &token);
+        let rc = run_grace_env(cmd, args, Some(f), term.bound, term.grace, extra);
         let said = std::fs::read_to_string(&path).unwrap_or_default();
         printed.extend(said.lines().map(str::to_string));
         let _ = std::fs::remove_file(&path);
@@ -651,19 +526,10 @@ impl Writer {
         let refresh_pr = a.get("refresh_pr").and_then(Value::as_u64);
         if let Some(pr) = refresh_pr {
             let word = "tehas:refreshing";
-            let args = vec![
-                "api".into(),
-                "-X".into(),
-                "POST".into(),
-                format!("repos/{}/issues/{pr}/labels", self.repo),
-                "-f".into(),
-                format!("labels[]={word}"),
-            ];
             let mark = tehas_ports::ChangeNo::new(pr).zip((self.mark_of)(word));
-            let wrote = match (self.looked_1x(pr, "change-mark", &args, None), mark) {
-                (Some(wrote), _) => wrote,
-                (None, Some((no, mark))) => self.send(pr, &Write::MarkChange { no, mark }),
-                (None, None) => Wrote::Failed(format!(": {word} is no mark this poll knows")),
+            let wrote = match mark {
+                Some((no, mark)) => self.send(pr, &Write::MarkChange { no, mark }),
+                None => Wrote::Failed(format!(": {word} is no mark this poll knows")),
             };
             let why = match wrote {
                 Wrote::Done(_) => None,
@@ -765,7 +631,7 @@ impl Writer {
         let removed = super::strings(a, "remove");
         let owner = self.host.owner.clone();
         let assign = !owner.is_empty() && refresh_pr.is_none();
-        let wrote = self.claim_mark(n, &removed, assign.then_some(owner.as_str()), log);
+        let wrote = self.claim_mark(n, log);
         match wrote {
             Wrote::Done(_) => {
                 // The claim took the issue: this is the process that
@@ -789,11 +655,8 @@ impl Writer {
         }
         *marked = true;
         self.starts += 1;
-        if let (Wrote::Done(ref out), Some(key)) = (&wrote, super::ticket(n)) {
-            // A claim a poll before T4.7 made whole is done whole.
-            if out != CLAIMED_1X {
-                self.claim_rest(n, &key, &removed, assign, log);
-            }
+        if let Some(key) = super::ticket(n) {
+            self.claim_rest(n, &key, &removed, assign, log);
         }
         // A record starts one cycle, and any start of the issue spends it.
         self.plan_start_drop(n);
@@ -1029,7 +892,13 @@ impl Writer {
                 log.push(format!("ERROR: the comments of #{n} could not be read"));
                 return Err(none());
             };
-            let Some(r) = self.retry_comments(n, &list, &given_at, log) else {
+            let mine = self.own_changes(n).map_err(|why| {
+                log.push(format!(
+                    "ERROR: the list of the bot's pull requests for #{n} could not be read: {why}"
+                ));
+                none()
+            })?;
+            let Some(r) = self.retry_comments(n, &list, mine, &given_at, log) else {
                 log.push(format!(
                     "ERROR: the comments on the pull request of #{n} could not be read"
                 ));
@@ -1251,9 +1120,44 @@ impl Writer {
         ))
     }
 
+    /// The bot's pull requests for issue `n`, by number: its own changes whose
+    /// head names the issue, or whose body closes it. They are asked from the
+    /// creation of the issue on: one that nobody touched since names an issue
+    /// that was not there, and holds no comment on it. So the read does not
+    /// walk every pull request a large repository ever had. Err with the
+    /// port's word when a read failed or was cut.
+    fn own_changes(&mut self, n: u64) -> Result<Vec<u64>, String> {
+        let said = |o: Outcome| o.line().to_string();
+        let no_issue = || "the issue was not read".to_string();
+        let key = super::ticket(n).ok_or_else(no_issue)?;
+        let h = self.ports.as_mut().ok_or_else(no_issue)?;
+        let (_, issue) = h
+            .tickets
+            .several(std::slice::from_ref(&key))
+            .pop()
+            .ok_or_else(no_issue)?;
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            author: Some(Author::Me),
+            updated_since: Some(issue.map_err(said)?.created),
+            bodies: true,
+            ..Default::default()
+        };
+        let all = h.code_host.changes(&filter, ALL_MAX).map_err(said)?;
+        let mut mine: Vec<u64> = all
+            .into_items()
+            .iter()
+            .filter(|d| names_change(d.head.as_str(), d.body.as_deref(), n))
+            .map(|d| d.no.get())
+            .collect();
+        mine.sort_unstable();
+        mine.dedup();
+        Ok(mine)
+    }
+
     /// What a comments retry is given, as {links, context, left_out}: the
     /// text of every comment on the issue (`list`) and on the bot's pull
-    /// requests for it - conversation comments, review bodies and inline
+    /// requests for it (`mine`) - conversation comments, review bodies and inline
     /// review comments - written at or before the tick `at` and not edited
     /// after it, by an account of TEHAS_ALLOWED_LABELERS that may write to the
     /// repository at the tick. The bot's own comments are left out. `links`
@@ -1265,6 +1169,7 @@ impl Writer {
         &mut self,
         n: u64,
         list: &Value,
+        mine: Vec<u64>,
         at: &str,
         log: &mut Vec<String>,
     ) -> Option<Value> {
@@ -1277,26 +1182,6 @@ impl Writer {
         for c in window(list, "", at, &who)? {
             items.push(item(&c, "issue-comment", None));
         }
-        // The bot's pull requests for the issue: its own changes whose head
-        // names the issue, or whose body closes it.
-        let mut mine: Vec<u64> = Vec::new();
-        {
-            let h = self.ports.as_mut()?;
-            let filter = ChangeFilter {
-                states: ChangeStates::All,
-                author: Some(Author::Me),
-                bodies: true,
-                ..Default::default()
-            };
-            let all = h.code_host.changes(&filter, ALL_MAX).ok()?;
-            for d in all.into_items() {
-                if names_change(d.head.as_str(), d.body.as_deref(), n) {
-                    mine.push(d.no.get());
-                }
-            }
-        }
-        mine.sort_unstable();
-        mine.dedup();
         for pr in mine {
             let no = change_no(pr)?;
             // The conversation: GitHub's comments of the pull request page.
@@ -1510,35 +1395,10 @@ impl Writer {
         self.restore(n, recorded, false, log);
     }
 
-    /// The claim's running mark, as a write of the tickets port. A 1.x
-    /// claim this poll's settle read gates it: one done is the whole claim
-    /// done (`CLAIMED_1X`). A mark the site did not answer is read back by
-    /// its settle rule: one that landed is not undone.
-    fn claim_mark(
-        &mut self,
-        n: u64,
-        removed: &[String],
-        owner: Option<&str>,
-        log: &mut Vec<String>,
-    ) -> Wrote {
-        let mut args: Vec<String> = ["issue", "edit", &n.to_string(), "--repo", &self.repo]
-            .map(str::to_string)
-            .to_vec();
-        args.extend(["--add-label".into(), "tehas:running".into()]);
-        for l in removed {
-            args.extend(["--remove-label".into(), l.clone()]);
-        }
-        let mut with = args.clone();
-        if let Some(owner) = owner {
-            with.extend(["--add-assignee".into(), owner.to_string()]);
-        }
-        for args in [with, args] {
-            match self.looked_1x(n, "label-add", &args, None) {
-                Some(Wrote::Done(_)) => return Wrote::Done(CLAIMED_1X.into()),
-                Some(wrote) => return wrote,
-                None => {}
-            }
-        }
+    /// The claim's running mark, as a write of the tickets port. A mark the
+    /// site did not answer is read back by its settle rule: one that landed
+    /// is not undone.
+    fn claim_mark(&mut self, n: u64, log: &mut Vec<String>) -> Wrote {
         let (Some(key), Some(mark)) = (super::ticket(n), (self.mark_of)("tehas:running")) else {
             return Wrote::Failed(String::new());
         };
@@ -1546,7 +1406,7 @@ impl Writer {
         match self.send(n, &write) {
             Wrote::Unknown(_) if self.landed(&write) => {
                 log.push(format!(
-                    "#{n} is marked tehas:running: the mark GitHub did not answer was made"
+                    "#{n} is marked tehas:running: the mark the adapter did not answer was made"
                 ));
                 Wrote::Done(String::new())
             }

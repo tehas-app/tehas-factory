@@ -53,7 +53,7 @@ test("a list shows the first ten rows, its count, the time and a link to the res
   assert.equal(m.n, "(12)");
   assert.equal(m.rows.length, MAX);
   assert.deepEqual(m.rows[0], { number: 1, title: "t1", href: "https://github.com/acme/widget/issues/1", notes: [], when: "60 min ago" });
-  assert.deepEqual(m.more, { text: "all 12 on GitHub", href: "q" });
+  assert.deepEqual(m.more, { text: "all 12", href: "q" });
   // Completed rows tell the time they were closed.
   assert.equal(issuesModel(status({ completed: [issue(3)] }), { list: "completed" }, NOW).rows[0].when, "2 min ago");
   const empty = issuesModel(status(), { list: "stopped" }, NOW);

@@ -1,1034 +1,503 @@
-//! tehas update from releases (ops/src/update/release.rs): which version is
-//! the target, the notes between, the two checks of a download, the instance
-//! checked against the target's own rules, the switch of current, the image a
-//! version ran with, and the last three versions kept. A local release
-//! directory stands in for GitHub: gh and curl answer from it.
+//! Update from a private release repository (tehas-app/tehas-factory#5622):
+//! the read rides the App's own token when the instance names the repository
+//! of its own and the App is installed on it; everywhere else it goes out as
+//! nobody, and a refusal names its cures. The token command of the home
+//! answers through a stand-in, and the token it answers with is a sentinel,
+//! so a law can tell every place the token stands.
 
 #[path = "update/mod.rs"]
 mod common;
-mod releases;
 
-use common::{
-    git, github_words, has, lacks, root, s, Host, Run, DOCKER_BIN, MINIMAL, SYSTEMCTL_BIN,
-};
-use releases::*;
+use common::*;
 use std::fs;
-use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::home::{Home, State, TokenDir};
+use tehas_core::testing::write_exe;
+use tehas_ports::fake::{CodeHostOp, Fault, Op, World};
 
-/// install.sh of a release: it records its tag and arguments; INSTALL_RC
-/// fails it after the switch, INSTALL_SAYS is what it says then.
-fn install_of(tag: &str) -> String {
-    format!(
-        "printf \"install {tag} %s\\n\" \"${{*:-}}\" >>\"$T/calls/install\"\n[ -z \"${{INSTALL_SAYS:-}}\" ] || echo \"$INSTALL_SAYS\" >&2\n[ -z \"${{INSTALL_RC:-}}\" ] || exit \"$INSTALL_RC\"\n"
-    )
+/// The kept files of the release read, as the token command keeps them.
+fn kept_release(h: &Host) -> (PathBuf, PathBuf) {
+    let dir = Home::new(&h.home).token_dir(TokenDir::Release);
+    (dir.join("token"), dir.join("token.expires"))
 }
 
-/// A release of `tag` for `machine`, with notes of its own or the default.
-fn make_release_for(h: &Host, tag: &str, body: Option<&str>, machine: &str) {
-    pack(
-        h,
-        &Rel {
-            tag,
-            body,
-            pre: false,
-            arch: arch_of(machine).expect("no release is packed for this machine"),
-            key: true,
-            install: install_of(tag),
-        },
-    );
+/// The release repository the instance names: another than its product,
+/// TEHAS_REPO (acme/widget), as a private release repository is (#5622).
+const RELEASES: &str = "acme/releases";
+
+/// MINIMAL, the release line, the release repository read, and `extra`:
+/// the instance of a host that updates from releases (as update.rs holds
+/// it; the laws here stand beside that file's).
+fn instance_from_release(h: &mut Host, extra: &[&str]) {
+    let mut lines = MINIMAL.to_vec();
+    lines.push("TEHAS_UPDATE_FROM=release");
+    lines.push("TEHAS_RELEASE_REPO=acme/releases");
+    lines.extend(extra);
+    h.instance_with(&lines);
 }
 
-fn make_release(h: &Host, tag: &str) {
-    make_release_for(h, tag, None, &machine());
-}
-
-/// The releases every case starts from.
-fn releases_at_home(h: &Host) {
-    make_release(h, "v1.0.0");
-    make_release_for(
-        h,
-        "v1.1.0",
-        Some("### Changes\n- the dispatcher names its reason\n### Adopter action\nSet TEHAS_EXAMPLE_KNOB in instance.env."),
-        &machine(),
-    );
-    make_release(h, "v1.2.0");
-}
-
-fn sh_ok(dir: &Path, cmd: &str) {
-    let out = Command::new("bash")
-        .args(["-c", cmd])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{cmd}: {out:?}");
-}
-
-/// A home installed from the release `tag` of `machine`, with the installed
-/// key and versions.env.
-fn host_at_for(h: &Host, tag: &str, machine: &str) {
-    let th = &h.home;
-    let name = format!("tehas-{tag}-linux-{}.tar.gz", arch_of(machine).unwrap());
-    let _ = fs::remove_dir_all(th);
-    let _ = fs::remove_dir_all(h.join("src"));
-    h.clear_calls();
-    for d in ["versions", "release", "state"] {
-        fs::create_dir_all(th.join(d)).unwrap();
+/// Every file under `dir` that holds `needle` in its bytes.
+fn holders(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut walk = vec![dir.to_path_buf()];
+    while let Some(d) = walk.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk.push(p);
+                continue;
+            }
+            if fs::read(&p).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes())) {
+                found.push(p);
+            }
+        }
     }
-    fs::write(th.join(".tehas-home"), "").unwrap();
-    fs::copy(
-        root().join("host/release/minisign.pub"),
-        th.join("release/minisign.pub"),
+    found.sort();
+    found
+}
+
+/// The machine's release architecture: releases are published for x86_64
+/// only, so another machine says the word and the law passes.
+fn release_arch() -> Option<&'static str> {
+    let out = Command::new("uname").arg("-m").output().ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "x86_64" | "amd64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
+/// A minisign that takes every signature and answers -Q with the trusted
+/// comment, the first line of the .minisig.
+const MINISIGN: &str = r#"while [ $# -gt 0 ]; do case $1 in -x) x=$2 ;; -Q) q=1 ;; esac; shift; done
+[ -z "${q:-}" ] || head -n 1 "$x""#;
+
+/// The tree of a release, as the pack of a release holds it, with an
+/// install.sh that records its call.
+fn release_tree(dir: &Path, tag: &str) {
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("VERSION"), format!("{tag}\n")).unwrap();
+    fs::write(
+        dir.join("lib/config.sh"),
+        "tehas_load() { :; }\ntehas_require_instance_settings() { true; }\n",
     )
     .unwrap();
-    fs::copy(root().join("host/versions.env"), th.join("versions.env")).unwrap();
-    sh_ok(
-        &th.join("versions"),
-        &format!(
-            "tar -xzf '{}' && mv 'tehas-{tag}' '{tag}'",
-            s(&rel_dir(h).join(tag).join(name))
-        ),
+    let install = format!(
+        "#!/usr/bin/env bash\nprintf \"install %s\\n\" \"{tag} ${{*:-}}\" >>\"$T/calls/install\"\n\
+         [ ! -e \"$T/install-refuses\" ] || {{ cat \"$T/install-refuses\" >&2; exit 1; }}\n"
     );
-    symlink(format!("versions/{tag}"), th.join("current")).unwrap();
+    write_exe(dir.join("install.sh"), install).unwrap();
+}
+
+/// The tarball an update to `tag` asks for, packed for `arch`, with its
+/// name and its bytes.
+fn pack_release(h: &Host, tag: &str, arch: &str) -> (String, Vec<u8>) {
+    let package = tehas_core::release::package(tag, arch);
+    let word = package.comment.split(' ').next().unwrap();
+    let pack = h.join("pack");
+    let top = format!("{word}-{tag}");
+    release_tree(&pack.join(&top), tag);
+    let tarball = format!("{top}-linux-{arch}.tar.gz");
+    let file = h.join("rel").join(&tarball);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let out = Command::new("tar")
+        .arg("-czf")
+        .arg(&file)
+        .arg("-C")
+        .arg(&pack)
+        .arg(&top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "tar: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (tarball, fs::read(&file).unwrap())
+}
+
+/// The child serves `world` for the release repository the instance names.
+fn serve_releases(h: &mut Host, world: &World) -> Serve {
+    let site = h.serve_site(world);
+    site.answer_for(RELEASES);
+    site
+}
+
+/// The world of the instance's own named repository.
+fn world_named() -> World {
+    World::new()
+        .named("acme/widget")
+        .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
+            tehas_core::time::now(),
+        )))
+}
+
+/// The same world with the installed tag there as a published release
+/// without files, so the notes between the two can be read.
+fn world_with_installed(tag: &str) -> World {
+    world_named().release(tag, &[])
+}
+
+/// `tag` published on `world` with its three files: the tarball, its
+/// sha256 and its minisig naming both.
+fn published(world: World, tag: &str, tarball: &str, bytes: &[u8]) -> World {
+    let sums = format!("{}  {tarball}\n", tehas_core::sum::sha256_hex(bytes));
+    let word = tarball.split("-v").next().unwrap();
+    world.release_as(
+        tag,
+        false,
+        tehas_core::version::prerelease(tag).is_some(),
+        &[
+            (tarball, bytes),
+            (&format!("{tarball}.sha256"), sums.as_bytes()),
+            (
+                &format!("{tarball}.minisig"),
+                format!("{word} {tag} {tarball}\n").as_bytes(),
+            ),
+        ],
+    )
+}
+
+/// A host running the release `tag`, updating from releases of its own
+/// repository, with the stubs a switch needs.
+fn host_at(name: &str, tag: &str) -> Host {
+    let mut h = Host::new(name);
+    instance_from_release(&mut h, &[]);
+    let versions = h.home.join("versions");
+    fs::create_dir_all(versions.join(tag)).unwrap();
+    fs::write(versions.join(tag).join("VERSION"), format!("{tag}\n")).unwrap();
+    fs::create_dir_all(Home::new(&h.home).state_dir()).unwrap();
     fs::write(
-        Home::new(th).state(State::ReleaseHistory),
+        Home::new(&h.home).state(State::ReleaseHistory),
         format!("{tag}\n"),
     )
     .unwrap();
-}
-
-fn host_at(h: &Host, tag: &str) {
-    host_at_for(h, tag, &machine());
-}
-
-/// No current, so the host runs from its platform checkout; with a tag, the
-/// checkout is a repository whose HEAD carries it.
-fn checkout_host(h: &Host, tag: Option<&str>) {
-    host_at(h, "v1.0.0");
-    fs::remove_file(h.home.join("current")).unwrap();
-    if let Some(tag) = tag {
-        let p = h.home.join("platform");
-        git(None, &["init", "-q", "--initial-branch=main", &s(&p)]);
-        let d = Some(p.as_path());
-        git(d, &["config", "user.name", "test"]);
-        git(d, &["config", "user.email", "test@example.com"]);
-        fs::write(p.join("install.sh"), "").unwrap();
-        git(d, &["add", "-A"]);
-        git(d, &["commit", "-qm", "first"]);
-        git(d, &["tag", tag]);
-    }
-}
-
-/// Releases and a host at v1.0.0 for a machine whose uname -m answers
-/// `machine`; a machine no release exists for gets the x86_64 ones.
-fn host_at_arch(h: &Host, machine: &str) {
-    let asset = arch_of(machine).unwrap_or("x86_64");
-    make_release_for(h, "v1.0.0", None, asset);
-    make_release_for(h, "v1.2.0", None, asset);
-    host_at_for(h, "v1.0.0", asset);
-}
-
-/// MINIMAL, TEHAS_UPDATE_FROM=release, then `extra`.
-fn instance_rel(h: &mut Host, extra: &[&str]) {
-    let mut all: Vec<&str> = MINIMAL.to_vec();
-    all.push("TEHAS_UPDATE_FROM=release");
-    all.extend(extra);
-    instance(h, &all);
-}
-
-/// A host with the releases at home and its stubs.
-fn host() -> Host {
-    let h = Host::new("release");
-    releases_at_home(&h);
-    stubs(&h);
-    h
-}
-
-fn stubs(h: &Host) {
-    h.gh(GH);
-    curl_stub(h);
+    std::os::unix::fs::symlink(format!("versions/{tag}"), h.home.join("current")).unwrap();
     h.stub("minisign", MINISIGN);
-    // IMAGE_LAYER is the tehas.layer label of an image that is there; the uid
-    // tag names sha256:before.
-    h.stub(
-        DOCKER_BIN,
-        r#"case "$1 $2" in "image inspect")
-  [ "${IMAGE_RC:-1}" != 0 ] || case "$*" in
-    *tehas.layer*) printf "%s\n" "${IMAGE_LAYER:-}" ;;
-    *.Id*) echo sha256:before ;;
-  esac
-  exit "${IMAGE_RC:-1}" ;; esac"#,
-    );
     h.stub(SYSTEMCTL_BIN, "");
+    h.stub(DOCKER_BIN, "exit 1");
+    h
 }
 
-fn upd(h: &Host, args: &str) -> Run {
-    update_with(h, "", args)
+fn current_of(h: &Host) -> String {
+    s(&fs::read_link(h.home.join("current")).unwrap())
 }
 
-fn uid() -> String {
-    let out = Command::new("id").arg("-u").output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+/// `--release` reached the token command of the home.
+fn token_asked(h: &Host) -> bool {
+    h.calls("token").contains("adapter-token --release")
 }
 
-fn versions(h: &Host) -> String {
-    let mut v: Vec<String> = fs::read_dir(h.home.join("versions"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    v.sort();
-    v.join("\n")
-}
-
-fn key() -> String {
-    fs::read_to_string(root().join("host/release/minisign.pub"))
-        .unwrap()
-        .trim_end_matches('\n')
-        .to_string()
-}
-
-fn is_link(p: &Path) -> bool {
-    p.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-}
-
-#[test]
-fn check_names_the_installed_and_the_newest_version_and_the_notes_between_and_changes_nothing() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 3, "{}", r.out);
-    has(&r.out, "release: installed v1.0.0, newest v1.2.0");
-    has(&r.out, "== v1.1.0");
-    has(&r.out, "Set TEHAS_EXAMPLE_KNOB in instance.env.");
-    has(&r.out, "== v1.2.0");
-    lacks(&r.out, "== v1.0.0");
-    has(&r.out, "release: would switch to v1.2.0");
-    assert_eq!(current(&h), "versions/v1.0.0");
-    assert_eq!(downloads(&h), Vec::<String>::new());
-    assert_eq!(h.calls("install"), "install v1.0.0 --check");
-    assert_eq!(versions(&h), "v1.0.0");
-}
-
-/// The host of the download cases: at v1.0.0, then updated to v1.2.0.
-fn updated() -> (Host, Run) {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    let r = h.update(&[]);
-    (h, r)
-}
-
-#[test]
-fn an_update_downloads_the_newest_checks_it_switches_current_and_installs_from_it() {
-    let (h, r) = updated();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "release: v1.2.0 downloaded, checked against its .sha256 and its signature",
-    );
-    has(&r.out, "release: current is v1.2.0, was v1.0.0");
-    assert_eq!(current(&h), "versions/v1.2.0");
-    assert_eq!(
-        fs::read_to_string(h.home.join("versions/v1.2.0/VERSION")).unwrap(),
-        "v1.2.0\n"
-    );
-    assert_eq!(h.calls("install"), "install v1.2.0 ");
+/// The release reads that went out, each with the token its frame
+/// carried: every one carried the sentinel, the list and the three files
+/// of `tag` among them (#5622).
+fn the_sentinel_rode_every_read(site: &Serve, files: usize) {
+    let carried = site.carried();
+    let of = |op: CodeHostOp| carried.iter().filter(move |(o, _)| *o == Op::CodeHost(op));
     assert!(
-        downloaded(&h, "tehas-app/tehas-factory", "v1.2.0"),
-        "{:?}",
-        downloads(&h)
+        of(CodeHostOp::Releases).count() >= 1,
+        "no list went out: {carried:?}"
     );
-    has(
-        &h.calls(DOCKER_BIN),
-        &format!(
-            "tag tehas/pi-rukas:uid{} tehas/pi-rukas:release-v1.2.0",
-            uid()
-        ),
+    assert!(
+        of(CodeHostOp::Download).count() >= files,
+        "fewer than {files} downloads went out: {carried:?}"
     );
-    let tmp: Vec<_> = fs::read_dir(h.home.join("tmp"))
-        .map(|d| d.collect())
-        .unwrap_or_default();
-    assert!(tmp.is_empty(), "{tmp:?}");
+    for (op, token) in &carried {
+        assert_eq!(
+            token.as_deref(),
+            Some(SENTINEL),
+            "{op:?} went out without the App's token"
+        );
+    }
 }
 
-#[test]
-fn the_same_version_again_downloads_nothing_and_installs_from_current() {
-    let (h, r) = updated();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "release: v1.2.0 is the version installed");
-    assert_eq!(
-        downloads(&h)
-            .iter()
-            .filter(|d| d.ends_with(".tar.gz"))
-            .count(),
-        1
-    );
+/// No release read that went out carried a token.
+fn no_token_rode(site: &Serve) {
+    let carried = site.carried();
+    for (op, token) in &carried {
+        assert_eq!(token.as_deref(), None, "{op:?} carried a token");
+    }
 }
 
+/// The App stands on the private repository: the list and the download ride
+/// the App's token, the host switches, and nobody was ever asked (the
+/// private world answers nobody like a repository that is not there).
+/// The token stands in no place but the kept pair of mode 600 (#5622).
 #[test]
-fn a_tarball_that_does_not_match_its_sha256_is_not_unpacked_and_nothing_is_switched() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    common::append(
-        &rel_dir(&h).join("v1.2.0").join(asset_of("v1.2.0")),
-        "tampered\n",
-    );
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "does not match its .sha256");
-    has(
-        &r.out,
-        "release: v1.2.0 was not installed; nothing was changed",
-    );
-    assert_eq!(current(&h), "versions/v1.0.0");
-    assert_eq!(versions(&h), "v1.0.0");
-    assert_eq!(h.calls("install"), "");
-}
-
-#[test]
-fn a_tarball_the_release_key_did_not_sign_is_not_unpacked() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    fs::write(
-        rel_dir(&h)
-            .join("v1.2.0")
-            .join(format!("{}.minisig", asset_of("v1.2.0"))),
-        "forged\n",
-    )
-    .unwrap();
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        "is not signed by the release key built into tehas (host/release/minisign.pub)",
-    );
-    assert_eq!(current(&h), "versions/v1.0.0");
-    assert_eq!(versions(&h), "v1.0.0");
-}
-
-#[test]
-fn the_key_checked_with_is_the_one_built_into_tehas_not_the_hosts_or_the_downloads() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    fs::write(
-        h.home.join("release/minisign.pub"),
-        "untrusted comment: a key a release left\n",
-    )
-    .unwrap();
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(h.calls("minisign-key"), key());
-    lacks(
-        &h.calls("minisign"),
-        &s(&h.home.join("release/minisign.pub")),
-    );
-    assert_eq!(current(&h), "versions/v1.2.0");
-    host_at(&h, "v1.0.0");
-    fs::remove_file(h.home.join("release/minisign.pub")).unwrap();
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(current(&h), "versions/v1.2.0");
-}
-
-#[test]
-fn with_no_minisign_the_download_is_refused_not_taken_on_its_sha256_alone() {
-    let mut h = host();
-    fs::remove_file(h.join("bin/minisign")).unwrap();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    let r = h.sh("PATH=$T/bin:/usr/bin:/bin; \"$TEHAS_CONSOLE\" update run \"$TEHAS_CONSOLE\"");
-    let own = std::env::var("PATH")
-        .unwrap_or_default()
-        .split(':')
-        .any(|d| Path::new(d).join("minisign").is_file());
-    if own {
-        eprintln!("SKIP: this host has a minisign of its own");
+fn a_private_release_repository_with_the_app_on_it_updates_on_the_apps_token() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
         return;
+    };
+    let mut h = host_at("private-with-app", "v2.2.0");
+    h.stand_token_command(ReleaseToken::Sentinel);
+    let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+    let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes).private();
+    let site = serve_releases(&mut h, &world);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.2.1");
+    has(&h.calls("install"), "install v2.2.1");
+    assert!(token_asked(&h), "the token command was not asked");
+    the_sentinel_rode_every_read(&site, 3);
+    // Not in a log line, not in a calls file, not in any file of the home
+    // save the kept token of the release road.
+    let (token, expires) = kept_release(&h);
+    assert_eq!(fs::read_to_string(&token).unwrap().trim(), SENTINEL);
+    for f in [&token, &expires] {
+        let mode = fs::metadata(f).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{}", f.display());
     }
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "minisign is not installed");
-    assert_eq!(current(&h), "versions/v1.0.0");
+    assert!(!r.out.contains(SENTINEL), "the token was said aloud");
+    // The maker's own script and the kept token are the only two places
+    // the word may stand; nothing the update wrote holds it.
+    let maker = h.home.join("bin/tehasbot");
+    let mut hoards = holders(&h.home, SENTINEL);
+    hoards.retain(|p| p != &token && p != &maker);
+    assert!(hoards.is_empty(), "the token stands in {hoards:?}");
+    assert!(!h.calls("token").contains(SENTINEL));
+    assert!(!h.calls("install").contains(SENTINEL));
+    assert!(!h.calls("minisign").contains(SENTINEL));
 }
 
+/// The road carries `--to` too: a host goes back over a private repository
+/// with the App's token, where without the App it could not (#5622: with
+/// the line in place a host on 2.2 could not go back with --to either).
 #[test]
-fn a_release_that_asks_for_a_setting_the_instance_lacks_is_not_switched_to_and_its_example_value_is_named(
-) {
-    let mut h = host();
-    make_release(&h, "v1.3.0");
-    // The target's own lib/config.sh asks for a name no instance has.
-    let src = h.join("src/tehas-v1.3.0");
-    common::append(
-        &src.join("lib/config.sh"),
-        r#"tehas_require_instance_settings() {
-  [ -n "${TEHAS_NEW_KNOB:-}" ] || { tehas_err "TEHAS_NEW_KNOB is not set (see $TEHAS_INSTANCE_DIR/instance.env)"; exit 78; }
-}
-"#,
-    );
-    fs::create_dir_all(src.join("instances/example")).unwrap();
-    common::append(
-        &src.join("instances/example/instance.env"),
-        "TEHAS_NEW_KNOB=42\n",
-    );
-    repack(&h, "v1.3.0", &asset_of("v1.3.0"));
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "TEHAS_NEW_KNOB is not set");
-    has(&r.out, "example: TEHAS_NEW_KNOB=42");
-    has(
-        &r.out,
-        "settings: v1.3.0 asks for settings this instance does not have; nothing was switched",
-    );
-    assert_eq!(current(&h), "versions/v1.0.0");
-    assert_eq!(h.calls("install"), "");
-}
-
-#[test]
-fn a_tehas_key_the_target_release_never_names_is_warned_about() {
-    let mut h = host();
-    instance_rel(&mut h, &["TEHAS_RETIRED_KNOB=1"]);
-    host_at(&h, "v1.0.0");
-    // The current version knows it, so loading the settings is not refused.
-    let r = h.update(&[]);
+fn a_private_release_repository_rolls_back_on_the_apps_token() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = host_at("private-rollback", "v2.2.1");
+    h.stand_token_command(ReleaseToken::Sentinel);
+    let (t0, b0) = pack_release(&h, "v2.2.0", arch);
+    let (t1, b1) = pack_release(&h, "v2.2.1", arch);
+    let world = published(
+        published(world_named(), "v2.2.0", &t0, &b0),
+        "v2.2.1",
+        &t1,
+        &b1,
+    )
+    .private();
+    let site = serve_releases(&mut h, &world);
+    let r = h.update(&["--to", "v2.2.0"]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        &format!(
-            "WARN: {}/instance/instance.env sets TEHAS_RETIRED_KNOB, which v1.2.0 does not know",
-            s(h.t())
-        ),
-    );
-    lacks(&r.out, "sets TEHAS_UPDATE_FROM");
+    assert_eq!(current_of(&h), "versions/v2.2.0");
+    has(&h.calls("install"), "install v2.2.0");
+    assert!(token_asked(&h), "the token command was not asked");
+    the_sentinel_rode_every_read(&site, 3);
 }
 
+/// The token command is there but says no: the App is not installed on the
+/// repository. The read then goes out as nobody, the private repository
+/// answers like an absent one, and the refusal names all three cures;
+/// nothing is downloaded and nothing is changed.
 #[test]
-fn to_goes_back_to_a_version_on_disk_without_a_download_and_reuses_its_image() {
-    let (h, r) = updated();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(current(&h), "versions/v1.2.0");
-    fs::write(h.join("calls/gh"), "").unwrap();
-    let r = update_with(&h, "IMAGE_RC=0", "--to v1.0.0");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "release: going back to v1.0.0 undoes these releases:",
-    );
-    has(
-        &r.out,
-        "release: v1.0.0 is on this host from before; it is not downloaded again",
-    );
-    has(&r.out, "sandbox: the image v1.0.0 ran with is in use again");
-    assert_eq!(current(&h), "versions/v1.0.0");
-    assert_eq!(downloads(&h), Vec::<String>::new());
-    has(
-        &h.calls(DOCKER_BIN),
-        &format!(
-            "tag tehas/pi-rukas:release-v1.0.0 tehas/pi-rukas:uid{}",
-            uid()
-        ),
-    );
-}
-
-#[test]
-fn an_install_sh_that_fails_after_the_switch_moves_current_and_the_image_tag_back() {
-    let (h, r) = updated();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let refusal = format!(
-        "tehas: this release cannot migrate {}/state/tehas.db; nothing was installed",
-        s(&h.home)
-    );
-    let r = update_with(
-        &h,
-        &format!("IMAGE_RC=0 INSTALL_RC=78 INSTALL_SAYS='{refusal}'"),
-        "--to v1.0.0",
-    );
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "sandbox: the image v1.0.0 ran with is in use again");
-    has(
-        &r.out,
-        "install: install.sh exited 78; no follow-up was run",
-    );
-    has(
-        &r.out,
-        "release: install.sh did not finish v1.0.0, so current is v1.2.0 again",
-    );
-    assert_eq!(current(&h), "versions/v1.2.0");
-    assert_eq!(
-        fs::read_to_string(Home::new(&h.home).state(State::ReleaseHistory))
-            .unwrap()
-            .lines()
-            .last(),
-        Some("v1.2.0")
-    );
-    has(
-        &h.calls(DOCKER_BIN),
-        &format!("tag sha256:before tehas/pi-rukas:uid{}", uid()),
-    );
-    // The version current names again is the one a plain update installs.
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "release: v1.2.0 is the version installed");
-}
-
-#[test]
-fn a_checkout_host_whose_first_install_from_a_release_fails_runs_from_its_checkout_again() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    checkout_host(&h, Some("v1.2.0"));
-    let r = update_with(
-        &h,
-        "INSTALL_RC=1 INSTALL_SAYS='tehas: a poll is running; nothing was installed'",
-        "",
-    );
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        "release: install.sh did not finish v1.2.0, so current is the platform checkout again",
-    );
-    assert!(!is_link(&h.home.join("current")));
-}
-
-#[test]
-fn an_install_sh_that_fails_after_it_began_to_copy_leaves_current_on_the_new_version() {
-    let (h, r) = updated();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let r = update_with(
-        &h,
-        "IMAGE_RC=0 INSTALL_RC=1 INSTALL_SAYS='tehas: the store could not migrate db; the files are installed, the database was left as it was'",
-        "--to v1.0.0",
-    );
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        "release: install.sh stopped after it began to install v1.0.0, so current stays on it",
-    );
-    lacks(&r.out, "did not finish");
-    assert_eq!(current(&h), "versions/v1.0.0");
-    lacks(&h.calls(DOCKER_BIN), "tag sha256:before");
-}
-
-#[test]
-fn to_does_not_reuse_an_image_built_from_another_sandbox_dockerfile() {
-    let (h, r) = updated();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let file = h.join("instance/sandbox.Dockerfile");
-    fs::write(&file, "ARG TEHAS_BASE\nFROM $TEHAS_BASE\n").unwrap();
-    let r = update_with(&h, "IMAGE_RC=0 IMAGE_LAYER=sha256:old", "--to v1.0.0");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "sandbox: the image v1.0.0 ran with was built from another sandbox.Dockerfile, so it is not put back");
-    lacks(&r.out, "is in use again");
-    lacks(
-        &h.calls(DOCKER_BIN),
-        "tag tehas/pi-rukas:release-v1.0.0 tehas/pi-rukas:uid",
-    );
-    // Built from the file as it is, the image is put back.
-    let out = Command::new(h.console())
-        .args(["sandbox", "layer"])
-        .arg(&file)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let sum = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let r = upd(&h, "--to v1.2.0");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let r = update_with(&h, &format!("IMAGE_RC=0 IMAGE_LAYER={sum}"), "--to v1.0.0");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "sandbox: the image v1.0.0 ran with is in use again");
-}
-
-/// A host at v1.0.0 with the release instance.
-fn at_v1() -> Host {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    h
-}
-
-#[test]
-fn to_a_version_that_is_not_published_changes_nothing() {
-    let h = at_v1();
-    let r = h.update(&["--to", "v9.9.9"]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "there is no published release v9.9.9");
-    assert_eq!(current(&h), "versions/v1.0.0");
-}
-
-#[test]
-fn to_needs_a_version_shaped_vx_y_z() {
-    let h = at_v1();
-    let r = h.update(&["--to", "latest"]);
-    assert_eq!(r.rc, 64, "{}", r.out);
-    has(&r.out, "--to takes a version vX.Y.Z");
-    let r = h.update(&["--to"]);
-    assert_eq!(r.rc, 64, "{}", r.out);
-}
-
-#[test]
-fn to_on_a_host_that_updates_from_its_checkout_is_refused() {
-    let mut h = host();
-    let mut lines: Vec<&str> = MINIMAL.to_vec();
-    lines.push("TEHAS_UPDATE_FROM=git");
-    instance(&mut h, &lines);
-    host_at(&h, "v1.0.0");
-    fs::create_dir_all(h.home.join("platform/.git")).unwrap();
-    fs::write(h.home.join("platform/install.sh"), "").unwrap();
-    let r = h.update(&["--to", "v1.0.0"]);
-    assert_eq!(r.rc, 64, "{}", r.out);
-    has(&r.out, "TEHAS_UPDATE_FROM=git");
-}
-
-#[test]
-fn a_hold_stops_a_plain_update_but_not_to() {
-    let h = at_v1();
-    fs::write(Home::new(&h.home).state(State::UpdateHold), "").unwrap();
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "update-hold exists");
-    let r = h.update(&["--to", "v1.1.0"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(current(&h), "versions/v1.1.0");
-}
-
-/// A host at v1.0.0 whose instance has no TEHAS_UPDATE_FROM.
-fn at_v1_plain() -> Host {
-    let mut h = host();
-    instance(&mut h, MINIMAL);
-    host_at(&h, "v1.0.0");
-    h
-}
-
-#[test]
-fn without_the_setting_current_means_releases_neither_current_nor_a_checkout_stops_with_78() {
-    let h = at_v1_plain();
-    let r = h.update(&["--check"]);
-    has(&r.out, "release: installed v1.0.0, newest v1.2.0");
-    fs::remove_file(h.home.join("current")).unwrap();
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "set TEHAS_UPDATE_FROM=release");
-}
-
-#[test]
-fn tehas_update_from_takes_git_or_release_only() {
-    let mut h = at_v1_plain();
-    fs::remove_file(h.home.join("current")).unwrap();
-    let mut lines: Vec<&str> = MINIMAL.to_vec();
-    lines.push("TEHAS_UPDATE_FROM=tarball");
-    instance(&mut h, &lines);
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(
-        &r.out,
-        "TEHAS_UPDATE_FROM is not valid: expected git or release",
-    );
-    lines.pop();
-    lines.push("TEHAS_RELEASE_REPO=no-slash");
-    instance(&mut h, &lines);
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(
-        &r.out,
-        "TEHAS_RELEASE_REPO is not valid: expected owner/name",
-    );
-}
-
-#[test]
-fn gh_not_signed_in_the_list_and_the_download_come_from_the_public_address() {
-    // gh with no credential exits 4 and asks nothing: the update reads and
-    // downloads through the anonymous handle, with no credential.
-    let h = at_v1();
-    let r = update_with(&h, "GH_AUTH=1", "");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &h.calls("curl"),
-        &format!(
-            "{}repos/tehas-app/tehas-factory/releases?per_page=100",
-            github_words::API
-        ),
-    );
-    let asset = asset_of("v1.2.0");
-    assert_eq!(
-        anonymous_downloads(&h),
-        [
-            format!("tehas-app/tehas-factory v1.2.0 {asset}"),
-            format!("tehas-app/tehas-factory v1.2.0 {asset}.sha256"),
-            format!("tehas-app/tehas-factory v1.2.0 {asset}.minisig"),
-        ]
-    );
-    assert_eq!(downloads(&h), Vec::<String>::new());
-    assert_eq!(current(&h), "versions/v1.2.0");
-}
-
-#[test]
-fn tehas_release_repo_in_the_instance_names_where_releases_come_from() {
-    let mut h = host();
-    instance_rel(&mut h, &["TEHAS_RELEASE_REPO=someone/fork"]);
-    host_at(&h, "v1.0.0");
-    h.update(&["--check"]);
-    assert_eq!(listed(&h), ["someone/fork"]);
-}
-
-// #3338: the read of an instance's own release repository asks with that
-// repository's token (Contents read, `tehasbot github-token --release`),
-// never with the host's.
-#[test]
-fn the_release_read_asks_with_the_release_repositorys_own_token() {
-    let mut h = host();
-    instance_rel(&mut h, &["TEHAS_RELEASE_REPO=someone/fork"]);
-    host_at(&h, "v1.0.0");
-    let dir = Home::new(&h.home).token_dir(TokenDir::Release);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("token"), "ghs_release\n").unwrap();
-    fs::write(dir.join("token.expires"), "4000000000\n").unwrap();
-    h.gh(&format!(
-        "printf '%s %s\\n' \"${{TEHAS_GH_TOKEN:-none}}\" \"$*\" >>\"$T/calls/gh-token\"\n{GH}"
-    ));
-    h.update(&["--check"]);
-    assert_eq!(listed(&h), ["someone/fork"]);
-    let asked = h.calls("gh-token");
-    let reads: Vec<_> = asked
-        .lines()
-        .filter(|l| l.contains("someone/fork"))
-        .collect();
-    assert!(!reads.is_empty(), "{asked}");
-    for read in reads {
-        assert!(read.starts_with("ghs_release "), "{read}");
+fn a_private_release_repository_the_app_is_not_on_names_the_cures_and_changes_nothing() {
+    let mut h = host_at("private-no-app", "v2.2.0");
+    h.stand_token_command(ReleaseToken::NotInstalled);
+    let settings = fs::read(h.instance_dir().join("instance.env")).unwrap();
+    let world = published(world_with_installed("v2.2.0"), "v2.2.1", "t", b"t").private();
+    let site = serve_releases(&mut h, &world);
+    for args in [&[][..], &["--to", "v2.2.1"], &["--check"]] {
+        let r = h.update(args);
+        assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
+        has(&r.out, "there is no release to read from acme/releases");
+        has(&r.out, "install the app on acme/releases");
+        has(&r.out, "make acme/releases public");
+        has(&r.out, "take TEHAS_RELEASE_REPO out of instance.env");
+        has(&r.out, "nothing was changed");
+        assert!(token_asked(&h), "{args:?}: the road did not ask");
+        assert_eq!(current_of(&h), "versions/v2.2.0", "{args:?}");
+        assert_eq!(h.calls("install"), "");
+        let env_file = h.instance_dir().join("instance.env");
+        assert_eq!(fs::read(env_file).unwrap(), settings);
     }
-}
-
-#[test]
-fn an_instance_naming_the_former_repository_still_loads_and_update_says_it_moved() {
-    let mut h = host();
-    instance_rel(&mut h, &["TEHAS_RELEASE_REPO=tehas-app/tehas"]);
-    host_at(&h, "v1.0.0");
-    let r = update_with(&h, "GH_AUTH=1", "--check");
-    assert_eq!(r.rc, 3, "{}", r.out);
-    has(
-        &r.out,
-        "release: the repository tehas-app/tehas is now tehas-app/tehas-factory; TEHAS_RELEASE_REPO still names the old one, which works only while GitHub redirects it: remove the line or name the new one",
-    );
-    has(&h.calls("curl"), "/tehas-app/tehas/releases?per_page=100");
-    lacks(&h.calls("curl"), "tehas-factory");
-    has(&r.out, "release: would switch to v1.2.0");
-}
-
-#[test]
-fn an_update_from_the_built_in_repository_says_nothing_of_a_move() {
-    let h = at_v1();
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 3, "{}", r.out);
-    lacks(&r.out, "is now");
-}
-
-#[test]
-fn a_versions_env_on_the_host_does_not_name_where_releases_come_from() {
-    let h = at_v1();
-    let venv = h.home.join("versions.env");
-    let text: String = fs::read_to_string(&venv)
-        .unwrap()
-        .lines()
-        .map(|l| {
-            if l.starts_with("TEHAS_RELEASE_REPO=") {
-                "TEHAS_RELEASE_REPO=someone/else\n".to_string()
-            } else {
-                format!("{l}\n")
-            }
-        })
-        .collect();
-    fs::write(&venv, text).unwrap();
-    h.update(&["--check"]);
-    lacks(&listed(&h).join("\n"), "someone/else");
-    let named: Vec<String> = fs::read_to_string(root().join("host/versions.env"))
-        .unwrap()
-        .lines()
-        .filter_map(|l| l.strip_prefix("TEHAS_RELEASE_REPO=").map(str::to_string))
-        .collect();
-    assert_eq!(listed(&h), named);
-    fs::remove_file(&venv).unwrap();
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 3, "{}", r.out);
-    has(&r.out, "release: would switch to v1.2.0");
-}
-
-#[test]
-fn a_checkout_tagged_v1_0_0_is_shown_only_the_notes_after_its_own_tag_and_still_would_switch() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    checkout_host(&h, Some("v1.0.0"));
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        "release: installed none, this host ran from its platform checkout at v1.0.0, newest v1.2.0",
-    );
-    has(&r.out, "== v1.1.0");
-    has(&r.out, "Set TEHAS_EXAMPLE_KNOB in instance.env.");
-    has(&r.out, "== v1.2.0");
-    lacks(&r.out, "== v1.0.0");
-    has(&r.out, "release: would switch to v1.2.0");
-}
-
-#[test]
-fn a_checkout_at_the_newest_tag_is_shown_no_notes_and_still_would_switch() {
-    let mut h = host();
-    make_release(&h, "v1.3.0");
-    instance_rel(&mut h, &[]);
-    checkout_host(&h, Some("v1.3.0"));
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        "release: installed none, this host ran from its platform checkout at v1.3.0, newest v1.3.0",
-    );
-    lacks(&r.out, "== v1");
-    has(&r.out, "release: would switch to v1.3.0");
-}
-
-#[test]
-fn a_checkout_tagged_a_prerelease_newer_than_the_newest_release_moves_to_that_prerelease_not_back()
-{
-    let mut h = host();
-    make_release(&h, "v1.3.0-beta.1");
-    instance_rel(&mut h, &[]);
-    checkout_host(&h, Some("v1.3.0-beta.1"));
-    let r = h.update(&["--check"]);
-    has(
-        &r.out,
-        "release: the checkout's v1.3.0-beta.1 is newer than the newest release",
-    );
-    has(&r.out, "release: would switch to v1.3.0-beta.1");
-    lacks(&r.out, "going back");
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(current(&h), "versions/v1.3.0-beta.1");
-    assert_eq!(h.calls("install"), "install v1.3.0-beta.1 ");
-}
-
-#[test]
-fn a_host_on_a_prerelease_ahead_of_the_newest_release_is_not_offered_the_older_release() {
-    let mut h = host();
-    make_release(&h, "v1.3.0-beta.1");
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.3.0-beta.1");
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(
-        &r.out,
-        "release: installed v1.3.0-beta.1, a prerelease ahead of the newest release v1.2.0",
-    );
-    has(
-        &r.out,
-        "release: v1.3.0-beta.1 is the newest prerelease of v1.3.0; a plain tehas update keeps it",
-    );
-    lacks(&r.out, "newest v1.2.0");
-    lacks(&r.out, "moves it back");
-    lacks(&r.out, "would switch");
-    make_release(&h, "v1.3.0-beta.2");
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "release: the newest prerelease of v1.3.0 is v1.3.0-beta.2; tehas update --to v1.3.0-beta.2 moves to it");
-    lacks(&r.out, "would switch");
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(current(&h), "versions/v1.3.0-beta.1");
-    assert_eq!(downloads(&h), Vec::<String>::new());
-}
-
-#[test]
-fn a_checkout_tagged_newer_than_any_release_and_not_published_changes_nothing() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    checkout_host(&h, Some("v1.5.0"));
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "release: the checkout's v1.5.0 is newer than the newest release v1.2.0 and is not published");
-    assert_eq!(downloads(&h), Vec::<String>::new());
-    assert!(!is_link(&h.home.join("current")));
-}
-
-#[test]
-fn a_checkout_with_no_tag_is_shown_every_release_as_before() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    checkout_host(&h, None);
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 3, "{}", r.out);
-    has(
-        &r.out,
-        "release: installed none, this host ran from its platform checkout, newest v1.2.0",
-    );
-    has(&r.out, "== v1.0.0");
-    has(&r.out, "== v1.1.0");
-    has(&r.out, "== v1.2.0");
-    has(&r.out, "release: would switch to v1.2.0");
-}
-
-#[test]
-fn no_checkout_on_the_host_is_shown_every_release_as_before() {
-    let h = at_v1();
-    fs::remove_file(h.home.join("current")).unwrap();
-    let r = h.update(&["--check"]);
-    assert_eq!(r.rc, 3, "{}", r.out);
-    has(
-        &r.out,
-        "release: installed none, this host ran from its platform checkout, newest v1.2.0",
-    );
-    has(&r.out, "== v1.0.0");
-    has(&r.out, "release: would switch to v1.2.0");
-}
-
-#[test]
-fn an_update_from_a_tagged_checkout_at_the_newest_release_still_downloads_and_switches() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    checkout_host(&h, Some("v1.2.0"));
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "this host ran from its platform checkout at v1.2.0");
-    lacks(&r.out, "== v1");
-    has(
-        &r.out,
-        "release: current is v1.2.0, was the platform checkout",
-    );
-    assert_eq!(current(&h), "versions/v1.2.0");
-    assert!(downloaded(&h, "tehas-app/tehas-factory", "v1.2.0"));
-    assert_eq!(h.calls("install"), "install v1.2.0 ");
-}
-
-// Releases are built for x86_64 only, so an arm machine stops the same way.
-fn unsupported(machine: &str) {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at_arch(&h, machine);
-    h.stub("uname", &format!("echo {machine}"));
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(
-        &r.out,
-        &format!("releases are published for x86_64 only, and uname -m says {machine}"),
-    );
-    lacks(&r.out, "downloaded, checked");
-    // No directory to download into was made.
-    lacks(&r.out, &s(&h.home.join("tmp")));
-    assert_eq!(downloads(&h), Vec::<String>::new());
-    lacks(&h.calls("curl"), "releases/download");
-    assert_eq!(h.calls("install"), "");
-    assert_eq!(current(&h), "versions/v1.0.0");
-    assert_eq!(versions(&h), "v1.0.0");
-}
-
-#[test]
-fn an_unsupported_architecture_riscv64_stops_before_the_download_and_names_what_uname_m_said() {
-    unsupported("riscv64");
-}
-
-#[test]
-fn an_unsupported_architecture_aarch64_stops_before_the_download_and_names_what_uname_m_said() {
-    unsupported("aarch64");
-}
-
-#[test]
-fn an_unsupported_architecture_arm64_stops_before_the_download_and_names_what_uname_m_said() {
-    unsupported("arm64");
-}
-
-// The machines a release exists for: the asset asked for is the x86_64 one.
-fn supported(machine: &str) {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at_arch(&h, machine);
-    h.stub("uname", &format!("echo {machine}"));
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let asset = format!("tehas-v1.2.0-linux-{}.tar.gz", arch_of(machine).unwrap());
+    // The kept release token of a refusal that was never minted stands nowhere.
+    assert!(!kept_release(&h).0.exists());
     assert!(
-        downloads(&h).contains(&format!("tehas-app/tehas-factory v1.2.0 {asset}")),
-        "{:?}",
-        downloads(&h)
+        !site.carried().is_empty(),
+        "the read never went out as nobody"
     );
-    assert_eq!(current(&h), "versions/v1.2.0");
-    assert_eq!(
-        fs::read_to_string(h.home.join("versions/v1.2.0/VERSION")).unwrap(),
-        "v1.2.0\n"
-    );
+    no_token_rode(&site);
 }
 
+/// The public road stays as it was: the App is not on the repository,
+/// the read goes out as nobody, no frame carries a token, and the switch
+/// happens.
 #[test]
-fn on_a_machine_whose_uname_m_says_x86_64_the_download_is_of_that_asset() {
-    supported("x86_64");
-}
-
-#[test]
-fn on_a_machine_whose_uname_m_says_amd64_the_download_is_of_that_asset() {
-    supported("amd64");
-}
-
-#[test]
-fn a_machine_whose_uname_answers_nothing_asks_for_nothing_and_stops_with_the_reason() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at_arch(&h, "riscv64");
-    h.stub("uname", "exit 127");
+fn a_public_release_repository_without_the_app_goes_out_as_nobody() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let mut h = host_at("public-no-app", "v2.2.0");
+    h.stand_token_command(ReleaseToken::NotInstalled);
+    let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+    let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
+    let site = serve_releases(&mut h, &world);
     let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "uname -m says nothing");
-    assert_eq!(downloads(&h), Vec::<String>::new());
-    assert_eq!(current(&h), "versions/v1.0.0");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.2.1");
+    has(&h.calls("install"), "install v2.2.1");
+    lacks(&r.out, "is not installed");
+    assert!(token_asked(&h), "the road did not ask");
+    assert!(!kept_release(&h).0.exists());
+    assert!(site.carried().len() >= 4, "{:?}", site.carried());
+    no_token_rode(&site);
 }
 
+/// The repository built into tehas never gets a token, though the
+/// instance names it and the App would give one: the read goes out as
+/// nobody, and the token command is not asked (#5622).
 #[test]
-fn the_version_current_names_and_the_two_switched_to_before_it_stay_older_ones_go() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    make_release(&h, "v1.3.0");
-    make_release(&h, "v1.4.0");
-    let mut r = None;
-    for v in ["v1.1.0", "v1.2.0", "v1.3.0", "v1.4.0"] {
-        let run = h.update(&["--to", v]);
-        assert_eq!(run.rc, 0, "{}", run.out);
-        r = Some(run);
+fn the_built_in_release_repository_gets_no_token() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    let pinned = tehas_core::release::pinned_repo();
+    let mut h = host_at("built-in", "v2.2.0");
+    let mut lines = MINIMAL.to_vec();
+    let named = format!("TEHAS_RELEASE_REPO={pinned}");
+    lines.extend(["TEHAS_UPDATE_FROM=release", named.as_str()]);
+    h.instance_with(&lines);
+    h.stand_token_command(ReleaseToken::Sentinel);
+    let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+    let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
+    let site = h.serve_site(&world);
+    site.answer_for(pinned);
+    let r = h.update(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(current_of(&h), "versions/v2.2.1");
+    assert_eq!(h.calls("token"), "", "the token command was asked");
+    assert!(site.carried().len() >= 4, "{:?}", site.carried());
+    no_token_rode(&site);
+}
+
+/// A token command that fails for another cause than the App's absence
+/// sends the read out as nobody once, with a warning that names the cause.
+/// A private repository refuses that read: the update ends, says the
+/// cause again, names the cures that are true, and does not say the App
+/// is not installed, for that is not known (#5622).
+#[test]
+fn a_mint_that_fails_for_another_cause_reads_as_nobody_once_and_names_it() {
+    let mut h = host_at("mint-fails", "v2.2.0");
+    h.stand_token_command(ReleaseToken::Fails(
+        "tehas: GitHub could not be reached: MINT-CAUSE",
+    ));
+    let world = published(world_with_installed("v2.2.0"), "v2.2.1", "t", b"t").private();
+    let site = serve_releases(&mut h, &world);
+    for args in [&[][..], &["--to", "v2.2.1"], &["--check"]] {
+        let r = h.update(args);
+        assert_eq!(r.rc, 1, "{args:?}: {}", r.out);
+        has(
+            &r.out,
+            "tehas: warning: the app's token for the releases of acme/releases could not be had, so they are read as nobody: tehas: GitHub could not be reached: MINT-CAUSE",
+        );
+        has(&r.out, "there is no release to read from acme/releases");
+        has(&r.out, "the app's token for it could not be had (tehas: GitHub could not be reached: MINT-CAUSE)");
+        has(&r.out, "make acme/releases public");
+        has(&r.out, "take TEHAS_RELEASE_REPO out of instance.env");
+        lacks(&r.out, "is not installed");
+        lacks(&r.out, "install the app on");
+        assert!(token_asked(&h), "{args:?}: the road did not ask");
+        assert_eq!(current_of(&h), "versions/v2.2.0", "{args:?}");
+        assert_eq!(h.calls("install"), "");
     }
-    assert_eq!(versions(&h), "v1.2.0\nv1.3.0\nv1.4.0");
-    has(
-        &r.unwrap().out,
-        "release: removed v1.1.0, older than the last three",
+    assert!(
+        !site.carried().is_empty(),
+        "the read never went out as nobody"
     );
-    has(
-        &h.calls(DOCKER_BIN),
-        "image rm tehas/pi-rukas:release-v1.0.0",
-    );
+    no_token_rode(&site);
 }
 
+/// A failed mint does not stop a public release repository: the read goes
+/// out as nobody with the warning, and the update goes through, as it did
+/// before the App's token rode the read. A token command that cannot be
+/// run at all is such a failure (#5622).
 #[test]
-fn a_tarball_holding_a_member_outside_its_top_directory_is_refused() {
-    let mut h = host();
-    instance_rel(&mut h, &[]);
-    host_at(&h, "v1.0.0");
-    let evil = h.join("evil");
-    fs::create_dir_all(evil.join("tehas-v1.2.0")).unwrap();
-    fs::write(evil.join("tehas-v1.2.0/VERSION"), "v1.2.0\n").unwrap();
-    fs::write(evil.join("outside"), "x\n").unwrap();
-    let out = rel_dir(&h).join("v1.2.0");
-    let name = asset_of("v1.2.0");
-    sh_ok(
-        &evil,
-        &format!("tar -czf '{}/{name}' tehas-v1.2.0 outside", s(&out)),
-    );
-    sh_ok(&out, &format!("sha256sum '{name}' >'{name}.sha256'"));
-    let r = h.update(&[]);
-    assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "holds what a release does not: outside");
-    assert_eq!(versions(&h), "v1.0.0");
+fn a_mint_that_fails_leaves_a_public_release_repository_to_update_as_nobody() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    for (name, fails) in [("mint-down", true), ("no-command", false)] {
+        let mut h = host_at(&format!("public-{name}"), "v2.2.0");
+        if fails {
+            h.stand_token_command(ReleaseToken::Fails(
+                "tehas: GitHub could not be reached: MINT-CAUSE",
+            ));
+        }
+        let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+        let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
+        let site = serve_releases(&mut h, &world);
+        let r = h.update(&[]);
+        assert_eq!(r.rc, 0, "{name}: {}", r.out);
+        has(
+            &r.out,
+            "tehas: warning: the app's token for the releases of acme/releases could not be had, so they are read as nobody: ",
+        );
+        if fails {
+            has(&r.out, "MINT-CAUSE");
+            assert!(token_asked(&h), "{name}: the road did not ask");
+        } else {
+            has(&r.out, "bin/tehasbot");
+        }
+        assert_eq!(current_of(&h), "versions/v2.2.1", "{name}");
+        has(&h.calls("install"), "install v2.2.1");
+        assert!(site.carried().len() >= 4, "{name}: {:?}", site.carried());
+        no_token_rode(&site);
+    }
+}
+
+/// A minted token GitHub refuses (401 or 403 on the release read) ends the
+/// update: it says its cause and does not ask the list again as nobody to
+/// hide it, though the repository is public and nobody would read it. The
+/// words of the not-public refusal belong to a read that asked as nobody,
+/// and this one never got that far (#5622).
+#[test]
+fn a_refused_token_ends_the_read_without_a_try_as_nobody() {
+    let Some(arch) = release_arch() else {
+        eprintln!("SKIP: this machine has no tehas release to download");
+        return;
+    };
+    for (name, fault) in [
+        ("signed-out", Fault::SignedOut),
+        ("forbidden", Fault::Forbidden),
+    ] {
+        let mut h = host_at(&format!("refused-token-{name}"), "v2.2.0");
+        h.stand_token_command(ReleaseToken::Sentinel);
+        let (tarball, bytes) = pack_release(&h, "v2.2.1", arch);
+        let world = published(world_with_installed("v2.2.0"), "v2.2.1", &tarball, &bytes);
+        let site = h.serve_site_faulted(&world, |f| {
+            f.on(Op::CodeHost(CodeHostOp::Releases), fault)
+                .by(tehas_ports::Actor::Ours(tehas_ports::Scope::Read))
+        });
+        site.answer_for(RELEASES);
+        let r = h.update(&[]);
+        assert_eq!(r.rc, 1, "{name}: {}", r.out);
+        has(&r.out, "could not list the releases of acme/releases");
+        // No anonymous second try: not the refusal of a read that went out
+        // as nobody, and nothing was installed.
+        lacks(&r.out, "install the app on");
+        lacks(&r.out, "read as nobody");
+        assert_eq!(h.calls("install"), "", "{name}");
+        assert_eq!(current_of(&h), "versions/v2.2.0", "{name}");
+        assert!(token_asked(&h), "{name}: the road did not stand");
+        let carried = site.carried();
+        assert!(!carried.is_empty(), "{name}: no read went out");
+        for (op, token) in &carried {
+            assert_eq!(
+                token.as_deref(),
+                Some(SENTINEL),
+                "{name}: {op:?} went out as nobody"
+            );
+        }
+    }
 }

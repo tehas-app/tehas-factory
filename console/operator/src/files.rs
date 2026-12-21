@@ -2132,7 +2132,11 @@ mod tests {
         // answer to this question and used to make it fail on their
         // account.
         let keep = tempfile::tempdir().expect("a place for the run");
-        let out = keep.path().join("once/out");
+        let root = keep
+            .path()
+            .canonicalize()
+            .expect("the run's place is there");
+        let out = root.join("once/out");
         fs::create_dir_all(&out).expect("the run's out");
         let mut chain = out.clone();
         for _ in 0..1500 {
@@ -2141,7 +2145,7 @@ mod tests {
         fs::create_dir_all(&chain).expect("the deep chain");
         fs::write(chain.join("bottom"), b"deep").expect("a file at the bottom");
         let mut files = port(Roots::new(out));
-        let own = keep.path().to_path_buf();
+        let own = root.clone();
         let base = own_descriptors(&own);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2165,7 +2169,10 @@ mod tests {
         let held = peak
             .load(std::sync::atomic::Ordering::Relaxed)
             .saturating_sub(base);
-        assert!(held <= 64, "the listing held {held} descriptors at once");
+        assert!(
+            held <= 64,
+            "the listing held {held} descriptors of its own folder at once"
+        );
     }
 
     /// The descriptors of the process whose `/proc/self/fd` link leads

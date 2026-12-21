@@ -13,6 +13,11 @@ pub fn fits(v: &Value, s: &Value) -> bool {
         "$schema",
         "$id",
         "$ref",
+        // The shared definitions beside a schema's own body: the reach
+        // rows' kinds name the four of DS1 3.2. The reader is the
+        // stricter on values, so nothing here resolves a `#/$defs`
+        // reference; the definitions name the shapes in one place.
+        "$defs",
         "title",
         "description",
         "type",

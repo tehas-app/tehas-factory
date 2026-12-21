@@ -268,11 +268,21 @@ RUN export npm_config_cache=/tmp/npm-cache \
  && rm -rf /var/lib/apt/lists/* /tmp/npm-cache /opt/pin \
  && if [ -e /home/vscode/.npm ] && [ -n "$(find /home/vscode/.npm -user root -print -quit)" ]; then echo "sandbox: /home/vscode/.npm holds files of root" >&2; exit 1; fi
 
-# gh reads the GitHub App's token the host keeps fresh, when the host gives the
-# container that directory (host/sandbox/gh-shim). The image's own gh stays at
-# /usr/bin/gh; this one is earlier on PATH.
-COPY gh-shim /usr/local/bin/gh
-RUN chmod 755 /usr/local/bin/gh && [ -x /usr/bin/gh ]
+# The kit the release's vetted entry names: build.sh hands the folder the pack
+# laid beside the component as a build context of its own, with its kit.json's
+# hash as KIT_SHA256; an empty context and hash are the entry naming no kit,
+# and kit-install installs nothing then. It is the only code that reads the kit
+# here (host/sandbox/kit-install); tehas-ask goes to the same folder of the
+# path, beside the git credential helper of the entry's origin. The command
+# line of the forge is the kit's alone: the image brings none of its own.
+ARG KIT_SHA256
+COPY --from=kit . /opt/pin/kit/
+COPY kit-install tehas-ask tehas-git-credential /opt/pin/
+RUN install -m 755 /opt/pin/tehas-ask /opt/pin/tehas-git-credential /usr/local/bin/ \
+ && sh /opt/pin/kit-install /opt/pin/kit "$KIT_SHA256" \
+ && rm -rf /opt/pin
+# The kit this image was built with, its kit.json's hash; empty says none.
+LABEL tehas.kit=$KIT_SHA256
 
 # Every command a cycle's instructions name, and every command tehas gives a
 # container (by --entrypoint or after the image), has to answer there. A tool
@@ -294,9 +304,17 @@ RUN chmod 755 /usr/local/bin/gh && [ -x /usr/bin/gh ]
 # writes a file to the cache npm names.
 RUN mkdir -p /home/vscode/.npm && chown -R vscode:vscode /home/vscode/.npm
 USER vscode
-RUN for tool in bash cargo curl fd file find gh git jq node npm pi python3 rg shellcheck tsc codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
+# Every program of the kit has to answer on the user's PATH, and with the kit's
+# own file. An image built with no kit says so.
+RUN for tool in bash cargo curl fd file find git jq node npm pi python3 rg shellcheck tsc tehas-ask tehas-git-credential codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
       command -v "$tool" >/dev/null 2>&1 || { echo "sandbox: $tool is not in this image" >&2; exit 1; }; \
     done \
+ && if [ -d /opt/tehas/kit/bin ]; then \
+      for tool in $(ls /opt/tehas/kit/bin); do \
+        [ "$(readlink -f "$(command -v "$tool")")" = "/opt/tehas/kit/bin/$tool" ] || { echo "sandbox: $tool of the kit does not answer in this image" >&2; exit 1; }; \
+        echo "sandbox: $tool is the kit's"; \
+      done; \
+    else echo "sandbox: this image has no kit, so it has no command line of the forge"; fi \
  && python3 -c 'import PIL' \
  && { cache=$(npm config get cache) && probe=$(mktemp -p "$cache") && rm -f "$probe" \
       || { echo "sandbox: the cycle user cannot write npm's cache ${cache:-}" >&2; exit 1; }; } \

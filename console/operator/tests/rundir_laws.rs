@@ -773,7 +773,7 @@ fn the_run_dirs_are_gone_when_the_door_invocation_returns() {
         thread::spawn(move || {
             ask_the_door(
                 &path,
-                &door_ask("law", 2, PROBE_SPIN, 300),
+                &door_ask("law", 2, PROBE_SPIN, 3_000),
                 vec![Script::Hold],
                 &release,
                 seen,

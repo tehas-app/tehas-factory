@@ -22,7 +22,7 @@ mkdir -p "$T/etc/systemd/system"
 T_ENV=(T_IN_TEST=1 T_SLICE=1 BOOTSTRAP_ETC="$T/etc")
 t_run "$install --check"
 t_eq "$t_rc" 1
-t_contains "$t_out" "Slice:        MISSING (sudo ./bootstrap.sh slice)"
+t_contains "$t_out" "Slice:        MISSING. Root's step:"
 t_contains "$t_out" "Installed:    OK"
 
 t_case "--check says OK for the slice file this checkout ships, and exits 0"
@@ -48,17 +48,17 @@ t_case "--check names a slice file that differs, and exits 1"
 echo "MemoryMax=10%" >>"$T/etc/systemd/system/tehas.slice"
 t_run "$install --check"
 t_eq "$t_rc" 1
-t_contains "$t_out" "Slice:        DIFFERS (sudo ./bootstrap.sh slice)"
+t_contains "$t_out" "Slice:        DIFFERS. Root's step:"
 t_contains "$t_out" "Installed:    OK"
 
 t_case "a real run notes a slice that differs or is missing, and installs no slice"
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "note: $T/etc/systemd/system/tehas.slice differs from host/slice/tehas.slice in this checkout (sudo ./bootstrap.sh slice)"
+t_contains "$(grep -A3 "^note: $T/etc/systemd/system/tehas.slice differs from host/slice/tehas.slice in this checkout. Root's step:" <<<"$t_out")" " && sudo /opt/tehas/bootstrap.sh slice"
 rm "$T/etc/systemd/system/tehas.slice"
 t_run "$install"
 t_eq "$t_rc" 0
-t_contains "$t_out" "note: $T/etc/systemd/system/tehas.slice is missing (sudo ./bootstrap.sh slice)"
+t_contains "$t_out" "note: $T/etc/systemd/system/tehas.slice is missing. Root's step:"
 t_eq "$(find "$T/etc" -type f | wc -l)" 0
 t_eq "$(installed_files | grep -c tehas.slice)" 0
 
@@ -166,17 +166,15 @@ t_run "$install"
 t_lacks "$t_out" "bootstrap.sh user"
 cmp -s "$th/versions.env" "$T/versions.env.kept" || t_bad "versions.env was not put back"
 
-t_case "the console, analytics, the MCP server, the gh wrapper, the store, the attachment checker and the two shadows are built once each, from the lock file, and installed as programs"
+t_case "the console, analytics, the MCP server, the store, the attachment checker and the two shadows are built once each, from the lock file, and installed as programs"
 t_eq "$(t_calls cargo)" "build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p console
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p analytics
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target --target x86_64-unknown-linux-musl -p tehas-mcp
-build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target --target x86_64-unknown-linux-musl -p tehas-gh
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p store
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p attach
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p tehas-dispatch
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p tehas-cycle"
 t_eq "$(stat -c %a "$th/libexec/tehas-mcp")" 755
-t_eq "$(stat -c %a "$th/libexec/tehas-gh")" 755
 t_eq "$(stat -c %a "$th/libexec/tehas-dispatch")" 755
 t_eq "$(stat -c %a "$th/libexec/tehas-cycle")" 755
 t_eq "$(stat -c %a "$th/libexec/attach")" 755

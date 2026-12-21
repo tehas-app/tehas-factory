@@ -118,17 +118,6 @@ fn blueprints_several_edits_are_each_ones() {
             h.edit(bp(no), None, Some(body), &MarkerEdit::default(), &rev)
                 .unwrap();
         }
-        let edited = h.comment(bp(no), "first", &[]).unwrap().id;
-        let plain = h.comment(bp(no), "second", &[]).unwrap().id;
-        for body in ["first, edited", "first, edited again"] {
-            let rev = h.comments_by_id(std::slice::from_ref(&edited))[0]
-                .1
-                .clone()
-                .unwrap()
-                .revision;
-            h.edit_comment(&edited, body, &MarkerEdit::default(), &rev)
-                .unwrap();
-        }
         let one = b(1);
         assert_eq!(
             h.body_edits(bp(no), ALL_MAX).map(|e| e.into_items().len()),
@@ -138,22 +127,11 @@ fn blueprints_several_edits_are_each_ones() {
             h.body_edits(bp(no), one).map(drop),
             Err(Outcome::Unread(Unread::Cut))
         );
-        assert_eq!(
-            h.comment_edits(&edited, one).map(drop),
-            Err(Outcome::Unread(Unread::Cut))
-        );
         let nos = [bp(no), bp(no + 1), bp(9999), bp(no)];
-        let ids = [
-            edited.clone(),
-            plain,
-            CommentId::new("no-such-comment"),
-            edited,
-        ];
         for bound in [ALL_MAX, one] {
             ok(laws::blueprints::several_edits_are_each_ones(
                 h.as_mut(),
                 &nos,
-                &ids,
                 bound,
             ));
         }
@@ -199,7 +177,7 @@ fn blueprints_attachments_in_a_text_are_the_blueprints() {
         let held = h.attachments(bp(no)).unwrap().into_items();
         let sent = w.sent();
         let quoted = format!("> approved with ({})", held[0].link.as_str());
-        assert_eq!(h.attachments_in(&quoted), held[..1]);
+        assert_eq!(h.attachments_in(&quoted).unwrap(), held[..1]);
         assert_eq!(w.sent(), sent);
     }
 }
@@ -472,6 +450,8 @@ fn fetch_crosses_as_a_request_the_host_sends() {
             let mut exact = Vec::new();
             h.fetch(&file.id, len, &mut exact).unwrap();
             assert_eq!(exact, want);
+            // One byte less is refused by the host holding the file,
+            // which answers the ports' too large and writes nothing.
             let mut short = Vec::new();
             assert_eq!(
                 h.fetch(&file.id, len - 1, &mut short),
@@ -511,12 +491,13 @@ fn a_sinks_answer_is_read_by_the_host() {
         let answer = h.fetch(&id, limit, &mut into);
         (answer, into)
     };
-    // The host's own answer of more than the limit is too large, written
-    // nowhere, though the adapter was asked for no more.
+    // The host's own answer of more than the limit is too large, though
+    // the adapter was asked for no more.
+    let over = Outcome::Unread(Unread::TooLarge);
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 1 << 20);
     assert_eq!((answer, into), (Ok(()), vec![7; 64]));
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 63);
-    assert_eq!(answer, Err(Outcome::Unread(Unread::TooLarge)));
+    assert_eq!(answer, Err(over.clone()));
     assert!(into.is_empty());
     for (status, want) in [
         (404, Outcome::NotFound),
@@ -566,7 +547,7 @@ fn a_sinks_answer_is_read_by_the_host() {
                 sent: Sent::No,
             },
         ),
-        (HttpError::TooLarge, Outcome::Unread(Unread::TooLarge)),
+        (HttpError::TooLarge, over.clone()),
         (HttpError::Cut, Outcome::Unread(Unread::Cut)),
         (HttpError::Spent, Outcome::Unread(Unread::Cut)),
     ] {
@@ -695,11 +676,18 @@ fn the_blueprint_reports_of_the_reads_come_first_then_the_writes() {
         let w = w.blueprint(no, |b| b.title("a plan"));
         let (_a, mut h) = writes(&w, &by);
         let read = h.blueprint(bp(9999), Depth::All).map(drop).unwrap_err();
-        // A cycle closes no blueprint, but the request is sent.
-        let wrote = h.close(bp(no), true).unwrap_err();
+        // A cycle's comment that carries a marker is refused, but the
+        // request is sent.
+        let wrote = h
+            .comment(bp(no), "more", &[Marker::HoldCleared])
+            .map(drop)
+            .unwrap_err();
         assert_ne!(read, wrote, "the two reports tell apart");
-        assert_eq!(h.take_reports(), vec![report(read, 1), report(wrote, 1)]);
-        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+        assert_eq!(
+            h.take_reports().unwrap(),
+            vec![report(read, 1), report(wrote, 1)]
+        );
+        assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
     }
 }
 
@@ -735,20 +723,38 @@ fn a_trap_through_the_blueprint_writes_is_the_ports_failure() {
             h.edit_comment(&id, "edited", &edit, &rev).map(drop),
             Err(trapped.clone())
         );
-        assert_eq!(h.close(bp(no), true), Err(trapped.clone()));
         assert_eq!(
             h.blueprint(bp(no), Depth::All).map(drop),
             Err(trapped.clone())
         );
         // The edit of a comment reads its author first, on the read
-        // handle, and that read traps: two traps there, four on writes.
+        // handle, and that read traps: two traps there, three on writes.
         assert_eq!(
-            h.take_reports(),
-            vec![report(trapped.clone(), 2), report(trapped.clone(), 4)]
+            h.take_reports().unwrap(),
+            vec![report(trapped.clone(), 2), report(trapped.clone(), 3)]
         );
-        assert_eq!(h.take_reports(), vec![], "a report is taken once");
+        assert_eq!(h.take_reports().unwrap(), vec![], "a report is taken once");
         assert!(w.wrote().is_empty(), "a trap writes nothing");
     }
+}
+
+/// The fake can be armed to fail the take itself: with
+/// `on_take_reports` the take answers the fault's own outcome and
+/// invents no rows, so no caller can read a broken take as the site
+/// having met nothing.
+#[test]
+fn the_armed_take_of_the_met_outcomes_answers_the_fault_and_invents_no_rows() {
+    let w = World::same_item();
+    let site = Faulty::new(FakeSite::new(&w)).on_take_reports(Fault::Unreachable);
+    let mut h = site.blueprint_writes(&full(), C).unwrap();
+    assert_eq!(
+        h.take_reports().err(),
+        Some(Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        }),
+        "the take answers the fault the fake was armed with"
+    );
 }
 
 #[test]
@@ -873,26 +879,6 @@ fn a_comment_edit_is_written_with_its_marker_edit() {
             held[0].1.clone().map(|c| c.markers),
             Ok(vec![Marker::HoldCleared])
         );
-    }
-}
-
-#[test]
-fn a_blueprint_is_closed_done_or_not_as_asked() {
-    for w in both() {
-        let no = first_blueprint(&w);
-        let w = w
-            .blueprint(no, |b| b.title("a plan"))
-            .blueprint(no + 1, |b| b.title("another"));
-        let (_a, mut h) = writes(&w, &full());
-        for (n, done) in [(no, true), (no + 1, false)] {
-            h.close(bp(n), done).unwrap();
-            assert_eq!(
-                last_write(&w),
-                Write::CloseBlueprint { no: bp(n), done },
-                "{done}"
-            );
-            assert!(!h.blueprint(bp(n), Depth::All).unwrap().open);
-        }
     }
 }
 
@@ -1260,4 +1246,228 @@ fn edit_comment_under_a_wrong_pin_reads_no_author() {
         assert_eq!(site.calls(READS), 0, "no author read");
         assert_eq!(site.calls(EDITS), 0, "no edit reached the adapter");
     }
+}
+
+/// Where every part of a batched read that answers as one read fails,
+/// the read's own failure is the read's: the first failure the parts
+/// met, so the poll ends as it does today when the supplier is down,
+/// and no part beside the failed one is asked (tehas-app/tehas-factory#5604).
+#[test]
+fn body_edits_together_whose_parts_all_fail_is_the_first_failure() {
+    let w = World::same_item();
+    let of = Op::Blueprints(BlueprintsOp::BodyEditsOf);
+    let site = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(of, Fault::Timeout)
+            .times(1)
+            .on(of, Fault::Unreachable),
+    );
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    assert_eq!(
+        h.body_edits_together(&nos, b(50)),
+        Err(Fault::Timeout.outcome()),
+        "the read is the first failure"
+    );
+    assert_eq!(site.calls(of), 1, "no part beside the failed one was asked");
+}
+
+/// Three numbers of the aliased document and a site that is away: the
+/// failure names no one number, so it fails the read itself, at the one
+/// part asked (tehas-app/tehas-factory#5604).
+#[test]
+fn body_edits_together_of_three_numbers_at_an_away_site_is_the_failure() {
+    let w = World::same_item();
+    let of = Op::Blueprints(BlueprintsOp::BodyEditsOf);
+    let site = Arc::new(Faulty::new(FakeSite::new(&w)).on(of, Fault::Unreachable));
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=3).filter_map(BlueprintNo::new).collect();
+    assert_eq!(
+        h.body_edits_together(&nos, b(50)),
+        Err(Fault::Unreachable.outcome()),
+        "the read is the failure the site names no one number for"
+    );
+    assert_eq!(site.calls(of), 1, "the one part was asked");
+}
+
+/// Twenty-three numbers whose second part times out: the read fails with
+/// the Timeout, as the whole of the aliased document stands no higher
+/// than the part the site could not answer (tehas-app/tehas-factory#5604).
+#[test]
+fn body_edits_together_whose_second_part_times_out_is_the_timeout() {
+    let w = World::same_item();
+    let of = Op::Blueprints(BlueprintsOp::BodyEditsOf);
+    let site = Arc::new(
+        Faulty::new(FakeSite::new(&w))
+            .on(of, Fault::Timeout)
+            .after(1)
+            .times(1),
+    );
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    assert_eq!(
+        h.body_edits_together(&nos, b(50)),
+        Err(Fault::Timeout.outcome()),
+        "the failed part fails the read with its word"
+    );
+    assert_eq!(site.calls(of), 2, "no part is asked past the failed one");
+}
+
+/// An adapter on `w` whose writes are pinned and whose every port call takes
+/// over a second, and the ends the shim gave those calls since last asked.
+fn slow(w: &World) -> (Adapter, impl Fn() -> Vec<At>) {
+    let ends = probe::Ends::default();
+    let gives = probe::HostGives {
+        bot: Arc::new(FACTORY_BOT.and_then(std::num::NonZeroU64::new)),
+        pin: Some(w.project_id()),
+        slow: Some(Arc::clone(&ends)),
+        ..probe::HostGives::new(Arc::new(SameItem))
+    };
+    let adapter = probe::made_linked(
+        FakeSite::new(w),
+        Lie::None,
+        Arc::default(),
+        probe::MEMORY,
+        probe::Kind::Forward,
+        gives,
+    )
+    .expect("the probe answers the world");
+    (adapter, move || std::mem::take(&mut *ends.lock().unwrap()))
+}
+
+/// The parts of a read of many keys share the one bound of a served call,
+/// which is what the caller waits for.
+#[test]
+fn the_parts_of_a_read_end_together() {
+    let (adapter, ends) = slow(&World::same_item());
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    ends();
+    assert_eq!(h.several(&nos, Depth::Cut { notes: 0 }).len(), 23);
+    let got = ends();
+    assert_eq!(got.len(), 3, "ten numbers to a part");
+    assert!(got.iter().all(|e| *e == got[0]), "{got:?}");
+
+    let mut h = adapter.code_host(&full(), C).unwrap();
+    let filter = ChangeFilter {
+        numbers: (1..=23).filter_map(ChangeNo::new).collect(),
+        ..Default::default()
+    };
+    ends();
+    h.changes(&filter, b(50)).expect("the changes are read");
+    let got = ends();
+    assert_eq!(got.len(), 3, "ten numbers to a part");
+    assert!(got.iter().all(|e| *e == got[0]), "{got:?}");
+}
+
+/// A second from now, by the host's clock, taken at the start of a fresh
+/// second: the bound a slow call, which takes over one, will pass, while
+/// what is asked at once begins before it, however late in its second the
+/// law began.
+pub(crate) fn soon() -> At {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    let late = now().subsec_nanos();
+    std::thread::sleep(std::time::Duration::from_nanos(u64::from(
+        1_000_000_000 - late,
+    )));
+    At::new(i64::try_from(now().as_secs()).unwrap() + 1)
+}
+
+/// What a call at or past its deadline answers: never entered, so nothing
+/// was sent.
+const TIMEOUT: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::No,
+};
+
+/// The parts of a batched read share the one bound of the served call:
+/// a part that would begin after it is not asked, and its keys answer
+/// the timeout with nothing sent, while the part read before the bound
+/// keeps its answers.
+#[test]
+fn a_part_of_a_batched_read_that_begins_past_the_bound_is_not_asked() {
+    let (adapter, ends) = slow(&World::same_item());
+    let view = adapter.until(soon());
+    let mut h = view.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    ends();
+    let got = h.several(&nos, Depth::Cut { notes: 0 });
+    let asked = ends();
+    assert_eq!(
+        asked.len(),
+        1,
+        "the two parts that begin past the bound are not asked"
+    );
+    assert_eq!(got.len(), 23, "every key is answered");
+    for (i, (_, d)) in got.iter().enumerate() {
+        if i < 10 {
+            if let Err(o) = d {
+                assert_ne!(
+                    *o, TIMEOUT,
+                    "the part asked before the bound keeps its answers"
+                );
+            }
+        } else {
+            assert_eq!(*d, Err(TIMEOUT), "key {i} of a part never asked");
+        }
+    }
+}
+
+/// A write shares the bound with what is asked before it, the pin's question
+/// and the author of a comment: with one of its own it could go out after the
+/// caller gave it up, looked for it and sent it again.
+#[test]
+fn a_write_ends_with_the_questions_before_it() {
+    let (w, id) = commented(&World::same_item());
+    let (adapter, ends) = slow(&w);
+    let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+    ends();
+    h.comment(bp(first_blueprint(&w)), "a note", &[])
+        .expect("the note is made");
+    let got = ends();
+    assert_eq!(got.len(), 2, "the pin's question, then the write");
+    assert_eq!(got[0], got[1], "the write ends with its question");
+
+    let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+    ends();
+    edit(h.as_mut(), &id("the factory's")).expect("the comment is edited");
+    let got = ends();
+    assert_eq!(
+        got.len(),
+        4,
+        "the law's own read, the pin, the author, the edit"
+    );
+    assert_eq!(got[1], got[3], "the edit ends with the whole call");
+}
+
+/// The write's end is the end of its question too: when the question is
+/// answered past the bound they share, the call ends there and the write
+/// is not asked: the caller has given the call up, and a retry of it
+/// could make the write twice.
+#[test]
+fn a_write_answered_past_the_bound_of_its_pin_question_is_not_asked() {
+    let (w, _id) = commented(&World::same_item());
+    let (adapter, ends) = slow(&w);
+    let view = adapter.until(soon());
+    let mut h = view.blueprint_writes(&full(), C).unwrap();
+    ends();
+    let got = h.comment(bp(first_blueprint(&w)), "a note", &[]);
+    let asked = ends();
+    assert_eq!(
+        got,
+        Err(TIMEOUT),
+        "the call ends where its question went past the bound"
+    );
+    assert_eq!(
+        asked.len(),
+        1,
+        "the pin's question is asked, the write past the bound is not"
+    );
 }

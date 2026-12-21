@@ -6,18 +6,18 @@
 //! read of the label events that names no ids grants nothing.
 //!
 //!   console label allowed <issue> <label>
-//!     asks GitHub for the issue's events and the repository's labels in
-//!     TEHAS_REPO: 0 when <label> is pinned and the account whose pinned
-//!     application of it stands is one of TEHAS_ALLOWED_LABELERS, 1 when
-//!     another account applied it, the label was taken off since, or no event
-//!     applies it, 2 when the events, the repository's labels, the pins or the
-//!     recorded accounts could not be read. A label outside the pinned
-//!     granting labels is one no pinned event can apply, so it is 1.
+//!     asks the site for the issue's events and the repository's marks in
+//!     TEHAS_REPO, both over the tickets port: 0 when <label> is pinned and
+//!     the account whose pinned application of it stands is one of
+//!     TEHAS_ALLOWED_LABELERS, 1 when another account applied it, the label
+//!     was taken off since, or no event applies it, 2 when the events, the
+//!     repository's marks, the pins or the recorded accounts could not be
+//!     read. A label outside the pinned granting labels is one no pinned
+//!     event can apply, so it is 1.
 //!
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.
 
-use crate::forge::{gh_program, repo, repo_shaped, MissingShim, CALL_BOUND};
 use std::env;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -26,6 +26,7 @@ use tehas_core::credit::{
     self, Account, Approvers, Consumed, Credit, CreditRead, GrantLabel, IssueRead, PinState, Why,
 };
 use tehas_core::label_pins;
+use tehas_core::settings::{repo, repo_shaped};
 use tehas_ports::{Act, Choice, HappenedKind, Mark, TicketKey, Tickets, Window, ALL_MAX};
 
 const USAGE: &str = "usage: console label allowed <issue> <label>";
@@ -55,7 +56,12 @@ fn mark_name(mark: &Mark) -> String {
 /// Who may approve, as the dispatcher's own read builds it: the ids recorded
 /// in `state/account-ids` for the logins of `list`, the bot's and the
 /// millwright's. A file that cannot be read allows no one.
-fn approvers(home: &Path, list: &str, bot: &str, millwright: &str) -> Approvers {
+fn approvers(
+    home: &Path,
+    list: &str,
+    bot: &str,
+    millwright: &str,
+) -> (Approvers, accounts::Accounts) {
     let listed = accounts::listed(list, "");
     let (ids, accts) = match accounts::settled(home) {
         Ok(p) => (p.ids.clone(), accounts::Accounts::new(listed, p.ids)),
@@ -68,12 +74,15 @@ fn approvers(home: &Path, list: &str, bot: &str, millwright: &str) -> Approvers 
         login: login.to_string(),
         id: accounts::id_of(&ids, &key).map(|i| i.to_string()),
     };
-    Approvers {
-        allowed: accts.listed_ids(),
-        bot: account(bot, accounts::bot_key(bot)),
-        millwright: (!millwright.is_empty())
-            .then(|| account(millwright, accounts::bot_key(millwright))),
-    }
+    (
+        Approvers {
+            allowed: accts.listed_ids(),
+            bot: account(bot, accounts::bot_key(bot)),
+            millwright: (!millwright.is_empty())
+                .then(|| account(millwright, accounts::bot_key(millwright))),
+        },
+        accts,
+    )
 }
 
 /// Whether an account of `list` put on `label` as it stands on `issue`, the
@@ -102,7 +111,13 @@ pub fn allowed(
     let Some(label) = label else {
         return 1;
     };
-    let Some(carried) = crate::wiring::mark_of(label.name()) else {
+    let Some(carried) = (match crate::wiring::mark_of(label.name()) {
+        Ok(carried) => carried,
+        Err(why) => {
+            eprintln!("console label: {why}");
+            return 78;
+        }
+    }) else {
         return 1;
     };
     let number = match key {
@@ -118,6 +133,20 @@ pub fn allowed(
         HappenedKind::Retitled,
     ];
     let history = tickets.history(&key, Window::Whole(ALL_MAX), Some(&kinds));
+    let (approvers, accts) = approvers(home, list, bot, millwright);
+    // The typed twin of the vouch the direct read of the timeline gave each
+    // event: a listed login acting under another id is doubted, said once,
+    // and counts for nobody.
+    if let Ok(took) = &history {
+        for e in &took.items {
+            if let Some(a) = &e.by {
+                accts.say_doubt(
+                    a.login.as_str(),
+                    a.id.as_ref().and_then(|i| i.as_str().parse().ok()),
+                );
+            }
+        }
+    }
     let carried = [carried];
     let read = IssueRead {
         number,
@@ -131,7 +160,7 @@ pub fn allowed(
         pins: &PinState::of(&label_pins::load(home)),
         marks_before: &marks,
         marks_after: &marks,
-        approvers: &approvers(home, list, bot, millwright),
+        approvers: &approvers,
         mark_name: &mark_name,
         issues: &[read],
     });
@@ -152,23 +181,14 @@ pub fn allowed(
     }
 }
 
-/// The tickets handle of this host: the repository's, through the
-/// instance's gh. None when either is missing; the error is a home whose
-/// shim cannot be run, which is a setting's failure, not a missing handle.
-fn handle() -> Result<Option<Box<dyn tehas_ports::TicketWrites>>, MissingShim> {
-    let Some(repository) = repo().filter(|r| repo_shaped(r)) else {
+/// The tickets handle of this host: the repository's, from the operator's
+/// site. None with no repository; the error is a site that stands nowhere or
+/// refuses, which is a setting's failure, not a missing repository.
+fn handle() -> Result<Option<Box<dyn tehas_ports::TicketWrites>>, String> {
+    if !repo().is_some_and(|r| repo_shaped(&r)) {
         return Ok(None);
-    };
-    let path = env::var("PATH").unwrap_or_default();
-    let home = env::var("TEHAS_HOME").ok();
-    let Some(program) = gh_program(home.as_deref(), &path, crate::wiring::host_gh())? else {
-        return Ok(None);
-    };
-    Ok(Some(crate::wiring::tickets(
-        &repository,
-        &program,
-        CALL_BOUND,
-    )))
+    }
+    crate::wiring::tickets("label").map(Some)
 }
 
 /// `console label allowed`, for a command of this program.

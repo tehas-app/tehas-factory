@@ -90,6 +90,13 @@ fn dispatch(bash: &str, libexec: &str, rest: &[String]) -> Result<u8, u8> {
         eprintln!("tehas: {poll} is not installed (run install.sh)");
         return Ok(78);
     }
+    // The project pin an upstream setup owed when no adapter host
+    // answered is recorded here, once one does: before the poll's first
+    // mint. A record that refuses its id stops the start.
+    if let Err(line) = tehas_ops::setup::record_the_owed_pin() {
+        eprintln!("tehas: {line}");
+        return Ok(78);
+    }
     let failed = Command::new(bash)
         .args(["-c", POLL, &poll, "poll"])
         .args(rest)
@@ -223,13 +230,12 @@ fn init_product(rest: &[String]) -> Result<u8, u8> {
     Ok(product::init(&words))
 }
 
-/// PATH with the home's shim and bin first, where they exist, so a refresh
-/// a caller runs without a login shell reads GitHub through the factory's
-/// own gh. The rest keeps its order.
+/// PATH with the home's bin first, where it exists, so a refresh a caller
+/// runs without a login shell finds the factory's own tools. The rest keeps
+/// its order.
 fn factory_path(home: &Path, path: Option<OsString>) -> OsString {
-    let first: Vec<_> = ["shim", "bin"]
-        .iter()
-        .map(|d| home.join(d))
+    let first: Vec<_> = [home.join("bin")]
+        .into_iter()
         .filter(|d| d.is_dir())
         .collect();
     let rest: Vec<_> = path
@@ -338,32 +344,29 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_finds_the_homes_shim_and_bin_first_and_keeps_the_rest() {
+    fn a_refresh_finds_the_homes_bin_first_and_keeps_the_rest() {
         let d = scratch("path");
         let home = d.join("tehas");
-        let shim = home.join("shim");
         let bin = home.join("bin");
         let path = |p: &str| Some(OsString::from(p));
         assert_eq!(factory_path(&home, path("/usr/bin:/bin")), "/usr/bin:/bin");
-        fs::create_dir_all(&shim).unwrap();
         fs::create_dir_all(&bin).unwrap();
-        let (s, b) = (shim.to_str().unwrap(), bin.to_str().unwrap());
+        // A shim folder an older install left is not put on PATH.
+        fs::create_dir_all(home.join("shim")).unwrap();
+        let b = bin.to_str().unwrap();
         assert_eq!(
             factory_path(&home, path("/usr/bin:/bin")),
-            OsString::from(format!("{s}:{b}:/usr/bin:/bin"))
+            OsString::from(format!("{b}:/usr/bin:/bin"))
         );
         assert_eq!(
-            factory_path(&home, path(&format!("{s}:{b}:/usr/bin"))),
-            OsString::from(format!("{s}:{b}:/usr/bin"))
+            factory_path(&home, path(&format!("{b}:/usr/bin"))),
+            OsString::from(format!("{b}:/usr/bin"))
         );
         assert_eq!(
-            factory_path(&home, path(&format!("/usr/bin:{s}"))),
-            OsString::from(format!("{s}:{b}:/usr/bin"))
+            factory_path(&home, path(&format!("/usr/bin:{b}"))),
+            OsString::from(format!("{b}:/usr/bin"))
         );
-        assert_eq!(
-            factory_path(&home, None),
-            OsString::from(format!("{s}:{b}"))
-        );
+        assert_eq!(factory_path(&home, None), OsString::from(b));
     }
 
     #[test]

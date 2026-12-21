@@ -21,6 +21,7 @@ use tehas_core::kinds::Kind;
 
 mod action;
 mod clean;
+mod ended;
 mod epic;
 mod flow;
 pub mod known;
@@ -706,6 +707,22 @@ impl<'a> Poll<'a> {
             .collect()
     }
 
+    /// How many unread issues count as awaiting their merge: those the host
+    /// knows a cycle or a pull request of. One held for a read that failed
+    /// during the decision has them in what the poll read of it.
+    fn unread_awaiting(&self) -> usize {
+        let started = |n: &u64| {
+            let approval = self.s.issues.get(n).and_then(|i| i.approval.as_ref());
+            matches!(approval, Some(Ok(Some(a))) if a.used_by.is_some())
+        };
+        self.unread_all()
+            .iter()
+            .filter(|n| {
+                self.s.unread_ours.contains(n) || self.s.pulls_name.contains_key(n) || started(n)
+            })
+            .count()
+    }
+
     /// Each unread issue, said once at the top of the clean-up.
     fn say_unread(&mut self) {
         let lines: Vec<String> = self
@@ -819,9 +836,12 @@ impl<'a> Poll<'a> {
         self.events_of(n).map_err(|end| self.held(n, end))
     }
 
-    /// A pull request's label events, or the end of the poll.
-    pub(super) fn change_events(&mut self, pr: u64) -> Step<Vec<Event>> {
-        self.events_of(pr)
+    /// A pull request's label events, None when they were not read.
+    pub(super) fn change_events(&self, pr: u64) -> Option<Vec<Event>> {
+        match self.s.issues.get(&pr).map(|i| &i.events) {
+            Some(Events::Read(v)) => Some(v.clone()),
+            _ => None,
+        }
     }
 
     /// The label events of `n`, or the end of the poll.
@@ -861,14 +881,9 @@ impl<'a> Poll<'a> {
         if actual.to_lowercase() != c.repo.to_lowercase() {
             // The name is the site's: cut as the log cuts outside text.
             let actual = tehas_core::text::trim(or_unknown(&actual));
-            let on = if s.repo_on_code_host {
-                "the code host"
-            } else {
-                "GitHub"
-            };
             return Err(self.fail(
                 format!(
-                    "ERROR: {} is now {actual} on {on}: set TEHAS_REPO in {}/instance.env and the checkout's origin",
+                    "ERROR: {} is now {actual} on the code host: set TEHAS_REPO in {}/instance.env and the checkout's origin",
                     c.repo, c.instance_dir
                 ),
                 1,
@@ -1508,9 +1523,8 @@ impl<'a> Poll<'a> {
                     limit_plan_ok,
                 });
             };
-            // An unread issue may await merge: it counts.
             awaiting =
-                (self.list(&list, "issues awaiting merge")?.len() + self.unread_all().len()) as i64;
+                (self.list(&list, "issues awaiting merge")?.len() + self.unread_awaiting()) as i64;
             let room = c.max_awaiting - awaiting - count;
             await_room = Some(room);
             if room <= 0 {
@@ -2461,7 +2475,7 @@ impl<'a> Poll<'a> {
                 Ok(false)
             }
             _ => Err(self.fail(
-                format!("ERROR: GitHub's answer for #{n} could not be read"),
+                format!("ERROR: the adapter's answer for #{n} could not be read"),
                 1,
             )),
         }
@@ -2490,14 +2504,18 @@ impl<'a> Poll<'a> {
     /// is what holds its issue. The lowest number decides, so the line is the
     /// same on every poll while two of them name the issue.
     pub(super) fn named_pr(&self, n: u64) -> Option<String> {
-        // The address comes from the repository the page answered, the way
-        // `open_pr` reads GitHub's own url: no repository, no address, no hold.
+        let pr = *self.s.pulls_name.get(&n)?.iter().min()?;
+        // The site's own link for the pull request, carried onto the snapshot
+        // by the read that named it: the same answer `open_pr` reads of
+        // GitHub. Where a handle stood at the read, it answers here.
+        if let Some(link) = self.s.pulls_link.get(&pr) {
+            return Some(link.clone());
+        }
+        // Where no handle stood (no site, unserved) the address comes from
+        // the repository the page answered, the way `open_pr` reads GitHub's
+        // own url: no repository, no address, no hold.
         let repo = self.s.repo.as_deref().filter(|r| !r.is_empty())?;
-        self.s
-            .pulls_name
-            .get(&n)
-            .and_then(|hits| hits.iter().min())
-            .map(|pr| format!("https://github.com/{repo}/pull/{pr}"))
+        Some(format!("https://github.com/{repo}/pull/{pr}"))
     }
 
     /// The hold of an open pull request: `tehas:ready` (or whatever asked)
@@ -2772,15 +2790,17 @@ impl<'a> Poll<'a> {
         Ok(false)
     }
 
-    /// image_ok: with TEHAS_WORK_IMAGES=1, an issue that links an attachment
-    /// waits while the sandbox's pi-rukas or the model cannot read one. The
-    /// image and the model are asked once a poll.
+    /// image_ok: with TEHAS_WORK_IMAGES=1, an issue whose files the site
+    /// lists waits while the sandbox's pi-rukas or the model cannot read
+    /// one. The image and the model are asked once a poll. The site's list
+    /// decides, read at the queue; a list it could not answer holds the
+    /// start for the next poll and says so: an unread list is never taken
+    /// for an empty one.
     fn image_ok(&mut self, n: u64) -> Step<bool> {
         if !self.c.work_images {
             return Ok(true);
         }
-        let linked = match self.work_raw(n) {
-            Raw::Text(b) => text::links(&b) > 0,
+        match self.work_raw(n) {
             Raw::Missing => {
                 self.text_waits(n, None);
                 return Ok(false);
@@ -2791,6 +2811,16 @@ impl<'a> Poll<'a> {
                     1,
                 ))
             }
+            Raw::Text(_) => {}
+        }
+        let linked = match self.work(n).and_then(|w| w.linked()) {
+            None => {
+                self.log(format!(
+                    "hold #{n}: the site's list of its files could not be read; the start waits for the next poll"
+                ));
+                return Ok(false);
+            }
+            Some(linked) => linked,
         };
         if !linked {
             return Ok(true);
@@ -2828,18 +2858,34 @@ impl<'a> Poll<'a> {
         Ok(false)
     }
 
-    /// image_missing_ok: a text that promises a file and links none waits for
-    /// its owner, with nothing on the issue changed.
+    /// image_missing_ok: a text that promises a file while the site lists
+    /// none of its files waits for its owner, with nothing on the issue
+    /// changed. A list the site could not answer holds the start too: it is
+    /// never taken for an empty one.
     fn image_missing_ok(&mut self, n: u64) -> bool {
         if self.work_raw(n).text().is_none() {
             self.text_waits(n, None);
             return false;
         }
-        let Some(word) = self.work(n).and_then(|w| text::promise_of(&w.strings)) else {
+        let Some(w) = self.work(n) else {
             return true;
         };
-        self.log(format!("hold #{n}: its text says {word} and links no attachment, so the cycle would be given none; attach the file or write out what it shows, before applying `tehas:ready`"));
-        false
+        match w.linked() {
+            None => {
+                self.log(format!(
+                    "hold #{n}: the site's list of its files could not be read; the start waits for the next poll"
+                ));
+                false
+            }
+            Some(true) => true,
+            Some(false) => {
+                let Some(word) = w.promised() else {
+                    return true;
+                };
+                self.log(format!("hold #{n}: its text says {word} and links no attachment, so the cycle would be given none; attach the file or write out what it shows, before applying `tehas:ready`"));
+                false
+            }
+        }
     }
 
     /// park_holds: a fresh label on the very body the last cycle parked on

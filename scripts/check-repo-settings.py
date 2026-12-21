@@ -55,9 +55,16 @@ import urllib.request
 GATE_PATHS = [
     "api/plugins-blessed*",
     "api/plugins-signers*",
+    "api/plugins-hosts*",
     "api/plugins-default*",
     "api/plugins-review-account*",
     "api/vetted-list*",
+    # The adapter's world, and the schemas the vet reads: what the released
+    # entry and the released package are held to (tehas-app/tehas-factory#5177).
+    "api/adapter/",
+    "api/adapter-routes*",
+    "api/adapter-operations*",
+    "api/plugin-manifest*",
     ".github/CODEOWNERS",
     ".github/merge-train.json",
     ".github/workflows/engine.yml",

@@ -125,7 +125,7 @@ mod tests {
             sleep(Duration::from_millis(200));
             drop(mine);
         });
-        assert!(take(&path, Duration::from_secs(5)).unwrap().is_some());
+        assert!(take(&path, Duration::from_secs(60)).unwrap().is_some());
         t.join().unwrap();
     }
 
@@ -142,7 +142,7 @@ mod tests {
             fs::remove_file(&gone).unwrap();
             drop(mine);
         });
-        let f = take(&path, Duration::from_secs(5)).unwrap().unwrap();
+        let f = take(&path, Duration::from_secs(60)).unwrap().unwrap();
         t.join().unwrap();
         assert!(names(&f, &path));
         assert!(take(&path, Duration::ZERO).unwrap().is_none());

@@ -252,7 +252,6 @@ behind_head
 
 # <tool>|<what --version says>|<the version in it>|<the pin>|<its download>|<the file>
 for pin in "jq|jq-1.7.1|1.7.1|$JQ_VERSION|https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64|jq" \
-  "gh|gh version 1.0.0|1.0.0|$GH_VERSION|https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz|gh.tar.gz" \
   "tsc|Version 6.0.0|6.0.0|$TSC_VERSION|https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-$TSC_VERSION.tgz|tsc.tgz"; do
   IFS='|' read -r pin_tool says found want url file <<<"$pin"
   t_case "check reports a $pin_tool at another version, and user fetches the pinned one and refuses one that is not it"

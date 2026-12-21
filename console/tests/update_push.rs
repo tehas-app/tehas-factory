@@ -56,8 +56,8 @@ exec '{}' "$@""#,
                 r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >>'{t}/calls/tehasbot'
 case "$*" in
-  'github-token --login') echo 'acme-factory[bot]' ;;
-  'github-token --cycle')
+  'adapter-token --check') echo 'app 9, installation 77, acting as acme-factory[bot]' ;;
+  'adapter-token --cycle')
     if [ -e '{t}/no-token' ]; then cat '{t}/no-token' >&2; exit 1; fi
     echo ghs_cycle ;;
   *) exit 64 ;;
@@ -122,7 +122,7 @@ fn an_update_proves_the_cycle_token_pushes_then_says_the_drained_factory_is_read
     );
     assert_eq!(
         p.h.calls("tehasbot"),
-        "github-token --login\ngithub-token --cycle"
+        "adapter-token --check\nadapter-token --cycle"
     );
     has(
         &p.h.calls(GIT_BIN),
@@ -177,7 +177,7 @@ fn no_cycle_token_from_the_app_fails_the_update_with_tehasbots_words_and_pushes_
     let p = Push::new(true);
     fs::write(
         p.h.join("no-token"),
-        "tehas: GitHub's answer for the app's token held no token and expiry\n",
+        "tehas: the code host's answer for the app's token held no token and expiry\n",
     )
     .unwrap();
     let r = p.h.update(&[]);
@@ -188,7 +188,7 @@ fn no_cycle_token_from_the_app_fails_the_update_with_tehasbots_words_and_pushes_
     );
     has(
         &r.out,
-        "    tehas: GitHub's answer for the app's token held no token and expiry",
+        "    tehas: the code host's answer for the app's token held no token and expiry",
     );
     assert!(!p.pushed());
     has(&r.out, "the factory stays drained:");

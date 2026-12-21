@@ -5,10 +5,11 @@
 //! fixtures. Beside them, what the shim holds a tickets answer to.
 
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 
 use crate::probe::{self, Lie};
 use tehas_adapter_api::shim::NO_LINK;
-use tehas_ports::fake::{FakeSite, World, FACTORY};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World, FACTORY};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -61,7 +62,7 @@ fn through(w: &World, lie: Lie) -> (Adapter, Box<dyn Tickets + Send>) {
 type Adapter = tehas_adapter_api::Adapter<probe::Host>;
 
 #[test]
-fn tickets_recent_and_recently_closed_are_newest_updated_first() {
+fn tickets_recent_is_newest_updated_first() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("oldest").mark(Mark::Epic));
         w.advance(10);
@@ -89,11 +90,6 @@ fn tickets_recent_and_recently_closed_are_newest_updated_first() {
                 b(50),
             ));
         }
-        ok(laws::tickets::recently_closed_is_newest_updated_first(
-            h.as_mut(),
-            n32(2),
-            b(50),
-        ));
     }
 }
 
@@ -547,10 +543,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             direct.closed_since(&closed, At::new(0), b(50))
         );
         assert_eq!(
-            through.recently_closed(n32(5)),
-            direct.recently_closed(n32(5))
-        );
-        assert_eq!(
             through.search("whole", Within::Everything, Some(true), n32(5)),
             direct.search("whole", Within::Everything, Some(true), n32(5))
         );
@@ -562,10 +554,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
         assert_eq!(through.kinds(), direct.kinds());
         assert_eq!(through.marks(b(50)), direct.marks(b(50)));
         assert_eq!(through.targets(b(50)), direct.targets(b(50)));
-        assert_eq!(
-            through.members(&TargetId::new("t1"), b(50)),
-            direct.members(&TargetId::new("t1"), b(50))
-        );
         let notes = direct.notes(&w.key(3), Window::Whole(b(50))).unwrap();
         for note in &notes.items {
             assert_eq!(
@@ -573,9 +561,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
                 direct.note_edits(&note.id, b(50))
             );
         }
-        let token = direct.changed(None).unwrap().1;
-        assert_eq!(through.changed(None).map(|c| c.0), Ok(true));
-        assert_eq!(through.changed(Some(&token)), direct.changed(Some(&token)));
         assert_eq!(through.delta(None, b(50)), direct.delta(None, b(50)));
         let cursor = direct.delta(None, b(1)).unwrap().next;
         assert_eq!(
@@ -614,7 +599,10 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             through.new_ticket_link("A b", "c&d"),
             direct.new_ticket_link("A b", "c&d")
         );
-        assert_eq!(through.take_reports(), direct.take_reports());
+        assert_eq!(
+            through.take_reports().unwrap(),
+            direct.take_reports().unwrap()
+        );
     }
 }
 
@@ -685,7 +673,7 @@ fn a_trap_is_the_ports_failure_and_its_report() {
     assert_eq!(h.link(&Cite::Ticket(Ref::Here(w.key(1)))), None);
     let mut want = Report::new(PortName::Tickets, trapped);
     want.calls = 5;
-    assert_eq!(h.take_reports(), vec![want]);
+    assert_eq!(h.take_reports().unwrap(), vec![want]);
 }
 
 #[test]
@@ -735,7 +723,6 @@ fn every_list_is_held_to_what_was_asked() {
         let author = direct.ticket(&w.key(1), Depth::All, None).unwrap();
         let author = author.digest.author.and_then(|a| a.id).unwrap();
         let key = w.key(1);
-        let t1 = TargetId::new("t1");
         macro_rules! both_ways {
             ($what:expr, $of:ident, |$h:ident, $n:ident| $read:expr) => {
                 held(
@@ -765,9 +752,7 @@ fn every_list_is_held_to_what_was_asked() {
         ));
         both_ways!("marks", of_whole, |h, n| h.marks(b(n)));
         both_ways!("targets", of_whole, |h, n| h.targets(b(n)));
-        both_ways!("members", of_whole, |h, n| h.members(&t1, b(n)));
         both_ways!("recent", of_took, |h, n| h.recent(&all, n32(n)));
-        both_ways!("recently_closed", of_took, |h, n| h.recently_closed(n32(n)));
         both_ways!("search", of_took, |h, n| h.search(
             "whole",
             Within::Everything,
@@ -871,5 +856,76 @@ fn a_components_ours_fails_every_ticket_of_the_batch() {
         for (k, d) in read {
             assert_eq!(d, Err(Outcome::Unread(Unread::Malformed)), "{k:?}");
         }
+    }
+}
+
+/// Twenty-three numbers of the aliased document ask the site part by
+/// part, ten, ten and three (tehas-app/tehas-factory#5604): each key
+/// asked answers once, in the asked order, the answers joining as they
+/// were asked and not as the parts came back.
+#[test]
+fn tickets_what_are_asks_more_than_ten_numbers_in_parts() {
+    let mut w = World::same_item();
+    for n in 1..=23 {
+        w = w.ticket(n, |t| t.title(&format!("t{n}")));
+    }
+    let site = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.tickets(&full(), C).unwrap();
+    let numbers: Vec<NonZeroU64> = (1..=23).filter_map(NonZeroU64::new).collect();
+    let asked = h.what_are(&numbers);
+    assert_eq!(
+        site.calls(Op::Tickets(TicketsOp::WhatAre)),
+        3,
+        "one port call per part of ten"
+    );
+    let keys: Vec<u64> = asked.iter().map(|(n, _)| n.get()).collect();
+    assert_eq!(
+        keys,
+        (1..=23).collect::<Vec<u64>>(),
+        "every asked key answers once, in the asked order"
+    );
+    assert!(asked.iter().all(|(_, i)| i.is_ok()), "every part answered");
+}
+
+/// The middle part of a batched read that meets a failure answers its
+/// own keys with the word of that failure; the parts beside it answer
+/// whole (tehas-app/tehas-factory#5604).
+#[test]
+fn tickets_what_are_answers_a_failed_part_with_its_own_word() {
+    let mut w = World::same_item();
+    for n in 1..=23 {
+        w = w.ticket(n, |t| t.title(&format!("t{n}")));
+    }
+    let site = Faulty::new(FakeSite::new(&w))
+        .on(Op::Tickets(TicketsOp::WhatAre), Fault::Unreachable)
+        .after(1)
+        .times(1);
+    let adapter = probe::adapter(site, Lie::None);
+    let mut h = adapter.tickets(&full(), C).unwrap();
+    let numbers: Vec<NonZeroU64> = (1..=23).filter_map(NonZeroU64::new).collect();
+    for (n, got) in h.what_are(&numbers) {
+        if (11..=20).contains(&n.get()) {
+            assert_eq!(got, Err(Fault::Unreachable.outcome()), "{n} its own word");
+        } else {
+            assert!(got.is_ok(), "{} answers whole", n.get());
+        }
+    }
+}
+
+/// Where every part of a batched read fails, the read is its first
+/// failure: every asked key answers that failure, so a poll ends as it
+/// does today when the supplier is down (tehas-app/tehas-factory#5604).
+#[test]
+fn tickets_what_are_whose_parts_all_fail_is_their_first_failure() {
+    let w = World::same_item();
+    let (_a, mut h) = through(&w, Lie::Trap);
+    let trapped = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    let numbers: Vec<NonZeroU64> = (1..=23).filter_map(NonZeroU64::new).collect();
+    for (n, got) in h.what_are(&numbers) {
+        assert_eq!(got, Err(trapped.clone()), "{n} answers the first failure");
     }
 }
