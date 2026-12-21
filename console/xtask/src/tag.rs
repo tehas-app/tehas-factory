@@ -27,6 +27,7 @@ use std::fs::File;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use tehas_core::version::{self, Stage as Pre};
 use tehas_ports::{At, Body, Branch, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX};
 
@@ -89,21 +90,19 @@ pub trait CodeHost {
 /// gh's own name for the branch a pull request merges from.
 const HEAD: &str = "headRefName";
 
+/// The bound of one call of the operator's gh.
+const ASK_BOUND: Duration = Duration::from_secs(30);
+
 /// Every question is the operator's own, as the gh of the operator's shell
 /// asked them.
 pub struct Operator;
 
 impl Operator {
-    /// One call of gh of the operator's PATH, in the forge's bound: its
+    /// One call of gh of the operator's PATH, in [`ASK_BOUND`]: its
     /// standard output, or why it failed.
     fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        answer(tehas_core::call::run_input(
-            "gh",
-            &args,
-            input,
-            tehas_ops::forge::CALL_BOUND,
-        ))
+        answer(tehas_core::call::run_input("gh", &args, input, ASK_BOUND))
     }
 }
 
@@ -1141,10 +1140,16 @@ pub fn run(
     }
     // The plan's release measures gate the tag itself, read from the head's
     // tree alone: a beta asks the fixture proof and the complete live
-    // ledger, the kinds the proofs bind ask the rest, and an alpha asks
-    // nothing. A dry run refuses the same head.
+    // ledger, the kinds the proofs bind ask the rest, among it the head's
+    // own counter run on the head, and an alpha asks nothing. A dry run
+    // refuses the same head.
     let date = tehas_core::time::iso(tehas_core::time::now())[..10].to_string();
-    let whys = riphub::measure_whys(|path| head_file(root, &head, path), &date, a.pre);
+    let whys = riphub::measure_whys(
+        |path| head_file(root, &head, path),
+        |script| head_count(root, &head, programs, script),
+        &date,
+        a.pre,
+    );
     if !whys.is_empty() {
         say!("tag-release: the head does not hold the release measures of the plan; nothing was tagged:");
         for w in whys {
@@ -1661,6 +1666,31 @@ fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(o.stdout)
+}
+
+/// How long the head's counter may take over the head: it reads every
+/// tracked file once, under a minute on the factory's tree.
+const COUNT_BOUND: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The counter's text run as `python3 -I -` with `--gate` on the commit
+/// `head` of the checkout `root`: python3 is found on the PATH the task
+/// runs its programs on.
+fn head_count(root: &Path, head: &str, programs: &Programs, script: &str) -> tehas_core::call::Ran {
+    let repo = root.to_string_lossy();
+    let args = ["-I", "-", "--repo", &repo, "--commit", head, "--gate"].map(String::from);
+    let path = programs
+        .path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let extra: Vec<(&str, &str)> = path.as_deref().map(|p| ("PATH", p)).into_iter().collect();
+    tehas_core::call::run_full(
+        "python3",
+        &args,
+        Some(script),
+        COUNT_BOUND,
+        tehas_core::call::GRACE,
+        &extra,
+    )
 }
 
 /// Whether the commit carries an executable regular file at `path`: what

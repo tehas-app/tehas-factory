@@ -103,15 +103,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::credential::Untaken;
-use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::wire::Cause;
 use tehas_adapter_api::operator;
 use tehas_adapter_api::site::Lender;
-use tehas_adapter_api::sockets::{Port, Socket};
+use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::stamp::Stamped;
-use tehas_adapter_api::typed::encode;
 use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::lock::Held;
@@ -583,6 +580,16 @@ const READ_ONLY_MARK: &str = "token.read-only";
 /// Beside a narrowed token minted through the upstream. A token kept without
 /// it was minted by the App: neither path hands out the other's token.
 const UPSTREAM_MARK: &str = "token.upstream";
+
+/// Beside a token the App minted in this process with the host's bare
+/// ask, because no adapter host took the call: a token over every
+/// repository the App is installed on, with every permission it holds.
+/// Each hand-out of the kept token says so on standard error, for as
+/// long as it is kept (tehas-app/tehas-factory#5638).
+const WIDE_MARK: &str = "token.wide";
+
+/// The line each hand-out of a kept token under [`WIDE_MARK`] says.
+const WIDE_LINE: &str = "tehas: the kept token was minted by the App in this process when no adapter host took the call: it reaches every repository the App is installed on, with every permission it holds, until it ends";
 
 /// Beside an upstream token, the time the mint was last refused. While that
 /// time is within [`FAILED_WAIT`] of now no mint is asked again, the
@@ -1096,12 +1103,24 @@ fn recorded_project(home: &Path) -> Result<Option<tehas_ports::ProjectId>, u8> {
 /// unless the caller records. The store's own answers come through
 /// [`recorded_project`].
 pub(crate) fn holds_the_recorded_project(home: &Path, id: &str) -> Result<(), u8> {
+    if held_by_the_record(home, id)? {
+        Ok(())
+    } else {
+        Err(78)
+    }
+}
+
+/// Whether `id` is held by the record of `home`: true where it is the id
+/// on record or nothing pins, false where another id stands (and
+/// [`made_again_words`] were said), and the store's own status where it
+/// could not answer, kept apart from another id.
+fn held_by_the_record(home: &Path, id: &str) -> Result<bool, u8> {
     match recorded_project(home)? {
-        None => Ok(()),
-        Some(pin) if pin.as_str() == id => Ok(()),
+        None => Ok(true),
+        Some(pin) if pin.as_str() == id => Ok(true),
         Some(pin) => {
             eprintln!("{}", made_again_words(id, pin.as_str()));
-            Err(78)
+            Ok(false)
         }
     }
 }
@@ -1138,11 +1157,20 @@ impl std::fmt::Debug for PortMinted {
 /// client itself saw it (tehas-app/tehas-factory#5226).
 pub(crate) trait HostPort: tehas_ports::Credentials + Send {
     fn untaken(&self) -> Option<Untaken>;
+    /// The words of the last call's connect where it failed for a cause
+    /// other than nothing listening: a socket this user may not open, or
+    /// a host that takes no more connections (tehas-app/tehas-factory
+    /// #5638).
+    fn unconnected(&self) -> Option<String>;
 }
 
 impl HostPort for tehas_adapter_api::credential::AdapterCredentials {
     fn untaken(&self) -> Option<Untaken> {
         tehas_adapter_api::credential::AdapterCredentials::untaken(self)
+    }
+
+    fn unconnected(&self) -> Option<String> {
+        tehas_adapter_api::credential::AdapterCredentials::unconnected(self).map(str::to_string)
     }
 }
 
@@ -1181,6 +1209,19 @@ fn port_scope(narrowing: &Narrowing) -> Option<tehas_ports::Scope> {
         #[cfg(test)]
         Narrow::Push => None,
     }
+}
+
+/// Whether a failed mint's end can mean that the App lacks a write the
+/// host's token needs: the host's refusal, or an answer it could not
+/// read, where its row was never sent. A time out, a site the host could
+/// not reach, a spent budget or a key the site will not take mean
+/// something else, and the App is asked nothing after them
+/// (tehas-app/tehas-factory#5638).
+fn may_lack_writes(why: &Outcome) -> bool {
+    matches!(
+        why,
+        Outcome::Refused(_) | Outcome::Forbidden | Outcome::Unread(_)
+    )
 }
 
 /// The host's writes the App lacks, by the permissions the host's `app`
@@ -1235,7 +1276,14 @@ fn held_mint(
                 }
                 None => {}
             }
-            if scope == tehas_ports::Scope::Full {
+            // A socket that stands and would not take the call is a host
+            // that is there: its words end the command, and the App mints
+            // nothing in this process.
+            if let Some(down) = creds.unconnected() {
+                tell(&format!("tehas: {down}: no token on {repo}"));
+                return PortMinted::Failed(1);
+            }
+            if scope == tehas_ports::Scope::Full && may_lack_writes(&why) {
                 if let Some(missing) = missing_writes(creds) {
                     tell(&format!(
                         "tehas: the App may not write {} on {repo}: the adapter host mints the host's token only for an App with contents, issues and pull_requests write",
@@ -1416,7 +1464,7 @@ fn token_held(
 ) -> Result<String, u8> {
     let read_only = narrowing.mark();
     if ident_agrees(dir, ident) {
-        if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
+        if let Some(token) = kept_told(dir, read_only) {
             return Ok(token);
         }
     }
@@ -1452,7 +1500,7 @@ fn token_held(
     };
     // Another command may have made one while this one waited.
     if ident_agrees(dir, ident) {
-        if let Some(token) = kept_direct(dir, time::now() + LEFT, read_only) {
+        if let Some(token) = kept_told(dir, read_only) {
             return Ok(token);
         }
     }
@@ -1488,13 +1536,16 @@ fn token_held(
     // repository is none of the instance's projects, and the port mints
     // for the project alone: that row is minted by the App in this
     // process, held to the repository it names (#5622).
-    let (token, until) = match held {
+    // Only the host's bare ask minted by the App here is wide: every
+    // other mint names its repository and its permissions.
+    let in_process = || app_mint(app, lookup, narrowing, held);
+    let ((token, until), wide) = match held {
         HeldTo::Project(pin_home) => match port_mint(app, narrowing, pin_home) {
-            PortMinted::Token(token, until) => (token, until),
+            PortMinted::Token(token, until) => ((token, until), false),
             PortMinted::Failed(rc) => return Err(rc),
-            PortMinted::Unreached => app_mint(app, lookup, narrowing, held)?,
+            PortMinted::Unreached => (in_process()?, narrowing.body() == "{}"),
         },
-        HeldTo::Repository(_) => app_mint(app, lookup, narrowing, held)?,
+        HeldTo::Repository(_) => (in_process()?, false),
     };
     // The token about to be kept is the App's. Only a kept token of the
     // other path goes before it, under the lock, with its expiry and
@@ -1548,12 +1599,31 @@ fn token_held(
             return Err(1);
         }
     }
+    // The wide mark goes before a wide token and comes down after any
+    // other: no reader finds a wide token without its mark.
+    if wide && !keep_line(dir, WIDE_MARK, "1") {
+        eprintln!(
+            "tehas: the mark of a token minted over every repository could not be kept in {}",
+            dir.display()
+        );
+        return Err(1);
+    }
     if !keep(dir, &mint_user(), &token, until, read_only) {
         eprintln!(
             "tehas: the app's token could not be kept in {}",
             dir.display()
         );
         return Err(1);
+    }
+    if !wide {
+        if let Err(e) = fs::remove_file(dir.join(WIDE_MARK)) {
+            if e.kind() != io::ErrorKind::NotFound {
+                eprintln!(
+                    "tehas: the mark of a wide token would not come down in {}: {e}",
+                    dir.display()
+                );
+            }
+        }
     }
     if let Some(login) = app.login_now(lookup) {
         adopt(&login);
@@ -1626,6 +1696,17 @@ fn app_mint(
         },
     }
     Ok((token, until))
+}
+
+/// The kept token of the direct path with [`LEFT`] to spare, as
+/// [`kept_direct`] gives it, and [`WIDE_LINE`] said at each hand-out of
+/// a token kept under [`WIDE_MARK`].
+fn kept_told(dir: &Path, read_only: Option<bool>) -> Option<String> {
+    let token = kept_direct(dir, time::now() + LEFT, read_only)?;
+    if dir.join(WIDE_MARK).exists() {
+        tell(WIDE_LINE);
+    }
+    Some(token)
 }
 
 /// The kept token of the direct path: `kept`, and only while no upstream
@@ -1817,25 +1898,41 @@ fn env_lookup(name: &str) -> Option<String> {
 }
 
 /// The cycle's and the session's mint on the upstream path (#4421 G2b):
-/// the client of the mint port the host serves on the two sockets a cycle
-/// works on. Core asks, the host asks the upstream, and the token crosses
-/// back as the two items a minted handle carries. The no flag ask of the
-/// host answers with this mint too: it never yields more than the
-/// cycle's table. This path reads no App key, signs no JWT and
-/// asks no App endpoint; a refusal is one line naming the path and the
-/// cause the host gave in its own fixed words, never the token. The
-/// frame names the cycle's scope word, and the host mints from the
-/// cycle's own table, the one the mint's body is built from: no bound is
-/// ever taken from a frame or a file, and the choice between the cycle's
-/// two tables is the `read_only` ask alone.
+/// a client of the credential port the adapter host serves on the
+/// cycle's socket, as on the direct road (tehas-app/tehas-factory#5638).
+/// Core asks, the host asks the upstream, and the end names the token,
+/// its scope, and the project with its id, all held here before the
+/// token is kept. The no flag ask of the host answers with this mint
+/// too: it never yields more than the cycle's table. This path reads no
+/// App key, signs no JWT and asks no App endpoint; a refusal is one line
+/// naming the path and the cause the host gave in its own fixed words,
+/// never the token. The scope asked is the session's, the cycle's
+/// writable table, or the read scope on a read-only instance: the
+/// host's table answers it, no bound is ever taken from a frame or a
+/// file, and the choice between the two is the instance's read-only
+/// setting alone.
 struct UpstreamMint {
     /// The stamping lender of the cycle's socket: its existence is the
     /// path choice (none where the settings name no upstream), and it
     /// resolves the upstream's addresses per ask, as every stamped call
     /// does.
-    keys: Stamped,
+    keys: std::sync::Arc<Stamped>,
     /// The clock the kept token and the remembered failure count on.
     now: Clock,
+}
+
+/// How one ask of the upstream mint missed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskMiss {
+    /// The socket took no connection: no host reached.
+    Unreached,
+    /// The host refused, or its answer was dropped: the refusal minute
+    /// holds the next ask off.
+    Refused,
+    /// The token came, but the state store could not answer the
+    /// project's id on record: it is dropped, and no minute is written,
+    /// for the store's trouble is no refusal of the mint.
+    Store,
 }
 
 /// The resolver of the upstream's name, as `Stamped::of` takes it.
@@ -1898,7 +1995,7 @@ impl UpstreamMint {
     ) -> Option<UpstreamMint> {
         let keys = Stamped::of(Socket::Cycle, lookup, resolve)?;
         Some(UpstreamMint {
-            keys,
+            keys: std::sync::Arc::new(keys),
             now: Box::new(time::now),
         })
     }
@@ -2006,7 +2103,7 @@ impl UpstreamMint {
                 return Err(Miss::Settings);
             }
         };
-        match self.ask(&sock, read_only) {
+        match self.ask(&sock, lookup, read_only) {
             Ok((token, until)) => {
                 if !keep_line(dir, UPSTREAM_MARK, "1")
                     || !keep(dir, &mint_user(), &token, until, Some(read_only))
@@ -2020,13 +2117,16 @@ impl UpstreamMint {
                 let _ = fs::remove_file(dir.join(FAILED_FILE));
                 Ok(token)
             }
-            Err((reached, why)) => {
+            Err((missed, why)) => {
                 eprintln!("{}", refused_line(what, &why));
-                if reached {
-                    self.failed(dir);
-                    return Err(Miss::Reached);
+                match missed {
+                    AskMiss::Refused => {
+                        self.failed(dir);
+                        Err(Miss::Reached)
+                    }
+                    AskMiss::Store => Err(Miss::Reached),
+                    AskMiss::Unreached => Err(Miss::Unreached),
                 }
-                Err(Miss::Unreached)
             }
         }
     }
@@ -2097,89 +2197,113 @@ impl UpstreamMint {
         let _ = keep_line(dir, FAILED_FILE, &(self.now)().to_string());
     }
 
-    /// The one mint frame: the cycle's choice of its two tables, the
-    /// cycle's scope word, a fresh request id, and the addresses resolved
-    /// for the upstream on this ask. The token the
-    /// answer carries must be non-empty with its expiry ahead; an
-    /// answer that gives neither gives nothing. `Err` says whether the
-    /// socket took the connection at all: one that did not is no host
-    /// reached, and writes no refusal minute.
-    fn ask(&self, sock: &Path, read_only: bool) -> Result<(String, i64), (bool, String)> {
-        let mut conn =
-            Connection::connect(sock, Socket::Cycle).map_err(|down| (false, down.why))?;
-        let args =
-            encode(&(read_only,)).map_err(|_| (true, "its ask would not encode".to_string()))?;
-        let mut frame = vec![
-            ("args".to_string(), args),
-            (
-                "request".to_string(),
-                Item::Bytes(request_id().map_err(|e| (true, e))?),
-            ),
-            ("scope".to_string(), scope_item()),
-        ];
-        let resolved: Vec<(String, Item)> = self
-            .keys
-            .resolved(None)
-            .into_iter()
-            .map(|(name, addresses)| {
+    /// The one mint, asked of the credential port on the cycle's socket:
+    /// the session's scope, or the read scope on a read-only instance, as
+    /// [`port_scope`] gives it for a session, with a fresh request id and
+    /// the addresses resolved for the upstream on this ask. The answer is
+    /// held as the direct road holds the port's (tehas-app/tehas-factory
+    /// #5638): of the scope asked, for `TEHAS_REPO` in any letter case, a
+    /// token in the charset with its end ahead and within a day, and for
+    /// the project's id on record of `TEHAS_HOME`. A token that fails one
+    /// of them is dropped. `Err` says how the ask missed: a socket that
+    /// took no connection is no host reached, and a store that could not
+    /// answer the id on record refused nothing; neither writes a refusal
+    /// minute.
+    fn ask(
+        &self,
+        sock: &Path,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        read_only: bool,
+    ) -> Result<(String, i64), (AskMiss, String)> {
+        let repo = lookup("TEHAS_REPO").unwrap_or_default();
+        let scope = Narrowing::of(&repo, tehas_ports::Scope::Session, read_only)
+            .as_ref()
+            .and_then(port_scope)
+            .ok_or_else(|| {
                 (
-                    name,
-                    Item::List(
-                        addresses
-                            .into_iter()
-                            .map(|a| Item::Text(a.to_string()))
-                            .collect(),
-                    ),
+                    AskMiss::Refused,
+                    format!("TEHAS_REPO ({repo}) is not <owner>/<name>"),
                 )
-            })
-            .collect();
-        if !resolved.is_empty() {
-            frame.push(("resolved".to_string(), Item::Map(resolved)));
-        }
-        let end = conn
-            .call(Port::Mint, "cycle", frame, None, None, &mut |_| None)
-            .map_err(|outcome| (true, outcome.line().to_string()))?;
-        match end {
-            End::Answer(item) if matches!(item, Item::Map(_)) => {
-                let token = item
-                    .get("token")
-                    .and_then(Item::text)
-                    .filter(|token| is_token(token))
-                    .ok_or((true, "its answer held no token".to_string()))?;
-                let until = item
-                    .get("until")
-                    .and_then(Item::int)
-                    .ok_or((true, "its answer held no expiry ahead".to_string()))?;
-                let now = (self.now)();
-                if until <= now {
-                    return Err((true, "its answer held no expiry ahead".to_string()));
+            })?;
+        let keys: std::sync::Arc<dyn Lender> = self.keys.clone();
+        let mut port =
+            tehas_adapter_api::credential::AdapterCredentials::new(sock, Socket::Cycle, keys, None);
+        let minted = match tehas_ports::Credentials::mint(&mut port, scope) {
+            Ok(minted) => minted,
+            Err(why) => {
+                if let Some(down) = port.unconnected() {
+                    return Err((AskMiss::Unreached, down.to_string()));
                 }
-                // Only an expiry no kept reader could ever read back is
-                // no answer: GitHub sets its expiry at its own clock
-                // plus one hour, so a factory clock some minutes behind
-                // sees a little more than an hour left and is kept
-                // whole. A day ahead of this clock bounds any real
-                // drift; further than that is unreadable.
-                if !now
-                    .checked_add(MAX_ANSWER_AHEAD)
-                    .is_some_and(|cap| until <= cap)
-                {
-                    return Err((
-                        true,
-                        "its answer held an expiry no reader could keep".to_string(),
-                    ));
-                }
-                Ok((token.to_string(), until))
+                return Err((
+                    AskMiss::Refused,
+                    port.cause()
+                        .map(host_cause)
+                        .unwrap_or_else(|| why.line().to_string()),
+                ));
             }
-            End::Answer(_) => Err((true, "its answer was no token".to_string())),
-            End::Outcome(outcome, cause) => Err((
-                true,
-                cause
-                    .as_deref()
-                    .map(host_cause)
-                    .unwrap_or_else(|| outcome.line().to_string()),
-            )),
+        };
+        // No word of the answer is said: a host's own text reaches no
+        // line, as its cause does not.
+        if minted.scope != scope {
+            return Err((
+                AskMiss::Refused,
+                "its answer was a token of another scope".to_string(),
+            ));
         }
+        if !minted.project.as_str().eq_ignore_ascii_case(&repo) {
+            return Err((
+                AskMiss::Refused,
+                format!("its answer was a token for another repository than {repo}"),
+            ));
+        }
+        let token = minted.token.secret.expose();
+        if !is_token(token) {
+            return Err((AskMiss::Refused, "its answer held no token".to_string()));
+        }
+        let until = minted.token.until.secs();
+        let now = (self.now)();
+        if until <= now {
+            return Err((
+                AskMiss::Refused,
+                "its answer held no expiry ahead".to_string(),
+            ));
+        }
+        // Only an expiry no kept reader could ever read back is no
+        // answer: GitHub sets its expiry at its own clock plus one hour,
+        // so a factory clock some minutes behind sees a little more than
+        // an hour left and is kept whole. A day ahead of this clock
+        // bounds any real drift; further than that is unreadable.
+        if !now
+            .checked_add(MAX_ANSWER_AHEAD)
+            .is_some_and(|cap| until <= cap)
+        {
+            return Err((
+                AskMiss::Refused,
+                "its answer held an expiry no reader could keep".to_string(),
+            ));
+        }
+        // The project's id is held at each mint, as on the direct road:
+        // its own line says why where it is not the id on record. A store
+        // that could not answer the record said its own line: that is no
+        // answer for another project, and it holds no mint off.
+        let home = PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default());
+        match held_by_the_record(&home, minted.id.as_str()) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err((
+                    AskMiss::Refused,
+                    "its answer was not held to the project's id on record".to_string(),
+                ));
+            }
+            Err(_) => {
+                return Err((
+                    AskMiss::Store,
+                    "the project's id on record could not be read: its answer is kept nowhere"
+                        .to_string(),
+                ));
+            }
+        }
+        Ok((token.to_string(), until))
     }
 }
 
@@ -2222,28 +2346,6 @@ const UNKNOWN_CAUSE: &str = "the upstream refused the mint";
 /// file, an environment or a printed line.
 fn is_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
-}
-
-/// The frame's scope: the cycle's own word, the one the stamp gives the
-/// cycle's socket too. The host reads it nowhere in the mint: its answer
-/// comes from the cycle's table either way, and the word keeps the frame
-/// saying what it asks.
-fn scope_item() -> Item {
-    Item::Text(
-        tehas_adapter_api::words::scope_word(tehas_ports::Scope::Cycle)
-            .expect("the cycle names its word")
-            .to_string(),
-    )
-}
-
-/// The request id of the mint frame: 16 bytes of the system's random
-/// source. A factory-class request that names no id is held unformed.
-fn request_id() -> Result<Vec<u8>, String> {
-    let mut id = [0u8; 16];
-    fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut id))
-        .map_err(|_| "no request id could be read".to_string())?;
-    Ok(id.to_vec())
 }
 
 fn say(line: &str) {
@@ -5896,11 +5998,16 @@ mod tests {
         asked: std::sync::Arc<std::sync::Mutex<Vec<tehas_ports::Scope>>>,
         untaken: Option<Untaken>,
         grants: Option<Vec<(String, String)>>,
+        apps: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl HostPort for PortOfLaw {
         fn untaken(&self) -> Option<Untaken> {
             self.untaken
+        }
+
+        fn unconnected(&self) -> Option<String> {
+            None
         }
     }
 
@@ -5912,6 +6019,7 @@ mod tests {
 
     impl tehas_ports::Credentials for PortOfLaw {
         fn app(&mut self) -> tehas_ports::Got<tehas_ports::AppFacts> {
+            self.apps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let grants = self.grants.clone().ok_or(Outcome::Forbidden)?;
             let account = tehas_ports::Account::new(
                 tehas_ports::Realm::CodeHost,
@@ -5943,11 +6051,19 @@ mod tests {
     }
 
     /// The law's port stands while this is held, and goes with it.
-    struct PortHeld(std::sync::Arc<std::sync::Mutex<Vec<tehas_ports::Scope>>>);
+    struct PortHeld(
+        std::sync::Arc<std::sync::Mutex<Vec<tehas_ports::Scope>>>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    );
 
     impl PortHeld {
         fn asked(&self) -> Vec<tehas_ports::Scope> {
             self.0.lock().unwrap().clone()
+        }
+
+        /// How many `app` calls the port was asked.
+        fn apps(&self) -> usize {
+            self.1.load(std::sync::atomic::Ordering::Relaxed)
         }
     }
 
@@ -5969,7 +6085,9 @@ mod tests {
         grants: Option<Vec<(String, String)>>,
     ) -> PortHeld {
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let apps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = asked.clone();
+        let counted = apps.clone();
         let _ = take_told();
         set_law_port(move || {
             Box::new(PortOfLaw {
@@ -5977,9 +6095,10 @@ mod tests {
                 asked: seen.clone(),
                 untaken,
                 grants: grants.clone(),
+                apps: counted.clone(),
             })
         });
-        PortHeld(asked)
+        PortHeld(asked, apps)
     }
 
     /// A token of the port: `scope` on `project`, whose id is `id`, good
@@ -6243,6 +6362,311 @@ mod tests {
         );
         assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App minted nothing");
         assert!(!tokens.join("token").exists(), "nothing is kept");
+    }
+
+    /// Only a refusal that can mean a missing write asks the App's
+    /// permissions after a failed mint of the host's own token: a time
+    /// out, an unreachable site, a spent budget or a key the site will
+    /// not take ends with the host's own line, and asks nothing more
+    /// (tehas-app/tehas-factory#5638).
+    #[test]
+    fn only_a_refusal_asks_which_write_the_app_lacks() {
+        let (d, f, app, _store) = pin_world("port-writes-asked", &store_answer("\"222\""));
+        let grants = [("contents", "write"), ("issues", "read")]
+            .map(|(n, l)| (n.to_string(), l.to_string()))
+            .to_vec();
+        let not_a_refusal = [
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            },
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            Outcome::SignedOut,
+            Outcome::Spent {
+                pool: tehas_ports::Pool::Calls,
+                until: tehas_ports::At::new(time::now() + 60),
+            },
+        ];
+        for (n, why) in not_a_refusal.into_iter().enumerate() {
+            let port = port_of_law(Err(why.clone()), None, Some(grants.clone()));
+            let tokens = d.join(format!("tokens-{n}"));
+            let got = against(&f, || {
+                token(&app, &tokens, d.path(), &writer(), None, d.path())
+            });
+            assert_eq!(got, Err(1), "case {n}");
+            assert_eq!(port.apps(), 0, "case {n}: the App's permissions were asked");
+            assert_eq!(
+                take_told(),
+                vec![format!(
+                    "tehas: the adapter host gave no token on acme/widget: {}",
+                    why.line()
+                )],
+                "case {n}"
+            );
+        }
+        for (n, why) in [
+            Outcome::Forbidden,
+            Outcome::Refused(tehas_ports::Refusal::ReadOnly),
+            Outcome::Unread(Unread::Inconsistent),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let port = port_of_law(Err(why), None, Some(grants.clone()));
+            let tokens = d.join(format!("tokens-refused-{n}"));
+            let got = against(&f, || {
+                token(&app, &tokens, d.path(), &writer(), None, d.path())
+            });
+            assert_eq!(got, Err(1), "refusal {n}");
+            assert_eq!(
+                port.apps(),
+                1,
+                "refusal {n}: the permissions are asked once"
+            );
+            assert_eq!(
+                take_told(),
+                vec!["tehas: the App may not write issues, pull_requests on acme/widget: the adapter host mints the host's token only for an App with contents, issues and pull_requests write".to_string()],
+                "refusal {n}"
+            );
+        }
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App minted nothing");
+    }
+
+    /// A token the App minted in this process with the host's bare ask,
+    /// because no adapter host took the call, is named at each hand-out
+    /// for as long as it is kept; a token of the port that replaces it
+    /// takes the mark down, and is handed out without the line
+    /// (tehas-app/tehas-factory#5638).
+    #[test]
+    fn a_wide_token_kept_after_a_fallback_is_named_at_each_hand_out() {
+        let (d, f, app, _store) = pin_world("port-wide", &store_answer("\"222\""));
+        let tokens = d.join("tokens");
+        {
+            let _port = port_of_law(
+                Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                }),
+                Some(Untaken::NoConnection),
+                None,
+            );
+            let got = against(&f, || {
+                token(&app, &tokens, d.path(), &writer(), None, d.path())
+            });
+            assert_eq!(got, Ok("ghs_new".to_string()), "the App's");
+            assert!(tokens.join(WIDE_MARK).exists(), "the wide token is marked");
+            let _ = take_told();
+            for n in 0..2 {
+                let got = against(&f, || {
+                    token(&app, &tokens, d.path(), &writer(), None, d.path())
+                });
+                assert_eq!(got, Ok("ghs_new".to_string()), "hand-out {n}: the kept one");
+                assert_eq!(take_told(), vec![WIDE_LINE.to_string()], "hand-out {n}");
+            }
+        }
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted once");
+        // A narrowed ask of the fallback is no wide token: no mark.
+        let session = Narrowing::of("acme/widget", tehas_ports::Scope::Session, false).unwrap();
+        let narrow = d.join("tokens-narrow");
+        {
+            let _port = port_of_law(
+                Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                }),
+                Some(Untaken::NoConnection),
+                None,
+            );
+            let got = against(&f, || {
+                token(&app, &narrow, d.path(), &session, None, d.path())
+            });
+            assert!(got.is_ok(), "{got:?}");
+            assert!(
+                !narrow.join(WIDE_MARK).exists(),
+                "a narrowed token is not wide"
+            );
+        }
+        // The port's token replaces the wide one once it ends, and the
+        // mark comes down with it.
+        fs::write(tokens.join("token.expires"), (time::now() + 60).to_string()).unwrap();
+        let _port = port_answers(port_token(
+            "ghs_port",
+            tehas_ports::Scope::Full,
+            "acme/widget",
+            "222",
+        ));
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &writer(), None, d.path())
+        });
+        assert_eq!(got, Ok("ghs_port".to_string()));
+        assert!(!tokens.join(WIDE_MARK).exists(), "the mark came down");
+        let _ = take_told();
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &writer(), None, d.path())
+        });
+        assert_eq!(got, Ok("ghs_port".to_string()));
+        assert!(
+            take_told().is_empty(),
+            "the port's token is handed out unnamed"
+        );
+    }
+
+    /// The host's credential desk as the composed law answers it: every
+    /// mint answers the host's own token for `acme/widget` with the id
+    /// on record, and the App's facts are never asked.
+    struct ServedDesk;
+
+    impl tehas_adapter_api::credential::CredentialHost for ServedDesk {
+        fn credential(
+            &self,
+            _: Socket,
+            method: tehas_adapter_api::credential::Method,
+            args: &tehas_adapter_api::credential::Args,
+            _: Option<&str>,
+            _: Option<tehas_ports::At>,
+            _: &tehas_adapter_api::lend::Desk,
+        ) -> tehas_ports::Got<tehas_adapter_api::frame::Item> {
+            if method != tehas_adapter_api::credential::Method::Mint {
+                return Err(Outcome::Forbidden);
+            }
+            let minted = port_token(
+                "ghs_served",
+                args.scope.unwrap_or(tehas_ports::Scope::Unknown),
+                "acme/widget",
+                "222",
+            )?;
+            tehas_adapter_api::credential::end_mint(&minted)
+                .ok_or(Outcome::Unread(Unread::Inconsistent))
+        }
+    }
+
+    /// The lender of the composed law: the direct road lends no token on
+    /// a credential call.
+    struct Lends;
+
+    impl tehas_adapter_api::site::Lender for Lends {
+        fn lend(&self) -> Option<tehas_ports::Token> {
+            None
+        }
+    }
+
+    /// A socket directory short enough for every socket's path, made
+    /// 0700 as the bind asks, taken away when the law ends.
+    struct ShortSocks(PathBuf);
+
+    impl ShortSocks {
+        fn new(name: &str) -> ShortSocks {
+            let path = env::temp_dir().join(format!("mc-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir(&path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            ShortSocks(path)
+        }
+    }
+
+    impl Drop for ShortSocks {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The token command over the real credential client and the host's
+    /// own answering of its socket (`serve::answer_credentials`): the
+    /// mint the desk answers is held and kept, a socket nothing listens
+    /// on leaves the mint to the App in this process with its line, and
+    /// a socket that stands and refuses this user ends the command with
+    /// the socket's own words and mints nothing in this process
+    /// (tehas-app/tehas-factory#5638).
+    #[test]
+    fn the_real_credential_client_mints_through_the_served_socket() {
+        let (d, f, app, _store) = pin_world("port-served", &store_answer("\"222\""));
+        let socks = ShortSocks::new("served");
+        for (socket, listener) in tehas_adapter_api::sockets::bind(&socks.0)
+            .expect("the sockets bind")
+            .into_bound()
+        {
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let world = tehas_ports::fake::World::same_item();
+                    let site = tehas_ports::fake::FakeSite::new(&world);
+                    let desk = tehas_adapter_api::lend::Desk::new(Duration::from_secs(540));
+                    tehas_adapter_api::serve::answer_credentials(
+                        stream,
+                        socket,
+                        &site,
+                        &desk,
+                        None,
+                        Some(&ServedDesk),
+                    );
+                }
+            });
+        }
+        let open = |dir: PathBuf| {
+            let holder: std::sync::Arc<dyn tehas_ports::CredentialHolder> =
+                std::sync::Arc::new(App {
+                    id: app.id.clone(),
+                    key: app.key.clone(),
+                });
+            move || -> Box<dyn HostPort> {
+                Box::new(tehas_adapter_api::credential::AdapterCredentials::new(
+                    &dir,
+                    Socket::Cycle,
+                    std::sync::Arc::new(Lends),
+                    Some(holder.clone()),
+                ))
+            }
+        };
+        let _ = take_told();
+        set_law_port(open(socks.0.clone()));
+        let tokens = d.join("tokens");
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &writer(), None, d.path())
+        });
+        clear_law_port();
+        assert_eq!(got, Ok("ghs_served".to_string()), "the desk's token");
+        assert!(take_told().is_empty(), "no fallback line");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App minted nothing");
+        // Nothing listens: no socket stands in this directory.
+        let empty = ShortSocks::new("empty");
+        set_law_port(open(empty.0.clone()));
+        let tokens = d.join("tokens-unreached");
+        let got = against(&f, || {
+            token(&app, &tokens, d.path(), &writer(), None, d.path())
+        });
+        clear_law_port();
+        assert_eq!(got, Ok("ghs_new".to_string()), "the App's, in this process");
+        assert_eq!(
+            take_told(),
+            vec!["tehas: no adapter host took the call on its socket, so the App mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
+        );
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted once");
+        // A socket that stands and refuses this user: a root that opens
+        // any socket cannot see this case, so it is read only where the
+        // refusal holds.
+        let cycle = socks.0.join(Socket::Cycle.name());
+        fs::set_permissions(&cycle, fs::Permissions::from_mode(0o000)).unwrap();
+        if std::os::unix::net::UnixStream::connect(&cycle).is_err() {
+            set_law_port(open(socks.0.clone()));
+            let tokens = d.join("tokens-refused");
+            let got = against(&f, || {
+                token(&app, &tokens, d.path(), &writer(), None, d.path())
+            });
+            clear_law_port();
+            assert_eq!(got, Err(1), "the socket's refusal stands");
+            let told = take_told();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(
+                told[0].starts_with("tehas: the adapter host does not answer ")
+                    && told[0].ends_with(": no token on acme/widget"),
+                "{told:?}"
+            );
+            assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted nothing more");
+            assert!(!tokens.join("token").exists(), "nothing is kept");
+        }
     }
 
     /// A port token whose end has passed, or lies more than a day ahead,

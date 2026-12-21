@@ -3140,7 +3140,8 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
            fi; sleep 0.02; i=$((i+1)); \
          done ) </dev/null >/dev/null 2>&1 &\n\
          {{ '{}' dev main --disposable --login alice; \
-            echo $? >\"$T/calls/dev.rc\"; }} \
+            echo $? >\"$T/calls/dev.rc.w\"; \
+            mv \"$T/calls/dev.rc.w\" \"$T/calls/dev.rc\"; }} \
             </dev/null >\"$T/calls/dev.out\" 2>&1 &\n\
          n=0; while [ $n -lt 7500 ]; do \
            grep -qs -- '/run/tehas/adapter' \"$T\"/calls/docker.args.* && \
@@ -3170,9 +3171,11 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
     );
     assert!(d.handed("alice").join("token.expires").is_file());
     // Let the container go: the session ends and the end takes the token.
+    // Its status comes by a rename, so the file stands only once it holds
+    // the status, and the wait is as long as the start's.
     write(d.t().join("fx/letgo"), "go\n");
     let mut ended = false;
-    for _ in 0..300 {
+    for _ in 0..7500 {
         if d.t().join("calls/dev.rc").is_file() {
             ended = true;
             break;

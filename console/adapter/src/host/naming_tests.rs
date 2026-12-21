@@ -23,6 +23,7 @@
 use std::fs;
 
 use tehas_adapter_api::lend::Desk;
+use tehas_adapter_api::record::LIVE_CALLS;
 use tehas_ports::{self as p, Site};
 
 use super::sent_tests::common::{component, component_built_before, full, temp, Kind, C};
@@ -182,5 +183,62 @@ fn a_named_project_answers_the_remote_as_before() {
         remote_of(component(Kind::Remote(GOOD)), Some(REPO)),
         Ok(GOOD.to_string()),
         "a remote of the named project answers as before"
+    );
+}
+
+// The record of served calls holds a line for the naming too: it goes
+// over no socket, so the host writes it at mount.
+
+/// The record's text after one mount of `bytes` for `repository`, with
+/// the record on or off: None where no file was made.
+fn recorded(bytes: Vec<u8>, repository: Option<&str>, on: bool) -> Option<String> {
+    let dir = temp();
+    let wasm = dir.0.join("adapter.wasm");
+    fs::write(&wasm, bytes).expect("the component is written");
+    let file = dir.0.join("calls.tsv");
+    if on {
+        std::env::set_var(LIVE_CALLS, &file);
+    } else {
+        std::env::remove_var(LIVE_CALLS);
+    }
+    let rt = Runtime::open_plain(&wasm, "i", &[], repository).expect("the engine starts");
+    let _adapter = instance(&rt, &Desk::new(limits().renew), None).expect("the instance opens");
+    std::env::remove_var(LIVE_CALLS);
+    fs::read_to_string(&file).ok()
+}
+
+/// A mount that names the repository writes one line: port `site`,
+/// method `configure-instance`, caller `mount`, outcome `ok`, no request.
+#[test]
+fn the_naming_at_mount_writes_one_line_of_the_record() {
+    let text = recorded(component(Kind::Names), Some(REPO), true).expect("the record was made");
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(lines.len(), 1, "one line: {text:?}");
+    assert_eq!(
+        lines[0][1..],
+        ["site", "configure-instance", "mount", "ok", "0"],
+        "{text:?}"
+    );
+    assert!(lines[0][0].parse::<i64>().is_ok_and(|t| t > 0), "{text:?}");
+}
+
+/// With the record off a mount writes nothing: no file is made.
+#[test]
+fn the_naming_with_the_record_off_writes_nothing() {
+    assert_eq!(recorded(component(Kind::Names), Some(REPO), false), None);
+}
+
+/// A setting that names no repository names nothing, so no line.
+#[test]
+fn a_mount_that_names_no_repository_writes_no_line() {
+    assert_eq!(recorded(component(Kind::Names), None, true), None);
+}
+
+/// A copy built before the naming hears nothing, so no line.
+#[test]
+fn a_copy_built_before_the_naming_writes_no_line() {
+    assert_eq!(
+        recorded(component_built_before(Kind::Freed), Some(REPO), true),
+        None
     );
 }

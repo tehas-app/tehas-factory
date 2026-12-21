@@ -56,18 +56,21 @@
 //! when no token could be minted through the upstream, 78 as above or
 //! TEHAS_HOME unset or the file cannot be read or written.
 
-use crate::forge::CALL_BOUND;
 use crate::update::findings::{not_ours, Me};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tehas_adapter_api::site::Lender;
 use tehas_core::accounts::{self, account, folded, key};
 use tehas_core::settings::rules::is_login;
 use tehas_ports::{Actor, Caller, Identity, Login, Outcome, RepoName, Scope, Site};
 
 const USAGE: &str = "usage: console ids record [--accept-id <login>]...";
+
+/// The bound of one call of gh on the road with no adapter program.
+const CALL_BOUND: Duration = Duration::from_secs(30);
 
 /// What GitHub said of a login.
 #[derive(Debug, PartialEq)]

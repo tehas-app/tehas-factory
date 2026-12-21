@@ -348,7 +348,7 @@ pub fn main(
     if asked.clear {
         return clear(&here, &asked);
     }
-    let (repo, mut tickets) = match read_site(tehas_ops::forge::repo(), open) {
+    let (repo, mut tickets) = match read_site(tehas_core::settings::repo(), open) {
         Ok(site) => site,
         Err((rc, why)) => {
             eprintln!("tehas start: {why}; nothing was recorded");

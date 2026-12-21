@@ -21,7 +21,7 @@ pub const GRACE: Duration = Duration::from_secs(10);
 
 /// The bound of a cycle's calls of the site that name none of their own: long
 /// past any answer, so a call that hangs ends.
-pub const GH_BOUND: Duration = Duration::from_secs(120);
+pub const SITE_BOUND: Duration = Duration::from_secs(120);
 
 /// The most calls of one `store batch`. The store refuses a request of more
 /// calls with 64, and the poll asks in runs of this size.

@@ -51,8 +51,6 @@ fn poll_on(served: &Served, repo: &str, seed: impl FnOnce(&World)) -> (World, Ru
 fn world_on(dir: &std::path::Path, repo: &str, seed: impl FnOnce(&World)) -> World {
     let w = World::new("adapter-reads");
     seed(&w);
-    // No stub gh: the denied one is the first on the PATH.
-    std::fs::remove_file(w.t().join("bin/gh")).unwrap();
     w.home_file("libexec/tehas-adapter", "");
     let token = w.home.join("bin/tehasbot");
     std::fs::create_dir_all(token.parent().unwrap()).unwrap();
@@ -66,7 +64,6 @@ fn world_on(dir: &std::path::Path, repo: &str, seed: impl FnOnce(&World)) -> Wor
         &dir.to_string_lossy(),
     );
     w.env(tehas_core::features::TEST_VAR, "adapter");
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     // The checkout is a clone of the setting, whatever the site names.
     let origin = format!("https://example.test/{repo}.git");
     let config = w.checkout().join(".git/config");

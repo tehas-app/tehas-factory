@@ -562,6 +562,7 @@ impl Remote {
         r.write("up/.tehas/riphub-count.max", "0\n");
         r.write("up/.tehas/riphub-red.list", "# nothing red\n");
         r.write("up/console/Cargo.toml", WORKSPACE_OK);
+        r.write("up/scripts/riphub-count.py", COUNTER_TEXT);
         r.commit("the plugin lists");
         r.changelog("## Unreleased\n\n### Adopter action\n\nNone.\n");
         r.git(&["-C", "up", "tag", "v0.1.0"]);
@@ -582,6 +583,15 @@ impl Remote {
             "bin/gh",
             &format!(
                 "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+            ),
+        );
+        // The python3 the counter of the head runs under: it keeps what it
+        // was given and holds the head, unless a case writes what it says
+        // and how it ends.
+        r.exe(
+            "bin/python3",
+            &format!(
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/python3\"\ncat >\"{d}/count_stdin\"\n[ ! -f \"{d}/count_says\" ] || cat \"{d}/count_says\"\nexit \"$(cat \"{d}/count_rc\" 2>/dev/null || echo 0)\"\n"
             ),
         );
         r
@@ -2417,7 +2427,11 @@ fn a_view_that_names_no_project_still_refuses_with_78() {
 
 // --- The tag gate of the RipHub plan (measures 1 to 6) ----------------------
 
-use super::riphub::{built_in_held, ledger_gap, proof_fault, red_list_refusal, workspace_members};
+use super::riphub::{
+    built_in_held, count_whys, ledger_gap, measure_whys, proof_fault, red_list_refusal,
+    workspace_members, COUNTER,
+};
+use tehas_core::call::Ran;
 
 /// A proof the gate holds: the digest is 64 lowercase hex characters and
 /// the day sits far in the past.
@@ -2427,13 +2441,16 @@ const INDUSTRY_OK: &str = "method\tfirst_served_day\nsite.configure-instance\t20
 const WORKSPACE_OK: &str = "[workspace]\nmembers = [\"core\", \"xtask\"]\n";
 /// The same workspace while measure 1 is unmet.
 const WORKSPACE_HELD: &str = "[workspace]\nmembers = [\"core\", \"github\", \"xtask\"]\n";
-const GATE_FILES: [&str; 6] = [
+/// The head's counter in a fixture: the stub python3 of `bin/` runs it.
+const COUNTER_TEXT: &str = "# the counter of the head\n";
+const GATE_FILES: [&str; 7] = [
     ".tehas/riphub-neutral.proof",
     ".tehas/riphub-live-ledger.tsv",
     ".tehas/riphub-live-ledger-industry.tsv",
     ".tehas/riphub-count.max",
     ".tehas/riphub-red.list",
     "console/Cargo.toml",
+    "scripts/riphub-count.py",
 ];
 
 #[test]
@@ -2540,6 +2557,152 @@ fn a_release_candidate_is_refused_while_the_red_list_holds_a_row() {
     assert_eq!(status, 1, "{heard}");
     says(&heard, "console/dispatch dispatch_checkout");
     assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_release_candidate_is_refused_with_each_line_of_the_heads_counter() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "count_says",
+        "package console/core counts 3 at the head and has no row\npackage docs counts 1 at the head and has no row\n",
+    );
+    r.write("count_rc", "1\n");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "    package console/core counts 3 at the head and has no row\n",
+    );
+    says(
+        &heard,
+        "    package docs counts 1 at the head and has no row\n",
+    );
+    let head = r.git(&["-C", "origin.git", "rev-parse", "main"]);
+    let work = r.at("work").display().to_string();
+    assert_eq!(
+        r.calls("python3"),
+        format!("-I - --repo {work} --commit {} --gate\n", head.trim())
+    );
+    assert_eq!(
+        fs::read_to_string(r.at("count_stdin")).unwrap(),
+        COUNTER_TEXT
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_release_candidate_is_refused_without_the_counter_at_the_head() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file("scripts/riphub-count.py");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "the head has no scripts/riphub-count.py");
+    assert_eq!(r.calls("python3"), "");
+}
+
+#[test]
+fn a_beta_does_not_run_the_heads_counter() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("count_says", "a refusal a beta never hears\n");
+    r.write("count_rc", "1\n");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta"]);
+    assert_eq!(status, 0, "{heard}");
+    assert_eq!(r.calls("python3"), "");
+}
+
+/// The blobs of a head that holds every measure, the counter's among them.
+fn head_held(path: &str) -> Option<Vec<u8>> {
+    let text = match path {
+        ".tehas/riphub-neutral.proof" => PROOF_OK,
+        ".tehas/riphub-live-ledger.tsv" => LEDGER_OK,
+        ".tehas/riphub-live-ledger-industry.tsv" => INDUSTRY_OK,
+        "console/Cargo.toml" => WORKSPACE_OK,
+        "scripts/riphub-count.py" => COUNTER_TEXT,
+        _ => return None,
+    };
+    Some(text.as_bytes().to_vec())
+}
+
+fn ran(status: Option<i32>, out: &str, err: &str) -> Ran {
+    Ran {
+        status,
+        out: out.to_string(),
+        err: err.to_string(),
+        truncated: false,
+        unread: false,
+    }
+}
+
+#[test]
+fn the_counters_refusals_reach_the_whys_of_an_rc_and_a_final_only() {
+    let said = "package console/core counts 3 at the head and has no row\n.tehas/riphub-count.max differs\n";
+    for pre in [Some(Pre::Rc), None] {
+        let given = std::cell::RefCell::new(None);
+        let whys = measure_whys(
+            head_held,
+            |script| {
+                *given.borrow_mut() = Some(script.to_string());
+                ran(Some(1), said, "")
+            },
+            "2026-12-21",
+            pre,
+        );
+        assert_eq!(
+            whys,
+            [
+                "package console/core counts 3 at the head and has no row",
+                ".tehas/riphub-count.max differs"
+            ],
+            "{pre:?}"
+        );
+        assert_eq!(given.into_inner().as_deref(), Some(COUNTER_TEXT));
+        let held = measure_whys(head_held, |_| ran(Some(0), "", ""), "2026-12-21", pre);
+        assert!(held.is_empty(), "{held:?}");
+    }
+    for pre in [Some(Pre::Alpha), Some(Pre::Beta)] {
+        let whys = measure_whys(
+            head_held,
+            |_| panic!("an alpha and a beta do not run the counter"),
+            "2026-12-21",
+            pre,
+        );
+        assert!(whys.is_empty(), "{pre:?}: {whys:?}");
+    }
+}
+
+#[test]
+fn a_counter_that_cannot_measure_is_one_refusal_that_says_so() {
+    let one = |r: Ran| count_whys(Some(COUNTER_TEXT.to_string()), move |_| r);
+    let whys = one(ran(None, "", "python3 could not be run"));
+    assert_eq!(whys.len(), 1);
+    says(
+        &whys[0],
+        "could not run scripts/riphub-count.py of the head under python3: python3 could not be run",
+    );
+    for (n, err) in [
+        (2, "riphub-count: no commit abc in /w\n"),
+        (64, "usage: x\nriphub-count: --gate takes no --json\n"),
+    ] {
+        let whys = one(ran(Some(n), "half a line\n", err));
+        assert_eq!(whys.len(), 1, "{whys:?}");
+        says(&whys[0], &format!("could not measure the head (exit {n})"));
+        says(&whys[0], err.lines().next().unwrap());
+    }
+    assert_eq!(
+        one(ran(Some(1), "\n", "")),
+        ["scripts/riphub-count.py of the head could not measure the head (exit 1): it said nothing"]
+    );
+    let cut = Ran {
+        unread: true,
+        ..ran(Some(0), "", "")
+    };
+    says(&one(cut)[0], "could not read the answer");
+    let whys = count_whys(None, |_| panic!("no counter, no run"));
+    assert_eq!(whys.len(), 1);
+    says(&whys[0], &format!("the head has no {COUNTER}"));
 }
 
 #[test]

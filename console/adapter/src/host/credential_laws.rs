@@ -784,11 +784,12 @@ fn the_older_gateway_is_refused_by_name_and_records_its_cause() {
     );
 }
 
-/// The desk asks the gateway for the read scope, and for the files one
-/// on the settings row's host alone: every further scope and none at
-/// all are refused before a socket opens, on either row, and files is
-/// where the row is not the settings row's. No token of one scope goes
-/// under the name of another (tehas-app/tehas-factory#5589).
+/// The desk asks the gateway for the read scope and the session's, and
+/// for the files one on the settings row's host alone: every further
+/// scope and none at all are refused before a socket opens, on either
+/// row, and files is where the row is not the settings row's. No token
+/// of one scope goes under the name of another
+/// (tehas-app/tehas-factory#5589, tehas-app/tehas-factory#5638).
 #[test]
 fn the_upstream_mint_refuses_every_scope_the_row_may_not_ask() {
     for settings_row in [false, true] {
@@ -798,7 +799,6 @@ fn the_upstream_mint_refuses_every_scope_the_row_may_not_ask() {
             Some(Scope::Full),
             Some(Scope::Cycle),
             Some(Scope::CycleMerge),
-            Some(Scope::Session),
             Some(Scope::Agent),
             Some(Scope::Unknown),
             None,
@@ -814,7 +814,7 @@ fn the_upstream_mint_refuses_every_scope_the_row_may_not_ask() {
         let line =
             "mint: refused here, the upstream was not asked: this host asks no token of that scope";
         let told = told(&up);
-        assert_eq!(told.len(), 8, "{told:?}");
+        assert_eq!(told.len(), 7, "{told:?}");
         assert!(told.iter().all(|l| l == line), "{told:?}");
     }
 }
@@ -855,6 +855,39 @@ fn the_settings_row_mints_the_files_reads_of_its_own_repository() {
             "an answer of {what} mints nothing"
         );
         assert_eq!(told(&up), ["mint: mint failed"]);
+    }
+}
+
+/// The factory's cycle and session tokens are asked of the desk on an
+/// upstream row: the session scope asks the gateway the session word,
+/// the cycle's writable table, and the end names the project the answer
+/// named with its id, as the read scope's does. A session mint takes no
+/// `for` at all: one that names a project is refused as invalid before
+/// anything is dialed (tehas-app/tehas-factory#5638).
+#[test]
+fn the_upstream_row_mints_the_session_scope_with_its_project_and_id() {
+    let session = mint_body().replace("\"read\"", "\"session\"");
+    let act = Act::Answer(answer_bytes(200, &[], session.as_bytes()));
+    for settings_row in [false, true] {
+        let up = upstream_rig(vec![act.clone()], RIG_REPO, settings_row);
+        let got = mint_call(&up, Some(Scope::Session), None).expect("the session is minted");
+        let minted = cred::of_mint(&got).expect("the caller reads the mint back");
+        assert_eq!(minted.scope, Scope::Session);
+        assert_eq!(minted.project.as_str(), RIG_REPO);
+        assert_eq!(minted.id.as_str(), MINTED_ID);
+        assert_eq!(minted.token.secret.expose(), MINTED);
+        let saw = String::from_utf8_lossy(&up.fake.plain()).into_owned();
+        assert_eq!(
+            saw.matches("POST /v2/mint/session HTTP/1.1\r\n").count(),
+            1,
+            "{saw}"
+        );
+        let up = upstream_rig(vec![], RIG_REPO, settings_row);
+        assert_eq!(
+            mint_call(&up, Some(Scope::Session), Some(RIG_REPO)),
+            Err(Outcome::Refused(Refusal::Invalid)),
+        );
+        assert_eq!(up.fake.accepts(), 0, "the refused ask never dialed");
     }
 }
 
