@@ -541,7 +541,7 @@ exec "$T/console-bin" "$@""#,
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(containers(&w), 0);
     has(&r.out, "tehas work: the issue could not be read for its text: no answer within 1s, not starting a cycle");
-    lacks(&r.out, "GitHub refused the read");
+    lacks(&r.out, "refused the read");
     let held = fs::read_to_string(w.path("calls/console-held")).unwrap_or_default();
     has(&held, "tehasbot adapter-token");
 }
@@ -576,7 +576,7 @@ fn with_nothing_given_names_that_answer_past_the_wait_still_ask_the_site_and_end
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(containers(&w), 0);
     has(&r.out, "tehas work: the issue could not be read for its text: no answer within 1s, not starting a cycle");
-    lacks(&r.out, "GitHub refused the read");
+    lacks(&r.out, "refused the read");
 }
 
 #[test]

@@ -220,7 +220,7 @@ pub struct Text {
 /// pull request's number is no blueprint: the ports are asked what the number
 /// is, so a pull request is said as one and a number that names nothing as a
 /// refused read. A failed read's outcome, in the ports' words, is kept beside
-/// the cycle's log. Past that number, only a refusal is said as GitHub's.
+/// the cycle's log. Past that number, only a refusal is said as one.
 fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
     let words = UNREAD;
     let refused = refused();
@@ -265,7 +265,7 @@ fn read(home: &Path, t: &Text, handles: HandlesOf) -> Result<Blueprint, String> 
 }
 
 /// Why the handles of the read could not be made, by the cause `e` names:
-/// nothing was read, and GitHub is named only where it refused.
+/// nothing was read, and a refusal is said only where the site refused.
 fn unmade(t: &Text, e: &Outcome) -> String {
     match e {
         Outcome::Unavailable {
@@ -637,7 +637,7 @@ mod tests {
     }
 
     /// Handles the wait ran out on, nothing sent, are said as the timeout
-    /// they are, never as a refusal of GitHub's, and the outcome is kept.
+    /// they are, never as a refusal, and the outcome is kept.
     #[test]
     fn handles_the_wait_ran_out_on_are_said_as_the_timeout() {
         let h = home("handles-late");
@@ -654,20 +654,18 @@ mod tests {
     }
 
     /// Handles that could not be made name the cause: an adapter host out
-    /// of reach is said as that, and only a refusal as GitHub's.
+    /// of reach is said as that, and only a refusal as one.
     #[test]
     fn handles_that_cannot_be_made_are_said_by_their_cause() {
         let h = home("handles-cause");
         let t = text_in(&h, "Words.", "");
+        let refusal = refused();
         for (handles, words) in [
             (
                 broken as HandlesOf,
                 "the issue could not be read for its text: the adapter host could not be reached",
             ),
-            (
-                refusing,
-                "the issue could not be read for its text: GitHub refused the read",
-            ),
+            (refusing, refusal.as_str()),
         ] {
             assert_eq!(read(h.path(), &t, handles).err().as_deref(), Some(words));
         }
