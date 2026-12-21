@@ -806,7 +806,7 @@ impl Laws {
             }
         })
         .expect("the sockets bind");
-        let lent = Arc::new(Lent);
+        let lent = Arc::new(Lent::default());
         let site: Arc<dyn Site> =
             match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(None), lent) {
                 Ok(site) => Arc::new(site),
@@ -819,8 +819,12 @@ impl Laws {
 /// The caller's lender, as core lends over the socket: a factory token
 /// for each call, since the plugin's own methods ask the factory's
 /// credential and the gate holds a request that needs one and has none.
-/// The recordings answer whatever it carries.
-struct Lent;
+/// The recordings answer whatever it carries. A person is lent a token
+/// for the opening of their handle alone, then none: they signed out.
+#[derive(Default)]
+struct Lent {
+    person_asked: AtomicU32,
+}
 
 /// The end of a lent token: a day on, past any run's renewal window.
 fn lent_until() -> At {
@@ -834,6 +838,13 @@ fn lent_until() -> At {
 impl Lender for Lent {
     fn lend(&self) -> Option<Token> {
         Some(Token::new(Secret::new("plugin-laws-token"), lent_until()))
+    }
+
+    fn person(&self, _key: &PersonKey) -> Option<PersonToken> {
+        (self.person_asked.fetch_add(1, Ordering::Relaxed) == 0).then(|| PersonToken {
+            token: Token::new(Secret::new("plugin-laws-person"), lent_until()),
+            who: AccountId::new("plugin-laws-person"),
+        })
     }
 }
 
@@ -3115,7 +3126,8 @@ fn identity_laws() {
         || {
             // The person p1 and the account id-mallory, which no recording
             // holds: absent on purpose, the law asks for what is not
-            // there (a signed out person's handle fails before it reads).
+            // there. The person's handle opens with their token and they
+            // sign out after (`Lent`), so its calls fail before they read.
             let mut h = open!(
                 "identity",
                 s.identity(&Actor::Person(PersonKey::new("p1")), C)
