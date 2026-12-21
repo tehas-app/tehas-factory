@@ -715,18 +715,16 @@ mod tests {
         #[test]
         fn the_world_only_adds_to_the_list_of_3_0_0() {
             let base = base();
-            assert!(base.contains("\npackage tehas:adapter@3.0.0, grows\n"));
+            let package = format!(
+                "package {}, grows",
+                tehas_core::plugin::manifest::adapter_world("3.0.0")
+            );
+            assert!(base.contains(&format!("\n{package}\n")), "{package}");
             let broken = not_added(&base, &root().join(ADAPTER.wit)).unwrap();
             assert_eq!(broken, Vec::<String>::new());
             // The same-version law would refuse the site's new members.
             let site = missing(&base, &root().join(ADAPTER.wit)).unwrap();
-            assert_eq!(
-                site,
-                [
-                    "package tehas:adapter@3.0.0, grows",
-                    "interface site, closed"
-                ]
-            );
+            assert_eq!(site, [package.as_str(), "interface site, closed"]);
         }
 
         #[test]
