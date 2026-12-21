@@ -24,7 +24,10 @@ use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
+mod read;
 mod sums;
+
+pub use read::mask_stream;
 
 #[cfg(test)]
 mod block_tests;
@@ -1480,6 +1483,8 @@ impl Held {
 struct Masks {
     whole: Values,
     lines: Values,
+    // How far past a line end the whole text masks must read: read::reach.
+    reach: usize,
 }
 
 // The regex crate's own default size limit of a compiled pattern, written
@@ -1508,17 +1513,33 @@ impl Values {
     /// The text with every value as `***`, the gaps where the markers stand
     /// left where they are; None when the mask was not built.
     fn hide(&self, s: &str) -> Option<String> {
+        self.hide_holding(s, None)
+    }
+
+    /// hide, and with `ends` given, each line end of `s` that a hidden value
+    /// takes with it marked in `held`: `ids` names each end of `s` in turn,
+    /// and is left naming those of the text written.
+    fn hide_holding(
+        &self,
+        s: &str,
+        mut ends: Option<(&mut Vec<usize>, &mut [bool])>,
+    ) -> Option<String> {
         let Values::Steps(steps) = self else {
             return None;
         };
         let mut s = s.to_string();
         for step in steps {
-            s = match step {
-                Step::Pattern(p) => p
-                    .replace_all(&s, |found: &Captures| stars(&found[0]))
-                    .into_owned(),
-                Step::Text(v) => s.replace(v.as_str(), &stars(v)),
+            let found: Vec<std::ops::Range<usize>> = match step {
+                Step::Pattern(p) => p.find_iter(&s).map(|m| m.range()).collect(),
+                Step::Text(v) => s
+                    .match_indices(v.as_str())
+                    .map(|(at, _)| at..at + v.len())
+                    .collect(),
             };
+            if let Some((ids, held)) = ends.as_mut() {
+                read::hold_ends(&s, &found, ids, held);
+            }
+            s = hide_spans(&s, found);
         }
         Some(s)
     }
@@ -1533,8 +1554,10 @@ fn build(alternation: &str) -> Option<Regex> {
 
 fn secret_masks(vars: impl Iterator<Item = (String, String)>, models: &[String]) -> Masks {
     let held = secret_list(vars, models);
+    let whole = values_by(&held.whole, &build);
     Masks {
-        whole: values_by(&held.whole, &build),
+        reach: read::reach(&held.whole, &whole),
+        whole,
         lines: values_by(&held.both(), &build),
     }
 }

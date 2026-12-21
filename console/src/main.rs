@@ -26,7 +26,16 @@
 //!   console --mask [--private <name>]...
 //!
 //! The mask alone: standard input to standard output, for tehas-cycle work's own
-//! line on the dashboard, so that the mask is written in one place.
+//! line on the dashboard, so that the mask is written in one place. The input
+//! is read in pieces of about 1 MiB, cut only at a line end that no key
+//! block and no secret value runs over, and written as the mask of the whole
+//! text writes it, so less than 8 MiB of it is held at once. What stays
+//! open past 4 MiB is hidden whole: a key block to its footer, and a secret
+//! value, a line longer than 4 MiB or text not yet cut to the end of the
+//! input. With a secret value of several lines held, an end is cut only once
+//! the text read past it is long enough to tell, which grows with the square
+//! of the longest value: past a few KiB, an input of short lines longer than
+//! 4 MiB is hidden whole. See core/src/mask/read.rs.
 //!
 //!   console preview run|sweep
 //!   console preview choose <repo> [max] <pull requests
@@ -205,7 +214,7 @@ mod wake;
 use render::Entry;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1765,10 +1774,7 @@ fn vetted_check(
 }
 
 fn mask_stdin() -> io::Result<()> {
-    let mut given = Vec::new();
-    io::stdin().read_to_end(&mut given)?;
-    let masked = mask::mask(&String::from_utf8_lossy(&given));
-    io::stdout().write_all(masked.as_bytes())
+    mask::mask_stream(&mut io::stdin().lock(), &mut io::stdout().lock())
 }
 
 fn main() -> ExitCode {

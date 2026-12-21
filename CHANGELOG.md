@@ -30,6 +30,10 @@ New since v2.2.0-beta.2:
 - The release brings the GitHub plugin v2.0.0-beta.3. It reads the history of an issue and the activity of a pull request past 100 events, page by page, takes titles with accented letters, apostrophes and square or curly brackets in a search, and reads a list that holds one odd entry, such as a check run whose App no longer exists or an installation of the App that belongs to an enterprise. Its own notes have the whole list
 - When GitHub limits the factory, the factory says so and knows when the limit ends. Before, it read the answer as a server error. The adapter host passes the plugin the headers of an answer that the plugin's entry names, the `date` among them, so with the GitHub plugin v2.0.0-beta.3 a limit of GitHub now ends with the pause it asks, also where GitHub asks for a pause while calls are left. This ends the plugin's known issue on it
 - The new form of GitHub's tokens is hidden whole in logs, as the older form is, and the prefixes the mask knows come from the GitHub plugin's entry in the release (tehas-app/tehas-factory#5090)
+- Tokens glued to one another are hidden whole, as in v2.1.5, which is in this release (tehas-app/tehas-factory#5090)
+- A token is hidden from 12 characters after `ghp_`, `gho_`, `ghs_`, `ghu_` or `ghr_`, and from 5 after `github_pat_`, whose rest may also hold `-` (tehas-app/tehas-factory#5090)
+- The tables the mask makes to find tokens are made one word at a time, so they stay bounded however long the text is. A word longer than 64 KiB that holds a token's prefix is hidden from the end of that prefix to the word's end (tehas-app/tehas-factory#5090)
+- `console --mask` reads its input in pieces of about 1 MiB, cut only at a line end that no key block and no secret value runs over, and holds less than 8 MiB of it at once. What stays open past 4 MiB is hidden: a key block to its footer, and a secret value, a line longer than 4 MiB or text not yet cut, to the end of the input. With a secret value of several lines set, a line end is cut only once the text read past it is long enough to tell, which grows with the square of the longest secret value: from a few KiB on, an input of short lines longer than 4 MiB is hidden whole (tehas-app/tehas-factory#5090)
 - `tehas update` can now take its releases from a private repository: when `TEHAS_RELEASE_REPO` names a repository of the instance's own and the app is installed on it, the list and the download ride the app's own token, `--to` included. The token goes to GitHub's API host alone, a redirect to the file store does not carry it, and a refused or expired token ends the read with its cause instead of asking again as nobody. A repository the app is not on is still read as nobody, so it has to be public; behind an industry the release repository has to be public. A token that cannot be had for another cause is named on a warning line and the read goes out as nobody once, so a public repository still updates. Where even the read as nobody finds nothing, the update says so, names the cures, and changes nothing (tehas-app/tehas-factory#5622)
 - This ends the known issue of v2.2.0-beta.1 that tehas 2.2 could not read releases from a private repository. A host on v2.2.0-beta.1 whose release repository is private takes this release by the installer, from the release's files fetched with `gh release download` into a directory: `sudo sh install --from <dir> --version <tag> <user>`, as "The installer" on the page Releases and polyfills says. The update of v2.2.0-beta.1 still reads the releases without an account, so there it still says `there is no public repository <owner/name>`, exits 1 and installs nothing (tehas-app/tehas-factory#5622)
 - Without an industry, `tehasbot adapter-token` asks the adapter host for each new token, for the repository, the use and the project asked; a token that is not for them is dropped and nothing is kept. Where no adapter host takes the call, as on a host updated from 2.1, the App makes the token in this process as before, and a line on standard error says why. Where the adapter host took the call and failed, the command ends with exit 1 and its line. An App without Contents, Issues or Pull requests write is told so by name (tehas-app/tehas-factory#5226)
@@ -58,7 +62,6 @@ New since v2.2.0-beta.2:
 
 ### Known issues
 
-- Masking a very large text holds memory in proportion to it: the mask of a large file of `tehas export`, or of a long input piped to `console --mask`. A later beta bounds it.
 - The record of which calls of the GitHub plugin were seen to work against GitHub is that of v2.2.0-beta.2: of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand. The record is made anew from the run of the first release candidate.
 - These still ask GitHub directly and not through the adapter host:
   - `gh` in the container of a cycle, the one of the GitHub plugin's kit, with the token from the mounted folder: what the agent reads with it, and the pull request at the end of the cycle (tehas-app/tehas-factory#5181).
@@ -789,6 +792,18 @@ The third alpha of the 2.2 line. The GitHub code moves out of the factory into t
 ### Adopter action
 
 - Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.3), since latest never points at a pre-release.
+
+## v2.1.5 (2026-12-21)
+
+A patch of tehas 2.1 with one change: a fix of the mask of logs. It pairs with tehas-industry v2.1.3 or later.
+
+### Changes
+
+- Tokens glued to one another in a log are now hidden whole: the mask hides a token together with every token that starts inside it and ends past it.
+
+### Adopter action
+
+Update as for any patch, with `tehas update`. No setting, store step or host step changes.
 
 ## v2.1.4 (2026-12-20)
 

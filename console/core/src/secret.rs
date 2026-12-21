@@ -56,7 +56,7 @@ fn key_line(b: &[u8], from: usize) -> Option<(&[u8], usize)> {
 
 /// The type words and the end of a live private key header at `i`, unless the
 /// mask has already hidden the block behind it.
-fn key_header(b: &[u8], i: usize) -> Option<(&[u8], usize)> {
+pub(crate) fn key_header(b: &[u8], i: usize) -> Option<(&[u8], usize)> {
     let (words, keep) = key_line(b, i + 11)?;
     (!b[keep..].starts_with(b"***")).then_some((words, keep))
 }
@@ -68,7 +68,7 @@ fn key_header(b: &[u8], i: usize) -> Option<(&[u8], usize)> {
 /// to the end if nothing of its own type closes it. The one scan behind the
 /// whole-string rule and the line rule. #4056: an EC header closed by an RSA
 /// footer was the hole, the key after that footer the leak.
-fn block_footer(b: &[u8], from: usize, words: &[u8]) -> Option<usize> {
+pub(crate) fn block_footer(b: &[u8], from: usize, words: &[u8]) -> Option<usize> {
     (from..b.len())
         .find(|&j| b[j..].starts_with(b"-----END "))
         .and_then(|j| key_line(b, j + 9))
@@ -555,15 +555,128 @@ fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
     found
 }
 
+/// The longest word the tables of a scan are made for. A token lies inside
+/// one word, a run of the bytes a token holds, so the text is read word by
+/// word and no table is longer than this.
+const WORD_MOST: usize = 1 << 16;
+
+/// The bytes of a word: what a token of any shape holds, its prefix too; and
+/// the first bytes of the prefixes.
+struct Words<'a> {
+    entry: &'a [TokenShape],
+    held: [bool; 256],
+    first: [bool; 256],
+}
+
+impl Words<'_> {
+    fn of(entry: &[TokenShape]) -> Words<'_> {
+        let mut held = [false; 256];
+        let mut first = [false; 256];
+        for c in 0..=255u8 {
+            held[usize::from(c)] = base64url(c) || c == b'.';
+        }
+        for c in *b"sxAe" {
+            first[usize::from(c)] = true;
+        }
+        for shape in entry {
+            for c in shape.prefix.bytes() {
+                held[usize::from(c)] = true;
+            }
+            if let Some(c) = shape.prefix.bytes().next() {
+                first[usize::from(c)] = true;
+            }
+        }
+        Words { entry, held, first }
+    }
+
+    /// The length of the shortest prefix of a shape that starts at `i`.
+    fn prefix(&self, b: &[u8], i: usize) -> Option<usize> {
+        if !self.first[usize::from(b[i])] {
+            return None;
+        }
+        let t = &b[i..];
+        let key = t.starts_with(b"sk-") && (i == 0 || !alnum(b[i - 1]));
+        let slack =
+            t.len() >= 5 && t.starts_with(b"xox") && b"abprs".contains(&t[3]) && t[4] == b'-';
+        let host = if key || t.starts_with(b"eyJ") {
+            Some(3)
+        } else if t.starts_with(b"AKIA") {
+            Some(4)
+        } else {
+            slack.then_some(5)
+        };
+        let entry = self.entry.iter().map(|s| s.prefix.as_bytes());
+        host.into_iter()
+            .chain(entry.filter(|p| t.starts_with(p)).map(<[u8]>::len))
+            .min()
+    }
+}
+
 // The tokens of the other shapes in `b` from `from`, which ends where the
-// next key block starts.
+// next key block starts: word by word, and in a word only where a prefix
+// stands. A word longer than the tables' bound is hidden from the end of its
+// first prefix to its own end.
 fn shapes(b: &[u8], from: usize, entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
+    shapes_within(b, from, entry, WORD_MOST)
+}
+
+fn shapes_within(
+    b: &[u8],
+    from: usize,
+    entry: &[TokenShape],
+    most: usize,
+) -> Vec<(usize, usize, usize)> {
+    let words = Words::of(entry);
+    let mut found = Vec::new();
+    let mut start = from;
+    while start < b.len() {
+        let end = start + run_of(b, start, |c| words.held[usize::from(c)]);
+        let mut prefixes = (start..end).filter_map(|i| Some((i, i + words.prefix(&b[..end], i)?)));
+        if end - start > most {
+            // The least end of a prefix: a prefix that starts past it ends past it.
+            let mut first: Option<(usize, usize)> = None;
+            for (i, keep) in prefixes {
+                if first.is_some_and(|(_, least)| i >= least) {
+                    break;
+                }
+                if first.is_none_or(|(_, least)| keep < least) {
+                    first = Some((i, keep));
+                }
+            }
+            found.extend(first.map(|(i, keep)| (i, keep, end)));
+        } else if prefixes.next().is_some() {
+            found.extend(in_word(&b[..end], start, entry));
+        }
+        start = end.max(start + 1);
+    }
+    found
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The longest text a scan's tables were made for on this thread.
+    static TABLE_MOST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// The tokens of the other shapes in the word of `b` from `from` to its end.
+// A token that starts inside another and ends past it is hidden with it, as
+// one token.
+fn in_word(b: &[u8], from: usize, entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
+    #[cfg(test)]
+    TABLE_MOST.with(|most| most.set(most.get().max(b.len() - from)));
     let of = Found::of(b, from, entry);
     let mut found = Vec::new();
     let mut i = from;
     while i < b.len() {
         match of.at(i) {
-            Some((keep, end)) => {
+            Some((keep, mut end)) => {
+                let mut j = i + 1;
+                while j < end {
+                    if let Some((_, e)) = of.at(j) {
+                        end = end.max(e);
+                    }
+                    j += 1;
+                }
                 found.push((i, keep, end));
                 i = end.max(i + 1);
             }
@@ -583,10 +696,7 @@ pub fn secret(b: &[u8]) -> bool {
 fn secret_with(b: &[u8], entry: Option<&[TokenShape]>) -> bool {
     entry.is_none_or(|entry| {
         let header = |i: usize| b[i..].starts_with(b"-----BEGIN ") && key_header(b, i).is_some();
-        (0..b.len()).any(header) || {
-            let of = Found::of(b, 0, entry);
-            (0..b.len()).any(|i| of.at(i).is_some())
-        }
+        (0..b.len()).any(header) || !shapes(b, 0, entry).is_empty()
     })
 }
 
@@ -734,12 +844,17 @@ mod tests {
     }
 
     #[test]
-    fn a_host_shape_that_starts_inside_an_entrys_run_is_hidden_to_its_end() {
-        let text = format!("ghp_{}xoxb-123456789012-tail end", "A".repeat(20));
+    fn a_word_is_hidden_to_the_furthest_end_of_a_token_in_it() {
+        // Hidden from the first token's prefix to the furthest end of any
+        // token in the word.
+        let first = format!("ghp_{}", "A".repeat(20));
+        let second = ["xoxb", "123456789012", "tail"].join("-");
+        let text = format!("{first}{second} end");
         assert_eq!(hide(&text), "ghp_*** end");
         // A key block keeps its header, and nothing of its body stands.
+        let first = format!("github_pat_{}", "A".repeat(20));
         let block = "-----BEGIN PRIVATE KEY-----\nMIIBOgIBAAJB\n-----END PRIVATE KEY-----";
-        let text = format!("github_pat_{}{block} end", "A".repeat(20));
+        let text = format!("{first}{block} end");
         assert_eq!(
             hide(&text),
             "github_pat_***-----BEGIN PRIVATE KEY-----*** end"
@@ -754,6 +869,63 @@ mod tests {
         assert_eq!(hide(&text), "log gho_*** end");
         let text = format!("log ghp_{}ghp_{body} end", "A".repeat(9));
         assert_eq!(hide(&text), "log ghp_*** end");
+    }
+
+    #[test]
+    fn a_token_glued_behind_another_shows_none_of_its_body() {
+        // Each token of the first list, and each token of the second list
+        // straight behind it.
+        let shipped = token_shapes().expect("the shipped entry is read");
+        let own = [
+            shape("fix_", TokenRest::Alnum),
+            shape("FIX_", TokenRest::Alnum),
+        ];
+        let entry: Vec<TokenShape> = shipped.iter().cloned().chain(own).collect();
+        let mut first = tokens_of("A1b2", "ABCDEFGH12345678", JWT, "1234567");
+        first.push((format!("sk-{}", "A1b2".repeat(9)), Vec::new()));
+        let other = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJ0d28ifQ.c2Vjb25kc2ln";
+        let second = tokens_of("Q7r5", "QRSTUVWX87654321", other, "7654321");
+        let mut shown = Vec::new();
+        for (lead, _) in &first {
+            for (token, parts) in &second {
+                let read = hide_with(&format!("log {lead}{token} end"), Some(&entry));
+                let piece = |part: &String| {
+                    let n = part.len().min(8);
+                    (0..=part.len() - n).any(|i| read.contains(&part[i..i + n]))
+                };
+                if parts.iter().any(piece) {
+                    shown.push(read);
+                }
+            }
+        }
+        assert!(shown.is_empty(), "{shown:#?}");
+    }
+
+    /// A token of each shape, made of the parts given, and the parts of it
+    /// that are its own: what the mask may not show.
+    fn tokens_of(body: &str, upper: &str, jwt: &str, id: &str) -> Vec<(String, Vec<String>)> {
+        let body = body.repeat(9);
+        let signed: Vec<String> = jwt.split('.').skip(1).map(String::from).collect();
+        let prefixes = [
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghr_",
+            "github_pat_",
+            "fix_",
+            "xoxb-",
+        ];
+        let mut made: Vec<(String, Vec<String>)> = prefixes
+            .iter()
+            .map(|prefix| (format!("{prefix}{body}"), vec![body.clone()]))
+            .collect();
+        let mut installation = vec![id.to_string()];
+        installation.extend(signed.iter().cloned());
+        made.push((format!("ghs_{id}_{jwt}"), installation));
+        made.push((format!("AKIA{upper}"), vec![upper.to_string()]));
+        made.push((format!("FIX_{upper}"), vec![upper.to_string()]));
+        made.push((jwt.to_string(), signed));
+        made
     }
 
     #[test]
@@ -796,6 +968,67 @@ mod tests {
         let text = format!("log ghp_{} end", "xoxb-".repeat(60_000));
         let read = hidden_in_time(text, bound);
         assert_eq!(read, ("log ghp_*** end".to_string(), true));
+        // The same chains within the tables' bound.
+        let text = format!("log {} end", "github_pat_".repeat(WORD_MOST / 11));
+        let read = hidden_in_time(text, bound);
+        assert_eq!(read, ("log github_pat_*** end".to_string(), true));
+        let text = format!("log ghp_{} end", "xoxb-".repeat(WORD_MOST / 5 - 1));
+        let read = hidden_in_time(text, bound);
+        assert_eq!(read, ("log ghp_*** end".to_string(), true));
+    }
+
+    #[test]
+    fn a_long_text_is_read_in_tables_of_a_bounded_length() {
+        // A token stands across each multiple of the bound, among plain
+        // lines, or a word longer than the bound that ends in a token.
+        let body = "A1b2".repeat(9);
+        let tokens = [
+            format!("ghp_{body}"),
+            format!("github_pat_{body}-x_y"),
+            format!("ghs_1234567_{JWT}"),
+            format!("sk-{body}"),
+            format!("xoxb-{body}"),
+            format!("AKIA{}", "B7".repeat(8)),
+            JWT.to_string(),
+        ];
+        let line = "12:00:00 agent      the cycle reads a file\n";
+        let plain = "Q".repeat(WORD_MOST + 1);
+        let mut text = format!("{plain}\n");
+        let mut placed = 0;
+        for k in (2..64).filter(|k| k % 5 != 4) {
+            let token = &tokens[k % tokens.len()];
+            let long = k % 5 == 0;
+            let start = k * WORD_MOST - token.len() / 2 - if long { WORD_MOST } else { 0 };
+            while text.len() + line.len() < start {
+                text.push_str(line);
+            }
+            text.push_str(&" ".repeat(start - text.len()));
+            if long {
+                text.push_str(&"x".repeat(WORD_MOST - 1));
+                text.push('.');
+            }
+            text.push_str(token);
+            text.push('\n');
+            placed += 1;
+        }
+        TABLE_MOST.with(|most| most.set(0));
+        let hidden = hide(&text);
+        assert!(secret(text.as_bytes()));
+        let most = TABLE_MOST.with(std::cell::Cell::get);
+        assert!(most <= WORD_MOST, "tables made for {most} bytes");
+        for part in [
+            body.as_str(),
+            "-x_y",
+            "B7B7B7B7",
+            "eyJzdWIi",
+            "c2lnbmF0dXJl",
+        ] {
+            assert!(!hidden.contains(part), "{part}");
+        }
+        assert_eq!(hidden.matches("***").count(), placed);
+        assert!(hidden.starts_with(&format!("{plain}\n")));
+        let long = format!("{}.ghp_***\n", "x".repeat(WORD_MOST - 1));
+        assert!(hidden.contains(&long));
     }
 
     #[test]
