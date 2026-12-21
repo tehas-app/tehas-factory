@@ -44,7 +44,7 @@ exit 78, since the shell that sources the file would read it otherwise.
 
 `--labellers`, `--token-file` and `--app-installation` are unknown options:
 each exits 64 and says why. `--labellers` is now `--labelers`; the factory
-acts as a GitHub App, so there is no token file; the app's installation on
+acts as the adapter's app, so there is no token file; the app's installation on
 the repository is looked up. Run again on an instance that
 names an app and has its key, setup checks that app; `--new-app` then makes
 none. A key in `~/.config/tehas/adapter-app.pem` with no
@@ -63,7 +63,7 @@ command ends `plugins <user> --repo <owner/name>
 `instance.env` is replaced only with `--force`, as for every other setting.
 
 With an upstream named this step is skipped: `--new-app`, `--app-id` and
-`--app-key-file` are not acted on, no key is installed and no App is made,
+`--app-key-file` are not acted on, no key is installed and no app is made,
 and the run says the options are not used. The bot's login is then the
 `TEHAS_BOT_LOGIN` line the factory's manager writes in `instance.env`
 ([adapter-upstream](/contract#adapter-upstream)). With `--new-app` on the app path,
@@ -178,7 +178,7 @@ In order, stopping at the first step that fails:
    restarting the timer when the drop-in changed. It starts the docs
    server, runs `tehas adapter check` (one mint, the login, the reach
    of `TEHAS_REPO`, never the token). It then records the repository's
-   id in the state store: GitHub's list of the app's repositories
+   id in the state store: the code host's list of the app's repositories
    answers the id of `TEHAS_REPO`, and the store keeps the first id it
    is given. The adapter's writes are held to that id before anything
    is sent: the writes of a site's ticket, blueprint and code host

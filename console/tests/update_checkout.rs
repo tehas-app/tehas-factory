@@ -774,7 +774,7 @@ fn a_login_that_no_longer_resolves_stops_the_update_with_78_and_is_named() {
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        "tehas: the login alice does not resolve to a GitHub account",
+        "tehas: the login alice does not resolve to an account",
     );
     assert_eq!(h.calls("install"), "");
 }
@@ -827,7 +827,7 @@ fn a_remote_naming_the_former_repository_still_updates_and_says_it_moved_once() 
     let line = moved_line(&h);
     has(
         &line,
-        "still names the old one, which works only while GitHub redirects it: set its URL to the new one",
+        "still names the old one, which works only while github.com redirects it: set its URL to the new one",
     );
     has(
         &line,

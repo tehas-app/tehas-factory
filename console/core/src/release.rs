@@ -125,7 +125,7 @@ fn moved_on(repo: &str, holder: Holder, hosts: &[&str]) -> Option<String> {
             ),
         };
         let redirect = if hosts.len() == 1 && hosts[0] == "github.com" {
-            ", which works only while GitHub redirects it"
+            ", which works only while github.com redirects it"
         } else {
             ""
         };
@@ -176,12 +176,12 @@ mod tests {
         let said = moved("Tehas-App/tehas", Holder::Setting).unwrap();
         assert_eq!(
             said,
-            "the repository tehas-app/tehas is now tehas-app/tehas-factory; TEHAS_RELEASE_REPO still names the old one, which works only while GitHub redirects it: remove the line or name the new one"
+            "the repository tehas-app/tehas is now tehas-app/tehas-factory; TEHAS_RELEASE_REPO still names the old one, which works only while github.com redirects it: remove the line or name the new one"
         );
         let said = moved("tehas-app/TEHAS", Holder::Origin("/h/tehas/platform")).unwrap();
         assert_eq!(
             said,
-            "the repository tehas-app/tehas is now tehas-app/tehas-factory; the remote origin of /h/tehas/platform still names the old one, which works only while GitHub redirects it: set its URL to the new one"
+            "the repository tehas-app/tehas is now tehas-app/tehas-factory; the remote origin of /h/tehas/platform still names the old one, which works only while github.com redirects it: set its URL to the new one"
         );
         for other in [
             "tehas-app/tehas-factory",
@@ -206,8 +206,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !said.contains("GitHub"),
-            "the notice must not speak of a redirect by GitHub: {said}"
+            !said.contains("redirects"),
+            "the notice must not speak of a redirect: {said}"
         );
         assert_eq!(
             said,

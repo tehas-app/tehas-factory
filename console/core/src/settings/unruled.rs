@@ -18,7 +18,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_CYCLE_LOGIN",
-        "refused by the load: a cycle's token comes from the GitHub App",
+        "refused by the load: a cycle's token comes from the adapter's app",
     ),
     (
         "TEHAS_CYCLE_DONE_WAIT",
@@ -141,7 +141,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_CYCLE_STOP_GH_WAIT",
-        "a test's bound on GitHub at a cycle's stop",
+        "a test's bound on the adapter at a cycle's stop",
     ),
     (
         "TEHAS_CYCLE_FROM",
@@ -159,9 +159,9 @@ pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_FROM_POLL", "handed by the poll to tehasbot status"),
     (
         "TEHAS_GH_TOKEN",
-        "handed by the poll to the gh of the commands it runs",
+        "handed by the poll to the commands it runs",
     ),
-    ("TEHAS_ADAPTER_API", "a test's GitHub API"),
+    ("TEHAS_ADAPTER_API", "a test's code host API"),
     (
         "TEHAS_ADAPTER_APP_KEY",
         "handed by tehas setup for a key it has not installed yet",

@@ -216,7 +216,7 @@ fn github_not_answering_leaves_a_running_main_preview_running() {
     assert_eq!(builds(&w), 0);
     has(
         &r.out,
-        "GitHub did not say what the default branch is at, left as it is",
+        "the adapter did not say what the default branch is at, left as it is",
     );
     let r = s_run_with(&w, "", |f| {
         f.on(Op::CodeHost(CodeHostOp::Facts), Fault::Unreachable)

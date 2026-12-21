@@ -335,7 +335,7 @@ impl Poll<'_> {
             };
             let Some(labels) = labels else {
                 return Err(self.fail(
-                    format!("ERROR: GitHub's answer for #{n} could not be read"),
+                    format!("ERROR: the adapter's answer for #{n} could not be read"),
                     1,
                 ));
             };

@@ -222,7 +222,7 @@ A new commit is built while the old container keeps serving; a commit without
 `preview/Dockerfile` has no main preview and the state is `no-recipe`. It does
 not count against `TEHAS_PREVIEW_MAX`, there is no notice for it, and neither
 the run nor `--sweep` removes it. A call to GitHub that fails or answers
-nothing clear leaves what runs: `main: GitHub did not say what the default
+nothing clear leaves what runs: `main: the adapter did not say what the default
 branch is at, left as it is`. `previews.json` carries it as the first entry,
 with `name` set to `main` and no `number`. Its log lines start `main:` where a
 pull request's start `#<pr>:`. It is looked at before the pull requests, so a
@@ -286,7 +286,7 @@ are enabled. Both write to `~/tehas/logs/preview.log`.
    its branch is not in <repo>, removed` and `#<pr>: it was not opened by
    someone of <repo>, removed` for one that is open but not built here. Nothing
    is removed where GitHub does not answer clearly: `#<pr>: no answer from
-   GitHub, kept`, nor where it says the pull request is open and one of ours:
+   the adapter, kept`, nor where it says the pull request is open and one of ours:
    `#<pr>: open though the list did not say so, kept`.
 6. Each pull request that is due is fetched and built. The commit is fetched
    into the bare clone `~/tehas/preview/repo.git`, and its
@@ -451,7 +451,7 @@ while it works.
   `tehas-preview:<pr>` or is another repository's. Docker refuses to remove
   an image that a container runs.
 - It then asks GitHub for the repository itself. If GitHub does not show it,
-  nothing more is removed, and the log says `GitHub does not show <repo>;
+  nothing more is removed, and the log says `the adapter does not show <repo>;
   nothing was swept by its word`. A token that lost its access gets a 404 for
   every pull request, and that must not remove every preview.
 - It asks about each pull request by itself. Only four answers remove: a
@@ -464,7 +464,7 @@ while it works.
   build log. When Docker did not remove one of them, the rest stays as well,
   and the log says `#<pr>: a container could not be removed, tried again at
   the next sweep`. Any other answer keeps everything: `#<pr>: no answer from
-  GitHub, kept`.
+  the adapter, kept`.
 - For a pull request that is open and ours, a container of its number that
   has a name, none of which is `tehas-preview-<pr>`, is removed.
 - A container is removed by the id Docker listed it with. A line of the

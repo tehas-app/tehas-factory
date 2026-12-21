@@ -186,7 +186,7 @@ fn the_issue_is_read_again_before_it_is_parked_and_a_failed_read_ends_the_poll()
     let r = w.poll();
     drop(s);
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "GitHub's answer for #9 could not be read");
+    has(&r.out, "the adapter's answer for #9 could not be read");
     assert_eq!(w.marks(None), 0);
     assert_eq!(w.started(), "");
 }

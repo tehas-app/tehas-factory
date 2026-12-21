@@ -74,7 +74,7 @@ fn next_wait(ok: bool, every: u64, retry: u64) -> u64 {
 /// nothing else: the command's own output is never part of it, because a
 /// token must not reach a log.
 fn failure_line(wait: u64) -> String {
-    format!("tehas: the GitHub token was not renewed, again in {wait}s\n")
+    format!("tehas: the adapter token was not renewed, again in {wait}s\n")
 }
 
 /// How a wait is stood still: a step at a time, so a signal is seen soon
@@ -559,7 +559,7 @@ mod tests {
     fn the_line_of_a_failure_names_the_wait_and_holds_nothing_else() {
         assert_eq!(
             failure_line(30),
-            "tehas: the GitHub token was not renewed, again in 30s\n"
+            "tehas: the adapter token was not renewed, again in 30s\n"
         );
         assert!(!failure_line(30).contains("ghs_"));
     }

@@ -590,7 +590,7 @@ fn after_three_refusals_the_cycle_is_parked_as_one_whose_pull_request_could_not_
     );
     let said = s.wrote();
     has(&said, PARKED);
-    has(&said, "its pull request could not be looked up: GitHub did not list the pull requests of the branch `feature/x`");
+    has(&said, "its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x`");
     lacks(&said, "stopped without a pull request");
     lacks(&said, "State(AwaitingMerge)");
 }

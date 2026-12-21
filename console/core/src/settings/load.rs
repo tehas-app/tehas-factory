@@ -579,7 +579,7 @@ fn role_models(vars: &mut Vars, file: &str) -> Result<(), String> {
 /// The reason each refused name of the old way to give the factory an account
 /// stops the load with: GH_TOKEN in the factory's credential file,
 /// GH_CYCLE_TOKEN and TEHAS_CYCLE_LOGIN.
-const NO_LONGER_USED: &str = "is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file.";
+const NO_LONGER_USED: &str = "is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file.";
 
 /// Where the factory's own credentials are kept, besides the instance.
 fn credential_file(vars: &Vars) -> String {
@@ -622,7 +622,7 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
         let login = vars.text("TEHAS_BOT_LOGIN");
         if !bot_login_shape(&login) {
             return Err(format!(
-                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see {file})"
+                "TEHAS_BOT_LOGIN is not valid: expected the login of the adapter's app, <slug>[bot] (see {file})"
             ));
         }
         vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
@@ -658,13 +658,13 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
                 // setting and the file and never the raw value.
                 if bot_login_shape(&login) {
                     host.warn(&format!(
-                        "TEHAS_BOT_LOGIN is not set: the factory acts as its App era login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
+                        "TEHAS_BOT_LOGIN is not set: the factory acts as the adapter's app login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
                     ));
                     vars.set("TEHAS_BOT_LOGIN", login.clone());
                     vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
                 } else {
                     host.warn(
-                        "TEHAS_BOT_LOGIN is not set and state/github/login holds no App login: the factory acts as no bot until its manager writes the line",
+                        "TEHAS_BOT_LOGIN is not set and state/github/login holds no login of the adapter's app: the factory acts as no bot until its manager writes the line",
                     );
                 }
             } else if let Some(login) = super::login_of(login.as_bytes()) {
@@ -739,7 +739,7 @@ fn retired_names(vars: &mut Vars, file: &str) -> Result<(), String> {
             "TEHAS_THEME" => "is no longer read: TEHAS_DESIGN draws the whole site, beesknees26 by default or pixel, so take the line out".to_string(),
             "TEHAS_LOW_GATE" | "TEHAS_LOW_GATE_WAIT" | "TEHAS_PRIORITY_FIELD" => "is no longer read: tehas order sets the order ready issues start in, so take the line out".to_string(),
             "TEHAS_LAYOUT" => "is no longer read: the front page is the plain dashboard, drawn in the design TEHAS_DESIGN names, so take the line out".to_string(),
-            "TEHAS_FIXER_LOGIN" => "is no longer read: the millwright is the GitHub App's login, or the app TEHAS_MILLWRIGHT_APP names, so take the line out".to_string(),
+            "TEHAS_FIXER_LOGIN" => "is no longer read: the millwright is the login of the adapter's app, or the app TEHAS_MILLWRIGHT_APP names, so take the line out".to_string(),
             "TEHAS_FIXER_MAX_RETRIES" => "is no longer read: the millwright's grant left in 2.0, so take the line out".to_string(),
             _ => format!(
                 "is no longer read: rename it TEHAS_MILLWRIGHT_{}",
@@ -2962,7 +2962,7 @@ mod tests {
     fn a_retired_name_is_refused_or_taken_as_what_it_asked_for() {
         assert_eq!(
             refused(&["TEHAS_FIXER_LOGIN="]),
-            format!("TEHAS_FIXER_LOGIN is no longer read: the millwright is the GitHub App's login, or the app TEHAS_MILLWRIGHT_APP names, so take the line out (see {FILE})")
+            format!("TEHAS_FIXER_LOGIN is no longer read: the millwright is the login of the adapter's app, or the app TEHAS_MILLWRIGHT_APP names, so take the line out (see {FILE})")
         );
         assert_eq!(
             refused(&["TEHAS_FIXER_MAX_RETRIES=3"]),
@@ -3135,7 +3135,7 @@ mod tests {
         ]);
     }
 
-    const REFUSAL: &str = "is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file.";
+    const REFUSAL: &str = "is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file.";
     fn login() -> String {
         format!("/h/tehas/{}", State::BotLogin.relative())
     }
@@ -3468,7 +3468,7 @@ mod tests {
             let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={value}")]);
             assert_eq!(
                 got,
-                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see /i/instance.env)"
+                "TEHAS_BOT_LOGIN is not valid: expected the login of the adapter's app, <slug>[bot] (see /i/instance.env)"
             );
             if value.len() > 3 {
                 assert!(!got.contains(value), "{value:?} echoed in {got}");
@@ -3586,7 +3586,7 @@ mod tests {
             let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={odd}")]);
             assert_eq!(
                 got,
-                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see /i/instance.env)"
+                "TEHAS_BOT_LOGIN is not valid: expected the login of the adapter's app, <slug>[bot] (see /i/instance.env)"
             );
         }
         // A file login of the ordinary shape stays silent without an

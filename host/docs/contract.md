@@ -2279,10 +2279,11 @@ repository alone, and for that repository alone.
   says on stderr that the factory acts as the login the App wrote to
   that file until its manager writes the line. Any other non-empty
   first line gives the factory no bot and nothing is refused for it: a
-  command's load then says on stderr that the file holds no App login
-  and that the factory acts as no bot until its manager writes the
-  line, naming the setting and the file and never the value. An absent
-  file, and one whose first line is empty, stay quiet.
+  command's load then says on stderr that the file holds no login of
+  the adapter's app and that the factory acts as no bot until its
+  manager writes the line, naming the setting and the file and never
+  the value. An absent file, and one whose first line is empty, stay
+  quiet.
 - The hosts the adapter's egress refuses and each plugin's origin are
   [adapter-egress](#adapter-egress), still being built.
 - `bootstrap.sh root` and `plugins`, and the release installer, take
@@ -2526,8 +2527,8 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | Status | When |
 | --- | --- |
 | 0 | Approved, withdrawn, or nothing to withdraw |
-| 1 | GitHub did not answer, or the state store refused or is not installed |
-| 3 | GitHub has no open issue of that number: none, a pull request or a closed issue. Nothing is recorded |
+| 1 | The adapter did not answer, or the state store refused or is not installed |
+| 3 | The code host has no open issue of that number: none, a pull request or a closed issue. Nothing is recorded |
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
 

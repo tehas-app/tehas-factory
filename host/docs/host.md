@@ -1337,8 +1337,8 @@ hold a slot for ever:
 
 | Step | Bound | After it |
 | --- | --- | --- |
-| GitHub's answer for the issue before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses its number and exits 65, with `GitHub could not be asked what the number is (3 tries, the last: no answer within 29s)` |
-| The answer for the issue's labels before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses the start and exits 65, with `GitHub could not be asked for its labels (3 tries, the last: no answer within 29s)` |
+| GitHub's answer for the issue before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses its number and exits 65, with `the adapter could not be asked what the number is (3 tries, the last: no answer within 29s)` |
+| The answer for the issue's labels before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses the start and exits 65, with `the adapter could not be asked for its labels (3 tries, the last: no answer within 29s)` |
 | The image's `--capabilities` answer before a cycle | 120 s | `tehas work` exits 78, with `gave no --capabilities answer` |
 | The push check before a cycle | 300 s | `tehas work` exits 3, with `the push check did not end within 300s` |
 | The product's install before a cycle | 1800 s | `tehas work` exits 78, with `the install did not end within 1800s` in the `.preflight` file |
@@ -1364,7 +1364,7 @@ the `needs-human-attention` hold among them: an issue a handoff left with that
 label starts again only on a person's answer. The labels read gets the same
 three tries of 29 s as the number read. A read that no answer came to refuses
 the start as the row says; an answer that came but could not be read is refused
-the same way, with `GitHub's answer for its labels could not be read
+the same way, with `the adapter's answer for its labels could not be read
 (<the fault>)`.
 
 `tehas-cycle@.service` stops a cycle after 8 hours (`RuntimeMaxSec`), as the
@@ -2199,7 +2199,7 @@ named and how big they may grow is on [The front end](/frontend).
   [GitHub App](/adapter-app), mode 600. Never given to a container: it is given
   a token narrowed to the product repository, from `~/tehas/state/adapter-cycle` or `~/tehas/state/adapter-session`, read-only.
 - `~/.config/tehas/env`: no GitHub token. `GH_TOKEN` and `GH_CYCLE_TOKEN`
-  in it stop every command with 78, since the factory acts as a GitHub App.
+  in it stop every command with 78, since the factory acts as the adapter's app.
   It holds the model
   endpoints' tokens (`TEHAS_MODEL_KEY_*`, see
   [A backup model endpoint](#a-backup-model-endpoint)), mode 600.

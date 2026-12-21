@@ -825,7 +825,7 @@ fn no_token_to_be_had_starts_no_container() {
     assert_eq!(r.rc, 1, "{}", r.out);
     // The token command says its own refusal, and dev says its own in
     // its own words: nothing is left without a line.
-    has(&r.out, "the GitHub App's key is not readable");
+    has(&r.out, "the key of the adapter's app is not readable");
     has(
         &r.out,
         "tehas dev: no session token from the app, not starting",
@@ -2723,7 +2723,7 @@ fn a_callers_token_is_kept_only_while_a_session_of_its_login_runs() {
     lacks(&read(d.t().join("calls/give.out")), T_KEEP2);
     has(
         &r.out,
-        "acts on GitHub as alice, with the token its caller keeps fresh",
+        "acts as alice, with the token its caller keeps fresh",
     );
     has(&r.out, "removed the token of alice");
     assert_eq!(d.containers(), 1);

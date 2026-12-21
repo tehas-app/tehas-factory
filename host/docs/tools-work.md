@@ -132,7 +132,7 @@ and the token, is paid before that time begins, within the adapter host's own
 bounds. Every comment that names
 why a start stopped is bounded the same way: a read that did not end in time is
 said as a timeout, an adapter host that could not be reached as that, and one
-GitHub refused as that. How the read failed is
+the adapter refused as that. How the read failed is
 kept as one line in `work-<issue>-<stamp>.jsonl.err`: `tehas work: the read of
 the issue:` and the outcome's words.
 A body that is not the approved one, a record that cannot be read,
@@ -388,7 +388,7 @@ workspace and not in it, so no patch can commit them. The files are named
 the link it came from, its type, its size and its sha256, the approval it was
 fetched for (`at`, `by` and `how` of the record, or null by hand), and every
 link that was left out with the reason. `linksUnavailable` says why the
-lists are empty when the text links no file of GitHub's storage, and is null
+lists are empty when the text links no file of the code host's storage, and is null
 when every link is listed; the manifest of a cycle given nothing names the
 settings there instead. Every manifest starts with `version`, the format it
 is written in: 1, the format `PI_ENSEMBLE_ISSUE_IMAGES` names. A field is only

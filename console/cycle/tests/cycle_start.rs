@@ -462,7 +462,7 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
         assert_eq!(r.rc, 65, "{fault:?}");
         has(
             &r.out,
-            "refuse #7: GitHub's answer for it could not be read",
+            "refuse #7: the adapter's answer for it could not be read",
         );
         // An answer that is no answer asks no second time.
         assert_eq!(s.ops(), [READ], "{fault:?}");
@@ -477,7 +477,7 @@ fn an_answer_that_cannot_be_read_is_a_refusal_not_a_guess() {
     assert_eq!(r.rc, 65);
     has(
         &r.out,
-        "refuse #7: GitHub could not be asked what the number is (3 tries, the last: the site failed; it may have been sent)",
+        "refuse #7: the adapter could not be asked what the number is (3 tries, the last: the site failed; it may have been sent)",
     );
     lacks(&r.out, "could not be read");
     assert_eq!(s.ops(), [READ; 3]);
@@ -530,7 +530,7 @@ fn labels_the_site_cannot_be_asked_about_refuse_the_start_after_three_tries() {
     assert_eq!(r.rc, 65);
     has(
         &r.out,
-        "refuse #7: GitHub could not be asked for its labels (3 tries, the last: the site failed; it may have been sent)",
+        "refuse #7: the adapter could not be asked for its labels (3 tries, the last: the site failed; it may have been sent)",
     );
     lacks(&r.out, "could not be read");
     // The read of the number came through; only the labels ask failed,
@@ -549,7 +549,7 @@ fn an_unreadable_answer_of_the_labels_read_is_a_refusal_not_a_guess() {
         assert_eq!(r.rc, 65, "{fault:?}");
         has(
             &r.out,
-            "refuse #7: GitHub's answer for its labels could not be read",
+            "refuse #7: the adapter's answer for its labels could not be read",
         );
         // An answer that is no answer asks no second time.
         assert_eq!(s.ops(), [READ, LABELS], "{fault:?}");
@@ -583,7 +583,7 @@ fn a_number_that_is_no_issue_is_asked_what_it_is_and_is_taken_on_the_answer() {
     assert_eq!(r.rc, 65);
     has(
         &r.out,
-        "refuse #7: GitHub's answer for it could not be read",
+        "refuse #7: the adapter's answer for it could not be read",
     );
     lacks(&r.out, "it is a pull request");
     assert_eq!(s.ops(), [READ, WHAT_IS]);
@@ -601,7 +601,7 @@ fn a_number_that_names_nothing_is_refused_on_its_null_answer() {
     assert_eq!(r.rc, 65);
     has(
         &r.out,
-        "refuse #7: GitHub's answer for it could not be read",
+        "refuse #7: the adapter's answer for it could not be read",
     );
     lacks(&r.out, "it is a pull request");
     assert_eq!(s.ops(), [READ, WHAT_IS]);

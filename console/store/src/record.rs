@@ -100,8 +100,8 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
             if !record_kind(kind) {
                 return Err(a.usage("--kind", "is a-z and -, 1 to 16"));
             }
-            let by = verbs::account(a.need("--by")?)
-                .ok_or_else(|| a.usage("--by", "is a GitHub login"))?;
+            let by =
+                verbs::account(a.need("--by")?).ok_or_else(|| a.usage("--by", "is a login"))?;
             Ok(Call::Put {
                 plugin,
                 id,
@@ -129,11 +129,11 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 .ok_or_else(|| a.usage("--issue", "is an issue number"))?;
             let sha256 = verbs::sha256(a.need("--files-sha256")?)
                 .ok_or_else(|| a.usage("--files-sha256", "is 64 lowercase hex"))?;
-            let by = verbs::account(a.need("--by")?)
-                .ok_or_else(|| a.usage("--by", "is a GitHub login"))?;
+            let by =
+                verbs::account(a.need("--by")?).ok_or_else(|| a.usage("--by", "is a login"))?;
             let by_id = verbs::number(a.need("--by-id")?)
                 .filter(|n| *n > 0)
-                .ok_or_else(|| a.usage("--by-id", "is a GitHub user id"))?;
+                .ok_or_else(|| a.usage("--by-id", "is a user id"))?;
             Ok(Call::File {
                 plugin,
                 id,

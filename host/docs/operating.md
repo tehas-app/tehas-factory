@@ -649,8 +649,8 @@ bash did not:
   rows of a cycle whose lock is held, and settles the rows of one that is gone.
   A store that will not record a write, after three tries, does not stop it:
   the report logs `WARN: the journal will not record the report of #N` once, and
-  that write and the rest of the report's writes go to GitHub with no row. A
-  poll's write in that case is not made, as its next read decides again;
+  that write and the rest of the report's writes go to the code host with no
+  row. A poll's write in that case is not made, as its next read decides again;
   nothing decides a report again.
 - A write that timed out, that GitHub answered with a 5xx, or whose connection
   broke after it was made (a reset, an EOF) may have reached GitHub, so the report reads it back before it tries again: a comment by its

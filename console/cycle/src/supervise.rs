@@ -521,12 +521,12 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     };
     let (Some(no), Some(key)) = (BlueprintNo::new(g.issue), NonZeroU64::new(g.issue)) else {
         return refuse(format!(
-            "refuse #{n}: GitHub's answer for it could not be read"
+            "refuse #{n}: the adapter's answer for it could not be read"
         ));
     };
     let unasked = |why: String| {
         refuse(format!(
-            "refuse #{n}: GitHub could not be asked what the number is ({why})"
+            "refuse #{n}: the adapter could not be asked what the number is ({why})"
         ))
     };
     let mut h = match (g.handles)(home, &repo, ASK_BOUND) {
@@ -546,7 +546,7 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
                     format!("refuse #{n}: it is a pull request, not an issue the factory works on")
                 }
                 Number::Closed => format!("refuse #{n}: the issue is closed"),
-                _ => format!("refuse #{n}: GitHub's answer for it could not be read"),
+                _ => format!("refuse #{n}: the adapter's answer for it could not be read"),
             });
         }
     }
@@ -555,14 +555,14 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         Ok(Ok(t)) => t.digest.marks,
         Ok(Err(e)) => {
             return refuse(format!(
-                "refuse #{n}: GitHub's answer for its labels could not be read ({})",
+                "refuse #{n}: the adapter's answer for its labels could not be read ({})",
                 said(&e)
             ))
         }
         Err(why) => {
             return refuse(format!(
-                "refuse #{n}: GitHub could not be asked for its labels (3 tries, the last: {why})"
-            ))
+            "refuse #{n}: the adapter could not be asked for its labels (3 tries, the last: {why})"
+        ))
         }
     };
     let started = time::now();

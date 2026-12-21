@@ -268,7 +268,7 @@ impl App {
         let readable = self.key_readable();
         if !readable {
             eprintln!(
-                "tehas: the GitHub App's key is not readable at {}",
+                "tehas: the key of the adapter's app is not readable at {}",
                 self.key.display()
             );
         }
@@ -297,7 +297,7 @@ impl App {
         let signed = claims(&self.id, time::now());
         let Some(signature) = self.sign(&signed) else {
             eprintln!(
-                "tehas: the GitHub App's token could not be signed with {}",
+                "tehas: the token of the adapter's app could not be signed with {}",
                 self.key.display()
             );
             return None;
@@ -420,7 +420,7 @@ impl App {
             return Some(login);
         }
         if let Some(old) = &kept {
-            eprintln!("tehas: the GitHub App's login is now {login}, not {old}");
+            eprintln!("tehas: the login of the adapter's app is now {login}, not {old}");
             renamed(old, &login);
             if !crate::ids::carry_beside(dir, old, &login) {
                 return Some(login);
@@ -476,12 +476,18 @@ impl App {
     pub fn slug(&self) -> Option<String> {
         let jwt = self.jwt()?;
         let Some(answer) = curl(&jwt, &[], &format!("{}/app", api())) else {
-            eprintln!("tehas: GitHub did not answer GET /app for app {}", self.id);
+            eprintln!(
+                "tehas: the code host did not answer GET /app for app {}",
+                self.id
+            );
             return None;
         };
         let slug = slug_of(&answer);
         if slug.is_none() {
-            eprintln!("tehas: GitHub's answer for app {} held no slug", self.id);
+            eprintln!(
+                "tehas: the code host's answer for app {} held no slug",
+                self.id
+            );
         }
         slug
     }
@@ -540,7 +546,7 @@ fn not_found(repo: &str, slug: Option<&str>, why: &Outcome) -> String {
         not_installed(repo, slug)
     } else {
         format!(
-            "tehas: could not find the GitHub App's installation on {repo}: {}",
+            "tehas: could not find the installation of the adapter's app on {repo}: {}",
             why.line()
         )
     }
@@ -553,7 +559,7 @@ fn not_found(repo: &str, slug: Option<&str>, why: &Outcome) -> String {
 fn mint_refused(installation: &str, narrowing: &Narrowing) -> String {
     let repo = narrowing.repo();
     format!(
-        "tehas: GitHub did not give the app a token for installation {installation} on {repo}; if {repo} was renamed on GitHub, set TEHAS_REPO to its new name"
+        "tehas: the code host did not give the app a token for installation {installation} on {repo}; if {repo} was renamed, set TEHAS_REPO to its new name"
     )
 }
 
@@ -561,9 +567,9 @@ fn mint_refused(installation: &str, narrowing: &Narrowing) -> String {
 fn not_installed(repo: &str, slug: Option<&str>) -> String {
     match slug {
         Some(slug) => format!(
-            "tehas: the GitHub App is not installed on {repo}; install it at https://github.com/apps/{slug}/installations/new"
+            "tehas: the adapter's app is not installed on {repo}; install it at https://github.com/apps/{slug}/installations/new"
         ),
-        None => format!("tehas: the GitHub App is not installed on {repo}; install the app on it"),
+        None => format!("tehas: the adapter's app is not installed on {repo}; install the app on it"),
     }
 }
 
@@ -589,7 +595,7 @@ const UPSTREAM_MARK: &str = "token.upstream";
 const WIDE_MARK: &str = "token.wide";
 
 /// The line each hand-out of a kept token under [`WIDE_MARK`] says.
-const WIDE_LINE: &str = "tehas: the kept token was minted by the App in this process when no adapter host took the call: it reaches every repository the App is installed on, with every permission it holds, until it ends";
+const WIDE_LINE: &str = "tehas: the kept token was minted by the adapter's app in this process when no adapter host took the call: it reaches every repository the app is installed on, with every permission it holds, until it ends";
 
 /// Beside an upstream token, the time the mint was last refused. While that
 /// time is within [`FAILED_WAIT`] of now no mint is asked again, the
@@ -1071,7 +1077,7 @@ enum HeldTo<'a> {
 /// two ways a name comes to answer another project's id (#5226).
 pub(crate) fn made_again_words(id: &str, pin: &str) -> String {
     format!(
-        "tehas: GitHub answers the token for {id}, not for {pin} (the project was made again under its name, or the name moved)"
+        "tehas: the token was minted for {id}, not for {pin} (the project was made again under its name, or the name moved)"
     )
 }
 
@@ -1194,7 +1200,7 @@ fn tell_in_process(why: &str, narrowing: &Narrowing) {
         format!("for {} alone", narrowing.repo())
     };
     tell(&format!(
-        "tehas: {why}, so the App mints the token in this process {reach}"
+        "tehas: {why}, so the adapter's app mints the token in this process {reach}"
     ));
 }
 
@@ -1286,7 +1292,7 @@ fn held_mint(
             if scope == tehas_ports::Scope::Full && may_lack_writes(&why) {
                 if let Some(missing) = missing_writes(creds) {
                     tell(&format!(
-                        "tehas: the App may not write {} on {repo}: the adapter host mints the host's token only for an App with contents, issues and pull_requests write",
+                        "tehas: the adapter's app may not write {} on {repo}: the adapter host mints the host's token only for an app with contents, issues and pull_requests write",
                         missing.join(", ")
                     ));
                     return PortMinted::Failed(1);
@@ -1415,12 +1421,12 @@ fn holds_the_named_repository(answer: &[u8], named: &str) -> Result<(), u8> {
     match minted_name(answer) {
         Some(name) if name.eq_ignore_ascii_case(named) => Ok(()),
         Some(name) => {
-            eprintln!("tehas: GitHub answers the token for {name}, not for {named}");
+            eprintln!("tehas: the code host answers the token for {name}, not for {named}");
             Err(78)
         }
         None => {
             eprintln!(
-                "tehas: GitHub's answer for the token of {named} named no repository: the token is kept by no hand"
+                "tehas: the code host's answer for the token of {named} named no repository: the token is kept by no hand"
             );
             Err(78)
         }
@@ -1495,7 +1501,7 @@ fn token_held(
         }
     };
     let Some(_held) = wait_for(lock, LOCK_WAIT) else {
-        eprintln!("tehas: another command is making the GitHub token");
+        eprintln!("tehas: another command is making the adapter token");
         return Err(1);
     };
     // Another command may have made one while this one waited.
@@ -1593,7 +1599,7 @@ fn token_held(
         }
         if !keep_line(dir, APP_KEPT, name) {
             eprintln!(
-                "tehas: the App the token is kept for could not be noted in {}",
+                "tehas: the adapter's app the token is kept for could not be noted in {}",
                 dir.display()
             );
             return Err(1);
@@ -1656,7 +1662,7 @@ fn app_mint(
         None => return Err(1),
     };
     let Some((token, until)) = exchanged(&answer, time::now()) else {
-        eprintln!("tehas: GitHub's answer for the app's token held no token and expiry");
+        eprintln!("tehas: the code host's answer for the app's token held no token and expiry");
         return Err(1);
     };
     // The project's id is held at each mint: the answer names the id of
@@ -1678,14 +1684,14 @@ fn app_mint(
             Some(id) => holds_the_recorded_project(pin_home, &id)?,
             None if narrowing.body() != "{}" => {
                 eprintln!(
-                    "tehas: GitHub's answer for the narrowed mint named no repository: the token is kept by no hand"
+                    "tehas: the code host's answer for the narrowed mint named no repository: the token is kept by no hand"
                 );
                 return Err(78);
             }
             None if recorded_project(pin_home)?.is_some() => {
                 let id = app.repository_of(&token, narrowing.repo()).ok_or_else(|| {
                     eprintln!(
-                        "tehas: GitHub named no repository for the token and would not answer the id of {}",
+                        "tehas: the code host named no repository for the token and would not answer the id of {}",
                         narrowing.repo()
                     );
                     1
@@ -1729,12 +1735,12 @@ fn kept_direct(dir: &Path, by: i64, read_only: Option<bool>) -> Option<String> {
 /// holds, says it asks the App alone.
 fn no_route(what: &str) -> u8 {
     let why = if what == "--check" {
-        "it asks the GitHub App alone"
+        "it asks the adapter's app alone"
     } else {
-        "the GitHub App mints it alone"
+        "the adapter's app mints it alone"
     };
     eprintln!(
-        "tehas: {what} has no route through an upstream: {why}, and the App is asked on the direct path only"
+        "tehas: {what} has no route through an upstream: {why}, and the adapter's app is asked on the direct path only"
     );
     78
 }
@@ -2045,7 +2051,7 @@ impl UpstreamMint {
             }
         };
         let Some(_held) = wait_for(lock, LOCK_WAIT) else {
-            eprintln!("tehas: another command is making the GitHub token");
+            eprintln!("tehas: another command is making the adapter token");
             return Err(Miss::Reached);
         };
         // Another command may have minted one while this one waited.
@@ -2488,7 +2494,7 @@ fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
 /// The words that close the line the check says when the instance owes
 /// the adapter host's unit: setup's step of the check reads its 78 as the
 /// owed root step only where the check said them.
-pub(crate) const UNIT_OWED_WORDS: &str = "the unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; until that run goes, no call of the factory reaches GitHub and the factory starts nothing";
+pub(crate) const UNIT_OWED_WORDS: &str = "the unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; until that run goes, no call of the factory reaches the adapter and the factory starts nothing";
 
 /// The lines the check says beside its answers when the instance owes the
 /// adapter host's unit, in the words every later line of this kind has
@@ -2561,7 +2567,7 @@ fn installation_check(app: &App, lookup: &Path, repo: &str) -> u8 {
         // was never configured answers the check with one plain line
         // and nothing owed of it, so a host with reads alone passes the
         // setup step that runs it (#5226).
-        say("read-only: the App mints the writes, and a read-only host asks it for none");
+        say("read-only: the adapter's app mints the writes, and a read-only host asks it for none");
         return 0;
     }
     let Some(jwt) = app.jwt() else {
@@ -4527,14 +4533,14 @@ mod tests {
         let said = mint_refused("174742089", &writer());
         assert_eq!(
             said,
-            "tehas: GitHub did not give the app a token for installation 174742089 on acme/widget; if acme/widget was renamed on GitHub, set TEHAS_REPO to its new name"
+            "tehas: the code host did not give the app a token for installation 174742089 on acme/widget; if acme/widget was renamed, set TEHAS_REPO to its new name"
         );
         // A narrowed read-only ask says the same of the repository it names.
         // The cycle's own scope is no ask of this mint (#5226): it goes
         // through the upstream's port.
         let read = Narrowing::of("acme/other", tehas_ports::Scope::Session, true).unwrap();
         assert!(mint_refused("1", &read)
-            .contains("if acme/other was renamed on GitHub, set TEHAS_REPO to its new name"));
+            .contains("if acme/other was renamed, set TEHAS_REPO to its new name"));
     }
 
     #[test]
@@ -4574,7 +4580,7 @@ mod tests {
             assert_eq!(
                 said,
                 format!(
-                    "tehas: could not find the GitHub App's installation on acme/widget: {}",
+                    "tehas: could not find the installation of the adapter's app on acme/widget: {}",
                     why.line()
                 )
             );
@@ -4861,7 +4867,7 @@ mod tests {
         let token = lent.expect("a token rides").lend().unwrap();
         assert_eq!(token.secret.expose(), "ghs_release");
         answer(&format!(
-            "echo 'tehas: the GitHub App is not installed on acme/releases' >&2; exit {}",
+            "echo \"tehas: the adapter's app is not installed on acme/releases\" >&2; exit {}",
             tehas_core::token_ask::NOT_INSTALLED
         ));
         assert!(
@@ -6254,7 +6260,7 @@ mod tests {
             assert_eq!(port.asked(), vec![tehas_ports::Scope::Full], "case {n}");
             assert_eq!(
                 take_told(),
-                vec![format!("tehas: {said}, so the App mints the token in this process over every repository it is installed on, with every permission it holds")],
+                vec![format!("tehas: {said}, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds")],
                 "case {n}: the fallback says so"
             );
         }
@@ -6276,7 +6282,7 @@ mod tests {
         assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted");
         assert_eq!(
             take_told(),
-            vec!["tehas: TEHAS_ADAPTER_SOCK_DIR is not set: no adapter host is asked, so the App mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
+            vec!["tehas: TEHAS_ADAPTER_SOCK_DIR is not set: no adapter host is asked, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
         );
     }
 
@@ -6365,7 +6371,7 @@ mod tests {
         assert_eq!(port.asked().len(), 1);
         assert_eq!(
             take_told(),
-            vec!["tehas: the App may not write issues on acme/widget: the adapter host mints the host's token only for an App with contents, issues and pull_requests write".to_string()],
+            vec!["tehas: the adapter's app may not write issues on acme/widget: the adapter host mints the host's token only for an app with contents, issues and pull_requests write".to_string()],
         );
         assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App minted nothing");
         assert!(!tokens.join("token").exists(), "nothing is kept");
@@ -6435,7 +6441,7 @@ mod tests {
             );
             assert_eq!(
                 take_told(),
-                vec!["tehas: the App may not write issues, pull_requests on acme/widget: the adapter host mints the host's token only for an App with contents, issues and pull_requests write".to_string()],
+                vec!["tehas: the adapter's app may not write issues, pull_requests on acme/widget: the adapter host mints the host's token only for an app with contents, issues and pull_requests write".to_string()],
                 "refusal {n}"
             );
         }
@@ -6648,7 +6654,7 @@ mod tests {
         assert_eq!(got, Ok("ghs_new".to_string()), "the App's, in this process");
         assert_eq!(
             take_told(),
-            vec!["tehas: no adapter host took the call on its socket, so the App mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
+            vec!["tehas: no adapter host took the call on its socket, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
         );
         assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted once");
         // A socket that stands and refuses this user: a root that opens

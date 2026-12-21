@@ -177,7 +177,7 @@ fn no_cycle_token_from_the_app_fails_the_update_with_tehasbots_words_and_pushes_
     let p = Push::new(true);
     fs::write(
         p.h.join("no-token"),
-        "tehas: GitHub's answer for the app's token held no token and expiry\n",
+        "tehas: the code host's answer for the app's token held no token and expiry\n",
     )
     .unwrap();
     let r = p.h.update(&[]);
@@ -188,7 +188,7 @@ fn no_cycle_token_from_the_app_fails_the_update_with_tehasbots_words_and_pushes_
     );
     has(
         &r.out,
-        "    tehas: GitHub's answer for the app's token held no token and expiry",
+        "    tehas: the code host's answer for the app's token held no token and expiry",
     );
     assert!(!p.pushed());
     has(&r.out, "the factory stays drained:");

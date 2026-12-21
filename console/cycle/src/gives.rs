@@ -1181,7 +1181,7 @@ mod tests {
         assert_eq!(names, ["manifest.json"]);
         assert_eq!(
             manifest(&dir),
-            json!({"version": 1, "images": [], "leftOut": [], "linksUnavailable": "The text links no file of GitHub's storage.", "issue": 7, "approval": null, "leftOutMore": 0})
+            json!({"version": 1, "images": [], "leftOut": [], "linksUnavailable": "The text links no file of the code host's storage.", "issue": 7, "approval": null, "leftOutMore": 0})
         );
         // Nothing was given, so the comment of what was given says nothing.
         assert_eq!(said(&d, &dir, "cycle", "1"), "");

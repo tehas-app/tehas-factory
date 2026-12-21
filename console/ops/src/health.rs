@@ -2063,7 +2063,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         // A sandbox that cannot push is the host's own fault and the wider thing
         // wrong with it, so it is said before the limit, a hold or a stall; a
         // pause is the operator's deliberate word and stands above it.
-        format!("The sandbox cannot push: {line}. The App's install needs Contents write on the product repository.")
+        format!("The sandbox cannot push: {line}. The install of the adapter's app needs Contents write on the product repository.")
     } else if failed {
         format!(
             "The last cycle failed: #{} ended as {}.",
@@ -2074,12 +2074,12 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         )
     } else if old_queue {
         format!(
-            "The queue snapshot is {} old: GitHub did not answer the last polls.",
+            "The queue snapshot is {} old: the adapter did not answer the last polls.",
             ago(&J::num(queue_age.unwrap_or(0) as f64))
         )
     } else if github_out {
         format!(
-            "GitHub failed {} calls in the last {} min, the last: {}",
+            "The adapter failed {} calls in the last {} min, the last: {}",
             github.count,
             adapter_fails::WINDOW / 60,
             github.last.as_ref().map_or("", |(_, l)| l.as_str())
@@ -2668,7 +2668,8 @@ mod tests {
             said(&r),
             (
                 "warn".into(),
-                "The queue snapshot is 20 min old: GitHub did not answer the last polls.".into()
+                "The queue snapshot is 20 min old: the adapter did not answer the last polls."
+                    .into()
             )
         );
     }
@@ -2685,7 +2686,8 @@ mod tests {
             said(&r),
             (
                 "warn".into(),
-                "The queue snapshot is 20 min old: GitHub did not answer the last polls.".into()
+                "The queue snapshot is 20 min old: the adapter did not answer the last polls."
+                    .into()
             )
         );
         assert_eq!(
@@ -2745,7 +2747,7 @@ mod tests {
             said(&r),
             (
                 "warn".into(),
-                "GitHub failed 3 calls in the last 10 min, the last: the adapter failed with a server error".into()
+                "The adapter failed 3 calls in the last 10 min, the last: the adapter failed with a server error".into()
             )
         );
         assert_eq!(
@@ -2809,7 +2811,7 @@ mod tests {
         );
         assert_eq!(
             r.get("output").text(),
-            "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The App's install needs Contents write on the product repository."
+            "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The install of the adapter's app needs Contents write on the product repository."
         );
         // A fault that says nothing still fails, with a line of the host's own
         // and no login in brackets.
@@ -2818,7 +2820,7 @@ mod tests {
         assert_eq!(said(&r).0, "fail");
         assert_eq!(
             r.get("output").text(),
-            "The sandbox cannot push: the sandbox cannot push to origin. The App's install needs Contents write on the product repository."
+            "The sandbox cannot push: the sandbox cannot push to origin. The install of the adapter's app needs Contents write on the product repository."
         );
         // The fault off: the page passes again.
         fs::remove_file(h.at().state(State::PushFault)).unwrap();
@@ -2845,7 +2847,7 @@ mod tests {
         assert_eq!(said(&r).0, "fail");
         assert_eq!(
             r.get("output").text(),
-            "The sandbox cannot push: the sandbox cannot push to origin. The App's install needs Contents write on the product repository."
+            "The sandbox cannot push: the sandbox cannot push to origin. The install of the adapter's app needs Contents write on the product repository."
         );
         // A file over the bound is no fault the page can parse, and still a
         // fault the host has.

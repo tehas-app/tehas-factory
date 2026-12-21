@@ -154,12 +154,15 @@ fn client_value(home: &std::path::Path, name: &str) -> Result<String, String> {
     let (shown, folder) = (at.display(), dir.display());
     let tight = |m: &std::fs::Metadata| m.permissions().mode() & 0o077 == 0;
     let cannot = || format!("{shown} cannot be read");
-    let not_there =
-        || format!("{shown} is not there: the sign-in needs the GitHub App's client id and secret");
+    let not_there = || {
+        format!(
+            "{shown} is not there: the sign-in needs the client id and secret of the adapter's app"
+        )
+    };
     let not_file = || {
         format!("{shown} is no regular file of the host's user alone: make it your own, mode 600")
     };
-    let not_shape = || format!("{shown} is not one line of the App's client");
+    let not_shape = || format!("{shown} is not one line of the client of the adapter's app");
     // The family's own read, the one the adapter's credential read uses:
     // what is looked at is what is opened, the same file answered by its
     // descriptor (dev and ino compared), never a file behind a link, and

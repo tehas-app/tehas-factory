@@ -245,7 +245,7 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
 }
 
 fn refused() -> String {
-    format!("{UNREAD}: GitHub refused the read")
+    format!("{UNREAD}: the adapter refused the read")
 }
 
 /// A read that did not end within the wait it was given.
@@ -299,7 +299,7 @@ fn keep_outcome(t: &Text, e: &Outcome) {
 
 fn not_open(t: &Text) -> String {
     format!(
-        "#{} is not an open issue, as GitHub answers for it",
+        "#{} is not an open issue, as the adapter answers for it",
         t.issue
     )
 }
@@ -505,7 +505,7 @@ mod tests {
         use tehas_ports::fake::{FakeSite, World};
         use tehas_ports::CloseReason;
         let h = home("not-open");
-        let not_open = "#7 is not an open issue, as GitHub answers for it".to_string();
+        let not_open = "#7 is not an open issue, as the adapter answers for it".to_string();
         let closed = World::new().ticket(7, |t| t.text("Words.").closed(CloseReason::Done));
         let site = FakeSite::new(&closed);
         let t = text_in(&h, "Words.", "");
@@ -524,7 +524,7 @@ mod tests {
         let t = text_in(&h, "Words.", "");
         assert_eq!(
             read_issue(&t, &mut handles(&site)).err().as_deref(),
-            Some("the issue could not be read for its text: GitHub refused the read")
+            Some("the issue could not be read for its text: the adapter refused the read")
         );
     }
 
@@ -553,7 +553,7 @@ mod tests {
             (
                 60,
                 Fault::Forbidden,
-                "the issue could not be read for its text: GitHub refused the read",
+                "the issue could not be read for its text: the adapter refused the read",
             ),
             (
                 60,
