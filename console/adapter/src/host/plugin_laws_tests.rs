@@ -3779,7 +3779,10 @@ fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
     let mut got = None;
     let (sent, refused, _) = run(
         &dir,
-        &[("IssueEvents", "200", PAGE), ("IssueEventsLast", "200", BACK)],
+        &[
+            ("IssueEvents", "200", PAGE),
+            ("IssueEventsLast", "200", BACK),
+        ],
         super::pinworld_laws::tree_reach(),
         false,
         |a| {
