@@ -220,7 +220,7 @@ pub struct Text {
 /// pull request's number is no blueprint: the ports are asked what the number
 /// is, so a pull request is said as one and a number that names nothing as a
 /// refused read. A failed read's outcome, in the ports' words, is kept beside
-/// the cycle's log.
+/// the cycle's log. Past that number, only a refusal is said as GitHub's.
 fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
     let words = UNREAD;
     let refused = refused();
@@ -239,8 +239,8 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
             why: Passing::Timeout,
             ..
         } => late(t),
-        Outcome::Unread(_) => words.to_string(),
-        _ => refused,
+        Outcome::Refused(_) | Outcome::Forbidden => refused,
+        _ => words.to_string(),
     })
 }
 
@@ -264,7 +264,7 @@ fn read(home: &Path, t: &Text, handles: HandlesOf) -> Result<Blueprint, String> 
     let made = |bound: Duration| {
         handles(home, &t.repo, bound).map_err(|e| {
             keep_outcome(t, &e);
-            refused()
+            unmade(t, &e, bound < SERVED_CALL_CAP)
         })
     };
     let mut h = made(SERVED_CALL_CAP)?;
@@ -273,6 +273,28 @@ fn read(home: &Path, t: &Text, handles: HandlesOf) -> Result<Blueprint, String> 
         h = made(wait)?;
     }
     read_issue(t, &mut h)
+}
+
+/// Why the handles of the read could not be made, by the cause `e` names:
+/// nothing was read, and GitHub is named only where it refused. `timed`
+/// says the handles were made within the read's wait.
+fn unmade(t: &Text, e: &Outcome, timed: bool) -> String {
+    match e {
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } if timed => late(t),
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => format!("{UNREAD}: the adapter host did not answer in time"),
+        Outcome::Unavailable {
+            why: Passing::Unreachable | Passing::Broken,
+            ..
+        } => format!("{UNREAD}: the adapter host could not be reached"),
+        Outcome::Refused(_) | Outcome::Forbidden => refused(),
+        _ => UNREAD.to_string(),
+    }
 }
 
 /// The outcome of a failed read, beside the cycle's log.
@@ -549,6 +571,11 @@ mod tests {
                 Fault::Forbidden,
                 "the issue could not be read for its text: GitHub refused the read",
             ),
+            (
+                60,
+                Fault::Unreachable,
+                "the issue could not be read for its text",
+            ),
         ] {
             t.wait = wait;
             let site =
@@ -597,6 +624,30 @@ mod tests {
         crate::apply::world::handles(home, repo, bound)
     }
 
+    /// Handles that cannot be made within the read's wait: the time ran
+    /// out before anything was sent. Those of the host's own bound are made.
+    fn late_within_the_wait(home: &Path, repo: &str, bound: Duration) -> tehas_ports::Got<Handles> {
+        if bound < tehas_adapter_api::caller::SERVED_CALL_CAP {
+            return Err(Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: tehas_ports::Sent::No,
+            });
+        }
+        crate::apply::world::handles(home, repo, bound)
+    }
+
+    /// Handles the adapter host did not answer for in its own time.
+    fn silent(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: tehas_ports::Sent::Maybe,
+        })
+    }
+
+    fn refusing(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(Outcome::Refused(tehas_ports::Refusal::Unsupported))
+    }
+
     /// The handles are made with the host's own bound, and a shorter wait
     /// makes the read's own on a view of it just before the read: what a
     /// first open pays once is not the read's time.
@@ -612,6 +663,47 @@ mod tests {
             BOUNDS.with(|b| b.borrow_mut().clear());
             assert!(read(h.path(), &t, kept_bounds).is_ok());
             assert_eq!(BOUNDS.with(|b| b.borrow().clone()), bounds, "{wait}");
+        }
+    }
+
+    /// Handles the wait ran out on, nothing sent, are said as the timeout
+    /// they are, never as a refusal of GitHub's, and the outcome is kept.
+    #[test]
+    fn handles_the_wait_ran_out_on_are_said_as_the_timeout() {
+        let h = home("handles-late");
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Words."));
+        crate::apply::world::set(&w);
+        let mut t = text_in(&h, "Words.", "");
+        t.wait = 3;
+        assert_eq!(
+            read(h.path(), &t, late_within_the_wait).err().as_deref(),
+            Some("the issue could not be read for its text: no answer within 3s")
+        );
+        let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
+        assert!(kept.contains("timed out before sending"), "{kept}");
+    }
+
+    /// Handles that could not be made name the cause: an adapter host out
+    /// of reach or silent is said as that, and only a refusal as GitHub's.
+    #[test]
+    fn handles_that_cannot_be_made_are_said_by_their_cause() {
+        let h = home("handles-cause");
+        let t = text_in(&h, "Words.", "");
+        for (handles, words) in [
+            (
+                broken as HandlesOf,
+                "the issue could not be read for its text: the adapter host could not be reached",
+            ),
+            (
+                silent,
+                "the issue could not be read for its text: the adapter host did not answer in time",
+            ),
+            (
+                refusing,
+                "the issue could not be read for its text: GitHub refused the read",
+            ),
+        ] {
+            assert_eq!(read(h.path(), &t, handles).err().as_deref(), Some(words));
         }
     }
 
