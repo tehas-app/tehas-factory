@@ -1,7 +1,7 @@
 tehas start <issue>: approve an issue for a start, from the host.
 
 A person or a program on the host says here which issue the factory starts,
-in place of a tehas:ready label from an allowed account. It needs no GitHub
+in place of a tehas:ready label from an allowed account. It needs no
 account of its own: the approval is the host's, recorded in the state store
 (state/tehas.db) as an approval of the kind `host`.
 
@@ -12,7 +12,7 @@ on the same text, and the start order, which sorts it with the ready issues.
 Until then the approval waits, through restarts, and a poll that cannot start
 it yet tries again.
 
-The approval binds the issue's title and text as GitHub answers them now. If
+The approval binds the issue's title and text as the adapter answers them now. If
 either changes before the start, the poll starts nothing and says so in
 dispatch.log: read the issue, then run tehas start again. Running it again
 replaces the approval that waits. A start of the issue from a label, a

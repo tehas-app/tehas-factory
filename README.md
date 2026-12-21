@@ -2,7 +2,7 @@
 
 Tehas is [The Lean Software Factory](host/docs/lean-software-factory.md),
 powered by the [Pi coding agent](https://pi.dev).
-You write a GitHub issue and label it. Agents on your own model server work on
+You write an issue and label it. Agents on your own model server work on
 it in a sandbox, and a pull request comes back for you to review and merge.
 
 Pi does the coding, with the
@@ -23,14 +23,14 @@ And if you're wondering... tehas is Estonian for factory :)
 2. A dispatcher polls the queue every two minutes and starts a cycle for each
    issue there is room for: at most the host's CPUs minus one by default,
    fewer while `tehas.slice` has no room.
-3. The cycle runs in a container with CPU and memory limits. It gets a
-   GitHub token narrowed to the product repository, and the product checkout.
+3. The cycle runs in a container with CPU and memory limits. It gets an
+   adapter token narrowed to the product repository, and the product checkout.
    It does not get the Docker socket or any SSH key.
 4. pi-rukas explores the code, plans, writes the change, runs the repository's
    own gates and reviews the result.
 5. The bot opens a pull request and comments on the issue. A person merges it.
 
-The queue is the labels on GitHub. The host keeps its own records, each
+The queue is the labels on the code host. The host keeps its own records, each
 cycle, park, question and planning session, in one SQLite database,
 `~/tehas/state/tehas.db`, written only through the store command. Locks,
 logs and what a container reads or writes stay files. A dashboard on port
@@ -60,7 +60,7 @@ request are the bot's. One step as root lets an account in:
   requests at once. [viiwork](https://github.com/janit/viiwork) is one that fits:
   a flexible meshed inference platform for both home and enterprise grade hardware.
   The example instance uses it. Any other OpenAI-compatible endpoint works too.
-- A GitHub App for the factory, installed on the product repository.
+- The adapter's app for the factory, installed on the product repository.
   `tehas setup --new-app` makes it from a link in your browser
   ([how](host/docs/adapter-app.md)).
 - In the product repository: `AGENTS.md` and `.pi/verify-cmd`. A
@@ -89,7 +89,7 @@ Then, on the host, from a checkout of this repository:
 ```
 
 `install.sh` checks the settings first and installs nothing if one is missing
-or malformed. The factory's GitHub App, the sandbox image and the first
+or malformed. The adapter's app, the sandbox image and the first
 issue are covered step by step in
 [A new project](host/docs/new-project.md).
 
@@ -224,7 +224,7 @@ host.
 | `lib/config.sh` | Loads and checks the instance settings |
 | `lib/polyfill-<feature>.sh` | What tehas does itself for a pi-rukas feature no release has yet, until one has it. Each names the upstream issue and pull request. None today |
 | `lib/paths.sh` | The home of each tool a host installs, and the `PATH` that finds them |
-| `lib/adapter-app.sh` | A login shell as the factory's GitHub App |
+| `lib/adapter-app.sh` | A login shell as the adapter's app |
 | `api/` | The JSON Schemas and the samples of the factory API's JSON objects: `tehas status --json`, `tehas state copy`, `tehas state load`, the industry alerts and the rest, each made from the code by the tests; a program that reads an object copies its sample into its own tests |
 | `host/` | Everything else that is installed: units, the docs server, the sandbox image, the manual |
 | `preview/` | What `tehasbot preview` builds for a pull request of this repository |

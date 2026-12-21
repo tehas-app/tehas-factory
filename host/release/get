@@ -18,7 +18,7 @@
 #            [--no-bootstrap] [<upstream options>] <user>
 #   --version  a release other than the newest, or a prerelease
 #              (vX.Y.Z-alpha.N, -beta.N, -rc.N), which is never the newest
-#   --repo     where the releases are, owner/name on GitHub
+#   --repo     where the releases are, owner/name on github.com
 #   --from     refused in any form: this script exists to download
 #   anything else, the user and the upstream options included, goes to the
 #   release's installer unchanged
@@ -53,7 +53,7 @@ get: fetch a tehas release and run the installer it carries, checked first, as r
 Usage: get [--version vX.Y.Z[-beta.N]] [--repo owner/name]
            [--no-bootstrap] [<upstream options>] <user>
   --version  a release other than the newest, or a prerelease
-  --repo     where the releases are, owner/name on GitHub
+  --repo     where the releases are, owner/name on github.com
   --from     refused in any form: this script exists to download
   anything else goes to the release's installer unchanged
 
@@ -133,7 +133,7 @@ main() {
     # The latest release's page redirects to its tag. https only, here and
     # in every download below: no redirect leaves the protocol.
     url=$(curl -fsSLI --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "$github/$repo/releases/latest") ||
-      die "could not ask GitHub for the newest release of $repo"
+      die "could not ask github.com for the newest release of $repo"
     version=${url##*/}
     printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "$repo has no release to install"
   fi

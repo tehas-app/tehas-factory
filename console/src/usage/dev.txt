@@ -30,7 +30,7 @@ Exit status: the session's own, as docker reports it, or
                the login in time, or a token the provider does not take as
                the login's; no container was started.
              1 a disposable session could not fetch its branch from the
-               product's remote, or with --login GitHub could not be asked
+               product's remote, or with --login the adapter could not be asked
                whose the token is; nothing was made and no container was
                started.
              4 with --issue: an image the issue links could not be
