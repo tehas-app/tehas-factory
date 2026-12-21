@@ -234,6 +234,8 @@ impl CodeHost for Reads<dyn CodeHost + Send> {
         fn archive(&mut self, at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did;
         fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
         fn remote(&mut self, access: Access) -> Got<Remote>;
+        fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did;
+        fn merge_ways(&mut self) -> Got<MergeWays>;
     }
 }
 
@@ -320,5 +322,48 @@ impl CodeHostWrites for Reads<dyn CodeHost + Send> {
         fn close_change(ChangeNo) -> Did = CloseChange;
         fn merge(ChangeNo, &CommitId, MergeHow) -> Did = Merge;
         fn tag(&TagName, &CommitId) -> Did = Tag;
+        fn set_draft(ChangeNo, bool) -> Did = SetDraft;
+        fn merge_as(ChangeNo, &CommitId, MergeHow, Option<&str>, bool) -> Did = MergeAs;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::fake::{FakeSite, World};
+
+    const C: Caller = Caller::new("test.read-only");
+
+    fn held(w: &World) -> Box<dyn Site> {
+        let settings = |name: &str| (name == super::super::NAME).then(|| "1".to_string());
+        held_site(&settings, Box::new(FakeSite::new(w)))
+    }
+
+    #[test]
+    fn a_read_only_site_holds_set_draft_and_merge_as_and_passes_their_reads() {
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        w.put_file("work", "notes.txt", b"words");
+        let head = w.head("work").unwrap();
+        let no = ChangeNo::new(50).unwrap();
+        let mut h = held(&w)
+            .code_host_writes(&Actor::Ours(Scope::Full), C)
+            .unwrap();
+        let (sent, wrote) = (w.sent(), w.wrote().len());
+        let held = Err(Outcome::Refused(Refusal::ReadOnly));
+        assert_eq!(h.set_draft(no, true), held);
+        assert_eq!(
+            h.merge_as(no, &head, MergeHow::Squash, Some("subject"), true),
+            held
+        );
+        assert_eq!(w.sent(), sent);
+        assert_eq!(w.wrote().len(), wrote);
+        let c = h.change(no, ALL_MAX).unwrap().digest;
+        assert!(!c.draft);
+        assert_eq!(c.state, ChangeState::Open);
+        assert_eq!(w.head("work"), Some(head));
+        let mut diff = Vec::new();
+        h.diff(no, 1 << 10, &mut diff).unwrap();
+        assert!(diff.starts_with(b"+++ notes.txt\n"), "{diff:?}");
+        assert!(h.merge_ways().unwrap().squash);
     }
 }

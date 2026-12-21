@@ -3,6 +3,9 @@
 //! it; and, on the sockets of the other callers, what each actor's scope
 //! gives it. The methods are walked from `api/adapter/adapter.wit`, not listed
 //! here, so one added to a port meets these laws with no line changed.
+//! What the world's minor 3.1.0 added is left out of the walk until the
+//! host serves it (`tehas_adapter_api::minor`): until then the ports answer
+//! it `refused` of `unsupported` before any socket is asked.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -82,7 +85,14 @@ fn site(host: &Host, w: &World, scope: Scope) -> AdapterSite {
         .expect("the site connects")
 }
 
-/// Every method the world exports, by the port that answers it.
+/// Whether the world's minor 3.1.0 added the method `method` of `port`.
+fn added_in_the_minor(port: &str, method: &str) -> bool {
+    use tehas_adapter_api::minor;
+    minor::RESOURCES.contains(&port) || minor::METHODS.contains(&(port, method))
+}
+
+/// Every method the world exports, by the port that answers it, save what
+/// the minor 3.1.0 added.
 fn methods() -> Vec<(Port, String)> {
     let mut resolve = Resolve::new();
     resolve
@@ -95,6 +105,13 @@ fn methods() -> Vec<(Port, String)> {
         .expect("the interface of the site");
     site.functions
         .keys()
+        .filter(|name| {
+            let Some((_, name)) = name.split_once(']') else {
+                return true;
+            };
+            let (port, method) = name.split_once('.').expect("a method of a port");
+            !added_in_the_minor(port, method)
+        })
         .map(|name| match name.split_once(']') {
             None => (Port::Site, name.clone()),
             Some((_, name)) => {

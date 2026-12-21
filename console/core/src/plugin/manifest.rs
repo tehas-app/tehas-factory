@@ -5051,6 +5051,23 @@ mod tests {
             &Value::Object(m),
             "origins[api].url: not a string: expected an exact origin",
         );
+        // The world of either minor of the adapter's 3.x reads: the host
+        // loads a component of 3.0.0 under 3.1.0.
+        for version in ["3.0.0", "3.1.0"] {
+            let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+            m["adapter"]["world"] = json!(world(version));
+            let read = value(&Value::Object(m)).expect("the world reads");
+            assert_eq!(
+                read.adapter.expect("an adapter").world,
+                format!("{WORLD_SCHEME}{WORLD_LOCAL}@{version}")
+            );
+        }
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"]["world"] = json!(format!("{WORLD_SCHEME}{WORLD_LOCAL}@3.1"));
+        refuses(
+            &Value::Object(m),
+            &format!("adapter.world: expected {WORLD_SCHEME}{WORLD_LOCAL}@<major>.<minor>.<patch>"),
+        );
         let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
         m["adapter"]["world"] = Value::Null;
         refuses(

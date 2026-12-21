@@ -1011,6 +1011,9 @@ enum Why {
 const NO_READER: &str = "tehas-app/tehas-plugin-github#57";
 const NO_ISSUE_READ: &str = "tehas-app/tehas-factory#4603";
 const NO_NEWEST_TAGS: &str = "tehas-app/tehas-factory#4605";
+/// The issue of the code host reads added for the forge, a change's diff
+/// and the project's merge ways, which no plugin serves yet.
+const NEW_READS: &str = "tehas-app/tehas-factory#5666";
 
 impl Why {
     /// The reason and its issue, as the score line gives them.
@@ -1113,6 +1116,10 @@ enum Probe {
     /// The tickets closed since the epoch, the one request both closed
     /// since laws ask first.
     ClosedSince,
+    /// The diff of change 21.
+    Diff,
+    /// The ways the project lets a change merge.
+    MergeWays,
     /// Ticket 7 as a work item, with a window of history per kind.
     WorkItem,
     /// The open work, each with a window of its history.
@@ -1328,6 +1335,13 @@ impl Probe {
                 .board(&full(), C)
                 .and_then(|mut h| h.open_work(&with_history(), b(50)))
                 .map(drop),
+            Probe::Diff => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.diff(cn(21), 1 << 20, &mut Vec::new())),
+            Probe::MergeWays => s
+                .code_host(&full(), C)
+                .and_then(|mut h| h.merge_ways())
+                .map(drop),
         }
     }
 
@@ -1404,6 +1418,13 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("merge_at_the_proposed_head"), Why::Writes, &[P::CodeHostWrites]),
     ("code_host", L("a_closed_proposal_opens_anew"), Why::Writes, &[P::CodeHostWrites]),
     ("code_host", L("takeover_by_shape"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("merge_as_drops_the_head_only_after_the_merge"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("merge_as_drops_no_branch_of_another_project"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("merge_as_sets_a_subject_or_refuses_it"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("set_draft_goes_both_ways"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("a_diff_past_its_limit_is_too_large"), Why::NotServed(NEW_READS), &[P::Diff]),
+    ("code_host", L("merge_ways_are_the_projects"), Why::NotServed(NEW_READS), &[P::MergeWays]),
     ("lists", L("more_is_exact"), Why::Last, &[P::Last]),
     ("lists", L("last_n_is_never_cut"), Why::Last, &[P::Last]),
     ("blueprints", L("only_its_own_comment_is_edited"), Why::Writes, &[P::BlueprintWrites]),
@@ -1428,6 +1449,9 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("scopes", L("a_cycle_marks_and_closes_nothing"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
+    ("scopes", L("merge_as_needs_the_merge_grant"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_with_the_merge_grant_merges_as_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
+    ("scopes", L("a_cycle_sets_a_draft"), Why::Writes, &[P::CodeHostWrites]),
     ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
     ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
     ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
@@ -1758,6 +1782,10 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             Why::NotServed("tehas-app/tehas-factory#4605"),
             "tehas-app/tehas-factory#4605",
         ),
+        (
+            Why::NotServed("tehas-app/tehas-factory#5666"),
+            "tehas-app/tehas-factory#5666",
+        ),
     ];
     // The rows the rulings name, each by its law and its issue.
     let ruled_rows = [
@@ -1840,7 +1868,7 @@ fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
             "{of}: every sample is no host words row"
         );
     }
-    for issue in [NO_READER, NO_ISSUE_READ, NO_NEWEST_TAGS] {
+    for issue in [NO_READER, NO_ISSUE_READ, NO_NEWEST_TAGS, NEW_READS] {
         let rows = NOT_RUN
             .iter()
             .filter(|(.., why, _)| *why == Why::NotServed(issue));
@@ -2640,6 +2668,40 @@ fn code_host_laws() {
             }
         })
     });
+    score.law(
+        "merge_as_at_a_moved_head_is_a_conflict (no push: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            // Change 20, tests/recorded/code-host/widget/changes-OPEN.json.
+            laws::code_host::merge_as_at_a_moved_head_is_a_conflict(h.as_mut(), cn(20), &mut |_| {})
+        },
+    );
+    score.law("merge_as_drops_the_head_only_after_the_merge", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_drops_the_head_only_after_the_merge(h.as_mut(), cn(20), cn(22))
+    });
+    score.law("merge_as_drops_no_branch_of_another_project", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(21))
+    });
+    score.law("merge_as_sets_a_subject_or_refuses_it", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_sets_a_subject_or_refuses_it(h.as_mut(), cn(20), "Merge it")
+    });
+    score.law("set_draft_goes_both_ways", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::set_draft_goes_both_ways(h.as_mut(), cn(20))
+    });
+    score.law("a_diff_past_its_limit_is_too_large", || {
+        let mut h = open!("code_host", c());
+        laws::code_host::a_diff_past_its_limit_is_too_large(h.as_mut(), cn(21), 64)
+    });
+    score.law("merge_ways_are_the_projects", || {
+        let mut h = open!("code_host", c());
+        let mut ways = MergeWays::new();
+        (ways.merge, ways.squash, ways.rebase) = (true, true, true);
+        laws::code_host::merge_ways_are_the_projects(h.as_mut(), ways)
+    });
     score.end();
 }
 
@@ -3146,6 +3208,25 @@ fn scopes_laws() {
             &off,
             &marked,
         )
+    });
+    score.law("merge_as_needs_the_merge_grant", || {
+        let mut h = open!("scopes", s.code_host_writes(&by(Scope::Cycle), C));
+        laws::scopes::merge_as_needs_the_merge_grant(h.as_mut(), cn(20), &head)
+    });
+    score.law(
+        "a_cycle_with_the_merge_grant_merges_as_its_own_change",
+        || {
+            let mut h = open!("scopes", s.code_host_writes(&by(Scope::CycleMerge), C));
+            laws::scopes::a_cycle_with_the_merge_grant_merges_as_its_own_change(
+                h.as_mut(),
+                (cn(20), &head),
+                (cn(22), &head),
+            )
+        },
+    );
+    score.law("a_cycle_sets_a_draft", || {
+        let mut h = open!("scopes", s.code_host_writes(&by(Scope::Cycle), C));
+        laws::scopes::a_cycle_sets_a_draft(h.as_mut(), cn(20))
     });
     // The law reads releases, so its fixture is the recorded releases
     // host, tests/recorded/releases/fixture/releases-1.json; its row's
@@ -3709,6 +3790,58 @@ fn the_published_component_names_a_whole_address_where_the_readers_look() {
         page.as_ref()
             .is_some_and(|l| l.as_str().starts_with("https://github.com/")),
         "the component answers its project page: saw {page:?}"
+    );
+}
+
+/// The law of the world's minor: the component the pin names, built for
+/// the world's 3.0.0, instantiates under this host of 3.1.0 and serves
+/// what it served, and every method 3.1.0 added answers `refused` of
+/// `unsupported` through the host: the code host's `diff` and
+/// `merge-ways`, its writes' `set-draft` and `merge-as`, and the runs
+/// handle. With no staged release standing the law says SKIPPED by its
+/// name, never silently.
+#[test]
+fn the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added() {
+    const LAW: &str = "the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added";
+    let Some(laws) = Laws::pinworld(LAW) else {
+        return;
+    };
+    let (engine, component, _) = compiled(&laws.wasm).clone();
+    assert_eq!(
+        tehas_adapter_api::imports::version_of(&component, &engine),
+        Some(tehas_adapter_api::minor::BASE),
+        "the law reads the pinned component of 3.0.0"
+    );
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    assert!(
+        !s.realms().is_empty(),
+        "the component instantiated and names its realms"
+    );
+    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+    let mut reads = s
+        .code_host(&full(), C)
+        .unwrap_or_else(|why| panic!("the code host did not open: {}", why.line()));
+    let no = ChangeNo::new(21).expect("a change");
+    let mut sink = Vec::new();
+    assert_eq!(reads.diff(no, 1 << 20, &mut sink), unsupported);
+    assert!(sink.is_empty(), "no byte of a diff was written");
+    assert_eq!(
+        reads.merge_ways(),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
+    let mut writes = s
+        .code_host_writes(&full(), C)
+        .unwrap_or_else(|why| panic!("the code host's writes did not open: {}", why.line()));
+    assert_eq!(writes.set_draft(no, true), unsupported);
+    let head = CommitId::new("a".repeat(40)).expect("a commit");
+    assert_eq!(
+        writes.merge_as(no, &head, MergeHow::Squash, None, false),
+        unsupported
+    );
+    assert_eq!(
+        s.runs(&full(), C).err(),
+        Some(Outcome::Refused(Refusal::Unsupported))
     );
 }
 

@@ -493,6 +493,7 @@ fn meter_port_word(port: p::PortName) -> &'static str {
         p::PortName::CodeHost => "code-host",
         p::PortName::Identity => "identity",
         p::PortName::Board => "board",
+        p::PortName::Runs => "runs",
         _ => "unknown",
     }
 }
@@ -505,6 +506,7 @@ fn meter_port_of(word: &str) -> Option<p::PortName> {
         "code-host" => p::PortName::CodeHost,
         "identity" => p::PortName::Identity,
         "board" => p::PortName::Board,
+        "runs" => p::PortName::Runs,
         "unknown" => p::PortName::Unknown,
         _ => return None,
     })
@@ -1916,6 +1918,27 @@ impl p::Board for Remote {
 mod tests {
     use super::*;
     use crate::sockets::Socket;
+
+    #[test]
+    fn each_port_of_the_meter_reads_back_the_runs_port_among_them() {
+        let ports = [
+            p::PortName::Tickets,
+            p::PortName::Blueprints,
+            p::PortName::CodeHost,
+            p::PortName::Identity,
+            p::PortName::Board,
+            p::PortName::Runs,
+            p::PortName::Unknown,
+        ];
+        let rows: Vec<p::MeterRow> = ports
+            .iter()
+            .map(|port| p::MeterRow::new(p::Caller::new("test.meter"), *port, p::Pool::Calls))
+            .collect();
+        let back = read_meter_rows(&meter_rows(&rows)).expect("the rows read back");
+        let read: Vec<p::PortName> = back.iter().map(|r| r.port).collect();
+        assert_eq!(read, ports);
+        assert_eq!(meter_port_word(p::PortName::Runs), "runs");
+    }
 
     /// A view with no connection: enough for a drop, which sends nothing
     /// where there is no connection.

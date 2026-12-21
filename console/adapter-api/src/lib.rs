@@ -78,6 +78,7 @@ pub mod http;
 #[cfg(feature = "component")]
 pub mod imports;
 pub mod lend;
+pub mod minor;
 pub mod names;
 pub mod operator;
 pub mod record;

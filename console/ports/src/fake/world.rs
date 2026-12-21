@@ -21,7 +21,7 @@ use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeHappened,
     ChangeNo, ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind,
     Links, Mark, MarkId, Mergeable, PersonKey, ProjectId, ProjectName, Realm, Release, RepoPath,
-    Scope, Secret, SetupCode, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey,
+    Run, Scope, Secret, SetupCode, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey,
     Token, Write,
 };
 
@@ -486,6 +486,13 @@ impl World {
         self
     }
 
+    /// The ways the project lets a change merge, as `merge-ways` reads
+    /// them; every way by default.
+    pub fn merge_ways(self, ways: crate::MergeWays) -> Self {
+        self.lock().merge_ways = ways;
+        self
+    }
+
     /// The projects the factory's grant covers, this world's among them.
     pub fn grant(self, projects: &[&str]) -> Self {
         {
@@ -923,6 +930,19 @@ impl World {
         self.lock()
             .checks
             .push((at.clone(), format!("{app}\u{0}{suite}"), check));
+        self
+    }
+
+    /// A run of the code host's automation, newer than every run given
+    /// before. A run of a number held already takes its place, where it
+    /// stood: the run moved on.
+    pub fn workflow_run(self, run: Run) -> Self {
+        let mut s = self.lock();
+        match s.runs.iter_mut().find(|r| r.id == run.id) {
+            Some(held) => *held = run,
+            None => s.runs.push(run),
+        }
+        drop(s);
         self
     }
 

@@ -2570,6 +2570,9 @@ mod tests {
             r.calls = 3;
             assert_eq!(from::report(to::report(&r)), r);
         }
+        // The runs port's name waits for the world's next major: across,
+        // a report of it is the unknown port's.
+        assert_eq!(to::port_name(p::PortName::Runs), w::PortName::Unknown);
     }
 
     fn world_account(kind: w::AccountKind, login: &str, id: Option<&str>) -> w::Account {
