@@ -4,7 +4,7 @@
 //! and locks. Nothing is written.
 
 use super::run::{Calls, GhFail};
-use super::{board, comments, credit, queue_shapes, host, models, store};
+use super::{board, comments, credit, host, models, queue_shapes, store};
 use crate::apply::{said_file, SAID_MAX};
 use crate::decide::has;
 use crate::settings::Settings;
@@ -433,8 +433,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The open issues the poll labels `epic`. Whether a person took the
     // label off is read of their events: a page whose timeline holds no
     // event of the label may have cut a removal off, so it is read whole.
-    let epic_titled: Vec<&queue_shapes::Open> =
-        q.open.iter().filter(|o| queue_shapes::epic_titled(o)).collect();
+    let epic_titled: Vec<&queue_shapes::Open> = q
+        .open
+        .iter()
+        .filter(|o| queue_shapes::epic_titled(o))
+        .collect();
     s["epic_titled"] = epic_titled.iter().map(|o| json!(o.number)).collect();
     let dropped: Vec<u64> = q
         .open

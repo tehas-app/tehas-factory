@@ -94,8 +94,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tehas_core::file::{write_atomic, Temp};
 use tehas_core::adapter_fails;
+use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State as HomeState};
 use tehas_core::queue_lists::{
     listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,

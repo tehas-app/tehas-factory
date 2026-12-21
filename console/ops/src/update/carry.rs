@@ -549,8 +549,8 @@ mod tests {
     use super::{judge, pause_door, remove_old_token_dirs, setting_line, TOKEN_DIRS};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use tehas_core::carry;
     use tehas_core::adapter_fails;
+    use tehas_core::carry;
     use tehas_core::home::{Home, State};
     use tehas_core::settings::load::{load, Host, Sourced, Vars};
 

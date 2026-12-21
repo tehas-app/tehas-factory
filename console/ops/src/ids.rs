@@ -904,12 +904,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
     if rc != 0 {
         return Ended::Status(rc);
     }
-    Ended::Status(record_in(
-        Path::new(&home),
-        &logins,
-        accept,
-        &mut ask_site,
-    ))
+    Ended::Status(record_in(Path::new(&home), &logins, accept, &mut ask_site))
 }
 
 /// The pairs of `home`, or 78 said when its file cannot be read.

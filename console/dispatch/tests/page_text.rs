@@ -225,7 +225,9 @@ fn the_records_agree_without_the_raw_key() {
     let mut o = page();
     o.node.as_object_mut().unwrap().remove("rawBody");
     records_agree(&o);
-    assert!(queue_shapes::issue(&o)["edit"]["rawBody"].as_str().is_none());
+    assert!(queue_shapes::issue(&o)["edit"]["rawBody"]
+        .as_str()
+        .is_none());
 }
 
 #[test]
@@ -233,5 +235,7 @@ fn the_records_agree_on_a_null_raw_text() {
     let mut o = page();
     o.node["rawBody"] = json!(null);
     records_agree(&o);
-    assert!(queue_shapes::issue(&o)["edit"]["rawBody"].as_str().is_none());
+    assert!(queue_shapes::issue(&o)["edit"]["rawBody"]
+        .as_str()
+        .is_none());
 }

@@ -4,7 +4,7 @@
 #[path = "update/mod.rs"]
 mod common;
 
-use common::{git, adapter_words, has, lacks, s, uid, Host, Run, DOCKER_BIN, SYSTEMCTL_BIN};
+use common::{adapter_words, git, has, lacks, s, uid, Host, Run, DOCKER_BIN, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

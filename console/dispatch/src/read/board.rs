@@ -709,7 +709,10 @@ mod tests {
                 "actor": {"login": "alice"}, "created_at": at}])
         );
         assert_eq!(i["prs"], json!([]));
-        assert!(!queue_shapes::dropped_events(o, &[]), "the guard vouches for it");
+        assert!(
+            !queue_shapes::dropped_events(o, &[]),
+            "the guard vouches for it"
+        );
         assert!(queue_shapes::has_event_of(o, "act:block"));
     }
 
