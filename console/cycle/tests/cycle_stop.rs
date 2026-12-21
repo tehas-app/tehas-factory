@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::process::Command;
 use std::time::{Duration, Instant};
+use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{
     BlueprintsOp, Clock, CodeHostOp, Fault, Faulty, Gate, Op, TicketsOp, World as FakeWorld,
 };
@@ -697,8 +698,9 @@ fn host_until(gone: std::path::PathBuf, how: Gone, host: &std::path::Path, dir: 
 /// adapter host gone since its runner ran. The site took nothing of its end.
 fn untold(w: &mut World, signal: Option<&str>, how: Gone) -> Run {
     let s = w.stand_on(&changed("feature/x"), |f| f);
-    let (gone, dir) = (w.t().join("calls/gone"), w.t().join("s"));
-    fs::create_dir(&dir).unwrap();
+    // The socket in a short folder whatever TMPDIR names: under a long one
+    // the law's own folder leaves no room for its path.
+    let (gone, dir) = (w.t().join("calls/gone"), TestDir::short());
     host_until(gone.clone(), how, s.dir(), &dir);
     w.env(
         tehas_adapter_api::operator::SOCK_DIR,
