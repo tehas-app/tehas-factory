@@ -51,6 +51,19 @@ const CYCLE: &[(&str, &str)] = &[
     ("pull_requests", "write"),
     ("issues", "read"),
 ];
+/// The supervisor's lend: the cycle's writes, and the reads of checks,
+/// statuses and actions that a cycle's CI lines need. Only the host's
+/// supervisor asks it, through [`lent`]: no container is mounted a token
+/// of it, and no scope a frame can name is answered with it but the
+/// merge grant's, which is this table by its own arm.
+const CYCLE_LEND: &[(&str, &str)] = &[
+    ("contents", "write"),
+    ("pull_requests", "write"),
+    ("issues", "read"),
+    ("actions", "read"),
+    ("checks", "read"),
+    ("statuses", "read"),
+];
 /// The cycle's scope on a read-only instance: it writes nothing. The
 /// container's gh and git configuration stop the writes a cycle means to
 /// make, and the token stops any other request made with it.
@@ -96,12 +109,27 @@ pub fn permissions(scope: p::Scope, read_only: bool) -> &'static [(&'static str,
         p::Scope::Full => WRITER,
         p::Scope::Cycle if read_only => CYCLE_READ_ONLY,
         p::Scope::Cycle => CYCLE,
+        p::Scope::CycleMerge if read_only => CYCLE_READ_ONLY,
+        p::Scope::CycleMerge => CYCLE_LEND,
         p::Scope::Session if read_only => ADAPTER_READ,
         p::Scope::Session => CYCLE,
         p::Scope::Read => ADAPTER_READ,
         p::Scope::Files => FILE_READS,
         p::Scope::Agent => AGENT,
         _ => &[],
+    }
+}
+
+/// The permissions of the token the host's supervisor lends to the
+/// calls it sends on for a cycle, a planning turn or a dev session: the
+/// cycle's table and the reads of checks, statuses and actions, or the
+/// cycle's read-only table where `read_only` is set. Its one caller is
+/// the host's lend mint; the token it binds stays on the host.
+pub fn lent(read_only: bool) -> &'static [(&'static str, &'static str)] {
+    if read_only {
+        CYCLE_READ_ONLY
+    } else {
+        CYCLE_LEND
     }
 }
 
@@ -435,6 +463,77 @@ mod tests {
 
     fn ok_spawn() -> Box<Spawn> {
         Box::new(thread_spawner)
+    }
+
+    /// The tables of the tokens a container is mounted, the cycle's and
+    /// the session's, are kept byte for byte: the lend widens neither.
+    #[test]
+    fn the_mounted_tables_are_kept_byte_for_byte() {
+        let writes: &[(&str, &str)] = &[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read"),
+        ];
+        let reads: &[(&str, &str)] = &[
+            ("contents", "read"),
+            ("pull_requests", "read"),
+            ("issues", "read"),
+        ];
+        let session_reads: &[(&str, &str)] = &[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+        ];
+        assert_eq!(permissions(p::Scope::Cycle, false), writes);
+        assert_eq!(permissions(p::Scope::Cycle, true), reads);
+        assert_eq!(permissions(p::Scope::Session, false), writes);
+        assert_eq!(permissions(p::Scope::Session, true), session_reads);
+    }
+
+    /// The lend is the cycle's table and the reads of checks, statuses
+    /// and actions, in that order, and writes nothing more; on a
+    /// read-only instance it is the cycle's read-only table.
+    #[test]
+    fn the_lend_is_the_cycles_writes_and_the_ci_reads() {
+        let mut want: Vec<(&str, &str)> = permissions(p::Scope::Cycle, false).to_vec();
+        want.extend([
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ]);
+        assert_eq!(lent(false), want.as_slice());
+        assert_eq!(lent(true), permissions(p::Scope::Cycle, true));
+    }
+
+    /// No scope a frame can name is answered with the lend's table but
+    /// the merge grant's, whose own arm is that table: the lend is
+    /// reached through [`lent`], never through the cycle's or the
+    /// session's scope.
+    #[test]
+    fn the_lend_is_no_scopes_table_but_the_merge_grants() {
+        for read_only in [false, true] {
+            for scope in [
+                p::Scope::Full,
+                p::Scope::Cycle,
+                p::Scope::Session,
+                p::Scope::Read,
+                p::Scope::Files,
+                p::Scope::Agent,
+                p::Scope::Unknown,
+            ] {
+                assert_ne!(
+                    permissions(scope, read_only),
+                    lent(false),
+                    "{scope:?} read_only {read_only}"
+                );
+            }
+        }
+        assert_eq!(permissions(p::Scope::CycleMerge, false), lent(false));
+        assert_eq!(
+            permissions(p::Scope::CycleMerge, true),
+            permissions(p::Scope::Cycle, true),
+            "the merge grant writes nothing on a read-only instance"
+        );
     }
 
     /// A spawn that fails gives the call no address, and says nothing:

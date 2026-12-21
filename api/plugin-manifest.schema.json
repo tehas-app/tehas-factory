@@ -916,12 +916,13 @@
                   "grants": {
                     "description": "Each scope the row can ask, with the permissions of that scope and their levels, in the site's words. With no grants a mint is unsupported; full holds every other scope (H20) and needs is within it (H23).",
                     "type": "object",
-                    "maxProperties": 7,
+                    "maxProperties": 8,
                     "propertyNames": {
                       "enum": [
                         "full",
                         "cycle",
                         "cycle-merge",
+                        "cycle-lend",
                         "session",
                         "read",
                         "files",

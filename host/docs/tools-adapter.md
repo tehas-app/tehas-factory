@@ -196,6 +196,16 @@ keeps it in `~/tehas/state/adapter-session`. The asking program
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
 
+The adapter host can also mint a third token of this kind for the host
+itself, behind an upstream only: Contents and Pull requests write, Issues
+read, and Actions, Checks and Statuses read, on `TEHAS_REPO` alone, asked of
+the upstream under the grant `cycle-lend`. It is for the host's own calls
+for a cycle, a planning turn or a dev session, so that their CI reads can be
+answered without widening the token a container is given. No socket serves
+it, no command asks for it yet, and no container is ever given it; on a
+read-only instance it is the cycle's read-only token. The token for the
+merge grant (`cycle-merge`) is bound to the same permissions.
+
 `--read` makes a token of Contents, Issues and Pull requests read on
 `TEHAS_REPO` alone, for the plugin gate's reads, kept in
 `~/tehas/state/adapter-read`.

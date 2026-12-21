@@ -77,7 +77,7 @@ use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, 
 use tehas_adapter_api::http::{Begin, Gate};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
-use tehas_adapter_api::stamp::permissions;
+use tehas_adapter_api::stamp::{lent, permissions};
 use tehas_adapter_api::words::Keys;
 use tehas_adapter_api::{record, serve, shim, sockets, Adapter};
 use tehas_ports::reach::edge;
@@ -218,10 +218,30 @@ impl CycleMint {
         self.log = Arc::new(log);
         self
     }
-}
 
-impl Minter for CycleMint {
-    fn cycle(&self, read_only: bool, stamp: &Stamp, until: Option<i64>) -> Result<p::Token, Fault> {
+    /// The supervisor's lend: a token of the cycle's writes and the
+    /// reads of checks, statuses and actions, minted for the host's
+    /// supervisor to send its cycle's calls on. It is asked here alone:
+    /// no port of any socket answers it, so no container, and no frame
+    /// it sends, reaches this table. The token stays with its caller on
+    /// the host, as `cycle`'s does until it is handed over a socket.
+    pub fn lend(
+        &self,
+        read_only: bool,
+        stamp: &Stamp,
+        until: Option<i64>,
+    ) -> Result<p::Token, Fault> {
+        self.mint_bound(lent(read_only), stamp, until)
+    }
+
+    /// One mint of `table` through the upstream, the one way both the
+    /// cycle's token and the supervisor's lend are asked.
+    fn mint_bound(
+        &self,
+        table: &[(&str, &str)],
+        stamp: &Stamp,
+        until: Option<i64>,
+    ) -> Result<p::Token, Fault> {
         let Some(upstream) = &self.upstream else {
             // The direct path's named refusal, the answer its own wire
             // gives with no upstream to send through: nothing left the
@@ -230,12 +250,7 @@ impl Minter for CycleMint {
             // this refusal and the served port's map through.
             return Err(Fault::Unavailable(Sent::No));
         };
-        // The one source of the bound: the cycle's own pair of tables,
-        // the one table beside the stamp. The frame's one bool picks
-        // between them, a choice every peer the host's check admits
-        // controls: the frame's scope word is read nowhere, so no frame
-        // can ask wider than the writable table.
-        let bound: Vec<(String, String)> = permissions(p::Scope::Cycle, read_only)
+        let bound: Vec<(String, String)> = table
             .iter()
             .map(|(name, level)| (name.to_string(), level.to_string()))
             .collect();
@@ -268,6 +283,17 @@ impl Minter for CycleMint {
             (self.log)(format!("mint: {cause}"));
         }
         got
+    }
+}
+
+impl Minter for CycleMint {
+    fn cycle(&self, read_only: bool, stamp: &Stamp, until: Option<i64>) -> Result<p::Token, Fault> {
+        // The one source of the bound: the cycle's own pair of tables,
+        // the one table beside the stamp. The frame's one bool picks
+        // between them, a choice every peer the host's check admits
+        // controls: the frame's scope word is read nowhere, so no frame
+        // can ask wider than the writable table.
+        self.mint_bound(permissions(p::Scope::Cycle, read_only), stamp, until)
     }
 }
 
