@@ -8,7 +8,7 @@
 #![allow(dead_code)] // each test file uses a part of this module
 
 /// GitHub's words, so the stub gh answers the users-id question with the
-/// very word the tests read the calls against (tests/github_words).
+/// very word the tests read the calls against (tests/adapter_words).
 #[path = "../adapter_words/mod.rs"]
 pub mod adapter_words;
 
@@ -99,7 +99,7 @@ fi
 "#;
 
 /// The gh stub's tail: the body's answer, or else a user id. The users-id
-/// case runs on `$t_users`, the question of github_words with a `*` for the
+/// case runs on `$t_users`, the question of adapter_words with a `*` for the
 /// login, which gh() writes ahead of this.
 const GH_TAIL: &str = r#"}
 t_got=$T/gh-out.$$
@@ -366,9 +366,9 @@ printf '%s\\n' '{SENTINEL}'
     /// tehas-app/tehas-factory#5522.
     pub fn gh(&self, body: &str) {
         let body = if body.is_empty() { ":" } else { body };
-        // The users-id case matches github_words' question with a `*` for
+        // The users-id case matches adapter_words' question with a `*` for
         // the login. The case expands `$t_users`, so its `*` stays a match
-        // and the word is written once, in tests/github_words.
+        // and the word is written once, in tests/adapter_words.
         let users = adapter_words::user_id("*");
         write_exe(
             self.t.join("bin/gh"),
