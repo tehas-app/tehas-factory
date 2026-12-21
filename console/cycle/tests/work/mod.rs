@@ -1190,7 +1190,7 @@ impl World {
             self.site.built.borrow_mut().push(faulty.clone());
             let site: Arc<dyn tehas_ports::Site> = faulty;
             let served = if self.site.strict.get() {
-                strict::served(site)
+                strict::served(site, "acme/widget", world.project_id())
             } else {
                 Served::temp(site)
             }

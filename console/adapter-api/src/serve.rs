@@ -1787,7 +1787,7 @@ impl Served {
     /// one socket: past the bound a connection is closed on sight, so no
     /// caller makes threads on the host without end (10.5).
     pub fn start(dir: &Path, site: Arc<dyn p::Site>) -> io::Result<Served> {
-        Served::start_making(dir, move |_: &Desk| site.clone(), None)
+        Served::start_making(dir, move |_: &Desk| site.clone(), None, None)
     }
 
     /// As [`Served::start`], each connection answered from the site
@@ -1798,7 +1798,7 @@ impl Served {
         dir: &Path,
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
     ) -> io::Result<Served> {
-        Served::start_making(dir, make, None)
+        Served::start_making(dir, make, None, None)
     }
 
     /// As [`Served::start`], with the host's minter for the mint port:
@@ -1811,20 +1811,35 @@ impl Served {
         site: Arc<dyn p::Site>,
         minter: Arc<dyn crate::credential::Minter>,
     ) -> io::Result<Served> {
-        Served::start_making(dir, move |_: &Desk| site.clone(), Some(minter))
+        Served::start_making(dir, move |_: &Desk| site.clone(), Some(minter), None)
+    }
+
+    /// As [`Served::start_with`], with `credential` answering the
+    /// credential port in place of the laws' own answer: a test world
+    /// that stands for the adapter host of a direct road answers the
+    /// calls its programs make as the host's desk answers them.
+    #[cfg(any(feature = "test-ports", test))]
+    pub fn start_crediting(
+        dir: &Path,
+        make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
+        credential: Arc<dyn crate::credential::CredentialHost>,
+    ) -> io::Result<Served> {
+        Served::start_making(dir, make, None, Some(credential))
     }
 
     fn start_making(
         dir: &Path,
         make: impl Fn(&Desk) -> Arc<dyn p::Site> + Send + Sync + 'static,
         mint: Option<Arc<dyn crate::credential::Minter>>,
+        credential: Option<Arc<dyn crate::credential::CredentialHost>>,
     ) -> io::Result<Served> {
         let make: Arc<Make> = Arc::new(make);
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
             let make = make.clone();
             let mint = mint.clone();
+            let credential = credential.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &make, mint, live));
+            std::thread::spawn(move || accept(&listener, socket, &make, mint, credential, live));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
@@ -1972,6 +1987,7 @@ fn accept(
     socket: Socket,
     make: &Arc<Make>,
     mint: Option<Arc<dyn crate::credential::Minter>>,
+    given: Option<Arc<dyn crate::credential::CredentialHost>>,
     live: Arc<AtomicUsize>,
 ) {
     for stream in listener.incoming() {
@@ -1985,6 +2001,7 @@ fn accept(
                 }
                 let make = make.clone();
                 let mint = mint.clone();
+                let given = given.clone();
                 let live = live.clone();
                 std::thread::spawn(move || {
                     let desk = Desk::new(RENEW);
@@ -1992,15 +2009,16 @@ fn accept(
                     // A served socket answers what its table promises, so
                     // the builds that read their sockets' port sets wire
                     // the laws' credential host; the others answer the
-                    // port as they did before it was served anywhere.
+                    // port as they did before it was served anywhere. A
+                    // host a test world gave answers in their place.
                     #[cfg(any(feature = "test-ports", test))]
                     let credential: Option<
                         &dyn crate::credential::CredentialHost,
-                    > = Some(&LawCred);
+                    > = Some(given.as_deref().unwrap_or(&LawCred));
                     #[cfg(not(any(feature = "test-ports", test)))]
                     let credential: Option<
                         &dyn crate::credential::CredentialHost,
-                    > = None;
+                    > = given.as_deref();
                     answer_credentials(
                         stream,
                         socket,
