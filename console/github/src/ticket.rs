@@ -875,22 +875,54 @@ impl GitHub {
     /// the search's own, asked in the one question; `more` when GitHub
     /// says a ticket waits past what the question took. The answer is
     /// never `Unread(Cut)`: the newest `first` is all the caller asked.
+    /// GitHub gives at most [`SEARCH_PAGE`] hits a page, so more than that
+    /// is read a page at a time.
     pub(crate) fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
         let q = format!("{} sort:updated-desc", search_words(self, filter)?);
-        let out = self.search("the recent issues", &q, first.get())?;
-        let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+        let (nodes, more) = if first.get() <= SEARCH_PAGE {
+            let out = self.search("the recent issues", &q, first.get())?;
+            let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+            let more = page
+                .page_info
+                .and_then(|i| i.has_next_page)
+                .unwrap_or(false);
+            (page.nodes, more)
+        } else {
+            self.recent_pages(&q, first.get() as usize)?
+        };
         let mut took = Took::default();
-        for node in page.nodes {
+        for node in nodes {
             let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
             if filter_takes(filter, &digest) {
                 took.items.push(digest);
             }
         }
-        took.more = page
-            .page_info
-            .and_then(|i| i.has_next_page)
-            .unwrap_or(false);
+        took.more = more;
         Ok(took)
+    }
+
+    /// The first `want` hits of the search `words`, a page at a time, and
+    /// whether the site holds more.
+    fn recent_pages(&mut self, words: &str, want: usize) -> Got<(Vec<Option<Node>>, bool)> {
+        let question = paged_search_question();
+        let mut hits: Vec<Option<Node>> = Vec::new();
+        let mut pages = Pages::default();
+        let mut cursor: Option<String> = None;
+        loop {
+            let out =
+                self.search_paged("the recent issues", &question, words, cursor.as_deref())?;
+            let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+            hits.extend(page.nodes);
+            if hits.len() >= want {
+                let more = hits.len() > want || pages.after(page.page_info)?.is_some();
+                hits.truncate(want);
+                return Ok((hits, more));
+            }
+            match pages.next(page.page_info)? {
+                Some(next) => cursor = Some(next),
+                None => return Ok((hits, false)),
+            }
+        }
     }
 
     /// How many tickets the filter takes, as the site counts them:
