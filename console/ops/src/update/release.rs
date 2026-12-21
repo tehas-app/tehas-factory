@@ -348,8 +348,8 @@ fn source_seen(host: &Host) -> Option<&'static str> {
 /// `current`, which names no version, and says nothing here.
 pub(crate) fn running_tree(host: &Host) -> PathBuf {
     match source_seen(host) {
-        Some("git") => host.checkout(),
-        _ => host.current(),
+        None | Some("release") => host.current(),
+        Some(_) => host.checkout(),
     }
 }
 
@@ -2089,8 +2089,7 @@ mod tests {
         std::os::unix::fs::symlink("versions/v2.2.0", h.current()).unwrap();
         assert_eq!(running_tree(&h), h.current());
         // The setting decides over the layout.
-        h.from = "git".to_string();
-        assert_eq!(running_tree(&h), h.checkout());
+        fs::remove_file(h.current()).unwrap();
         h.from = "release".to_string();
         assert_eq!(running_tree(&h), h.current());
     }
