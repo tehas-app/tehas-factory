@@ -189,7 +189,8 @@ own_agent=$T_ROOT/console/adapter/src/config/agent_tests.rs
 t_contains "$(grep -A3 current_exe "$own_agent")" 'config::agent_tests::agent_env_in_a_child'
 t_contains "$(grep 'const CHILD' "$own_agent")" '"TEHAS_ADAPTER_LAW_AGENT_ENV"'
 own_record=$T_ROOT/console/adapter/src/child_tests.rs
-t_contains "$(grep -A3 current_exe "$own_record")" 'child_tests::a_fenced_child_writes_its_served_call_to_the_record'
+t_contains "$(grep -A3 current_exe "$own_record")" '.arg(LAW)'
+t_contains "$(grep 'const LAW' "$own_record")" '"child_tests::a_fenced_child_writes_its_served_call_to_the_record"'
 own_way=$T_ROOT/console/ops/src/update/way.rs
 t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
