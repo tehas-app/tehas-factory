@@ -1001,7 +1001,7 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
     // each row of the table the site does not hold yet is the tickets
     // port's one `ensure_mark` the drained command asks, and no direct
     // make of a label. Which rows the command brings is its own law.
-    lacks(&h.calls("gh"), "label create");
+    assert_eq!(h.calls("gh"), "", "no gh was run");
     let wrote = site.wrote();
     assert!(
         wrote
