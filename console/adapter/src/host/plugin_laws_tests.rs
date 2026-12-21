@@ -11,7 +11,9 @@
 //!
 //! The component is not built here. `TEHAS_PLUGIN_ADAPTER_WASM` names it,
 //! inside the plugin's release, whose `dist/routes.json` and
-//! `dist/operations.json` the host loads beside it; and
+//! `dist/operations.json` the host loads beside it, against the documents
+//! and the reach of the vetted entry the release ships in
+//! `api/plugins-default`, as the host itself loads them; and
 //! `TEHAS_PLUGIN_ADAPTER_RECORDED` names the plugin's `tests` directory,
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
 //! named, each test says so and passes, so the gate needs neither; with
@@ -544,16 +546,38 @@ fn table(dist: &Path, repository: &str) -> Table {
     // a rest route's path, never the port call.
     let fixed = super::replay_tests::fix_component_words(&all.to_string());
     let origins = super::replay_tests::provider_origins(&fixed);
-    let documents = super::table_tests::all_ops();
+    let entry = shipped_entry();
+    let documents = entry
+        .operations
+        .as_ref()
+        .expect("the shipped entry holds its operations");
+    let reach = entry
+        .reach
+        .as_ref()
+        .expect("the shipped entry holds its reach");
     super::table_tests::load_at(
         &fixed,
         operations.as_deref(),
-        &documents,
+        documents,
         &origins,
-        &super::replay_tests::replay_reach(),
+        reach,
         Some(repository),
     )
     .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// The vetted entry the release ships for the adapter's plugin, read from
+/// `api/plugins-default` by the pin as the host reads it: the plugin's
+/// table loads against its documents and its reach, never a fixture's.
+fn shipped_entry() -> tehas_core::plugin::vetted::Entry {
+    let pin = tehas_core::features::AdapterPin::parse(super::Release::SHIPPED.pin)
+        .expect("the release's pin parses");
+    let defaults = tehas_core::plugin::vetted::parse_defaults(super::Release::SHIPPED.defaults)
+        .expect("the release's defaults parse");
+    tehas_core::plugin::vetted::default_adapter(&defaults, &pin)
+        .expect("the release names its default adapter")
+        .entry
+        .clone()
 }
 
 /// The table of the staged setting: no routes, the origins of the
