@@ -1549,9 +1549,12 @@ fn a_pull_request_number_is_no_ticket_without_a_repository_read() {
 /// issues, 1 to `open`, each carrying `tehas:running`, a page of what the
 /// question's `first` asks from the cursor `c<n>` on. Like GitHub it
 /// refuses the whole question when `first` asks more than a hundred: gh
-/// exits 1 and prints the answer, which holds only the error.
+/// exits 1 and prints the answer, which holds only the error. With a
+/// `shift`, a page from a cursor starts that many hits early, as when an
+/// issue updated between two pages moves up past the boundary.
 struct Search {
     open: u64,
+    shift: u64,
     asked: Asked,
 }
 
@@ -1596,7 +1599,7 @@ impl GhRunner for Search {
         let from = args
             .iter()
             .find_map(|a| a.strip_prefix("cursor=c"))
-            .map_or(0, |n| n.parse::<u64>().unwrap());
+            .map_or(0, |n| n.parse::<u64>().unwrap().saturating_sub(self.shift));
         let to = (from + size).min(self.open);
         let running = r#"{"name":"tehas:running"}"#;
         let nodes: Vec<String> = (from + 1..=to)
@@ -1608,9 +1611,14 @@ impl GhRunner for Search {
 }
 
 fn search_site(open: u64) -> (GitHub, Asked) {
+    shifting_search_site(open, 0)
+}
+
+fn shifting_search_site(open: u64, shift: u64) -> (GitHub, Asked) {
     let asked = Asked::default();
     let site = Search {
         open,
+        shift,
         asked: Arc::clone(&asked),
     };
     let gh = GitHub::new(PROJECT, Box::new(site)).on_clock(|| 1_767_225_600);
@@ -1668,6 +1676,19 @@ fn a_marked_list_of_more_than_a_page_follows_its_cursor_whole() {
     let took = gh.recent(&running_open(), first(150)).unwrap();
     assert_eq!(took.items.len(), 150);
     assert!(!took.more);
+}
+
+/// A search whose hits shift by one between pages repeats the boundary
+/// hit on page two: a recent read of more than a page gives no ticket
+/// twice, but `Unread(Inconsistent)`, as the marked list does.
+#[test]
+fn a_recent_read_whose_hits_shift_between_pages_gives_no_ticket_twice() {
+    let inconsistent = || Some(Outcome::Unread(Unread::Inconsistent));
+    let (mut gh, _) = shifting_search_site(250, 1);
+    assert_eq!(gh.list(&running_open(), bound(200)).err(), inconsistent());
+    let (mut gh, asked) = shifting_search_site(250, 1);
+    assert_eq!(gh.recent(&running_open(), first(150)).err(), inconsistent());
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
 /// A recent read past the page cap (a first page and a hundred more) is
