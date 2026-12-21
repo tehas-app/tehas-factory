@@ -3,39 +3,35 @@
 //! every request of the component goes through the host's own gate, and
 //! the gate's wire is answered from the plugin's recorded GitHub
 //! exchanges, read only. Every law of `tehas_ports::laws` is asked through
-//! the served socket, one test per law group. The recorded samples of
-//! `console/ports/samples/github` are no longer asked: the files left the
-//! factory in the opening of v2.2.0-alpha.13 and no equal fixture stands
-//! (see the note where their tests stood). The harness is
-//! a test module of the host, beside its replay law, so it can build the
-//! host's own data of a pass over a wire of its own and still serve it
-//! over the host's sockets, with nothing of the host made public for it.
+//! the served socket, one test per law group. No recorded sample is asked:
+//! the sample files left the factory in the opening of v2.2.0-alpha.13
+//! (see the note where their tests stood), and the samples' rows of
+//! `NOT_RUN` are kept only as rows. The harness is a test module of the
+//! host, beside its replay law, so it can build the host's own data of a
+//! pass over a wire of its own and still serve it over the host's
+//! sockets, with nothing of the host made public for it.
 //!
 //! The component is not built here. `TEHAS_PLUGIN_ADAPTER_WASM` names it,
 //! inside the plugin's release, whose `dist/routes.json` and
-//! `dist/operations.json` the host loads beside it, against the documents
-//! and the reach of the vetted entry the release ships in
+//! `dist/operations.json` the host loads beside it, against the documents,
+//! the origins and the reach of the vetted entry the release ships in
 //! `api/plugins-default`, as the host itself loads them; and
 //! `TEHAS_PLUGIN_ADAPTER_RECORDED` names the plugin's `tests` directory,
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
 //! named, each test says so and passes, so the gate needs neither; with
-//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it. With
-//! one named, each test prints one `score|` line per law or sample (pass,
-//! fail with what the law saw, or not run with its reason and issue from
-//! the one table `NOT_RUN`, only where the call that reason names is
-//! refused; and the requests the component asked) and fails if any law or
-//! sample it ran failed. The replay's check of the recordings themselves
-//! prints one `check|replay|` line per exchange, apart from the score: no
-//! count of laws and samples takes it. The table holds the plugin's
-//! refusals, the host's missing words (the routes whose variables the
-//! host does not fill yet, each call refused by the gate with nothing
-//! sent, and the cursor word, each sample answered exactly from its first
-//! page alone) and the reads the plugin does not serve at this release
-//! (each under the issue of its row of the plugin's own list), each
-//! asserted to refuse; and the laws and samples whose requests the
-//! recordings do not hold, each asserted to miss exactly its own requests
-//! with nothing sent: a law its one request, a sample the requests
-//! `MISSED` names.
+//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it.
+//! With one named, each test prints one `score|` line per law (pass, fail
+//! with what the law saw, or not run with its reason and issue from the
+//! one table `NOT_RUN`, only where the call that reason names is refused;
+//! and the requests the component asked) and fails if any law it ran
+//! failed. The replay's check of the recordings themselves prints one
+//! `check|replay|` line per exchange, apart from the score. The table
+//! holds the plugin's refusals, the host's missing words (the routes whose
+//! variables the host does not fill yet, each call refused by the gate
+//! with nothing sent) and the reads the plugin does not serve (each under
+//! the issue of its row of the plugin's own list), each asserted to
+//! refuse; and the laws whose one request the recordings do not hold,
+//! each asserted to miss exactly that request with nothing sent.
 //!
 //! The harness reads its variables in one place, [`named`], and every
 //! test that reads them goes through it. Their 2.1 names,
@@ -45,13 +41,14 @@
 //! ([`retired`]), so a person who still sets an old name gets no silent
 //! skip. With no old name set, nothing changes.
 //!
-//! The table the gate begins each call with is the plugin's own route
-//! table as it ships, with the harness's own `methods` map beside it
-//! (`METHODS`): each read the plugin serves, by the shim's name of its
-//! port method, on the operations of its routes, with no credential, for
-//! the harness lends no token. The plugin's own map is a later release.
-//! One table and one served host stand for each repository a law or a
-//! sample names.
+//! The host is served as an instance is: the host names the instance's
+//! repository to the component at its opening, and the caller lends the
+//! factory's token over the socket with each call, as core does, since
+//! the plugin's own methods map asks that credential. A person is lent a
+//! token for the opening of their handle alone. Where the shipped table
+//! names no methods, as older releases did, the harness's own map
+//! (`METHODS`) is set in it. One table and one served host stand for each
+//! repository a law names.
 //!
 //! A request the gate lets out is answered by the exchange of the
 //! recordings it equals whole: origin, method, path, query, and the body
@@ -78,7 +75,8 @@ use tehas_adapter_api::bindings::tehas::adapter::{
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::operator::{self, Unreached};
+use tehas_adapter_api::operator::Unreached;
+use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::Adapter;
 use tehas_core::plugin::dist::{operations, routes};
@@ -140,8 +138,10 @@ const RELEASES: &str = "tehas-app/tehas-rec-releases";
 /// as it ships: each read the plugin serves at this release (its
 /// `SERVED_READS`), by the shim's name of the port method it answers, on
 /// the operations of its routes. Each asks no credential and makes no
-/// write: the harness lends no token, and a read writes nothing. The
-/// plugin's own map is a later release.
+/// write, and a read writes nothing. It fills in only for a table that
+/// ships no `methods` of its own: a table that does (rc.1 does) is read
+/// by its own map, and the harness lends the factory's token as core
+/// does ([`Lent`]).
 const METHODS: [(&str, &[&str]); 30] = [
     ("identity.me", &["Viewer"]),
     ("tickets.notes", &["tickets.notes"]),
@@ -567,8 +567,21 @@ fn table(dist: &Path, repository: &str) -> Table {
     let read = |name: &str| fs::read(dist.join(name));
     let shipped = read(routes::ROUTES).expect("the plugin's route table reads");
     let operations = read(operations::OPERATIONS).ok();
+    load_shipped(&shipped, operations.as_deref(), repository)
+        .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// The plugin's route table `shipped` and its operations, loaded against
+/// the shipped entry as the host loads them: its documents, its reach and
+/// the origins it grants (`host.rs`, the entry's `origins`), never the
+/// origins the table names for itself.
+fn load_shipped(
+    shipped: &[u8],
+    operations: Option<&[u8]>,
+    repository: &str,
+) -> Result<Table, String> {
     let mut all: serde_json::Value =
-        serde_json::from_slice(&shipped).expect("the plugin's route table is JSON");
+        serde_json::from_slice(shipped).expect("the plugin's route table is JSON");
     let top = all.as_object_mut().expect("the route table is one object");
     if !top.contains_key("methods") {
         let methods: serde_json::Map<String, serde_json::Value> = METHODS
@@ -585,25 +598,70 @@ fn table(dist: &Path, repository: &str) -> Table {
     // the pass that re-files it says so: the component gives the value of
     // a rest route's path, never the port call.
     let fixed = super::replay_tests::fix_component_words(&all.to_string());
-    let origins = super::replay_tests::provider_origins(&fixed);
     let entry = shipped_entry();
     let documents = entry
         .operations
         .as_ref()
         .expect("the shipped entry holds its operations");
+    let origins = entry
+        .origins
+        .as_ref()
+        .expect("the shipped entry grants its origins");
     let reach = entry
         .reach
         .as_ref()
         .expect("the shipped entry holds its reach");
     super::table_tests::load_at(
         &fixed,
-        operations.as_deref(),
+        operations,
         documents,
-        &origins,
+        origins,
         reach,
         Some(repository),
     )
-    .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// A route table naming an origin the shipped entry does not grant is
+/// refused at its load, as the host refuses it; the same table with the
+/// entry's own origins alone loads.
+#[test]
+fn an_origin_the_shipped_entry_does_not_grant_is_refused_at_load() {
+    let granted: Vec<serde_json::Value> = shipped_entry()
+        .origins
+        .expect("the shipped entry grants its origins")
+        .iter()
+        .map(|o| {
+            let credential = if o.credential { "factory" } else { "none" };
+            serde_json::json!({"id": o.id, "host": o.host, "credential": credential})
+        })
+        .collect();
+    // One route of the recorded table, as the schema asks one or more.
+    let recorded: serde_json::Value =
+        serde_json::from_str(super::replay_tests::ROUTES).expect("the recorded table is JSON");
+    let route = recorded["routes"]
+        .as_array()
+        .expect("the recorded routes")
+        .iter()
+        .find(|r| r["operation"] == "tickets.notes")
+        .expect("the recorded notes route")
+        .clone();
+    let table = |origins: &[serde_json::Value]| {
+        serde_json::json!({"mapping": 1, "origins": origins, "routes": [route], "methods": {}})
+            .to_string()
+    };
+    load_shipped(table(&granted).as_bytes(), None, PROJECT)
+        .unwrap_or_else(|why| panic!("the entry's own origins load: {why}"));
+    let mut more = granted;
+    more.push(
+        serde_json::json!({"id": "elsewhere", "host": "elsewhere.example", "credential": "none"}),
+    );
+    let Err(why) = load_shipped(table(&more).as_bytes(), None, PROJECT) else {
+        panic!("an origin the entry does not grant is refused");
+    };
+    assert!(
+        why.contains("elsewhere: an origin the vetted entry does not grant"),
+        "{why}"
+    );
 }
 
 /// The vetted entry the release ships for the adapter's plugin, read from
@@ -809,7 +867,7 @@ impl Laws {
             agent: None,
         };
         let (book, log) = (self.book.clone(), self.log.clone());
-        let (naming, repo) = (self.staged, repository.to_string());
+        let repo = repository.to_string();
         let share = live_calls_lock::reading();
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {
             let wire = Recorded {
@@ -844,22 +902,20 @@ impl Laws {
             match made {
                 Ok(adapter) => {
                     // The naming of the instance, as the host's own
-                    // opening speaks it: a copy that carries the naming
-                    // export judges an address `here` only once it has
-                    // heard the repository the setting names.
-                    if naming {
-                        if let Some((owner, name)) = repo
-                            .split_once('/')
-                            .filter(|_| tehas_core::release::repo_ok(&repo))
-                        {
-                            Site::configure_instance(
-                                &adapter,
-                                &InstanceWords {
-                                    owner: owner.to_string(),
-                                    name: name.to_string(),
-                                },
-                            );
-                        }
+                    // opening speaks it for every setting that names a
+                    // repository: a copy that carries the naming export
+                    // judges an address `here` only once it has heard it.
+                    if let Some((owner, name)) = repo
+                        .split_once('/')
+                        .filter(|_| tehas_core::release::repo_ok(&repo))
+                    {
+                        Site::configure_instance(
+                            &adapter,
+                            &InstanceWords {
+                                owner: owner.to_string(),
+                                name: name.to_string(),
+                            },
+                        );
                     }
                     Arc::new(adapter) as Arc<dyn Site>
                 }
@@ -869,12 +925,49 @@ impl Laws {
             }
         })
         .expect("the sockets bind");
-        let site = operator::site_at(&dir.0, Socket::Console, Ok(None));
+        let lent = Arc::new(Lent::default());
+        let site: Arc<dyn Site> =
+            match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(None), lent) {
+                Ok(site) => Arc::new(site),
+                Err(down) => Arc::new(Unreached { why: down.why }),
+            };
         Served {
             _dir: dir,
             site,
             _share: share,
         }
+    }
+}
+
+/// The caller's lender, as core lends over the socket: a factory token
+/// for each call, since the plugin's own methods ask the factory's
+/// credential and the gate holds a request that needs one and has none.
+/// The recordings answer whatever it carries. A person is lent a token
+/// for the opening of their handle alone, then none: they signed out.
+#[derive(Default)]
+struct Lent {
+    person_asked: AtomicU32,
+}
+
+/// The end of a lent token: a day on, past any run's renewal window.
+fn lent_until() -> At {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    At::new(i64::try_from(now).expect("a time") + 86_400)
+}
+
+impl Lender for Lent {
+    fn lend(&self) -> Option<Token> {
+        Some(Token::new(Secret::new("plugin-laws-token"), lent_until()))
+    }
+
+    fn person(&self, _key: &PersonKey) -> Option<PersonToken> {
+        (self.person_asked.fetch_add(1, Ordering::Relaxed) == 0).then(|| PersonToken {
+            token: Token::new(Secret::new("plugin-laws-person"), lent_until()),
+            who: AccountId::new("plugin-laws-person"),
+        })
     }
 }
 
@@ -953,8 +1046,6 @@ enum Probe {
     BlueprintWrites,
     /// The opening of a code host write handle.
     CodeHostWrites,
-    /// The project's facts.
-    Facts,
     /// The checks at the recorded head.
     Checks,
     /// The newest two events of ticket 7.
@@ -1068,10 +1159,6 @@ impl Probe {
             Probe::TicketWrites => s.ticket_writes(&full(), C).map(drop),
             Probe::BlueprintWrites => s.blueprint_writes(&full(), C).map(drop),
             Probe::CodeHostWrites => s.code_host_writes(&full(), C).map(drop),
-            Probe::Facts => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.facts())
-                .map(drop),
             Probe::Checks => s
                 .code_host(&full(), C)
                 .and_then(|mut h| h.checks(&head(), None))
@@ -1332,7 +1419,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("markers", L("a_bare_marker_is_bare"), Why::MarkerText, &[P::Text]),
     ("markers", L("words_without_a_field_are_prose"), Why::MarkerText, &[P::Text]),
     ("markers", L("markers_keep_their_order"), Why::MarkerText, &[P::Text]),
-    ("markers", L("another_items_marker_does_not_read"), Why::MarkerText, &[P::Text]),
     ("markers", L("a_block_without_its_close_is_unreadable"), Why::MarkerText, &[P::Text]),
     ("markers", L("a_cited_marker_is_no_marker"), Why::Writes, &[P::BlueprintWrites]),
     ("markers", L("an_unreadable_marker_is_kept"), Why::Writes, &[P::BlueprintWrites]),
@@ -1342,7 +1428,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("scopes", L("a_cycle_marks_and_closes_nothing"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
-    ("pin", L("facts_give_the_projects_id"), Why::Facts, &[P::Facts]),
     ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
     ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
     ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
@@ -1369,14 +1454,12 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
     ("delta", L("a_changed_ticket_has_its_parts"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
     ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
-    ("code_host", L("the_marked_release_is_the_latest"), Why::NotServed(NO_READER), &[P::LatestRelease]),
     ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
     ("code_host", L("a_change_without_reviews_gives_none"), Why::NotServed(NO_READER), &[P::Reviews]),
     ("code_host", L("conversation_is_the_changes_conversation"), Why::NotServed(NO_READER), &[P::Conversation]),
     ("code_host", L("updated_is_at_or_after_every_time"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
     ("code_host", L("a_change_gives_its_base_and_what_its_text_closes"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
     ("scopes", L("read_scope_fetches_and_writes_nothing"), Why::NotServed(NO_READER), &[P::Remote]),
-    ("named", L("the_remote_of_a_project_names_it"), Why::NotServed(NO_READER), &[P::Remote]),
     ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
     ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
@@ -3104,9 +3187,9 @@ fn pin_laws() {
     let mut score = Score::new("pin", &laws, Some(s));
     score.law("facts_give_the_projects_id", || {
         let mut h = open!("pin", s.code_host(&full(), C));
-        // The id R_widget, which no recording holds: feeds a law not run,
-        // the facts are not served, tehas-app/tehas-factory#4601.
-        laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("R_widget"))
+        // The id 7001, the repository's own id that a rename keeps,
+        // tests/recorded/reads_issue/repos-get-widget.json.
+        laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("7001"))
     });
     // Ticket 7, tests/recorded/issue-7/issue.json; the label
     // tehas:question, tests/recorded/vocabulary/live/labels-first.json;
@@ -3156,7 +3239,8 @@ fn identity_laws() {
         || {
             // The person p1 and the account id-mallory, which no recording
             // holds: absent on purpose, the law asks for what is not
-            // there (a signed out person's handle fails before it reads).
+            // there. The person's handle opens with their token and they
+            // sign out after (`Lent`), so its calls fail before they read.
             let mut h = open!(
                 "identity",
                 s.identity(&Actor::Person(PersonKey::new("p1")), C)
