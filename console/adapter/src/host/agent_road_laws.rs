@@ -17,7 +17,7 @@ use tehas_ports::{Actor, Caller, ChangeNo, CommitId, MergeHow, Outcome, Scope, S
 use super::person_laws::laws::{COMMENT, PULL};
 use super::pinworld_laws::{staged, REPO};
 use super::sent_tests::common::temp;
-use super::{instance, limits, Held, Runtime, COMPONENT_PIN, DEFAULT_ENTRIES};
+use super::{instance, limits, live_calls_lock, Held, Runtime, COMPONENT_PIN, DEFAULT_ENTRIES};
 use crate::egress::config::tests::{answer_bytes, fake, today, upstream_on, Act, A, HERE, NAME};
 use crate::egress::Way;
 
@@ -72,6 +72,8 @@ fn an_agents_write_leaves_the_pinned_component_under_its_own_word() {
 
     let folder = temp();
     let socket = folder.0.join("agent");
+    // No law sets the record's word while this law's connection reads it.
+    let _share = live_calls_lock::reading();
     let listener = sockets::bind_agent(&socket).expect("the agent's socket binds");
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {

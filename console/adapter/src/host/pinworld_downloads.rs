@@ -40,7 +40,9 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{Actor, At, Caller, Scope, Secret, Sent, Site, Token};
 
 use super::table_tests::given;
-use super::{limits, mount, now_secs, Data, Held, Runtime, COMPONENT_PIN, DEFAULT_ENTRIES};
+use super::{
+    limits, live_calls_lock, mount, now_secs, Data, Held, Runtime, COMPONENT_PIN, DEFAULT_ENTRIES,
+};
 
 /// The instance these laws stand on: the words the table fills its rows
 /// with, and the one no request may turn into another.
@@ -971,6 +973,8 @@ fn bring_down(
     }
     let table = rt.table.clone().expect("the published table loads");
     let of_law = scripted.clone();
+    // No law sets the record's word while this law's connections read it.
+    let _share = live_calls_lock::reading();
     let served = Served::start_with(&socket_dir("rig"), move |desk| {
         let wire: Box<dyn Wire + Send> = if slow {
             Box::new(Slow)
