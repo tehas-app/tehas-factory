@@ -235,7 +235,7 @@ fn the_update_from_2_1_records_the_ids_through_the_adapter_of_the_release() {
     assert_eq!(holds.rc, 0, "{}", holds.out);
     let r = install(&h);
     went_through(&h, &r);
-    // The shim goes. The gh 2.1's bootstrap.sh put in bin stays, for 2.1 runs
+    // The shim goes. What 2.1's bootstrap.sh put in bin stays, for 2.1 runs
     // it through its shim when the update goes back to it.
     assert!(!h.home.join("shim").exists(), "{}", r.out);
     assert_eq!(

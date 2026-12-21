@@ -244,13 +244,13 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
     }
 
     #[test]
-    fn the_gh_pins_are_not_read_by_the_image() {
-        let gh = "GH_VERSION=2.107.0\nGH_SHA256=aa\n";
-        let with = CHECKOUT.replace("# pins\n", &format!("# pins\n{gh}"));
-        assert!(!owed(Some(&with), CHECKOUT), "the gh pins left");
-        assert!(!owed(Some(CHECKOUT), &with), "the gh pins came");
+    fn pins_the_image_never_used_are_not_read() {
+        let unused = "GH_VERSION=2.107.0\nGH_SHA256=aa\n";
+        let with = CHECKOUT.replace("# pins\n", &format!("# pins\n{unused}"));
+        assert!(!owed(Some(&with), CHECKOUT), "the pins left");
+        assert!(!owed(Some(CHECKOUT), &with), "the pins came");
         let moved = with.replace("GH_VERSION=2.107.0", "GH_VERSION=2.108.0");
-        assert!(!owed(Some(&with), &moved), "a gh pin moved");
+        assert!(!owed(Some(&with), &moved), "a pin moved");
         // An image pin still owes the build beside them.
         let host = with.replace("PLAYWRIGHT_VERSION=1.55.2", "PLAYWRIGHT_VERSION=1.55.3");
         assert!(owed(Some(&host), CHECKOUT));

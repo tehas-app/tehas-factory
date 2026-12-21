@@ -643,10 +643,9 @@ mod tests {
         assert!(seen.len() > 60);
         assert_eq!(retired().next(), Some("bin/tehas-console.ts"));
         assert!(seen.contains("libexec/adapter-token"));
-        // The host's gh shim goes: 2.2 has none.
+        // The shim goes, and the copy an older bootstrap.sh put in bin stays:
+        // a version before 2.2 that the update goes back to runs it.
         assert!(seen.contains("shim/"), "shim/ is not retired");
-        // The gh an older bootstrap.sh put in bin stays: a version before 2.2
-        // that the update goes back to runs its gh from there.
         assert!(!seen.contains("bin/gh"), "bin/gh is retired");
         let home = Home::new("");
         let state = |rest: &str| format!("{}/{rest}", home.state_dir().display());
