@@ -3918,3 +3918,296 @@ fn the_published_component_narrows_the_changes_by_marks_and_numbers() {
         "one question each, and none for the held ask"
     );
 }
+
+/// The laws of the factory's reads on a large repository, asked of the
+/// staged component over its own route table, the vetted reach and the
+/// host's gate. A document no law answers by its name stops the law. With no
+/// staged release standing each says SKIPPED by its name.
+mod large {
+    use super::super::person_laws::laws::{run, run_at};
+    use super::super::pinworld_laws::{staged, tree_reach};
+    use super::*;
+
+    const ISSUES: &str = include_str!("../../tests/fixtures/large/issues.json");
+    const FOUND: &str = include_str!("../../tests/fixtures/large/found.json");
+    /// Page one of many, the newest updated first: one pull request updated
+    /// after the issue was made and one before.
+    const PULLS: &str = include_str!("../../tests/fixtures/large/pulls.json");
+
+    fn stage(law: &str) -> Option<PathBuf> {
+        let dir = staged();
+        if dir.is_none() {
+            eprintln!("SKIPPED {law}: TEHAS_PINWORLD_DIR names no staged release");
+        }
+        dir
+    }
+
+    /// A retry asks the bot's pull requests from the creation of its issue
+    /// on: the read stops at the first older one, with more pages waiting.
+    #[test]
+    fn the_published_component_stops_the_pull_requests_at_a_time() {
+        let Some(dir) = stage("the_published_component_stops_the_pull_requests_at_a_time") else {
+            return;
+        };
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            author: Some(Author::Me),
+            updated_since: Some(At::new(1_769_904_000)),
+            bodies: true,
+            ..Default::default()
+        };
+        let mut got = None;
+        let (sent, refused, _) = run(
+            &dir,
+            &[("PullsListViewerBodies", "200", PULLS)],
+            tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::code_host(a, &full(), C).expect("the code host opens");
+                got = Some(h.changes(&filter, ALL_MAX));
+            },
+        );
+        let got = got
+            .expect("the call was made")
+            .unwrap_or_else(|why| panic!("{why:?}; {refused:?}"));
+        let nos: Vec<u64> = got.items().iter().map(|d| d.no.get()).collect();
+        assert_eq!((nos, sent.len()), (vec![21], 1), "{refused:?}");
+    }
+
+    /// The open issues of one mark are a list the site narrows itself; of
+    /// several marks the component asks for every open issue.
+    #[test]
+    fn the_published_component_lists_one_mark_by_the_marked_document() {
+        let Some(dir) = stage("the_published_component_lists_one_mark_by_the_marked_document")
+        else {
+            return;
+        };
+        let marks = [
+            Mark::Act(Act::Approve),
+            Mark::State(State::Running),
+            Mark::State(State::AwaitingMerge),
+            Mark::State(State::NeedsPerson),
+            Mark::Act(Act::Plan),
+            Mark::State(State::Planning),
+        ];
+        let (sent, refused, _) = run(
+            &dir,
+            &[("IssueListMarked", "200", ISSUES)],
+            tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::tickets(a, &full(), C).expect("the tickets open");
+                for mark in marks {
+                    let filter = Filter {
+                        open: Some(true),
+                        carrying: vec![mark],
+                        ..Default::default()
+                    };
+                    let got = h.list(&filter, b(200));
+                    assert!(got.is_ok(), "{got:?}");
+                }
+            },
+        );
+        assert_eq!((sent.len(), refused.len()), (6, 0), "{refused:?}");
+    }
+
+    /// The closed issues under nine marks, for the longest names an owner
+    /// and a repository may have: the one question is refused unsupported
+    /// with nothing sent, and the marks asked in smaller parts all go.
+    #[test]
+    fn the_published_component_searches_marks_in_parts_under_a_long_name() {
+        let Some(dir) = stage("the_published_component_searches_marks_in_parts_under_a_long_name")
+        else {
+            return;
+        };
+        let repo = format!("{}/{}", "o".repeat(39), "r".repeat(100));
+        let marks = [
+            Mark::State(State::Running),
+            Mark::State(State::AwaitingMerge),
+            Mark::State(State::Question),
+            Mark::State(State::Planning),
+            Mark::State(State::Refreshing),
+            Mark::Act(Act::Block),
+            Mark::Act(Act::Approve),
+            Mark::Act(Act::Plan),
+            Mark::Act(Act::Refine),
+        ];
+        let asked = |marks: &[Mark]| Filter {
+            open: Some(false),
+            carrying_any: marks.to_vec(),
+            ..Default::default()
+        };
+        let (sent, refused, _) = run_at(
+            &dir,
+            &repo,
+            &[("SearchIssues", "200", FOUND)],
+            tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::tickets(a, &full(), C).expect("the tickets open");
+                let whole = h.recent(&asked(&marks), n32(100));
+                assert_eq!(whole, Err(Outcome::Refused(Refusal::Unsupported)));
+                for part in marks.chunks(2) {
+                    let got = h.recent(&asked(part), n32(100));
+                    assert!(got.is_ok(), "{part:?}: {got:?}");
+                }
+            },
+        );
+        assert_eq!((sent.len(), refused.len()), (5, 0), "{refused:?}");
+    }
+
+    /// The search of titles: the gate refuses a word with an accented letter
+    /// or an apostrophe, and takes the plain words with the signs the filing
+    /// of a plan leaves in them.
+    #[test]
+    fn the_published_component_searches_the_plain_words_of_a_title() {
+        let Some(dir) = stage("the_published_component_searches_the_plain_words_of_a_title") else {
+            return;
+        };
+        let (sent, refused, _) = run(
+            &dir,
+            &[("SearchIssues", "200", FOUND)],
+            tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::blueprints(a, &full(), C).expect("the blueprints open");
+                let long = "word ".repeat(51);
+                for odd in ["the caf\u{e9} menu", "don't count", long.as_str()] {
+                    let got = h.search(odd, Within::Titles, None, n32(20));
+                    assert_eq!(got, Err(Outcome::Refused(Refusal::Invalid)), "{odd}");
+                }
+                let plain =
+                    "menu: (count) and/or parts, a_b-c; v2.2 now! really? -x .5 /y ?z !w ,v ;u";
+                let got = h.search(plain, Within::Titles, None, n32(20));
+                assert!(got.is_ok(), "{got:?}");
+            },
+        );
+        assert_eq!((sent.len(), refused.len()), (1, 2), "{refused:?}");
+    }
+}
+
+/// The closer law: a pull request of another repository that closed an
+/// issue of ours stops no list of a target's tickets. The law asks the
+/// list of the staged component, over its own route table, the vetted
+/// reach and the host's gate: the ticket answers with our own closer
+/// alone, and nothing the component answers holds the foreign one's
+/// content. A closer whose repository nobody can see leaves its own
+/// ticket unread, and the tickets beside it answer. With no staged
+/// release standing the law says SKIPPED by its name.
+#[test]
+fn the_published_component_lists_a_target_with_a_closer_of_another_repository() {
+    use super::answer_tests::QUEUE;
+    use super::person_laws::laws::{run, DOCUMENT};
+    const LAW: &str = "the_published_component_lists_a_target_with_a_closer_of_another_repository";
+    const CLOSER: &str = include_str!("../../tests/fixtures/queue/closer.json");
+    let Some(dir) = super::pinworld_laws::staged() else {
+        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
+        return;
+    };
+    let closer = |no: u32, word: &str, base: &str| {
+        CLOSER
+            .trim_end()
+            .replace("21", &no.to_string())
+            .replace("a-word", word)
+            .replace(
+                r#""baseRepository":null"#,
+                &format!(r#""baseRepository":{base}"#),
+            )
+    };
+    let ours = r#"{"databaseId":7001,"nameWithOwner":"tehas-app/tehas-factory"}"#;
+    let theirs = r#"{"databaseId":999,"nameWithOwner":"other/things"}"#;
+    let foreign = closer(21, "a-foreign-word", theirs);
+    let closers = [
+        (3, format!("{foreign},{}", closer(20, "our-word", ours)), 2),
+        (7, foreign, 1),
+        (9, closer(22, "a-foreign-word", "null"), 1),
+    ];
+    let mut page = QUEUE.to_string();
+    for (no, nodes, count) in closers {
+        let issue = format!(r#"{{"number":{no},"title":"our issue {no}","body""#);
+        assert_eq!(page.matches(&issue).count(), 1, "issue {no}");
+        let with = format!(r#"{{"closers":{{"totalCount":{count},"nodes":[{nodes}]}},"#);
+        page = page.replacen(&issue, &format!("{with}{}", &issue[1..]), 1);
+    }
+    let page: &'static str = page.leak();
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.changes = Some((ChangeStates::Open, Window::Last(n32(5))));
+    let mut got = None;
+    let (sent, refused, _) = run(
+        &dir,
+        &[(DOCUMENT, "200", page)],
+        super::pinworld_laws::tree_reach(),
+        false,
+        |a| {
+            let mut h = Site::board(a, &full(), C).expect("the board opens");
+            got = Some(h.target_work(&ask, &TargetId::new("3"), b(50)));
+        },
+    );
+    let work = got
+        .expect("the call was made")
+        .unwrap_or_else(|why| panic!("the list fell: {why:?}; {refused:?}"));
+    assert!(refused.is_empty(), "the gate refused: {refused:?}");
+    assert_eq!(sent.len(), 1, "one page is one question");
+    let shown = format!("{work:?}");
+    assert!(!shown.contains("a-foreign-word"), "content came: {shown}");
+    let closed_by: Vec<_> = work
+        .into_items()
+        .into_iter()
+        .map(|(key, item)| {
+            let changes = item.map(|work| work.changes.items);
+            let titles = |all: Vec<ChangeDigest>| all.into_iter().map(|c| c.title).collect();
+            (key, changes.map(titles))
+        })
+        .collect();
+    let want: [(TicketKey, Got<Vec<String>>); 3] = [
+        (k(3), Ok(vec!["our-word".to_string()])),
+        (k(7), Ok(Vec::new())),
+        (k(9), Err(Outcome::Unread(Unread::Malformed))),
+    ];
+    assert_eq!(closed_by, want);
+}
+
+/// The limit law: where GitHub limits the factory, the call says that the
+/// budget is spent and when it is back, and no fault of the server; which
+/// budget is the component's word. The
+/// law asks it of the staged component over the vetted reach and the
+/// host's gate: of a question that is refused with no calls left, and of
+/// one whose answer says so in its body. With no staged release standing
+/// the law says SKIPPED by its name.
+#[test]
+fn the_published_component_reads_a_limit_with_its_time() {
+    use super::person_laws::laws::{run_with, DOCUMENT};
+    use hyper::StatusCode;
+    const LAW: &str = "the_published_component_reads_a_limit_with_its_time";
+    const LIMITED: &[(&str, &str)] = &[
+        ("x-ratelimit-remaining", "0"),
+        ("x-ratelimit-reset", "1796083200"),
+    ];
+    const REFUSED: &str = r#"{"message":"You may not ask now."}"#;
+    const PRICED: &str = r#"{"errors":[{"type":"RATE_LIMITED","message":"spent"}]}"#;
+    let Some(dir) = super::pinworld_laws::staged() else {
+        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
+        return;
+    };
+    for (status, body) in [(StatusCode::FORBIDDEN, REFUSED), (StatusCode::OK, PRICED)] {
+        let mut got = None;
+        let status: &'static str = status.as_str().to_string().leak();
+        let (sent, refused, _) = run_with(
+            &dir,
+            &[(DOCUMENT, status, body)],
+            LIMITED,
+            super::pinworld_laws::tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::tickets(a, &full(), C).expect("the tickets open");
+                got = Some(h.history(&k(7), Window::Whole(ALL_MAX), None));
+            },
+        );
+        let back = At::new(1_796_083_200);
+        assert!(
+            matches!(&got, Some(Err(Outcome::Spent { until, .. })) if *until == back),
+            "{status}: {got:?} {refused:?}"
+        );
+        assert_eq!(sent.len(), 1, "{status}: the call asked once");
+    }
+}

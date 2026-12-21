@@ -172,7 +172,6 @@ pub fn overlay(ans: &mut Asked, a: Option<&Answer>, allowed: impl Fn(&str) -> bo
     }
     // The index of the first box whose label is one of `labels`.
     let box_of = |labels: &[&str]| ans.labels.iter().position(|l| labels.contains(&l.as_str()));
-    let boxes = ans.boxes;
     let index = match &a.choice {
         Choice::Text(text) => {
             ans.reply = Some(Reply {
@@ -187,9 +186,13 @@ pub fn overlay(ans: &mut Asked, a: Option<&Answer>, allowed: impl Fn(&str) -> bo
         Choice::Retry => box_of(&[BOX_COMMENTS, OLD_BOX_CLEAN]),
         Choice::RetryText => box_of(&[BOX_ALONE, OLD_BOX_ALONE]),
         Choice::Park => box_of(&[BOX_PARKED]),
-        // The options come first and the end of the session last.
-        Choice::Option(k) => usize::try_from(k - 1).ok().filter(|i| i + 1 < boxes),
-        Choice::End => box_of(&[BOX_END]).filter(|i| i + 1 == boxes),
+        // The options stand in the order the question listed them and the
+        // end of the session ends it. The answer that files and closes is
+        // listed after the end, so it too may be named by its number.
+        Choice::Option(k) => usize::try_from(k - 1)
+            .ok()
+            .filter(|i| ans.labels.get(*i).is_some_and(|l| l != BOX_END)),
+        Choice::End => box_of(&[BOX_END]),
     };
     let Some(index) = index else {
         return Overlay::Refused(format!(
@@ -318,6 +321,36 @@ mod tests {
         assert_eq!(ans.tick.index, Some(2));
         assert_eq!(ans.boxes, 3);
         let mut ans = plan!(None);
+        let got = overlay(&mut ans, Some(&answer("plan", Choice::Option(3))), anyone);
+        assert!(matches!(got, Overlay::Refused(_)), "{got:?}");
+    }
+
+    /// A question with the answer that files and closes listed after the end:
+    /// the answer is its fourth line, the end its third, and an answer of
+    /// the store reaches each by the number the person was shown.
+    #[test]
+    fn an_answer_after_the_end_is_its_number_and_the_end_keeps_hers() {
+        macro_rules! plan_close {
+            () => {
+                read!(
+                    Kind::Plan,
+                    json!({"question": {"question": "Which?", "options": [
+                        {"label": "Adopt all"}, {"label": "Update this issue"},
+                        {"label": tehas_core::plan::FILE_AND_CLOSE}]}}),
+                    None
+                )
+            };
+        }
+        let mut ans = plan_close!();
+        assert_eq!(ans.labels.len(), 4);
+        overlay(&mut ans, Some(&answer("plan", Choice::Option(4))), anyone);
+        assert_eq!(ans.tick.index, Some(3));
+        let mut ans = plan_close!();
+        overlay(&mut ans, Some(&answer("plan", Choice::End)), anyone);
+        assert_eq!(ans.tick.index, Some(2));
+        // The end is no option: a number naming it is refused, as the end
+        // box of the question with three lines was.
+        let mut ans = plan_close!();
         let got = overlay(&mut ans, Some(&answer("plan", Choice::Option(3))), anyone);
         assert!(matches!(got, Overlay::Refused(_)), "{got:?}");
     }

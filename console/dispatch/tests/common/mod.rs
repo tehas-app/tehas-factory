@@ -3597,7 +3597,8 @@ impl tehas_ports::Site for CleanIds {
         by: &tehas_ports::Actor,
         caller: tehas_ports::Caller,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
-        self.inner.blueprints(by, caller)
+        let h = self.inner.blueprints(by, caller)?;
+        Ok(Box::new(CleanBlueprintWrites { inner: h }))
     }
     fn blueprint_writes(
         &self,
@@ -4221,18 +4222,19 @@ impl tehas_ports::TicketWrites for CleanTicketWrites {
 /// read. The fake names notes it posts itself and counts revisions apart
 /// from the text, so a comment whose text still sums as it was read is
 /// passed on at the revision the fake holds, and one whose text moved keeps
-/// the `since` it was sent with, which the fake answers as changed.
-struct CleanBlueprintWrites {
-    inner: Box<dyn tehas_ports::BlueprintWrites + Send>,
+/// the `since` it was sent with, which the fake answers as changed. The
+/// read handle is wrapped too, so a read names a comment as the post did.
+struct CleanBlueprintWrites<B: ?Sized = dyn tehas_ports::BlueprintWrites + Send> {
+    inner: Box<B>,
 }
 
-impl tehas_ports::Reports for CleanBlueprintWrites {
+impl<B: tehas_ports::Blueprints + ?Sized> tehas_ports::Reports for CleanBlueprintWrites<B> {
     fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }
 
-impl tehas_ports::Cites for CleanBlueprintWrites {
+impl<B: tehas_ports::Blueprints + ?Sized> tehas_ports::Cites for CleanBlueprintWrites<B> {
     fn cite(&self, what: &tehas_ports::Cite) -> String {
         self.inner.cite(what)
     }
@@ -4241,7 +4243,7 @@ impl tehas_ports::Cites for CleanBlueprintWrites {
     }
 }
 
-impl tehas_ports::Blueprints for CleanBlueprintWrites {
+impl<B: tehas_ports::Blueprints + ?Sized> tehas_ports::Blueprints for CleanBlueprintWrites<B> {
     fn blueprint(
         &mut self,
         no: tehas_ports::BlueprintNo,

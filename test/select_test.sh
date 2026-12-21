@@ -126,27 +126,28 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [.name, "console" + (.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))] | @tsv')
 
 # A crate's tests that run a sibling's program find it from current_exe. A crate
-# that starts to has to be added to `runs` in the selector. tehas-cycle's one call
-# finds the lib/ beside its libexec/, no program, so it stays off the list while
-# that is what the call does. The xtask's one call names itself, to run each
-# check of scripts/test.sh as its own test-task, no sibling's program. The
+# that starts to has to be added to `runs` in the selector. tehas-cycle's one
+# call finds the lib/ beside its libexec/, no program, so it stays off the list
+# while that is what the call does. The xtask's one call names itself, to run
+# each check of scripts/test.sh as its own test-task, no sibling's program. The
 # adapter host's one call finds the component beside its program, no program
 # either. The adapter's config law runs its own test binary again as a child,
 # with TEHAS_ADAPTER_LAW_FROM_ENV set, no sibling's program. The adapter's agent
 # config law runs its own test binary again as a child that answers the agent's
 # environment, no sibling's program. The token asker's finding laws run their
-# own test binary again as a child that stands in the law's own folder and
-# names the program beside it, behind the mask feature that builds the asker,
-# no sibling's program. The operator site's
-# session laws run their own test binary again as a child that holds the site
-# and reads the environment, no sibling's program. The entry's package laws
-# run their own test binary again as a child that holds the staged package and
-# stubs the host's reads, no sibling's program. The laws of the judged store run
-# their own test binary again as a child that moves the version, no sibling's
-# program. The adapter's confine laws run
-# their own test binary again as a child that fences itself under a marker
-# word, no sibling's program. The ids' two calls ask for the adapter of a
-# release's tree, which a test's build folder never is.
+# own test binary again as a child that stands in the law's own folder and names
+# the program beside it, behind the mask feature that builds the asker, no
+# sibling's program. The operator site's session laws run their own test binary
+# again as a child that holds the site and reads the environment, no sibling's
+# program. The entry's package laws run their own test binary again as a child
+# that holds the staged package and stubs the host's reads, no sibling's
+# program. The laws of the judged store run their own test binary again as a
+# child that moves the version, and the update way's law one that updates a
+# plain host, no sibling's program. The adapter's confine laws run their own
+# test binary again as a child that fences itself under a marker word, and its
+# record law one that writes the record of served calls, no sibling's program.
+# The ids' two calls ask for the adapter of a release's tree, which a test's
+# build folder never is.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -187,8 +188,12 @@ t_contains "$(grep 'const MARK' "$own_confine")" '"TEHAS_ADAPTER_CONFINE_LAW"'
 own_agent=$T_ROOT/console/adapter/src/config/agent_tests.rs
 t_contains "$(grep -A3 current_exe "$own_agent")" 'config::agent_tests::agent_env_in_a_child'
 t_contains "$(grep 'const CHILD' "$own_agent")" '"TEHAS_ADAPTER_LAW_AGENT_ENV"'
+own_record=$T_ROOT/console/adapter/src/child_tests.rs
+t_contains "$(grep -A3 current_exe "$own_record")" 'child_tests::a_fenced_child_writes_its_served_call_to_the_record'
+own_way=$T_ROOT/console/ops/src/update/way.rs
+t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"

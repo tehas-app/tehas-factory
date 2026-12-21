@@ -28,7 +28,7 @@ use tehas_core::question::is_handoff_marker;
 use tehas_core::verb::Verb;
 use tehas_ports::{
     At, Blobs, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed,
-    State, TicketKey, Window, Write, Writes,
+    State, TicketKey, Write, Writes,
 };
 
 /// The comment a park posts when its question's label could not be added.
@@ -548,26 +548,7 @@ impl Writer<'_> {
         }
         // On record before the issue is told: a question whose park is not on
         // record would offer boxes that start nothing.
-        let on_record = match p.call.as_ref() {
-            Some(call) => match host::store_try(self.home, 3, call) {
-                Ok(_) => true,
-                Err(e) => {
-                    log(&format!(
-                        "WARN: could not record the park of #{n} ({}: {}), so it asks no question",
-                        e.word, e.line
-                    ));
-                    false
-                }
-            },
-            // A park built with no record at all: nothing to put on record,
-            // and it asks no question. The report's parks all carry one.
-            None => {
-                log(&format!(
-                    "WARN: could not record the park of #{n} (usage: the park names no record), so it asks no question"
-                ));
-                false
-            }
-        };
+        let on_record = park_on_record(self.home, n, p.call.as_ref());
         self.last_attempt(p, f);
         // A park with nothing for a person to decide (no retry to offer)
         // says so in a comment, and asks nothing.
@@ -723,42 +704,9 @@ impl Writer<'_> {
         let Write::TicketNote { ticket, .. } = note else {
             return None;
         };
-        let notes = self.notes_of(ticket)?;
-        let at = At::new(since);
-        // The rule decides; this finds which note it found. A match it cannot
-        // vouch for as ours leaves the question unknown, never sent again.
-        rules::by_comments(note, &notes, at)?;
-        Some(
-            notes
-                .iter()
-                .find(|c| {
-                    rules::by_comments(note, std::slice::from_ref(c), at) == Some(Found::Landed)
-                })
-                .map(|c| c.id.as_str().to_string()),
-        )
-    }
-
-    /// The notes of a ticket: where a ticket is its own blueprint, its
-    /// blueprint's comments.
-    fn notes_of(&mut self, ticket: &TicketKey) -> Option<Vec<tehas_ports::Comment>> {
         let bound = Bound::new(100).expect("100 is a bound");
-        Some(match ticket.same_item() {
-            Some(no) => self
-                .ports()
-                .blueprints
-                .comments(no, bound)
-                .ok()?
-                .items()
-                .to_vec(),
-            None => {
-                let last = std::num::NonZeroU32::new(100).expect("100 is no zero");
-                self.ports()
-                    .tickets
-                    .notes(ticket, Window::Last(last))
-                    .ok()?
-                    .items
-            }
-        })
+        let notes = rules::notes(ticket, self.ports(), bound)?;
+        rules::landed_id(note, &notes, At::new(since))
     }
 
     /// On record before the label shows it: a tick counts only in the
@@ -832,6 +780,21 @@ impl Writer<'_> {
             format!("WARN: label change on pull request #{pr} failed: off State(Refreshing)");
         self.tried_send(&warn, no.get(), &off);
     }
+}
+
+/// `store park`: false, and said, when the park is not on record.
+fn park_on_record(home: &Path, n: u64, call: Option<&Verb>) -> bool {
+    let why = match call.map(|c| host::store_try(home, 3, c)) {
+        Some(Ok(_)) => return true,
+        Some(Err(e)) => format!("{}: {}", e.word, e.line),
+        // A park built with no record at all: nothing to put on record, and
+        // it asks no question. The report's parks all carry one.
+        None => "usage: the park names no record".to_string(),
+    };
+    log(&format!(
+        "WARN: could not record the park of #{n} ({why}), so it asks no question"
+    ));
+    false
 }
 
 /// The pull request a report names: its number, or the last part of its
@@ -1138,6 +1101,27 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
     }
 }
 
+/// Report `r` with no handle to write through, for `why`: its parks go on
+/// record and nothing is sent. The issue keeps its running mark, by which the
+/// next poll tells it the end from the record.
+fn unsent(home: &Path, issue: u64, r: &Report, why: Outcome) -> Written {
+    for a in &r.actions {
+        if let Action::Park(p) = a {
+            park_on_record(home, issue, p.call.as_ref());
+        }
+    }
+    log(&format!(
+        "WARN: #{issue} was not told how its cycle ended ({}): the next poll tells it from the record",
+        why.line()
+    ));
+    log(&r.done);
+    Written {
+        handed_off: false,
+        handoff_failed: Some(Failure::Answered(why)),
+        handoff_maybe: false,
+    }
+}
+
 pub fn run(home: &Path, s: &Start, handles: HandlesOf) -> i32 {
     reported(home, s, handles).rc
 }
@@ -1190,7 +1174,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     }
     // The handles are made before the report reads: it reads the branch's
     // changes through the code host's. With none, the list is unread, and
-    // nothing is written below.
+    // only the store is told below.
     let mut ports = make();
     let (code_host, tickets, blueprints) = match ports.as_mut() {
         Ok(p) => (
@@ -1208,7 +1192,6 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         blueprints,
     };
     let mut r = report(&facts, &mut ask);
-    clear_notes(home, issue);
     for line in &r.log {
         log(line);
     }
@@ -1223,26 +1206,19 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         again: gh.again,
         workdir: workdir.clone(),
     };
-    let ports = match ports {
-        Ok(p) => p,
-        Err(e) => {
-            log(&format!(
-                "ERROR: the report of #{issue} has no handle to write through: {}",
-                e.line()
-            ));
-            return Reported {
-                rc: 70,
-                pr: None,
-                refused: false,
-            };
-        }
+    let w = match ports {
+        Ok(p) => write(home, &how, &mut r, &facts, p),
+        Err(why) => unsent(home, issue, &r, why),
     };
-    let w = write(home, &how, &mut r, &facts, ports);
     let approved = after::approved(home, issue, s.attempt);
     if !r.refused_why.is_empty() {
         refused_notice(home, &facts, &r.refused_why);
     }
     let on_record = end(home, &r, &facts);
+    // The notes are the only account of an end the store did not take.
+    if on_record {
+        clear_notes(home, issue);
+    }
     let mut a = r.after.clone();
     let delivered = &mut a.ended.handoff_delivered;
     *delivered = delivered.map(|d| d || w.handed_off);
@@ -1265,7 +1241,9 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
 
 #[cfg(test)]
 mod tests {
-    use super::carries_handoff;
+    use super::{
+        carries_handoff, fs, reported, world, Duration, Handles, Home, Mark, Path, Start, State,
+    };
     use serde_json::json;
 
     #[test]
@@ -1400,6 +1378,140 @@ mod tests {
             down.requests(),
             4,
             "three tries of the marks and one of the text"
+        );
+    }
+
+    /// What the calls of a stopped report are given, `spent` after the
+    /// first began: their own bound until four of it together are spent,
+    /// two seconds apiece after that. The calls share four bounds, whatever
+    /// their number, so the report of a stopped cycle cannot hang for
+    /// seven of them.
+    #[test]
+    fn the_calls_of_a_stopped_report_share_four_of_their_bound() {
+        use super::stopped_left;
+        let s = Duration::from_secs;
+        let bound = s(3);
+        let mut spent = Duration::ZERO;
+        let mut given = Vec::new();
+        for _ in 0..6 {
+            let left = stopped_left(bound, spent);
+            given.push(left);
+            spent += left;
+        }
+        assert_eq!(&given[..4], &[bound, bound, bound, bound]);
+        assert!(given[4] <= s(2) && given[5] <= s(2), "{given:?}");
+        let total: Duration = given.into_iter().sum();
+        assert!(total <= s(16), "{total:?}");
+    }
+
+    thread_local! {
+        /// The bound each handles call of the case below was given.
+        static GIVEN: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Whether the one call that hangs has hung yet.
+        static HUNG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The bounds the report gave its calls, then `world::handles`; the
+    /// first call hangs past three bounds of a stopped report, as a call
+    /// the host answers never would.
+    fn timed(home: &Path, repo: &str, left: Duration) -> tehas_ports::Got<Handles> {
+        GIVEN.with(|g| g.borrow_mut().push(left));
+        if !HUNG.with(|h| h.get()) {
+            HUNG.with(|h| h.set(true));
+            std::thread::sleep(Duration::from_millis(9200));
+        }
+        world::handles(home, repo, left)
+    }
+
+    /// The report of a stopped cycle shares the time through the sharing:
+    /// after a first call that hangs past three bounds, the calls that
+    /// follow are given less than a bound of their own, not the whole of
+    /// it. Dropping `stopped_left` from `reported` makes this red.
+    #[test]
+    fn a_stopped_report_shares_the_time_after_a_call_that_hangs() {
+        let _env = crate::testenv::handle()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let d = tehas_core::testdir::TestDir::new("apply-shared-bounds");
+        let home = Home::new(d.path());
+        for dir in ["libexec", "logs"] {
+            fs::create_dir_all(d.join(dir)).unwrap();
+        }
+        fs::create_dir_all(home.cycles_dir()).unwrap();
+        fs::create_dir_all(home.state_dir()).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("libexec/store"),
+            "#!/bin/sh\ncase $1 in\n  poll-begin) echo '{\"api\":1,\"ok\":true,\"at\":100}' ;;\n  cycle-show) echo '{\"api\":1,\"ok\":true,\"cycle\":null}' ;;\n  approval-current) echo '{\"api\":1,\"ok\":true,\"current\":null}' ;;\n  history-show) echo '{\"api\":1,\"ok\":true,\"rows\":[]}' ;;\n  *) echo \"{\\\"api\\\":1,\\\"verb\\\":\\\"$1\\\",\\\"ok\\\":true}\" ;;\nesac\n",
+        )
+        .unwrap();
+        for (name, text) in [
+            (
+                "result.json",
+                r#"{"schemaVersion":5,"issues":[{"issue":7,"status":"aborted","failedStep":"develop","branch":"","cap":""}]}"#,
+            ),
+            (
+                "progress.json",
+                r#"{"roles":[],"reason":"","reviewHeld":false}"#,
+            ),
+        ] {
+            let p = home.cycle_note(7, name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, text).unwrap();
+        }
+        let w = tehas_ports::fake::World::new()
+            .ticket(7, |t| t.title("T").mark(Mark::State(State::Running)));
+        world::set(&w);
+        GIVEN.with(|g| g.borrow_mut().clear());
+        HUNG.with(|h| h.set(false));
+        for (k, v) in [
+            ("TEHAS_REPO", "acme/widget"),
+            ("TEHAS_ANALYTICS", "off"),
+            ("TEHAS_CYCLE_RETRY_WAIT", "0"),
+            ("TEHAS_CYCLE_STOP_GH_WAIT", "3"),
+        ] {
+            std::env::set_var(k, v);
+        }
+        std::env::set_var("TEHAS_WORK_DIR", d.join("work/widget"));
+        let s = Start {
+            issue: 7,
+            attempt: 1,
+            rc: 10,
+            started: 1000,
+            signalled: true,
+            by: "alice".into(),
+            how: "approved".into(),
+            approval_at: "900".into(),
+            requeued: false,
+            now: Some(1060),
+            console: "true".into(),
+            status_cmd: "true".into(),
+            status_args: vec![],
+        };
+        let r = reported(d.path(), &s, timed);
+        for k in [
+            "TEHAS_REPO",
+            "TEHAS_WORK_DIR",
+            "TEHAS_ANALYTICS",
+            "TEHAS_CYCLE_RETRY_WAIT",
+            "TEHAS_CYCLE_STOP_GH_WAIT",
+        ] {
+            std::env::remove_var(k);
+        }
+        let given = GIVEN.with(|g| g.borrow().clone());
+        assert!(r.rc == 0 || r.rc == 70, "the report ended: {}", r.rc);
+        assert!(
+            given.len() > 1,
+            "the report made more than one call: {given:?}"
+        );
+        assert_eq!(
+            given[0],
+            Duration::from_secs(3),
+            "the first call has its bound"
+        );
+        assert!(
+            given[1..].iter().any(|l| *l < Duration::from_secs(3)),
+            "after a call that hung past three bounds the rest share the time, \
+             each still given a bound of its own: {given:?}"
         );
     }
 }
@@ -1673,7 +1785,7 @@ esac
     /// Issue 7, running, and pull request 9 of its branch, refreshing. The
     /// site's clock reads the host's, as a row's time is the host's.
     fn world() -> World {
-        let now = Clock::new(At::new(tehas_core::time::now()));
+        let now = Clock::following(|| At::new(tehas_core::time::now()));
         World::new()
             .on_clock(now)
             .ticket(7, |t| t.title("the issue").mark(running()))
@@ -2130,7 +2242,7 @@ esac
         // A ticket of a long body: the note's base is the sum of all of it.
         let long = "word ".repeat(200);
         let w = World::new()
-            .on_clock(Clock::new(At::new(tehas_core::time::now())))
+            .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
             .ticket(7, |t| t.title("the issue").text(&long).mark(running()));
         case(&h, &FakeSite::new(&w), "park", 70, 3);
         let site = FakeSite::new(&w);

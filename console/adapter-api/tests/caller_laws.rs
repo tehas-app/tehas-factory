@@ -1676,7 +1676,7 @@ fn a_sink_stream_is_written_as_it_is_read() {
 }
 
 /// A host that streams past the limit the call named is cut where the
-/// caller reads it: the answer is the file cut short, what was written
+/// caller reads it: the answer is the ports' too large, what was written
 /// stays written, and the connection ends with the call. A caller
 /// without the bound cannot stop: it would write the host's whole
 /// stream and call that the file.
@@ -1709,11 +1709,8 @@ fn a_sink_cut_at_the_calls_limit_keeps_what_was_written() {
     let got = caller.join().expect("the call returns");
     assert_eq!(
         got,
-        Err(Outcome::Unavailable {
-            why: Passing::Broken,
-            sent: Sent::Maybe,
-        }),
-        "a stream past the call's own limit is the file cut short: {got:?}"
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "a stream past the call's own limit is too large: {got:?}"
     );
     assert_eq!(
         *have.lock().expect("the tee"),
@@ -3241,4 +3238,74 @@ fn the_refusal_of_an_older_host_comes_back_as_it_came() {
     );
     let _ = host;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lender with nothing to lend, for the credential client's laws.
+struct NoLend;
+
+impl Lender for NoLend {
+    fn lend(&self) -> Option<Token> {
+        None
+    }
+}
+
+/// The credential client tells by what it saw itself whether a host
+/// took its call: a socket no host listens on, and a refusal as
+/// unsupported that does not say it was taken, are the two calls no
+/// host took; every other end is a host's that took it, the unsent
+/// unreachable of a host that could not mount its plugin among them
+/// (tehas-app/tehas-factory#5226).
+#[test]
+fn the_credential_client_tells_a_call_no_host_took_from_one_a_host_took() {
+    use tehas_adapter_api::caller::TAKEN;
+    use tehas_adapter_api::credential::{AdapterCredentials, Untaken};
+    use tehas_ports::{Credentials as _, Scope};
+    let (dir, listener) = listening("untaken", Socket::Cycle);
+    let unsupported = || {
+        vec![
+            ("outcome", Item::Text("refused".into())),
+            ("why", Item::Text("unsupported".into())),
+        ]
+    };
+    let unreachable = || {
+        vec![
+            ("outcome", Item::Text("unavailable".into())),
+            ("why", Item::Text("unreachable".into())),
+            ("sent", Item::Text("no".into())),
+        ]
+    };
+    let taken = |mut entries: Vec<(&'static str, Item)>| {
+        entries.push((TAKEN, Item::Bool(true)));
+        entries
+    };
+    let ends = [
+        (unsupported(), Some(Untaken::NoPort)),
+        (taken(unsupported()), None),
+        (taken(unreachable()), None),
+    ];
+    for (n, (end, want)) in ends.into_iter().enumerate() {
+        let path = dir.to_path_buf();
+        let asked = std::thread::spawn(move || {
+            let mut creds = AdapterCredentials::new(&path, Socket::Cycle, Arc::new(NoLend), None);
+            let got = creds.mint(Scope::Full);
+            (got.is_err(), creds.untaken())
+        });
+        let mut host = Host::accept(&listener);
+        let frame = host.recv();
+        host.end_outcome(frame.call, end);
+        let (failed, untaken) = asked.join().expect("the call returns");
+        assert!(failed, "end {n} is no token");
+        assert_eq!(untaken, want, "end {n}");
+    }
+    drop(listener);
+    let _ = std::fs::remove_file(dir.join(Socket::Cycle.name()));
+    let mut creds = AdapterCredentials::new(&dir, Socket::Cycle, Arc::new(NoLend), None);
+    assert_eq!(
+        creds.mint(Scope::Full).err(),
+        Some(Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        })
+    );
+    assert_eq!(creds.untaken(), Some(Untaken::NoConnection));
 }

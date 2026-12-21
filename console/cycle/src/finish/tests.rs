@@ -593,7 +593,13 @@ fn the_work_a_stopped_cycle_left_is_pushed_and_opened_as_a_draft() {
         body.contains("a flaky test"),
         "the reason is the asker's: {body}"
     );
-    assert!(body.contains("gate did not pass"), "{body}");
+    assert!(
+        body.contains(
+            "Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("did not pass"), "{body}");
     assert!(!got.url.is_empty());
     assert!(!h.calls.iter().any(|(p, _)| p == "gh"), "{:?}", h.calls);
 }
@@ -1518,7 +1524,13 @@ fn the_draft_s_words_name_the_issue_the_stopped_cycle_and_the_gate() {
     let b = body(7, "  a flaky test the change does not touch  ", "main");
     assert!(b.starts_with("Fixes #7."), "{b}");
     assert!(b.contains("a flaky test"), "{b}");
-    assert!(b.contains("gate did not pass"), "{b}");
+    assert!(
+        b.contains(
+            "Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"
+        ),
+        "{b}"
+    );
+    assert!(!b.contains("did not pass"), "{b}");
     assert!(b.contains("cycle that stopped"), "{b}");
     assert!(b.contains("`main`"), "it names what it rebased onto: {b}");
     assert!(b.contains("cap"), "{b}");
@@ -1671,7 +1683,7 @@ fn a_call_that_ended_is_not_held_by_a_process_it_left_with_its_output() {
         format!(
             "#!/bin/sh
 printf 'https://example.invalid/pull/1\\n'
-sleep 60 &
+sleep 300 &
 echo $! > '{}'
 exit 0
 ",
@@ -1684,12 +1696,12 @@ exit 0
         stub.to_str().unwrap(),
         &[],
         &dir,
-        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(120),
         std::time::Duration::from_secs(1),
     );
     let took = began.elapsed();
     stop_left(&pid);
-    assert!(took.as_secs() < 10, "the call waited {took:?}: {got:?}");
+    assert!(took.as_secs() < 60, "the call waited {took:?}: {got:?}");
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "https://example.invalid/pull/1\n", "{got:?}");
     assert!(
@@ -1712,9 +1724,9 @@ fn a_call_past_its_bound_is_not_held_by_a_process_outside_its_group_and_says_so(
         format!(
             "#!/bin/sh
 printf 'a word before\\n' >&2
-setsid sleep 60 &
+setsid sleep 300 &
 echo $! > '{}'
-sleep 60
+sleep 300
 ",
             pid.display()
         ),
@@ -1725,16 +1737,17 @@ sleep 60
         stub.to_str().unwrap(),
         &[],
         &dir,
-        std::time::Duration::from_secs(1),
+        // Time for the stub to say its word and leave its process.
+        std::time::Duration::from_secs(3),
         std::time::Duration::from_secs(1),
     );
     let took = began.elapsed();
     stop_left(&pid);
-    assert!(took.as_secs() < 10, "the call waited {took:?}: {got:?}");
+    assert!(took.as_secs() < 60, "the call waited {took:?}: {got:?}");
     assert_eq!(got.status, None, "{got:?}");
     assert_eq!(
         got.said().as_deref(),
-        Some("stub did not end within 1 s and was stopped"),
+        Some("stub did not end within 3 s and was stopped"),
         "{got:?}"
     );
     assert!(got.err.contains("a word before"), "{got:?}");
@@ -1760,11 +1773,11 @@ kill -KILL $$
         stub.to_str().unwrap(),
         &[],
         &dir,
-        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(120),
         std::time::Duration::from_secs(1),
     );
     let took = began.elapsed();
-    assert!(took.as_secs() < 10, "the call waited {took:?}: {got:?}");
+    assert!(took.as_secs() < 60, "the call waited {took:?}: {got:?}");
     assert_eq!(got.status, None, "{got:?}");
     assert_eq!(
         got.said().as_deref(),

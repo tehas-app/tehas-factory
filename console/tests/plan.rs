@@ -1637,6 +1637,25 @@ fn a_reply_over_the_limits_leaves_the_link_out_and_says_so_on_the_issue() {
     );
 }
 
+/// The bot says what it left out of a reply, so a reply that links nothing
+/// earns no note, and neither does one that links a file the session has.
+#[test]
+fn a_reply_with_nothing_left_out_is_told_nothing() {
+    let p = Plan::new("reply-plain");
+    p.first_turn();
+    let wrote = p.w.site_world().wrote().len();
+    for reply in [
+        "Yes, the second one.".to_string(),
+        format!("As in ![shot]({ASSETS}/1111)"),
+    ] {
+        p.reply_is(&reply);
+        let r = p.plan(&p.resume("answer.md", Some("4003")));
+        assert_eq!(r.rc, 0, "{}", r.out);
+        lacks(&posted(&p.w), "left out");
+        assert_eq!(p.w.site_world().wrote().len(), wrote, "{reply}");
+    }
+}
+
 /// With no attachment checker, a reply that links nothing runs its turn and
 /// a reply that links a file runs none and says no host path.
 #[test]

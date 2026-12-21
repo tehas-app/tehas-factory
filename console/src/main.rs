@@ -861,12 +861,125 @@ mod wiring {
     static CHILD_HOLD: std::sync::OnceLock<std::sync::Mutex<Vec<tehas_adapter_api::child::Child>>> =
         std::sync::OnceLock::new();
 
+    /// The release-token roads this run has chosen, one entry per project
+    /// asked: Some when the read of that project rides the App's own
+    /// token, None when it goes out as nobody. The entry is made the
+    /// first time a read names the project, so the child of a road stands
+    /// with its lender and every later handle of the run opens on the one
+    /// answer (tehas-app/tehas-factory#5622).
+    type ReleaseRoads = std::sync::Mutex<std::collections::HashMap<String, Road>>;
+
+    /// The road of one release project: the App's lender, none where the
+    /// read goes out as nobody, or the cause a failed ask of the token
+    /// ended the read with (tehas-app/tehas-factory#5622).
+    pub(crate) type Road =
+        Result<Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>>, String>;
+    static RELEASE_ROADS: std::sync::OnceLock<ReleaseRoads> = std::sync::OnceLock::new();
+
+    fn release_roads() -> &'static ReleaseRoads {
+        RELEASE_ROADS.get_or_init(Default::default)
+    }
+
+    /// Whether the release read of `repo` rides the App's token, and the
+    /// lender that carries it: asked of `first` only when the instance
+    /// names `repo` itself in `named` (TEHAS_RELEASE_REPO), `named` reads
+    /// as a repository and is not the built-in one, and no industry is
+    /// named in `upstream` (its gateway mints its own repository alone, so
+    /// a token for another has no route there). `first` answers the token
+    /// command's first ask: a lender with a token, none where the App is
+    /// not installed on the repository, or the cause of any other failure,
+    /// which ends the read (tehas-app/tehas-factory#5622). Ok(None) says
+    /// the read goes out as nobody, as today: the built-in repository is
+    /// public and never gets a token.
+    fn release_road(
+        repo: &str,
+        named: Option<String>,
+        upstream: bool,
+        first: &dyn Fn() -> Road,
+    ) -> Road {
+        let Some(setting) = named.map(|n| n.trim().to_string()) else {
+            return Ok(None);
+        };
+        if setting.is_empty() || !tehas_core::release::repo_ok(&setting) {
+            return Ok(None);
+        }
+        if !setting.eq_ignore_ascii_case(repo) {
+            return Ok(None);
+        }
+        if setting.eq_ignore_ascii_case(tehas_core::release::pinned_repo()) {
+            return Ok(None);
+        }
+        if upstream {
+            return Ok(None);
+        }
+        first()
+    }
+
+    /// The key of the road of `repo`: the project with the two settings the
+    /// ask reads, so a second scenario in one process that names another
+    /// repository or an industry asks afresh instead of riding the first
+    /// answer.
+    fn road_key(repo: &str) -> String {
+        let named = tehas_core::features::env_lookup("TEHAS_RELEASE_REPO");
+        let upstream = tehas_ops::github::names_upstream();
+        format!(
+            "{repo}\u{1}{}\u{1}{upstream}",
+            named.as_deref().unwrap_or("")
+        )
+    }
+
+    /// The road of `repo` for this run: asked once, kept, and read by the
+    /// starter and every open alike under the same `road_key`.
+    /// A failed ask says its cause once, as a warning, when it is had.
+    fn release_road_of(repo: &str) -> Road {
+        let mut roads = release_roads()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = road_key(repo);
+        if let Some(seen) = roads.get(&key) {
+            return seen.clone();
+        }
+        let road = release_road(
+            repo,
+            tehas_core::features::env_lookup("TEHAS_RELEASE_REPO"),
+            tehas_ops::github::names_upstream(),
+            &|| {
+                tehas_ops::github::release_ask_lender(&tehas_core::features::env_lookup)
+                    .map_or(Ok(None), |lender| lender.first())
+            },
+        );
+        if let Err(why) = &road {
+            eprintln!(
+                "tehas: warning: the app's token for the releases of {repo} could not be had, so they are read as nobody: {why}"
+            );
+        }
+        roads.insert(key, road.clone());
+        road
+    }
+
+    /// Whether the factory's release read stands on `road`: only where the
+    /// App's lender has a token. With no road the release project is none
+    /// of the instance's projects with an App on it, or an industry is
+    /// named, whose gateway mints its own repository alone; with a failed
+    /// one the token could not be had for another cause than the App's
+    /// absence, said as a warning when it was had. Either way the child has
+    /// no token to lend, and "no token to lend, nothing sent" sends the
+    /// caller to its one try as nobody. A token that was had and that
+    /// GitHub refuses answers on the read itself, and ends it (#5622).
+    pub(crate) fn factory_road(road: &Road) -> Result<(), tehas_ports::Outcome> {
+        match road {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) | Err(_) => Err(child_down()),
+        }
+    }
+
     /// The starter of the run: the two calls the child host gives beside
     /// the site — start the program on the named socket for the one
     /// project, as `as_user` when the caller is root, and hand the site
     /// over the child's directory with no pin (the release project is none
     /// of the instance's records), the entry's lender (it names the
-    /// entry's hosts, 10.3, and lends no token: the reads go out as nobody)
+    /// entry's hosts, 10.3, and lends a token only on the road the
+    /// instance's release repository rode: other reads go out as nobody)
     /// and no bot. The child goes to the run's holds before its site
     /// leaves this function, so it stands while the command does. A child
     /// that says nothing, says anything else, or ends before it is ready
@@ -881,9 +994,20 @@ mod wiring {
             .ok_or_else(|| format!("no child socket named {socket}"))?;
         let child = tehas_adapter_api::child::Child::start(program, socket, project, as_user)
             .map_err(|down| down.why)?;
+        // The road was chosen by the read that stands this child: its
+        // lender, when the App's token rides this project's reads
+        // (#5622), and none where they go out as nobody. The read asked
+        // under this very key, so the answer is there to be had.
+        let road = release_roads()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&road_key(project.as_str()))
+            .cloned()
+            .and_then(Result::ok)
+            .flatten();
         let keys = tehas_adapter_api::direct::lender(
             tehas_core::features::release_entry_hosts(),
-            None,
+            road,
             &|why| eprintln!("tehas: {why}, so the release read dials no host"),
         );
         let site = child.site(Ok(None), keys, None).map_err(|down| down.why)?;
@@ -928,10 +1052,14 @@ mod wiring {
     }
 
     /// The code host handle of one release read of `repo`: the child host
-    /// of DS4 over the closed set, asked as nobody, the second site
-    /// instance beside the operator's. `starter`, `children` and
-    /// `program` are the run's own for the makers below; a law hands its
-    /// own, as the plan's laws drive their settle.
+    /// of DS4 over the closed set, the second site instance beside the
+    /// operator's. Asked as nobody, or as the factory's account when the
+    /// release road stands (the instance names `repo` of its own, no
+    /// industry is named, and the App is installed on it): the child then
+    /// lends the App's own token, and the host sends it on the API's own
+    /// host alone (tehas-app/tehas-factory#5622). `starter`, `children`
+    /// and `program` are the run's own for the makers below; a law hands
+    /// its own, as the plan's laws drive their settle.
     fn release_host(
         starter: &ChildStarter,
         children: &Children,
@@ -941,14 +1069,14 @@ mod wiring {
         caller: &'static str,
     ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
         use tehas_ports::{Actor, Caller, Outcome, Refusal, RepoName, Site};
+        // The read that names this project chooses its road first, so the
+        // child it stands carries the App's lender when the road holds.
+        let road = release_road_of(repo);
         if *by != Actor::Anonymous {
-            // The release project is none of the instance's projects, so
-            // the child has no narrowed token to lend until DS1's stands
-            // (DS4 3.3). "No token to lend, nothing sent" is the outcome
-            // the road gave when it had no gh to run, and the caller's
-            // second try of `first` follows on it.
-            return Err(child_down());
+            factory_road(&road)?;
         }
+        // Where the road holds, the read goes out as the factory's
+        // account and the child lends the App's token for `repo` alone.
         let Ok(project) = RepoName::new(repo) else {
             return Err(Outcome::Refused(Refusal::Unsupported));
         };
@@ -974,7 +1102,7 @@ mod wiring {
         // The child holds its own bounds, a call's time and bytes and its
         // thirty minutes (DS4 3.2 and 3.6), so the maker asks nothing of
         // the caller's bound of it.
-        site.code_host(&Actor::Anonymous, Caller::new(caller))
+        site.code_host(by, Caller::new(caller))
     }
 
     /// One release read of the run: the run's starter, the run's children
@@ -1301,6 +1429,133 @@ mod wiring {
                 "the factory's try answered otherwise"
             );
             assert_eq!(asked.asked().len(), 1, "the factory's try asked the site");
+        }
+
+        /// The road's yes and no, at the one pure decision: the App's token
+        /// rides the release read only where the instance names that
+        /// repository itself, no industry stands, and the lender has a
+        /// token to lend; everywhere else the read goes out as nobody,
+        /// and the built-in repository gets no token on any road (#5622).
+        #[test]
+        fn the_road_stands_only_where_the_instance_names_its_own_repository() {
+            use tehas_adapter_api::site::Lender;
+            struct Lends(bool);
+            impl Lender for Lends {
+                fn lend(&self) -> Option<tehas_ports::Token> {
+                    self.0.then(|| {
+                        tehas_ports::Token::new(
+                            tehas_ports::Secret::new("t".to_string()),
+                            tehas_ports::At::new(1),
+                        )
+                    })
+                }
+            }
+            type Boxed = std::sync::Arc<dyn Lender>;
+            let named = |s: &str| Some(s.to_string());
+            let yes = || Ok(Some(std::sync::Arc::new(Lends(true)) as Boxed));
+            let stands = |road: super::Road| matches!(road, Ok(Some(_)));
+            let nobody = |road: super::Road| matches!(road, Ok(None));
+            assert!(stands(super::release_road(
+                "acme/widget",
+                named("acme/widget"),
+                false,
+                &yes
+            )));
+            assert!(
+                nobody(super::release_road("acme/widget", None, false, &yes)),
+                "nothing named"
+            );
+            assert!(
+                nobody(super::release_road("acme/widget", named(""), false, &yes)),
+                "an empty line"
+            );
+            assert!(
+                nobody(super::release_road(
+                    "acme/widget",
+                    named("not a repo"),
+                    false,
+                    &yes
+                )),
+                "a name that is not owner/name"
+            );
+            assert!(
+                nobody(super::release_road(
+                    "acme/widget",
+                    named("acme/other"),
+                    false,
+                    &yes
+                )),
+                "another repository than the one read"
+            );
+            let pinned = tehas_core::release::pinned_repo();
+            assert!(
+                nobody(super::release_road(pinned, named(pinned), false, &yes)),
+                "the built-in repository gets no token"
+            );
+            assert!(
+                nobody(super::release_road(
+                    "acme/widget",
+                    named("acme/widget"),
+                    true,
+                    &yes
+                )),
+                "behind an industry the gateway mints its own repository alone"
+            );
+            // The token command's first answer is the road: the App not
+            // installed sends the read out as nobody, and any other cause
+            // ends it with that cause, never a try as nobody (#5622).
+            let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let witness = asked.clone();
+            let none = || {
+                witness.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(None)
+            };
+            assert!(
+                nobody(super::release_road(
+                    "acme/widget",
+                    named("acme/widget"),
+                    false,
+                    &none
+                )),
+                "the App not installed stood a road"
+            );
+            assert!(
+                asked.load(std::sync::atomic::Ordering::Relaxed),
+                "the lender was never asked"
+            );
+            let failed = || Err("GitHub could not be reached".to_string());
+            assert_eq!(
+                super::release_road("acme/widget", named("acme/widget"), false, &failed)
+                    .map(|_| ())
+                    .unwrap_err(),
+                "GitHub could not be reached"
+            );
+        }
+
+        /// The factory's release read on each road (#5622): it stands only
+        /// where the lender has a token. With no road, and with a token
+        /// that could not be had for another cause than the App's absence,
+        /// it answers "nothing sent", which sends the update's read and
+        /// the status platform read to their one try as nobody.
+        #[test]
+        fn a_token_that_could_not_be_had_sends_the_read_to_nobody_once() {
+            use tehas_adapter_api::site::Lender;
+            use tehas_ops::update::release::anonymous_instead;
+            struct Lends;
+            impl Lender for Lends {
+                fn lend(&self) -> Option<tehas_ports::Token> {
+                    None
+                }
+            }
+            let lent: super::Road = Ok(Some(std::sync::Arc::new(Lends)));
+            assert_eq!(super::factory_road(&lent), Ok(()));
+            for road in [Ok(None), Err("GitHub could not be reached".to_string())] {
+                let Err(o) = super::factory_road(&road) else {
+                    panic!("the factory's read stood with no token to lend");
+                };
+                assert_eq!(o, super::child_down());
+                assert!(anonymous_instead(&o), "{o:?} ends the read");
+            }
         }
 
         /// One child per repository the command asks, not one per read

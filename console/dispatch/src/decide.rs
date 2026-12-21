@@ -21,6 +21,7 @@ use tehas_core::kinds::Kind;
 
 mod action;
 mod clean;
+mod ended;
 mod epic;
 mod flow;
 pub mod known;
@@ -706,6 +707,22 @@ impl<'a> Poll<'a> {
             .collect()
     }
 
+    /// How many unread issues count as awaiting their merge: those the host
+    /// knows a cycle or a pull request of. One held for a read that failed
+    /// during the decision has them in what the poll read of it.
+    fn unread_awaiting(&self) -> usize {
+        let started = |n: &u64| {
+            let approval = self.s.issues.get(n).and_then(|i| i.approval.as_ref());
+            matches!(approval, Some(Ok(Some(a))) if a.used_by.is_some())
+        };
+        self.unread_all()
+            .iter()
+            .filter(|n| {
+                self.s.unread_ours.contains(n) || self.s.pulls_name.contains_key(n) || started(n)
+            })
+            .count()
+    }
+
     /// Each unread issue, said once at the top of the clean-up.
     fn say_unread(&mut self) {
         let lines: Vec<String> = self
@@ -819,9 +836,12 @@ impl<'a> Poll<'a> {
         self.events_of(n).map_err(|end| self.held(n, end))
     }
 
-    /// A pull request's label events, or the end of the poll.
-    pub(super) fn change_events(&mut self, pr: u64) -> Step<Vec<Event>> {
-        self.events_of(pr)
+    /// A pull request's label events, None when they were not read.
+    pub(super) fn change_events(&self, pr: u64) -> Option<Vec<Event>> {
+        match self.s.issues.get(&pr).map(|i| &i.events) {
+            Some(Events::Read(v)) => Some(v.clone()),
+            _ => None,
+        }
     }
 
     /// The label events of `n`, or the end of the poll.
@@ -1503,9 +1523,8 @@ impl<'a> Poll<'a> {
                     limit_plan_ok,
                 });
             };
-            // An unread issue may await merge: it counts.
             awaiting =
-                (self.list(&list, "issues awaiting merge")?.len() + self.unread_all().len()) as i64;
+                (self.list(&list, "issues awaiting merge")?.len() + self.unread_awaiting()) as i64;
             let room = c.max_awaiting - awaiting - count;
             await_room = Some(room);
             if room <= 0 {
@@ -2489,8 +2508,8 @@ impl<'a> Poll<'a> {
         // The site's own link for the pull request, carried onto the snapshot
         // by the read that named it: the same answer `open_pr` reads of
         // GitHub. Where a handle stood at the read, it answers here.
-        if let Some(said) = self.s.pulls_cite.get(&pr) {
-            return Some(said.link.clone());
+        if let Some(link) = self.s.pulls_link.get(&pr) {
+            return Some(link.clone());
         }
         // Where no handle stood (no site, unserved) the address comes from
         // the repository the page answered, the way `open_pr` reads GitHub's

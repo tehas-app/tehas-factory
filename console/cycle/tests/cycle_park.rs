@@ -37,7 +37,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> (Served, Arc<Faulty<FakeSite>>) {
 /// and another of its own, as the cases' site holds them.
 fn plain_world(branch: &str) -> FakeWorld {
     FakeWorld::new()
-        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(tehas_ports::Mark::State(tehas_ports::State::Running))
@@ -588,7 +588,11 @@ fn when_the_question_cannot_be_posted_the_old_comment_is_used_and_no_question_la
 /// clock stands still, a slow host would take its own question for lost.
 #[test]
 fn the_site_of_a_report_follows_the_hosts_clock() {
-    for site in [common::site(), site_of(&World::new("park-clock"))] {
+    for site in [
+        common::site(),
+        site_of(&World::new("park-clock")),
+        plain_world("feature/x"),
+    ] {
         let made = site.now();
         while tehas_core::time::now() <= made.secs() {
             std::thread::sleep(std::time::Duration::from_millis(20));

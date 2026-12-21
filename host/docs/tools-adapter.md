@@ -86,11 +86,23 @@ Asks GitHub once, with the app's own JWT, whether the app is installed on
 acts as, then either that it is installed here or the word that says the app
 is not installed there. It prints each permission the cycle needs that the
 installation does not hold, with what the installation holds instead, and
-never a token: it mints none. It is `tehasbot github-token --check` under its
-public name; the old form stays through 1.x. Exit 0 the check passed; 1 no
-answer, an app not installed here, or a permission the cycle needs that the
-installation lacks; 64 an argument it does not know; 78 settings that are
-missing, malformed or name no app.
+never a token: it mints none. Where an adapter host belongs to the instance
+and the adapter host's unit that root's plugins part writes is missing, it
+says so beside its answers, naming the unit, prints the command of root's
+step, and ends 78 though every answer passed; `tehas setup` reads that 78 as
+the owed step, not as a settings fault, and says the same command last.
+Whether an adapter host belongs to the instance is decided as install.sh
+decides it: where `TEHAS_HOME`'s `libexec` is not `~/tehas/libexec` and holds
+`tehas-adapter`, none does and nothing of the unit is said; otherwise one does
+where `tehas-adapter` stands in `~/tehas/libexec`. None of this is said with
+an upstream named: there the check ends 78 before it, as it has no route
+through an upstream, and names no unit. It is
+`tehasbot github-token --check` under its public name; the old form stays
+through 1.x. Exit 0 the check passed; 1 no answer, an app not installed here,
+or a permission the cycle needs that the installation lacks; 64 an argument it
+does not know; 78 settings that are missing, malformed or name no app, or the
+answers passed while the adapter host's unit was owed: then the owed unit ends
+78, the step is not done (tehas-app/tehas-factory#5605).
 
 ## tehasbot adapter-token
 
@@ -99,23 +111,39 @@ tehasbot adapter-token           # print the app's token
 tehasbot adapter-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
 tehasbot adapter-token --session # the session's body, for a planning turn or a manual session
 tehasbot adapter-token --read    # the reads on TEHAS_REPO, for the plugin gate
+tehasbot adapter-token --release # the read of the instance's release repository
 ```
 
 What the gh shim, the poll and the cycles run for a token. A person checks
 the token with [tehas adapter check](#tehas-adapter-check).
 
 Makes the installation token of the GitHub App named by `TEHAS_ADAPTER_APP_ID`.
-The host's own token asks nothing at the mint: its body is empty and GitHub
-gives it the permissions the installation holds, over every repository the App
-is installed on. Only the tokens given to containers are narrowed: their ask
-names one repository and the container's own permissions and nothing else, and
-GitHub refuses a mint that names a permission the installation does not hold.
-An app that holds fewer permissions than the manifest asks still gets the host
-token, because the installation's own permissions are what answer an empty ask.
+Without an upstream it asks the adapter host's credential port, on the
+cycle's socket, for each new token, the App's key signing that one call. There
+the host's own token is minted for `TEHAS_REPO` alone, with the permissions of
+the GitHub plugin's `full` row that the installation holds, and it is refused
+when the installation lacks Contents, Issues or Pull requests write; the
+command then names the write the App lacks. Where no adapter host takes the
+call (no socket directory set, the release's list of hosts unreadable, or
+nothing listening on the cycle's socket), or the host answers that it does not
+serve the credential port at all, the App mints the token in this process, as
+in 2.1, with the project's id held, as the rest of this section says, and one
+line on standard error says why and that the App mints over every repository.
+A host that took the call and failed (its plugin would not start, GitHub could
+not be reached, or it refused) ends the command with exit 1 and the host's
+line: nothing is kept and the App mints nothing in this process. On that road the
+host's own token asks nothing at the mint: its body is empty and GitHub gives it
+the permissions the installation holds, over every repository the App is
+installed on, and an app that holds fewer permissions than the manifest asks
+still gets it. On both roads the tokens given to containers are narrowed: their
+ask names one repository and the container's own permissions and nothing else,
+and GitHub refuses a mint that names a permission the installation does not
+hold.
 See [Which tokens are narrowed, and which are not](/adapter-app#which-tokens-are-narrowed-and-which-are-not).
-The app's installation on `TEHAS_REPO` and its login are looked up at GitHub
-with the app's key and kept in `~/tehas/state/github/installation` and
-`~/tehas/state/github/login`. Each new token asks GitHub for the login again
+On the App's own road, the app's installation on `TEHAS_REPO` is looked up at
+GitHub with the app's key and kept in `~/tehas/state/github/installation`. On
+both roads the app's login is looked up at GitHub with the app's key, in this
+process, and kept in `~/tehas/state/github/login`. Each new token asks GitHub for the login again
 and rewrites the file when the app was renamed, with a line on standard error,
 and so does `TEHAS_BOT_LOGIN` for the rest of that command. A renamed app also
 needs `console ids record` for its new login: until then `state/account-ids`
@@ -134,7 +162,7 @@ The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
 is [tehas adapter check](#tehas-adapter-check); it mints nothing and prints
 the account, whether the app is installed here, and what the installation
-lacks. Each token it mints is held to the project's id: GitHub answers the
+lacks. Each token it mints but `--release`'s is held to the project's id: GitHub answers the
 token for one repository id, and a token answered for a project other than the
 id on record in the state store is dropped with exit 78 and the words that the
 project was made again under its name or the name moved. No record on the
@@ -142,11 +170,11 @@ pin stops no mint: a run that records is the one that refuses.
 
 Exit 0 a token or a check that passed; 1 no token could be had, the check
 found the app not installed here or named a permission it lacks, or the store
-is under the site limit lock; 64 an argument it does not know, or a flag that
-goes out (`--access` names `--read`, `--release` says nothing replaces it and
-that `tehas update` needs no token to read releases, and `--login` says
-`--check` prints the account); 78 settings that are missing, malformed or name
-no app.
+is under the site limit lock; 3 with `--release` alone, the app is not
+installed on `TEHAS_RELEASE_REPO`; 64 an argument it does not know, or a flag that
+goes out (`--access` names `--read`, and `--login` says `--check` prints the
+account); 78 settings that are missing, malformed or name
+no app, or a `TEHAS_RELEASE_REPO` that is not owner/name.
 
 `--cycle` makes the cycle's token instead (#1814): GitHub is asked for a token
 of the same installation for the repository of `TEHAS_REPO` alone, with
@@ -154,7 +182,7 @@ Contents and Pull requests write, Issues read and nothing else; on a
 [read-only](/operating#read-only) instance all three are read. It is kept
 apart, in `~/tehas/state/adapter-cycle`, and made again the same way. A planning
 turn and a manual session ask this command for a token of the same body with
-`--session`, exactly as `tehas work` asks `--cycle`: no program mints a token
+`--session`, exactly as `tehas work` asks `--cycle`: neither mints a token
 in its own process; the command makes it, holds it to the project on record and
 keeps it in `~/tehas/state/adapter-session`. The asking program
 asks for it again every 5 minutes while its container runs, so a session
@@ -162,8 +190,23 @@ longer than an hour keeps a good token.
 
 `--read` makes a token of Contents, Issues and Pull requests read on
 `TEHAS_REPO` alone, for the plugin gate's reads, kept in
-`~/tehas/state/adapter-read`. `tehas update` needs no token to read
-releases: the old `--release` ask goes out with no replacement.
+`~/tehas/state/adapter-read`.
+
+`--release` makes a token of Contents read on `TEHAS_RELEASE_REPO` alone,
+for the update's read of the instance's release repository when the App is
+installed on it (tehas-app/tehas-factory#5622). It is kept in
+`~/tehas/state/adapter-release` and asked by `tehas update` through the
+token command alone; where the instance names no repository of its own, the
+repository is the built-in one, or an industry is named, no token is asked
+and the read goes out as nobody. Behind an industry the ask refuses with 78:
+the gateway mints its own repository alone. The release repository is none
+of the instance's projects, so this token is not held to the project's id
+on record: GitHub's answer must name `TEHAS_RELEASE_REPO` itself, and an
+answer for another repository, or for none, is dropped with exit 78. Exit 3
+says the app is not installed there, and the update reads as nobody; on any
+other failure the update says the command's line on a `tehas: warning:`
+line and reads as nobody once, and a token that GitHub refuses ends the
+read.
 `tehas setup` with another app or key drops the tokens kept in
 `~/tehas/state/github`, `~/tehas/state/adapter-read` and
 `~/tehas/state/adapter-release`.

@@ -327,7 +327,7 @@ const ATTENTION_OFF: &str = "unmark State(NeedsPerson)";
 fn issue_7(marks: &[Word]) -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
-        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             marks.iter().fold(
                 t.title("Install.sh checks the instance env")

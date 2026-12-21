@@ -448,7 +448,8 @@ fn after_a_stop_a_slow_resolver_takes_no_call_of_the_report() {
 
 /// Where the names take longer than a call has, nothing leaves, and each
 /// wait ends at the time of its call. The report says that the list was not
-/// read, and that its writes timed out before they were sent.
+/// read, and that its writes timed out before they were sent, so the next
+/// poll tells the issue the end from the record.
 #[cfg(debug_assertions)]
 #[test]
 fn after_a_stop_a_call_whose_names_never_answer_is_said_as_not_made() {
@@ -459,7 +460,7 @@ fn after_a_stop_a_call_whose_names_never_answer_is_said_as_not_made() {
     assert!(took < Duration::from_secs(9), "{took:?}\n{said}");
     for line in [
         "WARN: the pull requests of feature/x could not be read",
-        "ERROR: the report of #7 has no handle to write through: timed out before sending",
+        "WARN: #7 was not told how its cycle ended (timed out before sending): the next poll tells it from the record",
     ] {
         assert_eq!(common::count_having(&said, line), 1, "{line}\n{said}");
     }

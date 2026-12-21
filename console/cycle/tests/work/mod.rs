@@ -299,22 +299,27 @@ for a in "$@"; do
   fi
   prev=$a
 done
+# Holds its verb until the case lets it go, a minute at most.
+slow() {
+  : >"$T/slow-began"
+  for _ in $(seq 600); do [ -e "$T/slow-goes-on" ] && return 0; command -p sleep 0.1; done
+}
 case " $* " in
   *"pi-rukas-headless work-classic "*)
     [ -e "$T/container.sh" ] || cp "$T/container-default" "$T/container.sh"
     . "$T/container.sh" ;;
   *" push --dry-run "*)
-    [ ! -e "$T/push-hangs" ] || exec "$(command -pv sleep)" 30
-    [ ! -e "$T/push-slow" ] || { : >"$T/slow-began"; "$(command -pv sleep)" 1; }
+    [ ! -e "$T/push-hangs" ] || exec "$(command -pv sleep)" 300
+    [ ! -e "$T/push-slow" ] || slow
     [ "${PUSH_RC:-0}" != 125 ] || { echo "docker: Error response from daemon: failed to create task" >&2; exit 125; }
     [ "${PUSH_RC:-0}" = 0 ] || { echo "fatal: could not read from remote repository" >&2; exit "$PUSH_RC"; } ;;
   *" --entrypoint bash "*)
     [ -z "${INSTALL_SAYS:-}" ] || echo "$INSTALL_SAYS" >&2
     exit "${INSTALL_RC:-0}" ;;
   " rm -f "*)
-    [ ! -e "$T/rm-slow" ] || { : >"$T/slow-began"; "$(command -pv sleep)" 1; } ;;
+    [ ! -e "$T/rm-slow" ] || slow ;;
   " stop "*)
-    [ ! -e "$T/stop-hangs" ] || exec "$(command -pv sleep)" 30
+    [ ! -e "$T/stop-hangs" ] || exec "$(command -pv sleep)" 300
     kill "$(cat "$T/sleeper.pid" 2>/dev/null)" 2>/dev/null ;;
   " kill "*)
     [ ! -e "$T/kill-hangs" ] || exec "$(command -pv sleep)" 30
@@ -327,7 +332,7 @@ esac"#;
 const DOCKER_HANGS: &str = r#"nap=$(cat "$T/client-hangs" 2>/dev/null)
 case "$*" in
   *"pi-rukas-headless work-classic "*)
-    [ -z "$nap" ] || { echo "$$" >"$T/client-hangs.pid"; trap '' TERM; exec "$nap" 30; } ;;
+    [ -z "$nap" ] || { echo "$$" >"$T/client-hangs.pid"; trap '' TERM; exec "$nap" 300; } ;;
 esac
 "#;
 
@@ -1185,7 +1190,7 @@ impl World {
             self.site.built.borrow_mut().push(faulty.clone());
             let site: Arc<dyn tehas_ports::Site> = faulty;
             let served = if self.site.strict.get() {
-                strict::served(site)
+                strict::served(site, "acme/widget", world.project_id())
             } else {
                 Served::temp(site)
             }
@@ -2518,7 +2523,7 @@ fn the_held_call_arrives_and_opens() {
         gate.arrived();
         let _ = tx.send(());
     });
-    rx.recv_timeout(std::time::Duration::from_secs(20))
+    rx.recv_timeout(std::time::Duration::from_secs(60))
         .expect("the held call never arrived");
     gate.open();
     let status = child.wait().unwrap();

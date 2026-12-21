@@ -214,6 +214,9 @@ pub struct Connection {
     /// answers none of them, an older one answers each as unknown, and
     /// that `end` is read past, never as a later call's own (#4447).
     dropped: BTreeSet<u64>,
+    /// Whether the last end read carried [`TAKEN`]: a host that serves
+    /// the credential port took that call.
+    taken: bool,
 }
 
 /// The wall clock, seconds since the epoch.
@@ -297,7 +300,14 @@ impl Connection {
             waits: Waits::default(),
             broken: false,
             dropped: BTreeSet::new(),
+            taken: false,
         }
+    }
+
+    /// Whether the last call's end said a host that serves the credential
+    /// port took the call (tehas-app/tehas-factory#5226).
+    pub(crate) fn taken(&self) -> bool {
+        self.taken
     }
 
     /// The same connection with other waits, so the laws need no half
@@ -374,10 +384,9 @@ impl Connection {
     /// one, bytes past it end the read there; where the call gave a
     /// destination writer, each `chunk` frame's bytes are written through
     /// it as the frame is read and nothing is gathered here, and where it
-    /// gave none they are gathered. Gathered past the bound, the call
-    /// answers `Unread(TooLarge)`; written past it, the file cut short,
-    /// `Unavailable { Broken, Maybe }`, what was written staying written.
-    /// Either way the connection is left broken, never read on out of
+    /// gave none they are gathered. Past the bound the call answers
+    /// `Unread(TooLarge)` either way, what was written staying written.
+    /// The connection is left broken, never read on out of
     /// step (10.5: the caller holds the limit too, not only the host).
     /// One call of the credential port: the frames of [`Connection::call`]
     /// with the holder questions answered on the way, and the `for`
@@ -532,8 +541,8 @@ impl Connection {
     /// `end`: any error leaves the connection out of step. The stream's
     /// bytes go to `into` as they come where one is given, and are
     /// gathered where none is; either way only `max_bytes` of them are
-    /// taken: past it the call answers the ports' too large, or, of a
-    /// writer, the file cut short, and what went unsaid stays unread.
+    /// taken: past it the call answers the ports' too large, and what went
+    /// unsaid stays unread.
     fn answer(
         &mut self,
         call: u64,
@@ -556,7 +565,10 @@ impl Connection {
                 return Err(broken("a frame names a call this end did not open"));
             }
             match frame.kind {
-                Kind::End => return Ok((read_end(&frame.body), bytes)),
+                Kind::End => {
+                    self.taken = frame.body.get(TAKEN) == Some(Item::Bool(true));
+                    return Ok((read_end(&frame.body), bytes));
+                }
                 Kind::Callback => {
                     // The host's questions: a token renewal (10.2), and,
                     // inside a credential call alone, the App's assertion
@@ -600,13 +612,7 @@ impl Connection {
                                 > max
                         });
                         if past {
-                            return Err(match into {
-                                Some(_) => Outcome::Unavailable {
-                                    why: Passing::Broken,
-                                    sent: Sent::Maybe,
-                                },
-                                None => Outcome::Unread(Unread::TooLarge),
-                            });
+                            return Err(Outcome::Unread(Unread::TooLarge));
                         }
                         match &mut into {
                             Some(w) => w.write_all(chunk).map_err(|_| {
@@ -830,6 +836,24 @@ pub fn read_end(body: &Body) -> End {
         _ => unread(),
     };
     End::Outcome(outcome, body.text("cause").map(str::to_string))
+}
+
+/// The word a host that serves the credential port adds to its refused
+/// end of a credential call: it took the call. A host that knows no
+/// credential port refuses the port with no such word, so a caller tells
+/// the two apart by the host's own answer (tehas-app/tehas-factory#5226).
+pub const TAKEN: &str = "taken";
+
+/// The refused end of a credential call the host took: [`end_of`] with
+/// [`TAKEN`] beside it.
+pub fn taken_end_of(outcome: &Outcome, cause: Option<&str>) -> Body {
+    match end_of(outcome, cause).item_of() {
+        Item::Map(mut entries) => {
+            entries.push((TAKEN.to_string(), Item::Bool(true)));
+            Body::map(entries)
+        }
+        other => Body::item(other),
+    }
 }
 
 /// One of the ports' outcomes as the `end` frame's body: the words

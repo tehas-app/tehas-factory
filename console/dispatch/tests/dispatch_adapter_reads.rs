@@ -688,18 +688,20 @@ fn the_label_events_of_a_refreshing_pull_request_are_read_from_the_ports() {
     w.release();
 }
 
-/// (b) continued: when the code host port refuses those events, the poll
-/// ends on the line the read of a pull request's events ends on today,
-/// and no gh was run for them.
+/// (b) continued: when the code host port cannot give those events, as on a
+/// pull request of more events than one answer holds, the poll cannot tell
+/// who put the mark on: one line, the mark stays, and the poll goes on to
+/// what another issue left here.
 #[test]
-fn the_events_a_refreshing_pull_request_owes_stop_the_poll_when_the_ports_refuse() {
-    let world = refresh_site(true);
+fn the_events_a_refreshing_pull_request_owes_keep_the_mark_when_the_ports_refuse() {
+    let world = refresh_site(true).ticket(9, |t| t.closed(tehas_ports::CloseReason::Done));
     let head = world.head("work-50").unwrap().as_str().to_string();
-    let site = Faulty::new(FakeSite::new(&world))
-        .on(Op::CodeHost(CodeHostOp::Activity), Fault::Unreachable);
+    let site =
+        Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Activity), Fault::Cut);
     let (w, r) = poll_after(Arc::new(site), PROJECT, |w| {
         w.env("TEHAS_BOT_LOGIN", "tehas-bot");
         caps(w);
+        w.past(9, "alice", "approved", "2026-09-30T00:00:00Z", &[]);
         w.past(7, "alice", "approved", "2026-09-30T00:00:00Z", &[]);
         w.t_approve(
             7,
@@ -712,9 +714,12 @@ fn the_events_a_refreshing_pull_request_owes_stop_the_poll_when_the_ports_refuse
         w.hold(7);
         ask_refresh(w, &head);
     });
-    assert_eq!(r.rc, 1, "{}", r.out);
+    assert_eq!(r.rc, 0, "{}", r.out);
     no_gh_ran(&w);
-    has(&r.out, "ERROR: the label events of #50 could not be read");
+    let line =
+        "WARN: the label events of #50 could not be read, so its mark of a refresh stays this poll";
+    assert_eq!(r.out.matches(line).count(), 1, "{}", r.out);
+    assert!(w.writes_of(50).is_empty(), "{:?}", w.writes_of(50));
     w.release();
 }
 

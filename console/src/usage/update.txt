@@ -12,10 +12,13 @@ goes on as it did.
 
 From a release (TEHAS_UPDATE_FROM=release): the releases are read from the
 repository built into tehas, or the one TEHAS_RELEASE_REPO in instance.env
-names, never from a file on the host. They are read without an account, so
-that repository has to be public: tehas 2.2 cannot read releases from a private
-repository yet. GitHub answers the same for a private repository and for one
-that is not there, so the update names both, changes nothing and exits 1.
+names, never from a file on the host. When the instance names a repository
+of its own and the app is installed on it, the read rides the app's own
+token; otherwise it goes out as nobody, so a repository the app is not on
+has to be public, and behind an industry the release repository has to be
+public. GitHub answers the same for a private repository and for one
+that is not there, so the update names both and the cures, changes nothing
+and exits 1.
 The tarball is checked against its .sha256 and its
 minisign signature with the key built into tehas, never a key on the host or
 in the download, the signature has to name this version and this file, and

@@ -750,10 +750,16 @@ impl Take<'_> {
         Ok(())
     }
 
+    /// One link's bytes into .part. What was written of a file that did not
+    /// come whole goes at once: nothing after this reads it as the file.
     fn fetch(&self, link: &str, most: i64) -> i32 {
         let part = self.part();
         rm_f(&part);
-        self.net.fetch(link, &part, most)
+        let rc = self.net.fetch(link, &part, most);
+        if rc != 0 {
+            rm_f(&part);
+        }
+        rc
     }
 
     /// The words of a fetch that gave no bytes: the host's own, where the
@@ -1580,7 +1586,8 @@ pub fn answer_entry(
     // A refused opening is a failed ask, not an empty answer: its reason is
     // said and the person is never told the site listed nothing. Where no
     // site stands, no list was ever asked: the left-out links carry the
-    // no-host sentence, and a reply that links nothing still passes.
+    // no-host sentence, and a reply that links nothing still passes. A list
+    // the site answered empty leaves nothing out, so nothing is said of it.
     let asked = match operator_at(lookup, home, connect)? {
         Some(site) => {
             net.open(as_attach(site.as_ref())?);
@@ -1588,7 +1595,7 @@ pub fn answer_entry(
         }
         None => false,
     };
-    answer(run, net, if asked { manifest::NO_LINKS } else { NO_HOST })
+    answer(run, net, if asked { "" } else { NO_HOST })
 }
 
 /// A planning session's directory grows by what the site lists for the

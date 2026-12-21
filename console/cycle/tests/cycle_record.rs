@@ -35,7 +35,7 @@ fn serve(w: &mut World, world: &FakeWorld) -> Served {
 fn plain_world() -> FakeWorld {
     FakeWorld::new()
         .named("acme/widget")
-        .on_clock(Clock::new(At::new(tehas_core::time::now())))
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(PState::Running))
@@ -52,7 +52,7 @@ fn open_world() -> FakeWorld {
 /// The same change, merged while the cycle ran. The site's clock reads ahead
 /// of the host's, so this start is the one that opened it.
 fn merged_world() -> FakeWorld {
-    let at = At::new(tehas_core::time::now() + 120);
+    let at = At::new(tehas_core::time::now() + 1200);
     plain_world()
         .on_clock(Clock::new(at))
         .change(9, "feature/x", |c| {

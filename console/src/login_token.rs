@@ -56,7 +56,7 @@ use tehas_core::accounts;
 use tehas_core::file::{self, Temp};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::lock::{self, Held, Probe};
-use tehas_core::plugin::vetted::{TokenRest, TokenShape};
+use tehas_core::plugin::vetted::TokenShape;
 use tehas_core::sandbox::caller_login_ok;
 use tehas_ops::clean;
 use tehas_ports::{Got, Outcome};
@@ -105,13 +105,7 @@ pub fn login_of(given: &str) -> Option<String> {
 fn shaped(text: &[u8], shapes: &[TokenShape]) -> bool {
     shapes.iter().any(|s| {
         text.strip_prefix(s.prefix.as_bytes()).is_some_and(|rest| {
-            u64::from(s.least) <= text.len() as u64
-                && rest.iter().all(|b| match s.rest {
-                    TokenRest::Alnum => b.is_ascii_alphanumeric(),
-                    TokenRest::Word | TokenRest::Base64Url => {
-                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
-                    }
-                })
+            u64::from(s.least) <= text.len() as u64 && rest.iter().all(|b| s.rest.holds(*b))
         })
     })
 }
@@ -564,6 +558,7 @@ mod tests {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+    use tehas_core::plugin::vetted::TokenRest;
     use tehas_core::testdir::TestDir;
     use tehas_ports::{Passing, Sent};
 

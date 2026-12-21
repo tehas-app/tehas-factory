@@ -16,7 +16,8 @@
 //!     retries, not this file):
 //!       - one read of the closed issues that carry a state label, the newest
 //!         `updated` first, up to `shipped::PAGE`, the rest on later polls:
-//!         `Tickets::recent` with the closed filter and the state marks;
+//!         `Tickets::recent` with the closed filter and the state marks, in
+//!         parts where the site cannot ask for all of them at once;
 //!       - one read of what closed them, for the issues that may earn the label,
 //!         `Tickets::several_with_closers` on the handle the console's main
 //!         gives, judged by `shipped::by_merge`;
@@ -52,7 +53,7 @@ use tehas_core::poll_cost::Tally;
 use tehas_core::read_only;
 use tehas_core::time;
 use tehas_ports::{
-    Act, Did, Filter, Got, Mark, Outcome, State, TicketDigest, TicketKey, TicketState,
+    Act, Did, Filter, Got, Mark, Outcome, Refusal, State, TicketDigest, TicketKey, TicketState,
     TicketWrites, Tickets, Took, WithCloser, WriteKind,
 };
 
@@ -344,8 +345,9 @@ fn tidy(
         // the status snapshot does.
         github_fails::note_outcome(home, time::now(), outcome);
     };
-    let found = match site.recent(&search(labels)) {
-        Ok(found) => found.items,
+    let marks: Vec<Mark> = labels.states.iter().map(|(mark, _)| mark.clone()).collect();
+    let found = match closed_carrying(site, &marks) {
+        Ok(found) => found,
         Err(outcome) => {
             failed(
                 format!(
@@ -440,13 +442,33 @@ fn tidy(
     rc
 }
 
-/// The state marks as one filter of the read: closed tickets carrying any of
-/// them, which is what the read of the poll asks. Never the label of a merge:
-/// a filter that named it would take it off the closed issues of a merge.
-fn search(labels: &Labels) -> Filter {
+/// The closed tickets carrying any of `marks`, the newest moved first. A site
+/// may not be able to say all the marks in one question, as where the name of
+/// the repository leaves no room for them: it then answers unsupported and
+/// asks nothing, and each half of the marks is asked on its own. An issue of
+/// two halves comes twice, which `plan` takes once. Each question asked is
+/// one call on the poll's tally.
+fn closed_carrying(site: &mut Asks, marks: &[Mark]) -> Got<Vec<TicketDigest>> {
+    match site.recent(&search(marks)) {
+        Ok(found) => Ok(found.items),
+        Err(Outcome::Refused(Refusal::Unsupported)) if marks.len() > 1 => {
+            let (one, other) = marks.split_at(marks.len() / 2);
+            let mut found = closed_carrying(site, one)?;
+            found.extend(closed_carrying(site, other)?);
+            found.sort_by_key(|t| std::cmp::Reverse(t.updated));
+            Ok(found)
+        }
+        Err(outcome) => Err(outcome),
+    }
+}
+
+/// `marks`, of the state marks, as one filter of the read. Never the label of
+/// a merge: a filter that named it would take it off the closed issues of a
+/// merge.
+fn search(marks: &[Mark]) -> Filter {
     Filter {
         open: Some(false),
-        carrying_any: labels.states.iter().map(|(mark, _)| mark.clone()).collect(),
+        carrying_any: marks.to_vec(),
         ..Default::default()
     }
 }
@@ -823,7 +845,7 @@ mod tests {
         // issues of a merge.
         assert_eq!(shipped::SHIPPED, shipped());
         assert!(!STATES.contains(&shipped::MARK));
-        let filter = search(&labels());
+        let filter = search(&STATES);
         assert_eq!(filter.open, Some(false));
         assert_eq!(filter.carrying_any, STATES.to_vec());
         assert!(filter.carrying.is_empty());
@@ -926,7 +948,7 @@ mod tests {
         let state_word = label(&STATES[0]).unwrap();
         let shipped = shipped();
         assert!(states().iter().all(|s| !s.starts_with(PLUGIN_PHASE)));
-        assert!(search(&labels()).carrying_any.iter().all(|m| *m != phase));
+        assert!(search(&STATES).carrying_any.iter().all(|m| *m != phase));
         let rows = rows(
             &[
                 (60, false, &[state.clone(), phase.clone()][..]),
@@ -1466,6 +1488,36 @@ mod tests {
         assert_eq!(st.calls(Op::Tickets(TicketsOp::Recent)), 1, "asked once");
         assert_eq!(st.calls(Op::Tickets(TicketsOp::SeveralWithClosers)), 0);
         assert!(writes_of(&st, 40).is_empty());
+    }
+
+    #[test]
+    fn a_search_too_long_for_the_site_is_asked_in_halves() {
+        // Both halves hold an issue, and one issue is in both.
+        let st = closed(
+            &[],
+            &[(40, &[RUNNING]), (41, &[REFINE]), (42, &[RUNNING, REFINE])],
+        )
+        .on(
+            Op::Tickets(TicketsOp::Recent),
+            Fault::Refused(Refusal::Unsupported),
+        );
+        let (rc, log) = poll(&st.times(1), true, &[]);
+        assert_eq!(rc, 0);
+        for n in [40, 41, 42] {
+            let of = format!("tidy #{n}: would remove ");
+            assert_eq!(
+                log.iter().filter(|l| l.starts_with(&of)).count(),
+                1,
+                "{log:?}"
+            );
+        }
+        // A site that takes no mark at all is a failed search, said once.
+        let st = closed(&[], &[(40, &[RUNNING])]).on(
+            Op::Tickets(TicketsOp::Recent),
+            Fault::Refused(Refusal::Unsupported),
+        );
+        let (rc, log) = poll(&st, true, &[]);
+        assert_eq!((rc, log.len()), (1, 1), "{log:?}");
     }
 
     #[test]

@@ -334,6 +334,44 @@ impl Host {
         .unwrap();
     }
 
+    /// The token command of the home, `bin/tehasbot`, answering
+    /// `adapter-token --release` as `answer` says; every ask stands in the
+    /// calls file `token`, and any other ask is refused with 64. The
+    /// sentinel is kept beside its end in the release folder, mode 600, as
+    /// the command keeps a token (#5622).
+    pub fn stand_token_command(&self, answer: ReleaseToken<'_>) {
+        let dir = Home::new(&self.home).token_dir(tehas_core::home::TokenDir::Release);
+        let dir = dir.display();
+        let answer = match answer {
+            ReleaseToken::Sentinel => format!(
+                "\
+mkdir -p '{dir}'
+printf '%s\\n' '{SENTINEL}' >'{dir}/token'
+printf '%s\\n' \"$(( $(date +%s) + 3600 ))\" >'{dir}/token.expires'
+chmod 600 '{dir}/token' '{dir}/token.expires'
+printf '%s\\n' '{SENTINEL}'
+"
+            ),
+            ReleaseToken::NotInstalled => format!(
+                "echo \"tehas: the GitHub App is not installed on the repository\" >&2\nexit {}\n",
+                tehas_core::token_ask::NOT_INSTALLED
+            ),
+            ReleaseToken::Fails(why) => format!("echo \"{why}\" >&2\nexit 1\n"),
+        };
+        fs::create_dir_all(self.home.join("bin")).unwrap();
+        write_exe(
+            self.home.join("bin/tehasbot"),
+            format!(
+                "#!/usr/bin/env bash\n\
+                 printf '%s\\n' \"$*\" >>\"$T/calls/token\"\n\
+                 if [ \"$1 $2\" != \"adapter-token --release\" ]; then\n\
+                 \x20 echo \"token stub: $*\" >&2; exit 64\nfi\n\
+                 {answer}"
+            ),
+        )
+        .unwrap();
+    }
+
     /// The gh stub, with `body` answering first. A call it leaves unanswered
     /// gets a user id or a label's node id, and a login without an id is given
     /// `uid`'s.
@@ -981,7 +1019,33 @@ exec '{}' "$@""#,
         world: &FakeWorld,
         faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
     ) -> Serve {
-        let faulty = Arc::new(faults(Faulty::new(FakeSite::new(world))));
+        // Each release read the site is handed notes the token its frame
+        // carried, read off the desk of the call in flight on the thread
+        // that serves it (#5622): the fake answers by actor, so this is
+        // how a law sees which credential rode which frame.
+        let carried: Carried = Arc::default();
+        let mut tapped = faults(Faulty::new(FakeSite::new(world)));
+        for op in RELEASE_READS {
+            for n in 1..=TAPPED_CALLS {
+                let carried = carried.clone();
+                tapped = tapped.when(op, n, move |_| {
+                    let token = SERVING
+                        .with(|desk| desk.borrow().clone())
+                        .and_then(|mut desk| {
+                            tehas_adapter_api::words::Keys::factory(
+                                &mut desk,
+                                "release",
+                                std::time::Instant::now() + std::time::Duration::from_secs(5),
+                            )
+                        });
+                    carried
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((op, token.map(|t| t.secret.expose().to_string())));
+                });
+            }
+        }
+        let faulty = Arc::new(tapped);
         let served = Arc::new(
             Served::temp(faulty.clone() as Arc<dyn tehas_ports::Site>).expect("the sockets bind"),
         );
@@ -1011,10 +1075,51 @@ exec '{}' "$@""#,
         Serve {
             world: world.clone(),
             faulty,
+            carried,
             _served: served,
             _child: child,
         }
     }
+}
+
+/// The release reads of the code host port whose frames a served case
+/// notes the token of.
+const RELEASE_READS: [tehas_ports::fake::Op; 5] = [
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Releases),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::RecentReleases),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::LatestRelease),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Release),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Download),
+];
+
+/// How many calls of each release read are noted: far more than a case
+/// makes.
+const TAPPED_CALLS: u32 = 64;
+
+/// Each release read the served site was handed, in order, with the
+/// token its frame carried.
+type Carried = Arc<std::sync::Mutex<Vec<(tehas_ports::fake::Op, Option<String>)>>>;
+
+std::thread_local! {
+    /// The desk of the connection this thread of the child's read door
+    /// serves: the token of the call in flight is read off it.
+    static SERVING: std::cell::RefCell<Option<tehas_adapter_api::lend::Desk>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The token the stand-in token command answers with: one line of
+/// printable ASCII, and the word that may stand in no file but the kept
+/// token of mode 600.
+pub const SENTINEL: &str = "ghs_release_sentinel_0123456789abcdef";
+
+/// What the stand-in token command answers `adapter-token --release`.
+pub enum ReleaseToken<'a> {
+    /// The sentinel, kept as the command keeps a token.
+    Sentinel,
+    /// The App is not installed on the release repository.
+    NotInstalled,
+    /// Another failure, with this line on standard error.
+    Fails(&'a str),
 }
 
 /// How many child hosts a test process has stood: the maker of their
@@ -1099,6 +1204,7 @@ fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
                     let reads = reads.clone();
                     let desk = desk.clone();
                     std::thread::spawn(move || {
+                        SERVING.with(|serving| *serving.borrow_mut() = Some(desk.clone()));
                         tehas_adapter_api::serve::answer(
                             stream,
                             tehas_adapter_api::sockets::Socket::Mcp,
@@ -1280,11 +1386,29 @@ impl tehas_ports::Reports for ChildIdentity {
 pub struct Serve {
     world: FakeWorld,
     faulty: Arc<Faulty<FakeSite>>,
+    carried: Carried,
     _served: Arc<Served>,
     _child: ChildHost,
 }
 
 impl Serve {
+    /// Each release read the site was handed, in order, with the token
+    /// its frame carried: none where it went out as nobody.
+    pub fn carried(&self) -> Vec<(tehas_ports::fake::Op, Option<String>)> {
+        self.carried
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The child answers for `project` too, over the same world: its
+    /// folder is the served one's (the built-in repository's read).
+    pub fn answer_for(&self, project: &str) {
+        let at = self._child.dir.join(project);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(self._child.dir.join("acme/widget"), at).unwrap();
+    }
+
     /// The times the site answered `op` across every run it served.
     pub fn calls(&self, op: tehas_ports::fake::Op) -> u32 {
         self.faulty.calls(op)

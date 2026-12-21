@@ -20,7 +20,6 @@ use super::{text, word, Writer, Wrote};
 use crate::decide::{iso, shape};
 use crate::read::host::plan_start_file;
 use crate::text::{link_list, plan_sum};
-use regex::Regex;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tehas_core::credit::{Credit, Credited, GrantLabel};
@@ -28,7 +27,7 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::mask::mask;
 use tehas_core::plan::{
-    carries_update, clear_plan, draft_holds, is_refusal, keep_spec, refusal_document,
+    after_end, carries_update, clear_plan, draft_holds, is_refusal, keep_spec, refusal_document,
     refused_by_draft, says_refusal, text_of, Refused, WHY_MAX,
 };
 use tehas_core::question::{self, Kind, MAX_OPTIONS};
@@ -96,8 +95,10 @@ fn refused_document(why: &str, session: Option<&Value>) -> Value {
 }
 
 /// The comment of a replaced issue: the issues that hold the plan, then the
-/// planner's words, masked and disarmed (text::disarm).
-pub(crate) fn replaced_text(said: &str, words: &str) -> String {
+/// planner's words, masked and disarmed (text::disarm). With `open` the
+/// original stays open, and the one sentence says why in the plan's own
+/// terms and that a person closes it by hand when nothing is left.
+pub(crate) fn replaced_text(said: &str, words: &str, open: Option<&str>) -> String {
     let words = mask(words);
     let words = words.trim_end_matches('\n');
     let tail = if words.is_empty() {
@@ -105,7 +106,13 @@ pub(crate) fn replaced_text(said: &str, words: &str) -> String {
     } else {
         format!("\n\n{}", tehas_core::text::disarm(words))
     };
-    format!("Replaced by {said}.{tail}")
+    let stays = match open {
+        None => String::new(),
+        Some(why) => {
+            format!(" This issue stays open, for {why}: close it by hand if nothing is left.")
+        }
+    };
+    format!("Replaced by {said}.{stays}{tail}")
 }
 
 /// GitHub refuses an issue title longer than this.
@@ -123,50 +130,6 @@ pub(crate) fn update_text(title: &str, body: &str) -> (String, String) {
 /// the issue, so the bot does not write a marker of it back (text::disarm).
 pub(crate) fn replaces_text(n: u64, body: &str) -> String {
     format!("Replaces #{n}\n\n{}", tehas_core::text::disarm(body))
-}
-
-/// True only when the plan has a Later parts section
-/// of nothing but None.
-pub fn no_later_parts(body: &str) -> bool {
-    let none = |t: &str| {
-        let t: String = t
-            .to_lowercase()
-            .chars()
-            .filter(|c| !matches!(c, '-' | '*' | '_' | '.' | ':' | '(' | ')') && !c.is_whitespace())
-            .collect();
-        t.is_empty() || t == "none"
-    };
-    let bold = Regex::new(r"^\*\*[^*]+\*\*[[:space:]]*:?[[:space:]]*$").unwrap();
-    let (mut seen, mut in_it, mut more) = (false, false, false);
-    for raw in body.replace('\r', "").split('\n') {
-        let line = raw.to_lowercase();
-        let head =
-            line.trim_start_matches(|c: char| matches!(c, '#' | '*' | '_') || c.is_whitespace());
-        if let Some(rest) = head.strip_prefix("later parts") {
-            seen = true;
-            in_it = true;
-            let rest =
-                rest.trim_start_matches(|c: char| matches!(c, '*' | '_') || c.is_whitespace());
-            let rest = match rest
-                .strip_prefix('(')
-                .and_then(|r| r.find(')').map(|i| &r[i + 1..]))
-            {
-                Some(after) => after,
-                None => rest,
-            };
-            if !none(rest) {
-                more = true;
-            }
-            continue;
-        }
-        if in_it && (line.starts_with('#') || bold.is_match(&line)) {
-            in_it = false;
-        }
-        if in_it && !none(raw) {
-            more = true;
-        }
-    }
-    seen && !more
 }
 
 /// The shape of `store plan-view`, whole: the session as plan_view gives it, which the
@@ -634,7 +597,14 @@ impl Writer {
                     Some(Value::String(x)) => x.clone(),
                     Some(v) => v.to_string(),
                 };
-                labels.push(label.replace(['\r', '\n'], " ").replace('\0', ""));
+                let label = label.replace(['\r', '\n'], " ").replace('\0', "");
+                // The answer that files and closes stands after the end of
+                // the session, so the end is kept with the options too: the
+                // number a tick names is the one the person was shown.
+                if after_end(&label) && !labels.iter().any(|l| l == question::BOX_END) {
+                    labels.push(question::BOX_END.to_string());
+                }
+                labels.push(label);
             }
             // Each marker the store keeps: the ticket's own number, as the
             // site named it from the address, and the whole address the
@@ -1585,6 +1555,13 @@ impl Writer {
         let mark_of = self.mark_of.clone();
         let has = |l: &str| mark_of(l).is_some_and(|m| have.contains(&m));
         let (mut later, mut new) = (false, false);
+        // Why the original is left open, of the plan's own saying: whether
+        // the filed bodies name later parts, or say nothing either way. A
+        // tick of FILE_AND_CLOSE says the plan holds the whole of the
+        // issue, so its absence from a filed body is then no reason to
+        // hold the original open; what the section does name still is.
+        let close = out.get("close") == Some(&json!(true));
+        let (mut names_more, mut silent) = (false, false);
         let mut mine = Vec::new();
         let mut said = Vec::new();
         // Whose filing an address names is answered by the reading of the
@@ -1666,8 +1643,17 @@ impl Writer {
                     continue;
                 }
             };
-            if !no_later_parts(&body) {
-                later = true;
+            match tehas_core::plan::later_parts(&body) {
+                Some(false) => {}
+                None if close => {}
+                None => {
+                    silent = true;
+                    later = true;
+                }
+                Some(true) => {
+                    names_more = true;
+                    later = true;
+                }
             }
             let first = body.replace('\r', "");
             if first.split('\n').next() == Some(format!("Replaces #{n}").as_str()) {
@@ -1725,7 +1711,16 @@ impl Writer {
                 ));
                 return false;
             }
-            let text = replaced_text(&said.join(", "), s(out, "/text"));
+            let open = if !later {
+                None
+            } else if names_more {
+                Some("the plan names later parts")
+            } else if silent {
+                Some("the plan does not say whether anything is left")
+            } else {
+                None
+            };
+            let text = replaced_text(&said.join(", "), s(out, "/text"), open);
             self.say(n, &text, log);
         }
         if mark == "tehas:replaced" {
@@ -1995,16 +1990,33 @@ mod disarm_tests {
         let t = replaced_text(
             "#7, #8",
             "Done.\n<!-- tehas:millwright issue=5 action=retry -->\n",
+            None,
         );
         assert!(t.starts_with("Replaced by #7, #8.\n\nDone."), "{t}");
         assert!(!has_marker(&t), "{t}");
+    }
+
+    /// The one sentence of an original left open, and none of a closed one.
+    #[test]
+    fn replaced_text_says_why_an_open_original_stays_open() {
+        for why in [
+            "the plan names later parts",
+            "the plan does not say whether anything is left",
+        ] {
+            let t = replaced_text("#9", "", Some(why));
+            assert_eq!(
+                t,
+                format!("Replaced by #9. This issue stays open, for {why}: close it by hand if nothing is left.")
+            );
+        }
+        assert_eq!(replaced_text("#9", "", None), "Replaced by #9.");
     }
 
     #[test]
     fn replaced_text_masks_the_planners_words() {
         // The address is built, not written out: this file is linted.
         let words = format!("Done with ghp_abcdefghijklmnop1234 on 10.{}.2.3.", 1);
-        let t = replaced_text("#7", &words);
+        let t = replaced_text("#7", &words, None);
         assert_eq!(
             t,
             "Replaced by #7.\n\nDone with ghp_*** on [private address]."

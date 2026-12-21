@@ -203,6 +203,11 @@ fn sourced_instance(instance: &str, loaded: &Vars, bash: &str) -> Vars {
         bash: bash.to_string(),
         warned: None,
     };
+    // A file the load could not read sets nothing, and bash would print its
+    // own error for it before the refusal.
+    if host.read(instance).is_none() {
+        return Vars::new([]);
+    }
     Vars::new(host.source(instance, loaded).vars)
 }
 

@@ -32,7 +32,8 @@ operator's answer. Each turn is one run of pi-rukas's headless runner,
 `pi-rukas-headless plan`, as the container's command. It exits when the
 planner has questions (11), has drafted a plan to confirm (12), or thinks the
 plan duplicates open work (10). After a drafted plan in a refine session, an
-answer that chose **File as a new issue** runs no container: the host files
+answer that chose **File as a new issue**, or **File as a new issue and close
+this one**, runs no container: the host files
 the plan exactly as the question showed it, title and text byte for byte,
 mentions disarmed as there, as the factory's account, through the adapter
 host's operator where that host is installed and on, and where its socket
@@ -41,9 +42,18 @@ no gh. A plan the comment cut
 is not filed. The
 planner's container holds a token that reads issues alone, so it files
 nothing itself. A try that may have filed it leaves `filing` in the `--keep`
-directory, and the next try looks for that filing (a search of titles, each
-hit read whole: the factory's, with the session's line in its text)
-before it files again; while the look cannot tell, nothing is filed. One
+directory, with the wish to close the original that the answer carried (the
+answer **File as a new issue and close this one**; a record of the older
+hosts holds the session alone and says no wish), and the next try looks for
+that filing (a search of titles for the plan's title, or for its plain words
+where the search refuses it, each hit of the same whole title read whole: the
+factory's, with the session's line in its text)
+before it files again; while the look cannot tell, nothing is filed. The next
+turn of that session settles the record before anything else runs: the plan is
+looked for by its title before any container starts; found, the turn ends as
+filed and closes the original once when the kept wish says so; not found, the
+turn says so and offers the answers again, the plain filing and the one that
+closes. One
 that chose **Update this issue**
 runs no container: the turn reads the issue's title and body and hands the
 drafted plan, kept in the `--keep` directory as `draft.json`, to the
@@ -63,6 +73,13 @@ the dispatcher pre-checks the same function before it writes an `update` or
 credits a start, so a draft that says nothing of the issue asks instead: the
 console's `update` answer comes back with the question and no `update` key, and
 a draft the check refuses is never marked `clear`.
+Before that check the console takes the planner's own form out of a draft
+(`console/src/plan/form.rs`), so `draft.json`, the comment and the issue hold
+the plan without it: the lines `Descriptor:` and `Type:`, and in the `Prior
+context inventory` the lines that end in `[context param]`. A line from
+elsewhere stays there, and the descriptor stays as a sentence where the plan
+says it nowhere else. A draft that does not hold exactly that form, or holds
+no criteria, is checked as it came.
 What the dispatcher writes of a plan goes through the console's mask
 (`tehas_core::mask`) first: the issue's new title and body, the comment that
 ends the session and the comment on an issue a refine replaced. Tokens,
@@ -146,7 +163,11 @@ runs the turn again. On exit 0 the `--out` file holds the session id, what the
 turn says and what it asks. For a drafted plan the text holds the plan's title
 and spec, cut at 40000 characters, and the question lists its open points with
 the planner's proposals and offers **Update this issue**. A refine session
-also offers **File as a new issue**, since it exists to file one. Without
+also offers **File as a new issue**, since it exists to file one, and when the
+drafted plan has no "Later parts" section also **File as a new issue and close
+this one**, whose filing leaves `"close": true` in the outcome beside `filed`:
+the dispatcher then closes the original the way it closes one whose plan lists
+no later parts. Without
 `--kind refine`, a plan the runner lists an empty list of open points for and
 that was not cut adds `"clear": true`. That says only that no point is open; the
 dispatcher decides whether it starts, and posts the question otherwise. The `console` beside the command shapes it, and

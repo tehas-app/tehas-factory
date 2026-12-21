@@ -396,3 +396,136 @@ fn a_folder_that_is_gone_is_taken_away_and_one_that_stays_is_told() {
     assert!(why.contains(&file.display().to_string()), "{why}");
     let _ = fs::remove_dir_all(&home);
 }
+
+/// The marker that tells this binary, started again by the law below,
+/// to be the fenced child of that law.
+const RECORD_LAW: &str = "TEHAS_CHILD_RECORD_LAW";
+
+/// The fenced child of the record law, in `child_run`'s order: its
+/// folders and socket bound, the record held and the fence up, then the
+/// serving. It says `fenced` once the fence stands, and serves until the
+/// law closes its stdin.
+fn fenced_record_child() -> i32 {
+    // The law's own watchdog, up before the fence: it only ends a child
+    // that hangs, so the law is never left waiting.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(60));
+        tehas_core::outln!("watchdog");
+        std::process::exit(11);
+    });
+    let dir = PathBuf::from(std::env::var("LAW_DIR").expect("the child's folder"));
+    let read = PathBuf::from(std::env::var("LAW_READ").expect("the read folder"));
+    let projects = vec![repo("a/b")];
+    let cfg = config::child(
+        &config::ChildArgs {
+            socket: Socket::Console,
+            projects: projects.clone(),
+            dir: dir.clone(),
+        },
+        own(),
+    )
+    .expect("the child stands");
+    let bound = bind_folders(&dir, &projects, Socket::Console).expect("the child binds");
+    let fenced = match held_then_fenced(&read, &dir) {
+        Ok(fenced) => fenced,
+        Err(why) => {
+            tehas_core::outln!("fence-fault {why}");
+            return 3;
+        }
+    };
+    for layer in &fenced.missing {
+        tehas_core::outln!("missing {layer}");
+    }
+    let site = Arc::new(FakeSite::new(&World::new()));
+    let make: Arc<Make> = Arc::new(move |_desk: &Desk| site.clone() as Arc<dyn p::Site>);
+    let servers = Arc::new(ChildServers {
+        mint: Arc::new(host::CycleMint::new(None, None)),
+        cred: Arc::new(NoDesk),
+    });
+    let _threads = child_threads(&cfg, bound, make, servers);
+    tehas_core::outln!("fenced");
+    let mut sink = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut sink);
+    0
+}
+
+/// A fenced child writes its served calls to the record the live run
+/// names: the record is held open before the fence, which lets nothing
+/// open by path after it. One code-host.recent-releases, as the status
+/// read asks it, leaves one line of the six words the reader of the
+/// live run reads, its requests the one call the fake's meter counted.
+#[test]
+fn a_fenced_child_writes_its_served_call_to_the_record() {
+    use std::io::BufRead as _;
+    if std::env::var_os(RECORD_LAW).is_some() {
+        std::process::exit(fenced_record_child());
+    }
+    let (dir, read, outside) = (temp(), temp(), temp());
+    let record = outside.join("calls.tsv");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .arg("--exact")
+        .arg("child_tests::a_fenced_child_writes_its_served_call_to_the_record")
+        .arg("--nocapture")
+        .env(RECORD_LAW, "1")
+        .env("LAW_DIR", &dir)
+        .env("LAW_READ", &read)
+        .env(tehas_adapter_api::record::LIVE_CALLS, &record)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("the fenced child starts");
+    let mut out = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+    let mut said = String::new();
+    loop {
+        let mut line = String::new();
+        if out.read_line(&mut line).expect("the child's words") == 0 {
+            panic!("the child ended before its fence stood: {said}");
+        }
+        said.push_str(&line);
+        if line.trim_end() == "fenced" {
+            break;
+        }
+    }
+    let site = AdapterSite::connect(&dir.join("a").join("b"), Socket::Console, Ok(None))
+        .expect("the fenced child answers");
+    let mut code_host = p::Site::code_host(&site, &p::Actor::Anonymous, p::Caller::new("platform"))
+        .expect("a code host handle");
+    let first = std::num::NonZeroU32::new(100).expect("a hundred");
+    assert!(
+        code_host.recent_releases(first).is_ok(),
+        "the read was served"
+    );
+    // A call's line is written after its end went out and before the
+    // next call is read: this question waits for the read's line.
+    let _ = p::Site::meter(&site);
+    drop(code_host);
+    drop(site);
+    drop(child.stdin.take());
+    let ended = child.wait().expect("the fenced child ends");
+    let whole = fs::read_to_string(&record).unwrap_or_default();
+    for gone in [&dir, &read, &outside] {
+        let _ = fs::remove_dir_all(gone);
+    }
+    assert!(ended.success(), "the fenced child said: {said}");
+    let lines: Vec<Vec<&str>> = whole
+        .lines()
+        .map(|l| l.split('\t').collect())
+        .filter(|w: &Vec<&str>| w.get(2) == Some(&"recent-releases"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "one line of the read: {whole:?}, the child said: {said}"
+    );
+    let words = &lines[0];
+    assert_eq!(words.len(), 6, "{whole:?}");
+    assert!(words[0].parse::<i64>().is_ok_and(|t| t > 0), "{whole:?}");
+    assert_eq!(
+        &words[1..5],
+        ["code-host", "recent-releases", "console", "ok"]
+    );
+    assert!(
+        words[5].parse::<u32>().is_ok_and(|n| n >= 1),
+        "the meter counted the read: {whole:?}"
+    );
+}

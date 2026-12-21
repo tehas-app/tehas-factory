@@ -64,7 +64,8 @@
 //! `sources`
 //! gives install.sh the
 //! checksum of each program's source, see src/update/sources.rs. `wait` says how long a lock is waited
-//! for, see src/update/wait.rs. `adapter` waits for the adapter host's socket
+//! for, see src/update/wait.rs. Whether a run may go to its version at all is
+//! src/update/way.rs. `adapter` waits for the adapter host's socket
 //! after install.sh restarted its unit, see src/update/adapter.rs. `files` makes install.sh's copies, see
 //! src/update/files.rs. `carry` is install.sh's one call of the pause carry,
 //! under the dispatcher's hold before the first copy of a program, see
@@ -111,6 +112,7 @@ mod tree;
 #[cfg(test)]
 mod types;
 mod wait;
+mod way;
 
 use std::env;
 use std::fs;
@@ -506,6 +508,16 @@ fn pass(host: &Host, asked: &Asked) -> u8 {
     if asked.to.is_some() && from != "release" {
         tell("tehas update: --to installs a release, and this host updates from its platform checkout (TEHAS_UPDATE_FROM=git); nothing was changed");
         return 64;
+    }
+    // Here and not beside the target's other checks: the ids are recorded
+    // before those.
+    let named = asked.to.as_deref();
+    if let Some(words) = named
+        .filter(|_| crate::github::names_upstream())
+        .and_then(|to| way::back(to, way::running(host)))
+    {
+        tell(&words);
+        return tehas_core::exit::SETTINGS;
     }
     let hold = Home::new(&host.home).state(State::UpdateHold);
     if asked.to.is_none() {

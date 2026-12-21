@@ -183,7 +183,7 @@ of a manifest changes the table in the same commit.
 | tehas-describe | nothing of the workspace | |
 | tehas-ports | nothing of the workspace | |
 | tehas-wiki-render | nothing of the workspace | tehas-core |
-| tehas-adapter-api | tehas-ports | |
+| tehas-adapter-api | tehas-ports | attach |
 | tehas-core | tehas-ports | |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |

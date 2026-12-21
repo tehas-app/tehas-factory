@@ -489,10 +489,16 @@ fn with_nothing_given_an_issue_read_that_does_not_end_in_time_starts_no_cycle_ex
         |f: Faulty<FakeSite>| f.on(Op::Blueprints(BlueprintsOp::Blueprint), Fault::Held(gate)),
     );
     w.env("TEHAS_TEXT_WAIT", "1");
-    let began = std::time::Instant::now();
+    // Counted from the call, so the start before it is not in the time.
+    let began = std::thread::spawn(move || {
+        gate.arrived();
+        std::time::Instant::now()
+    });
     let r = w.work7();
-    let took = began.elapsed();
+    let ended = std::time::Instant::now();
     gate.open();
+    assert!(began.is_finished(), "the site was never asked: {}", r.out);
+    let took = ended.duration_since(began.join().unwrap());
     assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(containers(&w), 0);

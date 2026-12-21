@@ -113,18 +113,56 @@ fn went_back(version: &str, history: &str) -> bool {
 /// The plugins part for `user`, with the repository and the upstream of the
 /// settings `get` reads.
 pub(crate) fn plugins(root: &Path, user: &str, get: &dyn Fn(&str) -> String) -> String {
-    let (user, repo) = (account(user), get("TEHAS_REPO"));
-    let repo = match repo.as_str() {
-        "" => String::new(),
-        r if rules::is_repo(r) => format!(" --repo {r}"),
-        _ => " --repo TEHAS_REPO".to_string(),
-    };
-    let part = format!("plugins {user}{repo}{}", upstream(get));
+    let user = account(user);
+    let part = plugins_part(user, get, &upstream(get));
     let after = format!(
         "then {}: what runs as {user} now does not have the group this puts it in",
         login_again(user)
     );
     step(root, get, &part, Some(after))
+}
+
+/// The plugins part for `user`, with the repository the settings `get` reads
+/// and the upstream's options `upstream`.
+fn plugins_part(user: &str, get: &dyn Fn(&str) -> String, upstream: &str) -> String {
+    let repo = match get("TEHAS_REPO").as_str() {
+        "" => String::new(),
+        r if rules::is_repo(r) => format!(" --repo {r}"),
+        _ => " --repo TEHAS_REPO".to_string(),
+    };
+    format!("plugins {user}{repo}{upstream}")
+}
+
+/// Root's step on the way back below 2.2 of a factory behind an upstream,
+/// from the version `now` the host runs: root's copy, the plugins part of
+/// `now` with the upstream taken off, which writes the adapter host's drop
+/// in without the upstream's credentials (a 2.1 does not know that drop
+/// in), then the plugins part of `to` the same way, which writes the unit
+/// that version's install.sh holds instance.env to. Without `--upstream
+/// direct` the bootstrap.sh of a 2.1 keeps the upstream the unit names.
+pub(crate) fn upstream_off(now: Option<String>, to: &str) -> String {
+    let get = |name: &str| std::env::var(name).unwrap_or_default();
+    let setting = get("TEHAS_RELEASE_REPO");
+    let project = release::repo_of(&setting);
+    let stands = copy_of(Path::new("/"), Path::new(PLACE), 0, project);
+    let address = hosts::shipped().address_of(project);
+    upstream_off_at(&stands, address, now, to, &crate::account::name(), &get)
+}
+
+fn upstream_off_at(
+    stands: &Stands,
+    address: Option<String>,
+    now: Option<String>,
+    to: &str,
+    user: &str,
+    get: &dyn Fn(&str) -> String,
+) -> String {
+    let part = plugins_part(account(user), get, " --upstream direct");
+    // One line: where the part of the version that runs is refused or fails,
+    // the part of `to` is not reached, and the drop in keeps nothing stale
+    // behind a unit that looks done.
+    let both = format!("{part} && {}", part_at(to, &part));
+    worded(stands, address, now, &both, None)
 }
 
 /// Root's step on the way back to a 2.1: what the plugins part of this version
@@ -167,6 +205,12 @@ fn step(root: &Path, get: &dyn Fn(&str) -> String, part: &str, after: Option<Str
     worded(&stands, address, tree::named(root), part, after)
 }
 
+/// `part` of root's copy at `version`. One line, so no part runs when the
+/// version was not reached.
+fn part_at(version: &str, part: &str) -> String {
+    format!("sudo git -C {PLACE} checkout --detach {version} && sudo {PLACE}/bootstrap.sh {part}")
+}
+
 fn worded(
     stands: &Stands,
     address: Option<String>,
@@ -189,11 +233,8 @@ fn worded(
         }
     };
     // Never left out: the part of an older version takes away files this one
-    // needs. One line, so no part runs when the version was not reached.
-    let part = format!(
-        "sudo git -C {PLACE} checkout --detach {version} && sudo {PLACE}/bootstrap.sh {part}"
-    );
-    [first, part]
+    // needs.
+    [first, part_at(&version, part)]
         .into_iter()
         .chain(after)
         .map(|line| format!("  {line}"))
@@ -385,6 +426,86 @@ mod tests {
             Some("after".into()),
         );
         said.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn the_step_that_takes_the_upstream_off_is_the_part_of_the_version_gone_back_to() {
+        let get = |name: &str| match name {
+            "TEHAS_REPO" => "acme/widget".to_string(),
+            _ => String::new(),
+        };
+        // The copy's lines are worded's, held by the laws below; the part is
+        // the plugins part of the version gone back to, with the upstream off.
+        // The part of the version that runs comes first, so that its drop in
+        // loses the upstream's credentials, then the part of the version gone
+        // back to, on the same line.
+        let part = "plugins boss --repo acme/widget --upstream direct";
+        let now = || Some("v2.2.0".to_string());
+        let address = || Some("https://git.example/acme/tehas".to_string());
+        for stands in [Stands::Nothing, Stands::Copy] {
+            let said = upstream_off_at(&stands, address(), now(), "v2.1.4", "boss", &get);
+            let both = format!("{part} && {}", part_at("v2.1.4", part));
+            assert_eq!(
+                said,
+                worded(&stands, address(), now(), &both, None),
+                "{stands:?}"
+            );
+            assert_eq!(said.lines().count(), 2, "{said}");
+        }
+        let said = upstream_off_at(&Stands::Nothing, None, now(), "v2.1.4", "Not A Name", &get);
+        let named = "plugins ACCOUNT_NAME --repo acme/widget --upstream direct";
+        let both = format!("{named} && {}", part_at("v2.1.4", named));
+        assert_eq!(
+            said.lines().nth(1),
+            Some(format!("  {}", part_at("v2.2.0", &both)).as_str()),
+            "{said}"
+        );
+    }
+
+    /// The line as a shell runs it, with root's commands stood in for: a
+    /// first part that is refused leaves the part of the version gone back to
+    /// unreached, and one that passes reaches it.
+    #[test]
+    fn a_refused_first_part_leaves_the_part_of_the_version_gone_back_to_unreached() {
+        let get = |_: &str| String::new();
+        let d = dir("root-chain");
+        let calls = d.0.join("calls");
+        let run = |now: Option<String>| {
+            let said = upstream_off_at(&Stands::Copy, None, now, "v2.1.4", "boss", &get);
+            let line = said
+                .lines()
+                .nth(1)
+                .unwrap_or_default()
+                .trim()
+                .replace("sudo ", "run ");
+            let _ = fs::remove_file(&calls);
+            let script = format!(
+                "run() {{ echo \"$*\" >>'{}'; case \"$*\" in *VERSION*|*v9.9.9*) return 1;; esac; }}\n{line}\n",
+                calls.display()
+            );
+            let ok = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .status()
+                .unwrap();
+            (ok.success(), fs::read_to_string(&calls).unwrap_or_default())
+        };
+        for refused in [None, Some("v9.9.9".to_string())] {
+            let (ok, calls) = run(refused);
+            assert!(!ok, "{calls}");
+            assert!(
+                !calls.contains("v2.1.4"),
+                "the part of v2.1.4 was reached: {calls}"
+            );
+            assert!(!calls.contains("bootstrap.sh"), "{calls}");
+        }
+        let (ok, calls) = run(Some("v2.2.0".to_string()));
+        assert!(ok, "{calls}");
+        let order: Vec<&str> = calls.lines().collect();
+        assert_eq!(order.len(), 4, "{calls}");
+        assert!(order[0].ends_with("checkout --detach v2.2.0"), "{calls}");
+        assert!(order[2].ends_with("checkout --detach v2.1.4"), "{calls}");
+        assert!(order[3].ends_with("--upstream direct"), "{calls}");
     }
 
     #[test]

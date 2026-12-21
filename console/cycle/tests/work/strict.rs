@@ -16,25 +16,87 @@ struct Strict {
     desk: Desk,
 }
 
-/// `site` behind its guard, served in a directory of its own.
-pub fn served(site: Arc<dyn Site>) -> std::io::Result<Served> {
+/// `site` behind its guard, served in a directory of its own, with the
+/// credential port of a direct road's host for the project `repo` whose
+/// id is `id`.
+pub fn served(site: Arc<dyn Site>, repo: &str, id: ProjectId) -> std::io::Result<Served> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("st-{}-{n}", std::process::id()));
     std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
-    Served::start_with(&dir, move |desk| {
-        Arc::new(Strict {
-            site: site.clone(),
-            desk: desk.clone(),
-        })
-    })
+    let desk = Arc::new(AppDesk {
+        repo: repo.to_string(),
+        id,
+    });
+    Served::start_crediting(
+        &dir,
+        move |desk| {
+            Arc::new(Strict {
+                site: site.clone(),
+                desk: desk.clone(),
+            })
+        },
+        desk,
+    )
+}
+
+/// The credential port as the adapter host's desk answers it on the
+/// direct road (console/adapter/src/host.rs, `CredentialDesk`): a mint
+/// of the host's own token, for the host's own project, signed by the
+/// caller's App. The desk asks the caller's holder for the App's
+/// assertion over the call's own connection, and the code host trades
+/// it for the App's token, `ghs_app` here as GitHub's fake answers it.
+/// A caller with no App sends nothing. Every other call ends as the
+/// laws' host ends it: no program of this world asks one.
+struct AppDesk {
+    repo: String,
+    id: ProjectId,
+}
+
+impl tehas_adapter_api::credential::CredentialHost for AppDesk {
+    fn credential(
+        &self,
+        _socket: tehas_adapter_api::sockets::Socket,
+        method: tehas_adapter_api::credential::Method,
+        args: &tehas_adapter_api::credential::Args,
+        for_project: Option<&str>,
+        _at: Option<At>,
+        desk: &Desk,
+    ) -> Result<tehas_adapter_api::frame::Item, Outcome> {
+        let full = matches!(method, tehas_adapter_api::credential::Method::Mint)
+            && args.scope == Some(Scope::Full);
+        if !full {
+            return Err(Outcome::Forbidden);
+        }
+        if for_project.is_some() {
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        let by = Instant::now() + Duration::from_secs(30);
+        if desk.clone().app(by).is_none() {
+            return Err(Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            });
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let minted = Minted::new(
+            Token::new(Secret::new("ghs_app"), At::new(now + 3600)),
+            Scope::Full,
+            ProjectName::new(&self.repo),
+            self.id.clone(),
+        );
+        tehas_adapter_api::credential::end_mint(&minted)
+            .ok_or(Outcome::Unread(Unread::Inconsistent))
+    }
 }
 
 impl Strict {
     /// The scope of the token the call in flight brings, by the tokens
     /// `app_world` keeps.
     fn scope(&self) -> Got<Scope> {
-        let by = Instant::now() + Duration::from_secs(5);
+        let by = Instant::now() + Duration::from_secs(30);
         let token = self.desk.clone().factory("", by);
         match token.as_ref().map(|t| t.secret.expose()) {
             Some("ghs_app") => Ok(Scope::Full),

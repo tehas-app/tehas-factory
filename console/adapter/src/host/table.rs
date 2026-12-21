@@ -384,7 +384,7 @@ impl Table {
         // The reach is held to its laws whole here, as the grant is made
         // of a whole reach: the entry's reach, which the acceptance of the
         // entry already held, joins the granted origins here alone.
-        let grant = Grant::with_reach(origins.clone(), &[], &[], entry.reach.clone())?;
+        let grant = granted(origins.clone(), entry.reach)?;
         let mut methods = BTreeMap::new();
         for (name, m) in read.routes().methods.iter().flatten() {
             let routes: Vec<Planned> = planned
@@ -1198,6 +1198,20 @@ fn canonical(text: &str) -> Option<u64> {
     }
     let n = text.parse::<u64>().ok()?;
     (n.to_string() == text).then_some(n)
+}
+
+/// The grant of `origins` under the vetted entry's `reach`, with the
+/// answer headers the entry names to be read. Every other header outside
+/// the port's own list stays with the host.
+fn granted(origins: Vec<Origin>, reach: &p::Reach) -> Result<Grant, String> {
+    let read: Vec<&str> = reach
+        .headers
+        .read
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    Grant::with_reach(origins, &[], &read, reach.clone())
 }
 
 impl Data {

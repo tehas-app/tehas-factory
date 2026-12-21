@@ -56,7 +56,10 @@ One install per kind and directory: a directory with `pnpm-lock.yaml` and
 `package-lock.json` runs pnpm only. A lockfile under `node_modules/`, `vendor/`,
 `target/` or a submodule is not the product's. A worktree pi-rukas makes in the
 clone then finds the installed tree in its main checkout, which is what
-`.pi/worktree-setup` scripts that link `node_modules` from there expect. An
+`.pi/worktree-setup` scripts that link `node_modules` from there expect. A Rust
+project commits its `Cargo.lock` or ignores it: with neither, the gate's cargo
+writes the file and the cycle stops at verify, see
+[`verify-failed:develop`](/troubleshooting#verify-faileddevelop). An
 install that fails, or a tool the image does not have, stops the cycle before it
 starts (exit 78). The install has the cycle's limits and security options, the
 workspace and no token. What goes to the container's home, such as cargo's or

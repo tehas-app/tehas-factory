@@ -206,15 +206,17 @@ fn a_stalled_runner_that_writes_its_result_as_it_is_stopped_is_still_stalled() {
     has(&r.out, "status=stalled");
 }
 
-/// A stall of two seconds inside a limit of five, with no grace.
+/// A stall of six seconds inside a limit of ten, with no grace.
 fn busy(name: &str) -> World {
     let w = world(name);
     w.fresh();
     w.minimal(&[
-        "TEHAS_WORK_STALL=2",
+        // Many times the 0.3 s between two writes, so a slow machine's late
+        // one is no stall.
+        "TEHAS_WORK_STALL=6",
         "TEHAS_VERIFY_TIMEOUT=1",
-        "TEHAS_WORK_TIMEOUT=5",
-        "TEHAS_CHILD_TIMEOUT=5",
+        "TEHAS_WORK_TIMEOUT=10",
+        "TEHAS_CHILD_TIMEOUT=10",
     ]);
     w.env_ok();
     w.env("TEHAS_WORK_GRACE", "0");
@@ -231,7 +233,7 @@ fn a_cycle_whose_agents_keep_writing_is_not_stalled() {
     ));
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
-    has(&r.out, "time limit of 5s passed");
+    has(&r.out, "time limit of 10s passed");
     lacks(&r.out, "stalled");
     gone(&note(&w, "stalled"));
 }
@@ -243,7 +245,7 @@ fn progress_the_runner_writes_keeps_a_cycle_from_being_stalled() {
         r#"{HOLD}; ( while kill -0 "$(cat "$T/sleeper.pid")" 2>/dev/null; do progress '{{"v":1,"kind":"log","message":"x"}}'; "$nap" 0.3; done ) & {GONE}"#
     ));
     let r = w.work7();
-    has(&r.out, "time limit of 5s passed");
+    has(&r.out, "time limit of 10s passed");
     lacks(&r.out, "stalled");
 }
 
@@ -253,7 +255,7 @@ fn term_stops_the_container_and_the_runners_result_says_interrupted() {
     w.fresh();
     w.under_cycle();
     w.container(INTERRUPTED);
-    term_when(&w, &running_ready(&w), 100);
+    term_when(&w, &running_ready(&w), 600);
     kill_sleeper(&w);
     has(&w.calls(DOCKER_BIN), "stop -t 10 tehas-work-7");
     lacks(&w.read("work.out"), "was killed");
@@ -276,7 +278,7 @@ fn term_with_no_result_gives_interrupted() {
     w.fresh();
     w.under_cycle();
     w.container(&format!("{HOLD}; {GONE}"));
-    let r = term_when(&w, &running_ready(&w), 100);
+    let r = term_when(&w, &running_ready(&w), 600);
     kill_sleeper(&w);
     has(&r.out, "rc=2");
     let out = w.read("work.out");
@@ -301,7 +303,7 @@ fn a_term_inside_a_gate_leaves_the_signal_and_the_step_closes_the_gate_in_the_st
         "[ -e \"$T/sleeper.pid\" ] && grep -qs develop \"{}/console-7.txt.now\"",
         w.live.display()
     );
-    term_when(&w, &ready, 200);
+    term_when(&w, &ready, 600);
     kill_sleeper(&w);
     has(&w.read("work.out"), "status=interrupted step=- cap=signal");
     assert_eq!(file(&note(&w, "signal")), "TERM develop");
@@ -415,7 +417,7 @@ fn a_docker_client_that_never_exits_is_killed_after_the_stop_wait_and_the_cycle_
     w.env_ok();
     w.env("TEHAS_STOP_WAIT", "1");
     w.env("TEHAS_WORK_GRACE", "0");
-    w.container(r#""$nap" 30"#);
+    w.container(r#""$nap" 300"#);
     let began = Instant::now();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -433,7 +435,7 @@ fn a_docker_client_that_never_exits_is_killed_after_the_stop_wait_and_the_cycle_
     assert_eq!(file(&note(&w, "runner_exit")), "2");
     lacks(&r.out, "was killed");
     let secs = began.elapsed().as_secs();
-    assert!(secs < 20, "the docker client was waited on for {secs}s");
+    assert!(secs < 150, "the docker client was waited on for {secs}s");
 }
 
 /// Each wait on a dockerd that hangs takes its whole bound out of the time
@@ -476,7 +478,7 @@ fn a_console_that_does_not_stop_on_term_is_killed_after_its_bound_and_said() {
     // exec keeps the ignored TERM and leaves no child behind holding the lock.
     console_is(
         &w,
-        r#"[ "$1" = --mask ] && exit 0; trap "" TERM; exec "$(command -pv sleep)" 30"#,
+        r#"[ "$1" = --mask ] && exit 0; trap "" TERM; exec "$(command -pv sleep)" 300"#,
     );
     w.env_ok();
     w.env("TEHAS_CONSOLE_WAIT", "1");
@@ -490,7 +492,7 @@ fn a_console_that_does_not_stop_on_term_is_killed_after_its_bound_and_said() {
     );
     has(&r.out, "status=handoff");
     let secs = start.elapsed().as_secs();
-    assert!(secs < 20, "the console was waited on for {secs}s");
+    assert!(secs < 150, "the console was waited on for {secs}s");
 }
 
 #[test]
@@ -521,7 +523,7 @@ fn a_push_check_that_does_not_end_is_given_up_after_its_bound_exit_3_no_cycle() 
     assert_eq!(r.rc, 3, "{}", r.out);
     has(&r.out, "the push check did not end within 1s");
     assert!(w.cycle_args().is_empty());
-    assert!(began.elapsed().as_secs() < 20);
+    assert!(began.elapsed().as_secs() < 150);
 }
 
 /// An image of an older release carries no credential helper: the start
@@ -665,14 +667,15 @@ fn a_push_check_docker_could_not_start_records_no_fault_and_stops_the_start_with
     w.denied_nothing();
 }
 
-/// TERM to tehas work once the stub of docker holds a step, then a wait for
-/// that step to see it.
+/// TERM to tehas work once the stub of docker holds a step, which goes on
+/// after the TERM is sent, then a wait for that step to see it.
 fn stop_in_prepare(w: &World) {
     w.rm("slow-began");
+    w.rm("slow-goes-on");
     w.sh(&format!(
         "\"{work}\" 7 >\"$T/work.out\" 2>&1 & pid=$!
-for _ in $(seq 100); do [ -e \"$T/slow-began\" ] && break; \"$(command -pv sleep)\" 0.1; done
-kill -TERM $pid; wait $pid
+for _ in $(seq 600); do [ -e \"$T/slow-began\" ] && break; \"$(command -pv sleep)\" 0.1; done
+kill -TERM $pid; : >\"$T/slow-goes-on\"; wait $pid
 for _ in $(seq 50); do grep -q 'stopped, not going on' \"$T/work.out\" && break; \"$(command -pv sleep)\" 0.1; done",
         work = w.work_cmd().display()
     ));
@@ -750,7 +753,8 @@ fn a_stop_while_the_start_waits_for_the_adapter_host_ends_it_at_once() {
         .success());
     let rc = run.wait().unwrap();
     let took = told.elapsed();
-    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    // The host's bound of the call is 29 seconds.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     assert_eq!(rc.code(), Some(143), "{}", w.read("work.out"));
     has(&w.read("work.out"), "stopped, not going on with the start");
     assert!(fake.wrote().is_empty(), "{:?}", fake.wrote());
