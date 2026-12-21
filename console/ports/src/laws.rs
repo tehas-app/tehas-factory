@@ -1776,6 +1776,237 @@ pub mod code_host {
             "its own left commit did not move".into()
         })
     }
+
+    /// `merge-as` keeps the head pin: at a head the branch has moved from
+    /// it is `Conflict(HeadMoved)`, leaves the change open and deletes no
+    /// branch, though asked to. `push` moves the change's branch to a new
+    /// commit, as git does.
+    pub fn merge_as_at_a_moved_head_is_a_conflict(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_at_a_moved_head_is_a_conflict";
+        let before = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        push(&before.head);
+        let after = got(LAW, "the change again", h.change(no, ALL_MAX))?.digest;
+        hold(after.head_commit != before.head_commit, LAW, || {
+            "the push did not move the head".into()
+        })?;
+        let merged = h.merge_as(no, &before.head_commit, MergeHow::Squash, None, true);
+        hold(
+            merged == Err(Outcome::Conflict(Lost::HeadMoved)),
+            LAW,
+            || format!("a merge at the old head answered {merged:?}"),
+        )?;
+        let now = state(h, LAW, no)?;
+        hold(now == ChangeState::Open, LAW, || {
+            format!("the change is {now:?} after the refused merge")
+        })?;
+        let branch = got(LAW, "the branch", h.branch(&before.head))?;
+        hold(branch == Some(after.head_commit.clone()), LAW, || {
+            format!("the refused merge left the branch at {branch:?}")
+        })
+    }
+
+    /// `merge-as` deletes the change's branch only once the merge is made:
+    /// a merge refused first, an unknown way, keeps it; a merge made with
+    /// `drop-head` merges the change and its branch is gone; a merge made
+    /// without it keeps the branch. The fixture's changes `drop` and `keep`
+    /// are open, from branches of this project, and may merge at their
+    /// heads.
+    pub fn merge_as_drops_the_head_only_after_the_merge(
+        h: &mut dyn CodeHostWrites,
+        drop: ChangeNo,
+        keep: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_drops_the_head_only_after_the_merge";
+        let one = got(LAW, "the change", h.change(drop, ALL_MAX))?.digest;
+        let refused = h.merge_as(drop, &one.head_commit, MergeHow::Unknown, None, true);
+        hold(
+            refused == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("an unknown way answered {refused:?}"),
+        )?;
+        let branch = got(LAW, "the branch", h.branch(&one.head))?;
+        hold(branch.is_some(), LAW, || {
+            "a refused merge deleted the branch".into()
+        })?;
+        got(
+            LAW,
+            "the merge",
+            h.merge_as(drop, &one.head_commit, MergeHow::Squash, None, true),
+        )?;
+        merged(h, LAW, drop)?;
+        let branch = got(LAW, "the branch after", h.branch(&one.head))?;
+        hold(branch.is_none(), LAW, || {
+            format!("the merged change's branch is still at {branch:?}")
+        })?;
+        let two = got(LAW, "the other change", h.change(keep, ALL_MAX))?.digest;
+        got(
+            LAW,
+            "the merge that keeps its branch",
+            h.merge_as(keep, &two.head_commit, MergeHow::Merge, None, false),
+        )?;
+        merged(h, LAW, keep)?;
+        let kept = got(LAW, "the kept branch", h.branch(&two.head))?;
+        hold(kept.is_some(), LAW, || {
+            "a merge without drop-head deleted the branch".into()
+        })
+    }
+
+    /// `merge-as` deletes no branch of another project: asked to drop the
+    /// head of a change from a fork, it is `Refused(Invalid)` and merges
+    /// nothing. The fixture's change `fork` is open from another project
+    /// and may merge at its head.
+    pub fn merge_as_drops_no_branch_of_another_project(
+        h: &mut dyn CodeHostWrites,
+        fork: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_drops_no_branch_of_another_project";
+        let c = got(LAW, "the change", h.change(fork, ALL_MAX))?.digest;
+        hold(c.from_fork, LAW, || {
+            "the fixture's change is no fork's".into()
+        })?;
+        let refused = h.merge_as(fork, &c.head_commit, MergeHow::Squash, None, true);
+        hold(
+            refused == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("dropping a fork's head answered {refused:?}"),
+        )?;
+        let now = state(h, LAW, fork)?;
+        hold(now == ChangeState::Open, LAW, || {
+            format!("the change is {now:?} after the refused merge")
+        })
+    }
+
+    /// A subject is the merge commit's where the site can set it, and a
+    /// subject the site cannot set is `Refused(Unsupported)` before any
+    /// request, never dropped: a rebase makes no commit of its own. An
+    /// empty subject is `Refused(Invalid)`. The fixture's change `no` is
+    /// open and may merge at its head; `subject` is one line.
+    pub fn merge_as_sets_a_subject_or_refuses_it(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        subject: &str,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_sets_a_subject_or_refuses_it";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let head = &c.head_commit;
+        let rebase = h.merge_as(no, head, MergeHow::Rebase, Some(subject), false);
+        hold(
+            rebase == Err(Outcome::Refused(Refusal::Unsupported)),
+            LAW,
+            || format!("a subject on a rebase answered {rebase:?}"),
+        )?;
+        let empty = h.merge_as(no, head, MergeHow::Squash, Some(""), false);
+        hold(
+            empty == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("an empty subject answered {empty:?}"),
+        )?;
+        let now = state(h, LAW, no)?;
+        hold(now == ChangeState::Open, LAW, || {
+            format!("the change is {now:?} after the refused merges")
+        })?;
+        got(
+            LAW,
+            "a squash with a subject",
+            h.merge_as(no, head, MergeHow::Squash, Some(subject), false),
+        )?;
+        merged(h, LAW, no)
+    }
+
+    /// `set-draft` goes both ways: a change made a draft reads as a draft
+    /// and cannot merge, asked again it is done, and made ready it reads
+    /// as ready and merges. The fixture's change `no` is open, ready, and
+    /// may merge at its head.
+    pub fn set_draft_goes_both_ways(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "code_host::set_draft_goes_both_ways";
+        let draft = |h: &mut dyn CodeHostWrites| -> Result<bool, Broken> {
+            Ok(got(LAW, "the change", h.change(no, ALL_MAX))?.digest.draft)
+        };
+        hold(!draft(h)?, LAW, || "the fixture's change is a draft".into())?;
+        got(LAW, "the draft", h.set_draft(no, true))?;
+        hold(draft(h)?, LAW, || {
+            "a change made a draft reads ready".into()
+        })?;
+        got(LAW, "the draft again", h.set_draft(no, true))?;
+        hold(draft(h)?, LAW, || "a draft asked again reads ready".into())?;
+        let head = got(LAW, "the change", h.change(no, ALL_MAX))?
+            .digest
+            .head_commit;
+        let refused = h.merge(no, &head, MergeHow::Squash);
+        hold(
+            refused == Err(Outcome::Refused(Refusal::NotMergeable)),
+            LAW,
+            || format!("a merge of a draft answered {refused:?}"),
+        )?;
+        got(LAW, "the undo", h.set_draft(no, false))?;
+        hold(!draft(h)?, LAW, || {
+            "a change made ready reads a draft".into()
+        })?;
+        got(LAW, "the merge", h.merge(no, &head, MergeHow::Squash))?;
+        merged(h, LAW, no)?;
+        let closed = h.set_draft(no, true);
+        hold(
+            closed == Err(Outcome::Refused(Refusal::Invalid)),
+            LAW,
+            || format!("a merged change made a draft answered {closed:?}"),
+        )
+    }
+
+    /// `diff` past its limit is `Unread(TooLarge)`, and what its writer
+    /// holds is no whole diff, only its beginning; at the diff's own
+    /// length it is the whole diff, the same each time asked. The
+    /// fixture's change `no` changes files enough that its diff is longer
+    /// than `limit`.
+    pub fn a_diff_past_its_limit_is_too_large(
+        h: &mut dyn crate::CodeHost,
+        no: ChangeNo,
+        limit: u64,
+    ) -> Law {
+        const LAW: &str = "code_host::a_diff_past_its_limit_is_too_large";
+        let mut whole = Vec::new();
+        got(LAW, "the diff", h.diff(no, u64::MAX, &mut whole))?;
+        hold((whole.len() as u64) > limit, LAW, || {
+            format!(
+                "the fixture's diff is {} bytes, not past {limit}",
+                whole.len()
+            )
+        })?;
+        let mut cut = Vec::new();
+        let answer = h.diff(no, limit, &mut cut);
+        hold(
+            answer == Err(Outcome::Unread(crate::Unread::TooLarge)),
+            LAW,
+            || format!("a diff past its limit answered {answer:?}"),
+        )?;
+        hold(
+            (cut.len() as u64) <= limit && whole.starts_with(&cut) && cut != whole,
+            LAW,
+            || format!("the cut wrote {} bytes of {}", cut.len(), whole.len()),
+        )?;
+        let mut again = Vec::new();
+        got(
+            LAW,
+            "the diff at its own length",
+            h.diff(no, whole.len() as u64, &mut again),
+        )?;
+        hold(again == whole, LAW, || {
+            "the diff at its own length is not the whole diff".into()
+        })
+    }
+
+    /// `merge-ways` answers the ways the project's settings let a change
+    /// merge. The fixture's settings are `want`.
+    pub fn merge_ways_are_the_projects(h: &mut dyn crate::CodeHost, want: crate::MergeWays) -> Law {
+        const LAW: &str = "code_host::merge_ways_are_the_projects";
+        let ways = got(LAW, "merge_ways", h.merge_ways())?;
+        hold(ways == want, LAW, || {
+            format!("merge_ways answered {ways:?}, the settings are {want:?}")
+        })
+    }
 }
 
 /// Laws of every list read: a whole list or the newest n.
@@ -3207,6 +3438,87 @@ pub mod scopes {
             format!("its own change is {state:?} after the merge")
         })?;
         tags_nothing(h, LAW, own.1, tag)
+    }
+
+    /// `merge-as` needs the merge grant as `merge` does: under an agent's,
+    /// a cycle's or a session's token it is `Forbidden`, leaves the change
+    /// open and keeps its branch. `h` acts as `Ours(Agent)`, `Ours(Cycle)`
+    /// or `Ours(Session)`; `no` is an open change that can merge at `head`.
+    pub fn merge_as_needs_the_merge_grant(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        head: &CommitId,
+    ) -> Law {
+        const LAW: &str = "scopes::merge_as_needs_the_merge_grant";
+        refused_merge_as(h, LAW, no, head)
+    }
+
+    /// A cycle's token with the product's merge grant merges its own change
+    /// with `merge-as`, dropping its branch, and no other. `h` acts as
+    /// `Ours(CycleMerge)`; `own` and `other` as for
+    /// `a_cycle_with_the_merge_grant_merges_its_own_change`.
+    pub fn a_cycle_with_the_merge_grant_merges_as_its_own_change(
+        h: &mut dyn CodeHostWrites,
+        own: (ChangeNo, &CommitId),
+        other: (ChangeNo, &CommitId),
+    ) -> Law {
+        const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_as_its_own_change";
+        refused_merge_as(h, LAW, other.0, other.1)?;
+        let branch = got(LAW, "its own change", h.change(own.0, ALL_MAX))?
+            .digest
+            .head;
+        let merged = h.merge_as(own.0, own.1, MergeHow::Squash, Some("its own"), true);
+        hold(merged.is_ok(), LAW, || {
+            format!("a merge of its own change answered {merged:?}")
+        })?;
+        let state = got(LAW, "its own change", h.change(own.0, ALL_MAX))?
+            .digest
+            .state;
+        hold(matches!(state, ChangeState::Merged { .. }), LAW, || {
+            format!("its own change is {state:?} after the merge")
+        })?;
+        let left = got(LAW, "its branch", h.branch(&branch))?;
+        hold(left.is_none(), LAW, || {
+            format!("its branch is still at {left:?}")
+        })
+    }
+
+    /// A cycle's, a session's or an agent's token makes a change a draft
+    /// and ready again. `h` acts as `Ours(Cycle)`, `Ours(CycleMerge)`,
+    /// `Ours(Session)` or `Ours(Agent)`; `no` is an open change, ready.
+    pub fn a_cycle_sets_a_draft(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "scopes::a_cycle_sets_a_draft";
+        for draft in [true, false] {
+            got(LAW, "set_draft", h.set_draft(no, draft))?;
+            let now = got(LAW, "the change", h.change(no, ALL_MAX))?.digest.draft;
+            hold(now == draft, LAW, || {
+                format!("asked a draft {draft}, it reads {now}")
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A `merge-as` of `no` that drops its head is `Forbidden`, leaves it
+    /// open and keeps its branch.
+    fn refused_merge_as(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        no: ChangeNo,
+        head: &CommitId,
+    ) -> Law {
+        let branch = got(law, "the change", h.change(no, ALL_MAX))?.digest.head;
+        let merged = h.merge_as(no, head, MergeHow::Squash, None, true);
+        hold(merged == Err(Outcome::Forbidden), law, || {
+            format!("a merge-as of {no:?} answered {merged:?}")
+        })?;
+        let state = h.change(no, ALL_MAX).map(|c| c.digest.state);
+        hold(state == Ok(ChangeState::Open), law, || {
+            format!("{no:?} is {state:?} after the refused merge")
+        })?;
+        let left = got(law, "the branch", h.branch(&branch))?;
+        hold(left.is_some(), law, || {
+            "the refused merge deleted the branch".into()
+        })
     }
 
     /// A merge of `no` is `Forbidden` and leaves it open.

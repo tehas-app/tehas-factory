@@ -486,6 +486,13 @@ impl World {
         self
     }
 
+    /// The ways the project lets a change merge, as `merge-ways` reads
+    /// them; every way by default.
+    pub fn merge_ways(self, ways: crate::MergeWays) -> Self {
+        self.lock().merge_ways = ways;
+        self
+    }
+
     /// The projects the factory's grant covers, this world's among them.
     pub fn grant(self, projects: &[&str]) -> Self {
         {

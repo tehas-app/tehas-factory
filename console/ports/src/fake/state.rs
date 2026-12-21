@@ -264,6 +264,9 @@ pub(crate) struct State {
     /// `CodeHost::checks` keeps the newest run of each name, whatever its
     /// App: true for a site that collapses runs across Apps.
     pub checks_collapse_apps: bool,
+    /// The ways the project lets a change merge: every way, unless a test
+    /// turned some off.
+    pub merge_ways: crate::MergeWays,
     pub grant_projects: Vec<ProjectName>,
     pub wrote: Vec<Wrote>,
     /// The actor of each request a `FakeSite` sent, oldest first.
@@ -549,6 +552,11 @@ impl State {
             count_any_on: true,
             count_any_unavailable: false,
             checks_collapse_apps: false,
+            merge_ways: crate::MergeWays {
+                merge: true,
+                squash: true,
+                rebase: true,
+            },
             grant_projects: Vec::new(),
             wrote: Vec::new(),
             sent: Vec::new(),
