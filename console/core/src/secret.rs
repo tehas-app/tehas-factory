@@ -271,45 +271,71 @@ fn strip_console_prefix(s: &str) -> &str {
     }
 }
 
+/// The runs `at` has read in one scan of a text, the last one for each place
+/// in `at` that reads a run: where it starts and where it ends. A scan asks
+/// from left to right, so a run is read once however many tokens start
+/// inside it, and a scan stays linear in the length of the text.
+#[derive(Default)]
+struct Runs([Option<(usize, usize)>; 8]);
+
+impl Runs {
+    /// The length of the run of `keep` at `from`, as `run_of` gives it, read
+    /// for the place `site` of `at`.
+    fn of(&mut self, b: &[u8], site: usize, from: usize, keep: impl Fn(u8) -> bool) -> usize {
+        match self.0[site] {
+            Some((start, end)) if start <= from && from <= end => end - from,
+            _ => {
+                let n = run_of(b, from, keep);
+                self.0[site] = Some((from, from + n));
+                n
+            }
+        }
+    }
+}
+
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
 /// A GitHub token, a provider key (`sk-`), a Slack token, an AWS key id, a JWT
 /// and a private key block. A token is a token whatever comes before it, as a
 /// URL-encoded one follows a letter or a digit, except a provider key, whose
 /// `sk-` also ends words such as task-.
-fn at(b: &[u8], i: usize) -> Option<(usize, usize)> {
+fn at(b: &[u8], i: usize, runs: &mut Runs) -> Option<(usize, usize)> {
     let t = &b[i..];
     let token = |keep: usize, n: usize, least: usize| (n >= least).then_some((keep, keep + n));
     if t.len() >= 4 && t.starts_with(b"gh") && b"pousr".contains(&t[2]) && t[3] == b'_' {
-        return token(i + 4, run_of(b, i + 4, alnum), 16);
+        return token(i + 4, runs.of(b, 0, i + 4, alnum), 16);
     }
     if t.starts_with(b"github_pat_") {
-        return token(i + 11, run_of(b, i + 11, |c| alnum(c) || c == b'_'), 16);
+        let n = runs.of(b, 1, i + 11, |c| alnum(c) || c == b'_');
+        return token(i + 11, n, 16);
     }
     if t.starts_with(b"sk-") && (i == 0 || !alnum(b[i - 1])) {
-        return token(i + 3, run_of(b, i + 3, base64url), 20);
+        return token(i + 3, runs.of(b, 2, i + 3, base64url), 20);
     }
     if t.len() >= 5 && t.starts_with(b"xox") && b"abprs".contains(&t[3]) && t[4] == b'-' {
-        return token(i + 5, run_of(b, i + 5, |c| alnum(c) || c == b'-'), 10);
+        let n = runs.of(b, 3, i + 5, |c| alnum(c) || c == b'-');
+        return token(i + 5, n, 10);
     }
     if t.starts_with(b"AKIA") {
-        let n = run_of(b, i + 4, |c| c.is_ascii_digit() || c.is_ascii_uppercase());
+        let n = runs.of(b, 4, i + 4, |c| {
+            c.is_ascii_digit() || c.is_ascii_uppercase()
+        });
         return token(i + 4, n, 16);
     }
     if t.starts_with(b"eyJ") {
         // A header and a payload, each a JSON object in base64url, and the
         // signature when there is one.
-        let head = run_of(b, i + 3, base64url);
+        let head = runs.of(b, 5, i + 3, base64url);
         let dot = i + 3 + head;
         if head < 8 || !b[dot..].starts_with(b".eyJ") {
             return None;
         }
-        let body = run_of(b, dot + 4, base64url);
+        let body = runs.of(b, 6, dot + 4, base64url);
         if body < 8 {
             return None;
         }
         let mut end = dot + 4 + body;
         if b.get(end) == Some(&b'.') {
-            end += 1 + run_of(b, end + 1, base64url);
+            end += 1 + runs.of(b, 7, end + 1, base64url);
         }
         return Some((i + 3, end));
     }
@@ -335,7 +361,7 @@ pub fn tokens(b: &[u8]) -> Vec<(usize, usize, usize)> {
     while i < b.len() {
         let block = b[i..]
             .starts_with(b"-----BEGIN ")
-            .then(|| at(b, i))
+            .then(|| at(b, i, &mut Runs::default()))
             .flatten();
         match block {
             Some((keep, end)) => {
@@ -352,13 +378,22 @@ pub fn tokens(b: &[u8]) -> Vec<(usize, usize, usize)> {
 }
 
 // The tokens of the other shapes in `b` from `from`, which ends where the
-// next key block starts.
+// next key block starts. A token takes every token that starts inside it and
+// ends past it, so tokens glued to one another are hidden whole.
 fn shapes(b: &[u8], from: usize) -> Vec<(usize, usize, usize)> {
     let mut found = Vec::new();
+    let mut runs = Runs::default();
     let mut i = from;
     while i < b.len() {
-        match at(b, i) {
-            Some((keep, end)) => {
+        match at(b, i, &mut runs) {
+            Some((keep, mut end)) => {
+                let mut j = i + 1;
+                while j < end {
+                    if let Some((_, e)) = at(b, j, &mut runs) {
+                        end = end.max(e);
+                    }
+                    j += 1;
+                }
                 found.push((i, keep, end));
                 i = end.max(i + 1);
             }
@@ -370,7 +405,8 @@ fn shapes(b: &[u8], from: usize) -> Vec<(usize, usize, usize)> {
 
 /// Whether `b` holds a token of one of the shapes.
 pub fn secret(b: &[u8]) -> bool {
-    (0..b.len()).any(|i| at(b, i).is_some())
+    let mut runs = Runs::default();
+    (0..b.len()).any(|i| at(b, i, &mut runs).is_some())
 }
 
 /// `s` with each token written as its prefix and `***`.
@@ -763,6 +799,76 @@ mod tests {
         let hidden = hide(&text);
         assert_eq!(hidden, "a ghp_*** b sk-*** c AKIA*** d");
         assert!(!secret(hidden.as_bytes()));
+    }
+
+    #[test]
+    fn tokens_glued_to_one_another_are_hidden_whole() {
+        let body = "A1b2".repeat(9);
+        let mut hosts = vec![format!("sk-{body}"), JWT.to_string()];
+        hosts.push(JWT[..JWT.rfind('.').unwrap()].to_string());
+        for kind in ["xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"] {
+            hosts.push(format!("{kind}1234567890"));
+        }
+        let github = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+        for prefix in github {
+            hosts.push(format!("{prefix}{body}"));
+        }
+        let mut glued: Vec<String> = github.iter().map(|p| format!("{p}{body}")).collect();
+        glued.push(JWT.to_string());
+        glued.push("xoxb-1234567890".to_string());
+        let mut shown = Vec::new();
+        for host in &hosts {
+            let keep = host.find(['-', '_', 'J']).unwrap() + 1;
+            let keep = if host.starts_with("github_pat_") {
+                11
+            } else {
+                keep
+            };
+            for tail in &glued {
+                let text = format!("log {host}{tail} end");
+                let read = hide(&text);
+                if read != format!("log {}*** end", &host[..keep]) || secret(read.as_bytes()) {
+                    shown.push(read);
+                }
+            }
+        }
+        assert!(shown.is_empty(), "{shown:#?}");
+    }
+
+    #[test]
+    fn a_long_run_of_token_starts_is_read_in_time() {
+        let n = 100_000;
+        let texts = [
+            "eyJ".repeat(n),
+            format!("xoxb-{}", "eyJ".repeat(n)),
+            format!("ghp_{}", "AKIA".repeat(n)),
+            "github_pat_".repeat(n / 4),
+            format!("sk-{}.eyJzdWIiOiIxIn0", "eyJhbGciOiJ".repeat(n / 4)),
+        ];
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read: Vec<(String, bool)> = texts
+                .iter()
+                .map(|t| (hide(t), secret(t.as_bytes())))
+                .collect();
+            tx.send(read).ok();
+        });
+        let read = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the scan ends within its bound");
+        let hidden: Vec<&str> = read.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(
+            hidden,
+            [
+                "eyJ".repeat(n).as_str(),
+                "xoxb-***",
+                "ghp_***",
+                "github_pat_***",
+                "sk-***"
+            ]
+        );
+        let seen: Vec<bool> = read.iter().map(|(_, s)| *s).collect();
+        assert_eq!(seen, [false, true, true, true, true]);
     }
 
     #[test]
