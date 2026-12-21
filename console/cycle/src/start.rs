@@ -32,6 +32,9 @@ use tehas_core::text::disarm;
 use tehas_core::verb::Verb;
 use tehas_ports::{Blueprint, BlueprintNo, Depth, Item, Outcome, Passing, Relation};
 
+/// What a start that could not read its issue says, before why.
+const UNREAD: &str = "the issue could not be read for its text";
+
 /// `[1-9][0-9]{0,8}`: an attempt as the store gives it.
 pub fn attempt_shaped(a: &str) -> bool {
     (1..=9).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_digit()) && !a.starts_with('0')
@@ -219,8 +222,8 @@ pub struct Text {
 /// refused read. A failed read's outcome, in the ports' words, is kept beside
 /// the cycle's log.
 fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
-    let words = "the issue could not be read for its text";
-    let refused = format!("{words}: GitHub refused the read");
+    let words = UNREAD;
+    let refused = refused();
     let no = BlueprintNo::new(t.issue).ok_or_else(|| refused.clone())?;
     let e = match h.blueprints.blueprint(no, Depth::Cut { notes: 0 }) {
         Ok(b) => return Ok(b),
@@ -235,13 +238,41 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => {
-            let held = call_bound(Duration::from_secs(t.wait));
-            format!("{words}: no answer within {}s", held.as_secs())
-        }
+        } => late(t),
         Outcome::Unread(_) => words.to_string(),
         _ => refused,
     })
+}
+
+fn refused() -> String {
+    format!("{UNREAD}: GitHub refused the read")
+}
+
+/// A read that did not end within the wait it was given.
+fn late(t: &Text) -> String {
+    let held = call_bound(Duration::from_secs(t.wait));
+    format!("{UNREAD}: no answer within {}s", held.as_secs())
+}
+
+/// The issue read through the handles `handles` makes. They are made with
+/// the adapter host's own bound, so what a first open pays once, the
+/// connection and the token lend, is not taken from the read's wait. A
+/// wait shorter than that bound then makes the read's own handles, on a
+/// view of the wait, just before the read.
+fn read(home: &Path, t: &Text, handles: HandlesOf) -> Result<Blueprint, String> {
+    use tehas_adapter_api::caller::SERVED_CALL_CAP;
+    let made = |bound: Duration| {
+        handles(home, &t.repo, bound).map_err(|e| {
+            keep_outcome(t, &e);
+            refused()
+        })
+    };
+    let mut h = made(SERVED_CALL_CAP)?;
+    let wait = Duration::from_secs(t.wait);
+    if wait < SERVED_CALL_CAP {
+        h = made(wait)?;
+    }
+    read_issue(t, &mut h)
 }
 
 /// The outcome of a failed read, beside the cycle's log.
@@ -374,13 +405,7 @@ pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>
         );
         return Ok(None);
     }
-    let read = handles(home, &t.repo, Duration::from_secs(t.wait))
-        .map_err(|e| {
-            keep_outcome(t, &e);
-            "the issue could not be read for its text: GitHub refused the read".to_string()
-        })
-        .and_then(|mut h| read_issue(t, &mut h));
-    let issue = match read {
+    let issue = match read(home, t, handles) {
         Ok(b) => b,
         Err(why) => return stop(&why, false),
     };
@@ -560,6 +585,34 @@ mod tests {
             kept,
             "tehas work: the read of the issue: the site could not be reached\n"
         );
+    }
+
+    thread_local! {
+        static BOUNDS: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The wiring's handles on the case's world, each bound asked kept.
+    fn kept_bounds(home: &Path, repo: &str, bound: Duration) -> tehas_ports::Got<Handles> {
+        BOUNDS.with(|b| b.borrow_mut().push(bound));
+        crate::apply::world::handles(home, repo, bound)
+    }
+
+    /// The handles are made with the host's own bound, and a shorter wait
+    /// makes the read's own on a view of it just before the read: what a
+    /// first open pays once is not the read's time.
+    #[test]
+    fn the_wait_of_the_read_is_given_to_the_handles_of_the_read_alone() {
+        let cap = tehas_adapter_api::caller::SERVED_CALL_CAP;
+        let h = home("read-bounds");
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Words."));
+        crate::apply::world::set(&w);
+        let mut t = text_in(&h, "Words.", "");
+        for (wait, bounds) in [(1, vec![cap, Duration::from_secs(1)]), (60, vec![cap])] {
+            t.wait = wait;
+            BOUNDS.with(|b| b.borrow_mut().clear());
+            assert!(read(h.path(), &t, kept_bounds).is_ok());
+            assert_eq!(BOUNDS.with(|b| b.borrow().clone()), bounds, "{wait}");
+        }
     }
 
     /// The no cycle comment on #7: one note through the ticket port.
