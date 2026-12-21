@@ -276,16 +276,23 @@ fn strip_console_prefix(s: &str) -> &str {
 /// from left to right, so a run is read once however many tokens start
 /// inside it, and a scan stays linear in the length of the text.
 #[derive(Default)]
-struct Runs([Option<(usize, usize)>; 8]);
+struct Runs([Option<(usize, usize)>; 9]);
 
 impl Runs {
     /// The length of the run of `keep` at `from`, as `run_of` gives it, read
     /// for the place `site` of `at`.
     fn of(&mut self, b: &[u8], site: usize, from: usize, keep: impl Fn(u8) -> bool) -> usize {
+        self.read(site, from, || run_of(b, from, keep))
+    }
+
+    /// The distance from `from` to the place `read` finds from it, for the
+    /// place `site` of `at`. A place `read` finds from `from` it finds from
+    /// each place up to it, so an ask from there is answered without reading.
+    fn read(&mut self, site: usize, from: usize, read: impl FnOnce() -> usize) -> usize {
         match self.0[site] {
             Some((start, end)) if start <= from && from <= end => end - from,
             _ => {
-                let n = run_of(b, from, keep);
+                let n = read();
                 self.0[site] = Some((from, from + n));
                 n
             }
@@ -293,11 +300,33 @@ impl Runs {
     }
 }
 
+/// The distance from `from` to the start of the first key's row at or after
+/// it, or to the end of `b` when none stands there. A key's row is a row of
+/// letters and digits that a provider key's body holds and a word does not:
+/// at least 21 long, or at least 12 long with a capital and a digit in it.
+fn to_key_row(b: &[u8], from: usize) -> usize {
+    let t = b.get(from..).unwrap_or_default();
+    let mut k = 0;
+    while k < t.len() {
+        let n = run_of(t, k, alnum);
+        let row = &t[k..k + n];
+        let mixed = row.iter().any(u8::is_ascii_uppercase) && row.iter().any(u8::is_ascii_digit);
+        if n >= 21 || (n >= 12 && mixed) {
+            return k;
+        }
+        k += n.max(1);
+    }
+    t.len()
+}
+
 /// The token that starts at `i`: where its kept prefix ends and where it ends.
 /// A GitHub token, a provider key (`sk-`), a Slack token, an AWS key id, a JWT
 /// and a private key block. A token is a token whatever comes before it, as a
-/// URL-encoded one follows a letter or a digit, except a provider key, whose
-/// `sk-` also ends words such as task-.
+/// URL-encoded one follows a letter or a digit. A provider key glued to a
+/// letter or a digit is one when its body, the run of its alphabet after
+/// `sk-` or after `sk-proj-`, is a key's: at least 20 long, holding a key's
+/// row, as `to_key_row` reads one. Another body ends words such as task- and
+/// risk-free, and stays.
 fn at(b: &[u8], i: usize, runs: &mut Runs) -> Option<(usize, usize)> {
     let t = &b[i..];
     let token = |keep: usize, n: usize, least: usize| (n >= least).then_some((keep, keep + n));
@@ -308,8 +337,21 @@ fn at(b: &[u8], i: usize, runs: &mut Runs) -> Option<(usize, usize)> {
         let n = runs.of(b, 1, i + 11, |c| alnum(c) || c == b'_');
         return token(i + 11, n, 16);
     }
-    if t.starts_with(b"sk-") && (i == 0 || !alnum(b[i - 1])) {
-        return token(i + 3, runs.of(b, 2, i + 3, base64url), 20);
+    if t.starts_with(b"sk-") {
+        let n = runs.of(b, 2, i + 3, base64url);
+        if i == 0 || !alnum(b[i - 1]) {
+            return token(i + 3, n, 20);
+        }
+        let end = i + 3 + n;
+        let body = if t[3..].starts_with(b"proj-") {
+            i + 8
+        } else {
+            i + 3
+        };
+        // The first key's row at or after the body: read once for a scan, as
+        // the runs are. The body starts after a `-`, so its rows are whole.
+        let row = body + runs.read(8, body, || to_key_row(b, body));
+        return (end >= body + 20 && row < end).then_some((i + 3, end));
     }
     if t.len() >= 5 && t.starts_with(b"xox") && b"abprs".contains(&t[3]) && t[4] == b'-' {
         let n = runs.of(b, 3, i + 5, |c| alnum(c) || c == b'-');
@@ -835,6 +877,132 @@ mod tests {
         assert!(shown.is_empty(), "{shown:#?}");
     }
 
+    /// Provider keys' bodies as keys have them, built from parts: mixed case
+    /// and digits, lowercase hex, lowercase letters, and lowercase letters
+    /// and digits, at least 20 of each.
+    fn key_bodies() -> [String; 4] {
+        [
+            ["Zq9x", "Lm2P", "w8Rt", "Yb4K", "c7Vn", "Hd3J"].concat(),
+            [
+                "9f3a", "c07e", "b1d4", "5a8f", "e2c6", "7d09", "4b3e", "a6f1",
+            ]
+            .concat(),
+            ["qzvw", "mrtp", "hjxn", "gfyl", "bvcz", "wmud"].concat(),
+            ["q7zv", "w3mr", "tp9h", "jx2n", "gf5y", "lb8w"].concat(),
+        ]
+    }
+
+    #[test]
+    fn a_provider_key_glued_to_any_shape_is_hidden_whole() {
+        let mut keys = Vec::new();
+        for body in key_bodies() {
+            keys.push(format!("sk-{body}"));
+            keys.push(format!("sk-proj-{body}"));
+            keys.push(format!("sk-proj-{body}{}", ["_aB3", "-kQ7"].concat()));
+        }
+        let befores = [
+            format!("ghp_{}", "A1b2".repeat(9)),
+            format!("github_pat_{}", "A1b2".repeat(6)),
+            format!("AKIA{}", "B".repeat(16)),
+            "token".to_string(),
+            "x".to_string(),
+            "7".to_string(),
+            JWT.to_string(),
+            "xoxb-1234567890".to_string(),
+        ];
+        let mut shown = Vec::new();
+        for key in &keys {
+            let key_body = &key[3..];
+            for before in &befores {
+                let text = format!("log {before}{key} end");
+                let read = hide(&text);
+                let leaks = key_body
+                    .as_bytes()
+                    .windows(4)
+                    .any(|w| read.as_bytes().windows(4).any(|r| r == w));
+                if leaks || !read.ends_with("*** end") || secret(read.as_bytes()) {
+                    shown.push(read);
+                }
+            }
+        }
+        assert!(shown.is_empty(), "{shown:#?}");
+        // The key starts at its own `s`, also where a GitHub token's run took
+        // the letters of `sk` before it, and a word before it stands.
+        for body in key_bodies() {
+            assert_eq!(
+                hide(&format!("ghp_{}sk-{body} end", "A1b2".repeat(9))),
+                "ghp_*** end"
+            );
+            assert_eq!(hide(&format!("tokensk-proj-{body}")), "tokensk-***");
+            assert_eq!(
+                hide(&format!("AKIA{}sk-{body}", "B".repeat(16))),
+                "AKIA***sk-***"
+            );
+            assert_eq!(hide(&format!("7sk-{body}")), "7sk-***");
+        }
+        // A key's row at its least: 21 letters and digits, or 12 with a
+        // capital and a digit, anywhere in a body of 20 or more.
+        let rows = [
+            "a".repeat(21),
+            ["notes-", &"a".repeat(21)].concat(),
+            ["Zq9xLm2Pw8Rt", "-notes-v2"].concat(),
+            ["notes-v2-", "zqxlmpw8rtZb"].concat(),
+        ];
+        for row in rows {
+            for proj in ["", "proj-"] {
+                let line = format!("branch tasksk-{proj}{row} done");
+                assert_eq!(hide(&line), "branch tasksk-*** done");
+                assert!(secret(line.as_bytes()), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn words_with_sk_inside_that_are_no_keys_stay_whole() {
+        let words = [
+            ["ta", "sk-12"].concat(),
+            ["ri", "sk-free"].concat(),
+            ["ri", "sk-assessment-of-the-whole-plan"].concat(),
+            ["ta", "sk-1234-add-the-login-page"].concat(),
+            ["di", "sk-usage-of-the-container-first"].concat(),
+            ["ri", "sk-Assessment-Of-The-Whole-Plan"].concat(),
+            ["ta", "sk-2026-12-21-release-notes-for-the-team"].concat(),
+            // A long body with no capital and digit both, and no 20 letters
+            // and digits in a row.
+            [
+                "ri",
+                "sk-",
+                &"abcdefghij".repeat(2)[1..],
+                "-",
+                &"klmnopqrst".repeat(2)[1..],
+            ]
+            .concat(),
+            ["ta", "sk-", &"7".repeat(19), "_", &"8".repeat(19)].concat(),
+            // Words whose capital and digit sit in different parts, rows of
+            // capitals and digits under 12, and a word of 20 letters.
+            ["ta", "sk-Login-factor-v2-JIRA1234-of-the-team"].concat(),
+            ["dama", "sk-v2-Login-factor-worker"].concat(),
+            ["ri", "sk-Review-PR-rc1-x86-Login-v2-notes"].concat(),
+            ["ta", "sk-JIRA1234-JIRA1234-JIRA1234"].concat(),
+            ["ta", "sk-", "Zq9xLm2Pw8R", "-", &"a".repeat(19)].concat(),
+            ["ta", "sk-internationalization"].concat(),
+            ["ta", "sk-notes-", &"abcdefghij".repeat(2)].concat(),
+            ["x", "sk-", &"a".repeat(20)].concat(),
+            // sk- with a short body, of any characters.
+            ["fla", "sk-Zq9xLm2Pw8RtYb4Kc7V"].concat(),
+            ["fla", "sk-proj-Zq9xLm2Pw8Rt"].concat(),
+            ["fla", "sk-", &"abcdefghij".repeat(2)[1..]].concat(),
+            ["fla", "sk-proj-", &"0123456789".repeat(2)[1..]].concat(),
+            // sk- with a body of other characters.
+            ["de", "sk-Zq9x.Lm2P/w8Rt+Yb4K=c7Vn"].concat(),
+        ];
+        for word in words {
+            let line = format!("branch {word} done");
+            assert_eq!(hide(&line), line);
+            assert!(!secret(line.as_bytes()), "{line}");
+        }
+    }
+
     #[test]
     fn a_long_run_of_token_starts_is_read_in_time() {
         let n = 100_000;
@@ -844,7 +1012,12 @@ mod tests {
             format!("ghp_{}", "AKIA".repeat(n)),
             "github_pat_".repeat(n / 4),
             format!("sk-{}.eyJzdWIiOiIxIn0", "eyJhbGciOiJ".repeat(n / 4)),
+            format!("{}Zq9xLm2Pw8Rt", "9sk-".repeat(n)),
+            format!("{}{}", "Xsk-".repeat(n), "a".repeat(21)),
+            format!("{}{}", "9sk-".repeat(n), "a".repeat(20)),
+            format!("{}Zq9xLm2Pw8R", "ask-".repeat(n)),
         ];
+        let words = [texts[7].clone(), texts[8].clone()];
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let read: Vec<(String, bool)> = texts
@@ -864,11 +1037,18 @@ mod tests {
                 "xoxb-***",
                 "ghp_***",
                 "github_pat_***",
-                "sk-***"
+                "sk-***",
+                "9sk-***",
+                "Xsk-***",
+                words[0].as_str(),
+                words[1].as_str()
             ]
         );
         let seen: Vec<bool> = read.iter().map(|(_, s)| *s).collect();
-        assert_eq!(seen, [false, true, true, true, true]);
+        assert_eq!(
+            seen,
+            [false, true, true, true, true, true, true, false, false]
+        );
     }
 
     #[test]
