@@ -696,7 +696,7 @@ fn the_old_word_of_the_count_is_read_and_the_two_must_agree() {
 /// the old write log of the gh shim is an older tehas's that nothing reads.
 #[test]
 fn the_manual_names_no_write_log_as_the_source_of_the_count() {
-    let log = State::GithubWrites.relative();
+    let log = State::AdapterWrites.relative();
     let app = include_str!("../../../host/docs/adapter-app.md");
     let named: Vec<&str> = app.split("\n\n").filter(|p| p.contains(log)).collect();
     assert_eq!(named.len(), 1, "{named:?}");

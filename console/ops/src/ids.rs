@@ -322,7 +322,7 @@ fn login_shaped(login: &str) -> bool {
 
 /// gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
 /// first, and an install from a checkout has the person's own.
-fn ask_github(login: &str) -> Asked {
+fn ask_site(login: &str) -> Asked {
     if !login_shaped(login) {
         return Asked::Missing;
     }
@@ -908,7 +908,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
         Path::new(&home),
         &logins,
         accept,
-        &mut ask_github,
+        &mut ask_site,
     ))
 }
 

@@ -31,7 +31,7 @@ pub mod file;
 #[doc(hidden)]
 pub mod fuzz;
 #[cfg(feature = "mask")]
-pub mod github_fails;
+pub mod adapter_fails;
 pub mod grammar;
 pub mod grant;
 pub mod hold;

@@ -280,7 +280,7 @@ fn no_closer() -> String {
 
 /// The host's record of failed calls, as the run left it.
 fn failures(w: &World) -> String {
-    fs::read_to_string(w.at().state(tehas_core::home::State::GithubFailures))
+    fs::read_to_string(w.at().state(tehas_core::home::State::AdapterFailures))
         .unwrap_or_else(|_| panic!("the run left no record of failed calls"))
 }
 

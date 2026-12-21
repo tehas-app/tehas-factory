@@ -702,11 +702,11 @@ const READY: &str = "tehas:ready";
 const NHA: &str = "needs-human-attention";
 const REPLACED: &str = "tehas:replaced";
 const REFINED: &str = "tehas:refined";
-const RUNNING: &str = crate::read::github::RUNNING;
-const PLAN: &str = crate::read::github::PLAN;
-const REFINE: &str = crate::read::github::REFINE;
-const PLANNING: &str = crate::read::github::PLANNING;
-const QUESTION: &str = crate::read::github::QUESTION;
+const RUNNING: &str = crate::read::queue_shapes::RUNNING;
+const PLAN: &str = crate::read::queue_shapes::PLAN;
+const REFINE: &str = crate::read::queue_shapes::REFINE;
+const PLANNING: &str = crate::read::queue_shapes::PLANNING;
+const QUESTION: &str = crate::read::queue_shapes::QUESTION;
 
 /// The words of the change that fails to go, as its line names them.
 fn failed_flags() -> String {

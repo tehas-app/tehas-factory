@@ -10,7 +10,7 @@ use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::Socket;
 use tehas_dispatch::read::board::{issue, Words};
-use tehas_dispatch::read::github::{self, Open};
+use tehas_dispatch::read::queue_shapes::{self, Open};
 use tehas_dispatch::snapshot::{View, Work};
 use tehas_dispatch::{decide, Decision, Settings, Snapshot};
 use tehas_ports::fake::{FakeSite, World};

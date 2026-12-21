@@ -137,7 +137,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
-        faults.push(tehas_core::github_fails::line_of(&o));
+        faults.push(tehas_core::adapter_fails::line_of(&o));
         GhFail {
             line: format!(
                 "ERROR: the {what} of the queue could not be read: {}",

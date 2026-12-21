@@ -293,7 +293,7 @@ fn reset_home(root: &Path) -> Vec<PathBuf> {
         home.state(State::Pause),
         home.state(State::Limit),
         home.state(State::BranchCheck),
-        home.state(State::GithubFailures),
+        home.state(State::AdapterFailures),
         home.state(State::PushFault),
         root.join("work/widget-plan-*"),
         root.join("tmp/plan-*"),
@@ -1019,7 +1019,7 @@ impl World {
             .env("T_CYCLES", Home::new(&self.home).cycles_dir())
             .env(
                 "T_GITHUB_WRITES",
-                Home::new(&self.home).state(State::GithubWrites),
+                Home::new(&self.home).state(State::AdapterWrites),
             )
             .env(
                 "T_PUSH_FAULT",
@@ -2276,7 +2276,7 @@ impl World {
 
     /// The writes the host's shim of gh logged.
     pub fn writes(&self) -> usize {
-        self.read_home(Home::new(&self.home).state(State::GithubWrites))
+        self.read_home(Home::new(&self.home).state(State::AdapterWrites))
             .lines()
             .filter(|l| !l.is_empty())
             .count()

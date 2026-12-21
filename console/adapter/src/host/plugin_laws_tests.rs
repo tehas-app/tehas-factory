@@ -9,10 +9,10 @@
 //! host's own data of a pass over a wire of its own and still serve it
 //! over the host's sockets, with nothing of the host made public for it.
 //!
-//! The component is not built here. `TEHAS_PLUGIN_GITHUB_WASM` names it,
+//! The component is not built here. `TEHAS_PLUGIN_ADAPTER_WASM` names it,
 //! inside the plugin's release, whose `dist/routes.json` and
 //! `dist/operations.json` the host loads beside it; and
-//! `TEHAS_PLUGIN_GITHUB_RECORDED` names the plugin's `tests` directory,
+//! `TEHAS_PLUGIN_ADAPTER_RECORDED` names the plugin's `tests` directory,
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
 //! named, each test says so and passes, so the gate needs neither; with
 //! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it. With
@@ -82,9 +82,9 @@ use crate::peer::Peer;
 const C: Caller = Caller::new("test.plugin");
 
 /// The variable naming the component.
-const WASM: &str = "TEHAS_PLUGIN_GITHUB_WASM";
+const WASM: &str = "TEHAS_PLUGIN_ADAPTER_WASM";
 /// The variable naming the plugin's `tests` directory.
-const RECORDED: &str = "TEHAS_PLUGIN_GITHUB_RECORDED";
+const RECORDED: &str = "TEHAS_PLUGIN_ADAPTER_RECORDED";
 /// The variable that, set and not empty, makes a missing component or
 /// recordings a fault: a run meant to test may not pass on nothing.
 const REQUIRED: &str = "TEHAS_PLUGIN_ADAPTER_REQUIRED";
@@ -3538,7 +3538,7 @@ fn the_replay_answers_every_recorded_exchange() {
 
 /// A run that requires the laws stops on a missing variable, by its name.
 #[test]
-#[should_panic(expected = "TEHAS_PLUGIN_GITHUB_WASM is not set")]
+#[should_panic(expected = "TEHAS_PLUGIN_ADAPTER_WASM is not set")]
 fn a_required_run_stops_on_a_missing_variable_by_its_name() {
     setting(WASM, None, true);
 }

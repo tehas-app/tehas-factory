@@ -1116,7 +1116,7 @@ fn a_list_of_issues_that_cannot_be_read_keeps_the_lists_of_work_and_says_why() {
     // What was read is fresh: the pause, which is this host's own flag.
     assert_eq!(sr(&w, ".paused"), "true");
     let failures: Vec<String> = w
-        .read_home(w.at().state(State::GithubFailures))
+        .read_home(w.at().state(State::AdapterFailures))
         .lines()
         .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
         .collect();
@@ -1280,7 +1280,7 @@ fn a_list_of_issues_the_site_rate_limited_records_the_limit_it_named() {
     ok(&r);
     assert_eq!(st.calls(Op::Tickets(TicketsOp::List)), 1);
     let failures: Vec<String> = w
-        .read_home(w.at().state(State::GithubFailures))
+        .read_home(w.at().state(State::AdapterFailures))
         .lines()
         .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
         .collect();

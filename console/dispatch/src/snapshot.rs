@@ -1522,7 +1522,7 @@ fn failed(v: &Value) -> bool {
 }
 
 /// The line a failed read's marker holds of its gh call, as
-/// `read::github::failed_read` writes it.
+/// `read::queue_shapes::failed_read` writes it.
 pub fn failed_line(v: Option<&Value>) -> Option<String> {
     v.filter(|v| failed(v))
         .and_then(|v| v.get("line"))

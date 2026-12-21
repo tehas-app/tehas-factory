@@ -37,7 +37,7 @@ fn idle(w: &World, since: &str) -> Value {
 }
 
 fn log(w: &World) -> PathBuf {
-    Home::new(&w.home).state(State::GithubWrites)
+    Home::new(&w.home).state(State::AdapterWrites)
 }
 
 fn paused(w: &World) {
