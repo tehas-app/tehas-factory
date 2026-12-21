@@ -1302,7 +1302,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("markers", L("a_bare_marker_is_bare"), Why::MarkerText, &[P::Text]),
     ("markers", L("words_without_a_field_are_prose"), Why::MarkerText, &[P::Text]),
     ("markers", L("markers_keep_their_order"), Why::MarkerText, &[P::Text]),
-    ("markers", L("another_items_marker_does_not_read"), Why::MarkerText, &[P::Text]),
     ("markers", L("a_block_without_its_close_is_unreadable"), Why::MarkerText, &[P::Text]),
     ("markers", L("a_cited_marker_is_no_marker"), Why::Writes, &[P::BlueprintWrites]),
     ("markers", L("an_unreadable_marker_is_kept"), Why::Writes, &[P::BlueprintWrites]),
