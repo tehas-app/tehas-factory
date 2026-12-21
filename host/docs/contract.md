@@ -2110,10 +2110,17 @@ and no `building` mark.
   each plugin's origin are another feature, still being built:
   [adapter-egress](#adapter-egress).
 - The worlds `tehas:adapter` and `tehas:plugin`, and
-  `api/adapter/shapes-3.0.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
+  `api/adapter/shapes-3.1.0.txt` and `api/wit/shapes-2.0.0.txt`, keep the
   number of their specification, not the release's. The plugin's world is
   2.0.0 through 2.x; the adapter's world became 3.0.0 in the first
-  interface pass of 2.2, with the socket's PROTOCOL_V 2.
+  interface pass of 2.2, with the socket's PROTOCOL_V 2, and is 3.1.0 in
+  2.3. The minor 3.1.0 only adds to 3.0.0: the code host's `diff` and
+  `merge-ways`, its writes' `set-draft` and `merge-as`, and the read-only
+  `runs` resource. `api/adapter/shapes-3.0.0.txt` stays beside the new
+  list, and a law holds that every member of 3.0.0 stands unchanged. The
+  host still loads a component built for 3.0.0, and answers each method it
+  lacks `refused` of `unsupported`; the host serves none of the new methods
+  yet, so they answer the same for a component of 3.1.0.
 - A release installs its program `tehas-adapter` beside the console; an
   install from a checkout leaves it out. The health file's `checks.adapter`
   is `{on, installed}`, with `reason` when it is not installed. The

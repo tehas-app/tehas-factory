@@ -3793,6 +3793,58 @@ fn the_published_component_names_a_whole_address_where_the_readers_look() {
     );
 }
 
+/// The law of the world's minor: the component the pin names, built for
+/// the world's 3.0.0, instantiates under this host of 3.1.0 and serves
+/// what it served, and every method 3.1.0 added answers `refused` of
+/// `unsupported` through the host: the code host's `diff` and
+/// `merge-ways`, its writes' `set-draft` and `merge-as`, and the runs
+/// handle. With no staged release standing the law says SKIPPED by its
+/// name, never silently.
+#[test]
+fn the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added() {
+    const LAW: &str = "the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added";
+    let Some(laws) = Laws::pinworld(LAW) else {
+        return;
+    };
+    let (engine, component, _) = compiled(&laws.wasm).clone();
+    assert_eq!(
+        tehas_adapter_api::imports::version_of(&component, &engine),
+        Some(tehas_adapter_api::minor::BASE),
+        "the law reads the pinned component of 3.0.0"
+    );
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    assert!(
+        !s.realms().is_empty(),
+        "the component instantiated and names its realms"
+    );
+    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+    let mut reads = s
+        .code_host(&full(), C)
+        .unwrap_or_else(|why| panic!("the code host did not open: {}", why.line()));
+    let no = ChangeNo::new(21).expect("a change");
+    let mut sink = Vec::new();
+    assert_eq!(reads.diff(no, 1 << 20, &mut sink), unsupported);
+    assert!(sink.is_empty(), "no byte of a diff was written");
+    assert_eq!(
+        reads.merge_ways(),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
+    let mut writes = s
+        .code_host_writes(&full(), C)
+        .unwrap_or_else(|why| panic!("the code host's writes did not open: {}", why.line()));
+    assert_eq!(writes.set_draft(no, true), unsupported);
+    let head = CommitId::new("a".repeat(40)).expect("a commit");
+    assert_eq!(
+        writes.merge_as(no, &head, MergeHow::Squash, None, false),
+        unsupported
+    );
+    assert_eq!(
+        s.runs(&full(), C).err(),
+        Some(Outcome::Refused(Refusal::Unsupported))
+    );
+}
+
 /// The files law (tehas-app/tehas-factory#5578): every reader of an item's
 /// files hangs on the blueprints port's `attachments_in`, and no law had
 /// shown that call through the true component. The method table of the

@@ -141,6 +141,7 @@ const SMALL: World = World {
     site: &["realms"],
     cores: &[("People", "token")],
     later: &[],
+    held_cases: &[],
     imports: &["outcome"],
 };
 
@@ -186,7 +187,7 @@ fn the_world_is_tehas_adapter_and_imports_its_type_owner_alone() {
         text.contains(&format!("\npackage {};\n", package())),
         "{text}"
     );
-    assert!(package().ends_with(":adapter@3.0.0"), "{}", package());
+    assert!(package().ends_with(":adapter@3.1.0"), "{}", package());
     assert_eq!(
         block(&text, "world adapter {"),
         "world adapter {\n  import outcome;\n  export site;\n  export credential;\n}"
@@ -387,6 +388,7 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             ("CodeHost", "code_host"),
             ("CodeHostWrites", "code_host_writes"),
             ("Board", "board"),
+            ("Runs", "runs"),
         ]
     );
     let text = generate(&root()).unwrap();
@@ -1136,4 +1138,67 @@ closed_set! {
         }
         _ => panic!("the closed set declares no enum"),
     }
+}
+
+#[test]
+fn a_held_case_is_left_out_of_its_enum() {
+    let text = render(
+        &World {
+            held_cases: &[("Kind", "Person")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
+    )
+    .expect("the small world renders");
+    assert_eq!(
+        block(&text, "enum kind {"),
+        "enum kind {\n\
+         \x20   /// The site does not say.\n\
+         \x20   unknown,\n\
+         \x20 }"
+    );
+}
+
+#[test]
+fn the_world_holds_the_runs_handle_and_its_port_name_waits() {
+    let text = generate(&root()).unwrap();
+    let runs = block(&text, "resource runs {");
+    for line in [
+        "open: static func(by: actor, caller: caller) -> result<runs, outcome>;",
+        "take-reports: func() -> list<report>;",
+        "list-runs: func(filter: run-filter, first: u32) -> result<took-run, outcome>;",
+        "run: func(id: run-id) -> result<run, outcome>;",
+    ] {
+        assert!(runs.contains(line), "{line} in {runs}");
+    }
+    let port = block(&text, "enum port-name {");
+    assert!(!port.contains("    runs,"), "{port}");
+    assert!(
+        port.trim_end_matches('}').trim_end().ends_with("unknown,"),
+        "{port}"
+    );
+}
+
+#[test]
+fn a_method_named_as_its_resource_is_written_list_name() {
+    let text = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace("fn count(", "fn people("),
+            ),
+        ],
+    )
+    .expect("the small world renders");
+    let people = block(&text, "resource people {");
+    assert!(
+        people.contains("    list-people: func(since: at) -> "),
+        "{people}"
+    );
+    assert!(!people.contains("    people: func("), "{people}");
 }

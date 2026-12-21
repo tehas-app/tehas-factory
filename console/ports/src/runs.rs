@@ -71,9 +71,9 @@ new!(
 /// The runs of one project, read only.
 pub trait Runs: Reports {
     /// The newest `first` runs the filter takes, newest first by when the
-    /// site made each, with `more` when it holds more: one page, as
-    /// `gh run list --limit` reads it. A caller that wants older runs asks
-    /// a larger `first`.
+    /// site made each, with `more` when it holds more: one page, as a
+    /// site's own list of runs reads it. A caller that wants older runs
+    /// asks a larger `first`.
     fn runs(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>>;
     /// One run, by its number. `not-found` when the project has none of
     /// that number.
