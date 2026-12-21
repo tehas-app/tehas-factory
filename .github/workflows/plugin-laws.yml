@@ -58,6 +58,11 @@ jobs:
           persist-credentials: false
       - name: the plugin checkout is the commit
         run: test "$(git -C plugin-src rev-parse HEAD)" = "$COMMIT"
+      - name: the cargo build kept between runs
+        run: |
+          dir=$HOME/.cache/tehas-target/$RUNNER_NAME
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - name: cargo-nextest at the pinned version
         run: |
           # The runner of the workspace's tests (scripts/verify.sh). The digest
@@ -70,6 +75,21 @@ jobs:
           tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP/nextest" --no-same-owner cargo-nextest
           echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/nextest/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+      - name: the toolchain the gate builds with
+        run: |
+          # Without cargo every Rust test fails on its own line and the red
+          # reads as the change's. The job stops here with that one cause.
+          missing=()
+          command -v cargo >/dev/null 2>&1 || missing+=(cargo)
+          command -v rustc >/dev/null 2>&1 || missing+=(rustc)
+          cargo fmt --version >/dev/null 2>&1 || missing+=(rustfmt)
+          cargo clippy --version >/dev/null 2>&1 || missing+=(clippy)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=the runner cannot build::runner $RUNNER_NAME has no ${missing[*]} on the job's PATH. No test ran: this failure is the runner's, not the change's."
+            exit 1
+          fi
+          cargo --version
+          rustc --version
       - name: the plugin package of the tag
         run: |
           # The asset is public, so the download carries no credential. Its
