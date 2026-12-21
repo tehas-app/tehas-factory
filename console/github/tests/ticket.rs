@@ -1686,3 +1686,66 @@ fn no_search_request_asks_more_than_a_hundred_a_page() {
         assert!(page_size(request) <= 100, "{request}");
     }
 }
+
+/// A gh that answers every call with GitHub's EXCESSIVE_PAGINATION
+/// answer: as gh gives it, exiting 1 with the answer printed, or as a
+/// runner that hands on the HTTP 200 as an answer.
+struct Refuses {
+    exits: bool,
+}
+
+impl GhRunner for Refuses {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.run_answer(args).map_err(|f| f.why)
+    }
+
+    fn run_answer(&mut self, _: &[&str]) -> Result<String, tehas_core::forge::Failed> {
+        match self.exits {
+            true => Err(tehas_core::forge::Failed {
+                why: ": gh exited 1".to_string(),
+                answer: Some(EXCESSIVE.to_string()),
+            }),
+            false => Ok(EXCESSIVE.to_string()),
+        }
+    }
+}
+
+/// A read GitHub refused as EXCESSIVE_PAGINATION is a refusal, never a
+/// site that did not answer, and the adapter keeps the line that names
+/// the type for the caller to show.
+#[test]
+fn a_read_github_refuses_is_a_refusal_naming_its_type() {
+    for exits in [true, false] {
+        let gh = || GitHub::new(PROJECT, Box::new(Refuses { exits })).on_clock(|| 1_767_225_600);
+        let mut list = gh();
+        let got = list.list(&running_open(), bound(200));
+        assert_eq!(got, Err(Outcome::Refused(Refusal::Invalid)), "{exits}");
+        assert!(!got.unwrap_err().sites_fault());
+        let lines = list.take_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("GitHub refused the read"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("EXCESSIVE_PAGINATION"), "{}", lines[0]);
+        let mut all = gh();
+        assert_eq!(
+            all.list(&Filter::default(), bound(200)),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert_eq!(all.take_lines(), lines);
+        let mut count = gh();
+        assert_eq!(
+            count.count(&running_open()),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert_eq!(count.take_lines(), lines);
+        let mut closed = gh();
+        assert_eq!(
+            closed.closed_since(&Filter::default(), tehas_ports::At::new(0), bound(200)),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert_eq!(closed.take_lines(), lines);
+    }
+}

@@ -513,18 +513,19 @@ mod wiring {
     /// A tickets handle on `repo` for the reads a person waits on, asking
     /// the site through `program`, each call tried again on a bad minute
     /// from one shared budget. A write is never asked twice: a command that
-    /// writes takes the plain handle.
+    /// writes takes the plain handle. The adapter itself, so the caller
+    /// can take the lines it keeps beside a refused read.
     pub(crate) fn tickets_retried(
         repo: &str,
         program: &str,
         bound: Duration,
-    ) -> Box<dyn tehas_ports::Tickets> {
+    ) -> tehas_github::GitHub {
         let runner: Box<dyn tehas_core::forge::GhRunner> = Box::new(Retried {
             inner: Bounded::new(program, bound),
             budget: tehas_core::retry::Budget::new(),
             sleep: |secs| std::thread::sleep(Duration::from_secs(secs)),
         });
-        Box::new(tehas_github::GitHub::new(repo, runner))
+        tehas_github::GitHub::new(repo, runner)
     }
 
     /// The blueprints handles on `repo` as the factory, asking the site

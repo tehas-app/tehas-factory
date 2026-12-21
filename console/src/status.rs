@@ -376,8 +376,12 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
         .filter_map(|p| p.as_str().map(oneline))
         .collect();
     if !stale.is_empty() {
+        let why = match q.get("staleWhy").as_str() {
+            Some(why) => oneline(why),
+            None => "GitHub did not answer".to_string(),
+        };
         lines.push(format!(
-            "queue     stale: {} kept from an earlier read, GitHub did not answer",
+            "queue     stale: {} kept from an earlier read, {why}",
             stale.join(" and ")
         ));
     }
@@ -1723,6 +1727,20 @@ mod tests {
             r#"{"status":"pass","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"github":{"failed":0}}}"#,
         );
         assert_eq!(state_lines(&quiet, NOW, false, "").len(), 2);
+    }
+
+    /// A read GitHub refused is said as a refusal with its reason, in one
+    /// line, not as GitHub not answering.
+    #[test]
+    fn a_stale_list_github_refused_says_why() {
+        let health = h(
+            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue"],"staleWhy":"GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page"}}}"#,
+        );
+        let lines = state_lines(&health, NOW, false, "");
+        assert_eq!(
+            lines[2],
+            "queue     stale: queue kept from an earlier read, GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page"
+        );
     }
 
     #[test]

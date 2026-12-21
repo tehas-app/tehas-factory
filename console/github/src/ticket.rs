@@ -798,15 +798,8 @@ impl GitHub {
         let mut pages = Pages::default();
         let mut cursor: Option<String> = None;
         loop {
-            let out = self
-                .ask(
-                    "the list of issues",
-                    &question,
-                    &narrow,
-                    None,
-                    cursor.as_deref(),
-                )
-                .map_err(|e| self.outcome_queue_read(&e))?;
+            let got = self.ask_answer("the list of issues", &question, &narrow, cursor.as_deref());
+            let out = self.judged(got, Self::outcome_queue_read)?;
             let page: Page<Node> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
             for node in page.nodes {
@@ -947,8 +940,8 @@ impl GitHub {
             args.extend(["-F", &hits]);
         }
         args.extend(["-f", &question]);
-        self.call(call, &args)
-            .map_err(|e| self.outcome_queue_read(&e))
+        let got = self.call_answer(call, &args);
+        self.judged(got, Self::outcome_queue_read)
     }
 
     /// A page of the bounded search reads: the hits `words` ask, from
@@ -975,8 +968,31 @@ impl GitHub {
             args.extend(["-f".to_string(), format!("cursor={c}")]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call(call, &args)
-            .map_err(|e| self.outcome_queue_read(&e))
+        let got = self.call_answer(call, &args);
+        self.judged(got, Self::outcome_queue_read)
+    }
+
+    /// A GraphQL read's answer as `got` gives it. A question GitHub refused
+    /// whole, in an answer or in what gh printed as it failed, is
+    /// `Refused(Invalid)`, its line kept for [`GitHub::take_lines`]: never
+    /// a site that did not answer. Any other failure is `judge`'s.
+    pub(crate) fn judged(
+        &mut self,
+        got: Result<String, (ForgeError, Option<String>)>,
+        judge: fn(&Self, &ForgeError) -> Outcome,
+    ) -> Got<String> {
+        let (answer, failed) = match got {
+            Ok(out) => (Some(out), None),
+            Err((e, answer)) => (answer, Some(e)),
+        };
+        if let Some(line) = answer.as_deref().and_then(crate::graphql::refused_line) {
+            self.line_once(line);
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        match failed {
+            Some(e) => Err(judge(self, &e)),
+            None => Ok(answer.unwrap_or_default()),
+        }
     }
 }
 
