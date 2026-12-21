@@ -709,11 +709,15 @@ fn a_failed_run_leaves_the_record_and_nothing_else_in_state() {
 }
 
 #[test]
-fn an_update_asks_github_for_the_ids_and_runs_on_when_they_are_the_recorded_ones() {
+fn an_update_asks_the_adapter_for_the_ids_and_runs_on_when_they_are_the_recorded_ones() {
     let h = host(0, "echo \"installed: nothing\"");
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&h.calls("gh"), &adapter_words::user_id("alice"));
+    // The home's adapter program answers as a child host; gh is asked
+    // nothing (tehas-app/tehas-factory#5522).
+    lacks(&h.calls("gh"), &adapter_words::user_id("alice"));
+    let ids = fs::read_to_string(Home::new(&h.home).state(State::AccountIds)).unwrap();
+    has(&ids, &format!("code-host alice {}", uid("alice")));
     assert_eq!(h.calls("install"), "install ");
 }
 
@@ -765,7 +769,7 @@ fn accept_id_of_a_login_neither_setting_names_is_refused_with_64() {
 #[test]
 fn a_login_that_no_longer_resolves_stops_the_update_with_78_and_is_named() {
     let h = host(0, "echo \"installed: nothing\"");
-    h.gh_fail(1, 1, "gh: Not Found (HTTP 404)");
+    h.child_gone("alice");
     let r = h.update(&[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
@@ -776,10 +780,10 @@ fn a_login_that_no_longer_resolves_stops_the_update_with_78_and_is_named() {
 }
 
 /// A host that carries the adapter's program as evidence but cannot
-/// start it as a child keeps the gh road behind it: the ids step takes
-/// the child road, the child that will not stand stops the update with
-/// 78, and its reason is said. The step never falls back to asking gh
-/// quietly, and nothing of the install runs past it.
+/// start it as a child: the ids step takes the child road, the child
+/// that will not stand stops the update with 78, and its reason is said.
+/// The step never falls back to asking gh, and nothing of the install
+/// runs past it.
 #[test]
 fn a_host_with_a_silent_adapter_program_stops_the_ids_step_naming_the_child() {
     let h = host(0, "echo \"installed: nothing\"");
@@ -788,8 +792,7 @@ fn a_host_with_a_silent_adapter_program_stops_the_ids_step_naming_the_child() {
     let r = h.update(&[]);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "no child host answers for acme/widget");
-    // The record left the gh road: the stop is the child's, said aloud,
-    // not a quiet ask of gh that happened to answer.
+    // The stop is the child's, said aloud: the record asks no gh.
     lacks(&h.calls("gh"), &adapter_words::user_id("alice"));
     assert_eq!(h.calls("install"), "");
 }

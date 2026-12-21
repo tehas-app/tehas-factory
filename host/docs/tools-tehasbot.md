@@ -26,7 +26,7 @@ tehasbot preview              # keep the previews; what tehas-preview.timer runs
 tehasbot preview --sweep      # the second check; what tehas-preview-sweep.timer runs
 tehasbot refresh --pr N       # tehas refresh --pr N, by its old name
 tehasbot clean                # remove what the host can make again; what tehas-clean.timer runs
-tehasbot adapter-token         # the GitHub App's token for the product repository only; what the gh shim runs
+tehasbot adapter-token         # the GitHub App's token for the product repository only; what the host's git asks through its helper
 tehasbot adapter-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot adapter-token --session [--check]  # the same body, for a planning turn or a manual session
 tehasbot adapter-token --read [--check]  # the plugin gate's reads: the product repository, read only

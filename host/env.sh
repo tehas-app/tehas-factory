@@ -36,8 +36,9 @@ if [ -r "$TEHAS_HOME/lib/config.sh" ]; then
   . "$TEHAS_HOME/lib/config.sh"
   tehas_load || true
 fi
-# The GitHub App: gh and git act as the app, and a user token left in the
-# environment is dropped so nothing acts with it.
+# The GitHub App: git acts as the app, and a user token left in the
+# environment is dropped so nothing acts with it. A gh on the host is the
+# person's own: tehas puts none on PATH and installs none.
 if [ -r "$TEHAS_HOME/lib/adapter-app.sh" ]; then
   # shellcheck source=lib/adapter-app.sh
   . "$TEHAS_HOME/lib/adapter-app.sh"
@@ -50,9 +51,4 @@ elif [ -r "$TEHAS_HOME/lib/github-app.sh" ]; then
   # shellcheck source=/dev/null
   . "$TEHAS_HOME/lib/github-app.sh"
   tehas_github_app_env
-fi
-# A read-only instance (TEHAS_READ_ONLY=1) sends every gh through the shim: the
-# console behind it refuses each write (#608).
-if [ "${TEHAS_READ_ONLY:-0}" = 1 ]; then
-  case ":$PATH:" in *":$TEHAS_HOME/shim:"*) ;; *) export PATH="$TEHAS_HOME/shim:$PATH" ;; esac
 fi

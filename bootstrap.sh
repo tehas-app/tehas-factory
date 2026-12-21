@@ -72,7 +72,7 @@
 #
 # Supported: Ubuntu 26.04 on x86_64. It stops elsewhere.
 #
-# What `user` owns and will replace: Node, gh and Bun from release archives;
+# What `user` owns and will replace: Node and Bun from release archives;
 # Pi, ctx7 and parallel-cli from the npm trees pinned in host/npm; Rust, vipune
 # and oo; codebase-memory-mcp; the pi-rukas clone, moved to the commit
 # PI_RUKAS_FOLLOW names (the newest tag of the line in versions.env by default)
@@ -1551,7 +1551,6 @@ home_paths() {
 version_of() { "$@" 2>/dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true; }
 
 found_node() { version_of node --version; }
-found_gh() { version_of gh --version; }
 found_jq() { version_of jq --version; }
 found_tsc() { version_of tsc --version; }
 found_bun() { version_of bun --version; }
@@ -1629,7 +1628,6 @@ do_check() {
     line "$name" "$("$found")" "$want"
   done <<EOF
 node found_node $NODE_VERSION
-gh found_gh $GH_VERSION
 jq found_jq $JQ_VERSION
 tsc found_tsc $TSC_VERSION
 bun found_bun $BUN_VERSION
@@ -1714,11 +1712,6 @@ install_node() {
   rm -rf "$TEHAS_HOME/tools/node"
   mkdir -p "$TEHAS_HOME/tools/node"
   tar -xJf "$dl/node.tar.xz" -C "$TEHAS_HOME/tools/node" --strip-components=1
-}
-install_gh() {
-  fetch "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz" "$GH_SHA256" "$dl/gh.tar.gz"
-  tar -xzf "$dl/gh.tar.gz" -C "$dl"
-  install -m 755 "$dl/gh_${GH_VERSION}_linux_amd64/bin/gh" "$TEHAS_HOME/bin/gh"
 }
 # The system's jq stays for bootstrap.sh itself. No installed tehas command runs
 # jq: this pinned one is for the gate and the shell tests on a host that works on
@@ -1962,7 +1955,6 @@ do_user() {
   check_pins
   mkdir -p "$TEHAS_HOME/bin" "$TEHAS_HOME/tools" "$TEHAS_HOME/repos" "$dl" "$HOME/.local/bin"
   step node found_node "$NODE_VERSION" install_node
-  step gh found_gh "$GH_VERSION" install_gh
   step jq found_jq "$JQ_VERSION" install_jq
   step tsc found_tsc "$TSC_VERSION" install_tsc
   step bun found_bun "$BUN_VERSION" install_bun

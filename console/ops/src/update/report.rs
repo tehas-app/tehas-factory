@@ -643,6 +643,10 @@ mod tests {
         assert!(seen.len() > 60);
         assert_eq!(retired().next(), Some("bin/tehas-console.ts"));
         assert!(seen.contains("libexec/adapter-token"));
+        // The host's gh shim and the gh bootstrap.sh put in bin: 2.2 has neither.
+        for gone in ["shim/", "bin/gh"] {
+            assert!(seen.contains(gone), "{gone} is not retired");
+        }
         let home = Home::new("");
         let state = |rest: &str| format!("{}/{rest}", home.state_dir().display());
         // What outsource left: its programs, its files and its directories.

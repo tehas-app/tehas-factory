@@ -43,11 +43,10 @@ printf 'ghp_secret_token\n' >"$T/token"
 printf 'sk_model_key\n' >"$T/model-key"
 printf 'an app key\n' >"$T/app.pem"
 
-# The shim the install puts first on PATH for the app: it records the call and
-# hands gh a token of its own, as tehasbot adapter-token would.
-mkdir -p "$T/home/tehas/shim"
-printf '#!/usr/bin/env bash\necho "$*" >>"$T/calls/shim"\nGH_TOKEN=ghs_shim exec "$T/bin/gh" "$@"\n' >"$T/home/tehas/shim/gh"
-chmod +x "$T/home/tehas/shim/gh"
+# The home as a finished install leaves it: its env.sh says the first install
+# is done, so a run of setup does not run install.sh before the clone.
+mkdir -p "$T/home/tehas"
+: >"$T/home/tehas/env.sh"
 
 # The key of git's credential helper for github.com, the one
 # console/cycle/tests/work_caps.rs pins on a container's git. A change to its
@@ -60,8 +59,6 @@ HK=credential.https://github.com.helper
 stub_gh() {
   t_stub gh 'case "$*" in
   "api users/"*"[bot] --jq .id") echo 9191 ;;
-  # The ids install.sh records of the allowed accounts, as t_stub gives them.
-  "api users/"*" --jq .id") ;;
   *) exit 1 ;;
 esac'
 }
@@ -266,7 +263,6 @@ t_contains "$t_out" "http://127.0.0.1:8080/"
 t_contains "$(t_calls curl)" "https://api.github.com/repos/acme/widget/installation"
 t_contains "$(t_calls curl)" '--data {} -H Accept: application/vnd.github+json https://api.github.com/app/installations/88/access_tokens'
 t_contains "$(t_calls git)" "credential.helper=!$T/home/tehas/sandbox/tehas-git-credential https://github.com clone -q https://github.com/acme/widget.git $T/home/tehas/repos/widget"
-t_lacks "$(t_calls shim)" "repo clone"
 t_eq "$(t_calls app-auth | grep -c 'Authorization: Bearer ')" "$(t_calls app-auth | grep -c .)"
 
 t_case "no token or key is on any command line, and the obsolete app settings are not written"
@@ -305,7 +301,6 @@ mv "$T/tehas-adapter.kept" "$plat/libexec/tehas-adapter"
 t_eq "$t_rc" 78
 t_contains "$t_out" "no adapter host stands for this instance"
 t_contains "$t_out" "install tehas from a release package"
-t_lacks "$(t_calls shim)" "assignees"
 t_lacks "$(t_calls steps)" "install.sh"
 t_lacks "$(t_calls git)" "clone"
 t_eq "$(t_calls gh)$(t_calls app-auth)" ""
@@ -567,14 +562,21 @@ t_eq "$([ -e "$cfg/instance.env" ] && echo written)" ""
 
 t_case "a first app run installs before it clones, because the helper the line names is the install's"
 fresh
-mv "$T/home/tehas/shim/gh" "$T/shim-gh"
-printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\nmkdir -p "$T/home/tehas/shim"\ncp "$T/shim-gh" "$T/home/tehas/shim/gh"\n' >"$plat/install.sh"
+rm "$T/home/tehas/env.sh"
+printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n: >"$T/home/tehas/env.sh"\n' >"$plat/install.sh"
 run_setup "${app_args[@]}" --no-build
 t_eq "$t_rc" 0
 t_eq "$(grep -c '^install.sh' "$T/calls/steps")" 2
 t_contains "$(t_calls git)" "clone -q https://github.com/acme/widget.git"
 printf '#!/usr/bin/env bash\necho install.sh $* >>"$T/calls/steps"\n' >"$plat/install.sh"
 chmod +x "$plat/install.sh"
+
+t_case "a run past the first install runs install.sh once, after the clone, and asks for no shim"
+fresh
+run_setup "${app_args[@]}" --no-build
+t_eq "$t_rc" 0
+t_eq "$(grep -c '^install.sh' "$T/calls/steps")" 1
+t_eq "$([ -e "$T/home/tehas/shim" ] && echo shim)" ""
 
 t_case "another app key is refused with 78 until --force, which replaces the key and drops the old token"
 printf 'another key\n' >"$T/app2.pem"
@@ -856,10 +858,12 @@ printf '#!/usr/bin/env bash\necho build $* >>"$T/calls/steps"\n' >"$real/host/sa
 sed -i '1a case ${1-} in check-product | labels) exit 0 ;; esac' "$real/bin/tehas"
 rm -rf "$T/home/tehas" && t_store_home "$T/home/tehas" && behind_origin
 plant_child "$real/libexec"
+# The record of ids asks the home's adapter program, a child host whose
+# world answers the logins this run lists.
+printf '{"accounts":{"alice":%s,"bob":%s,"tehas-app[bot]":9191}}\n' "$(t_uid alice)" "$(t_uid bob)" >"$T/ids-world.json"
+mkdir -p "$T/home/tehas/libexec" && th=$T/home/tehas plant_home_child "$T/ids-world.json"
 t_stub_cargo
 t_stub docker
-# gh as bootstrap.sh installs it, behind the installed shim.
-mkdir -p "$T/home/tehas/bin" && ln -s "$T/bin/gh" "$T/home/tehas/bin/gh"
 t_stub systemctl '[ "$2" != is-active ] || echo inactive'
 T_ENV=(BOOTSTRAP_ETC="$T/etc" BOOTSTRAP_BIN="$T/usr-local-bin" T_IN_TEST=1 CONSOLE_BIN="$T_CONSOLE")
 t_run "$real/libexec/setup $(printf '%q ' "${args[@]}") </dev/null"

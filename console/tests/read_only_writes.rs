@@ -86,7 +86,6 @@ fn status(on: bool) -> Drive {
 
 fn labels(on: bool) -> Drive {
     let w = World::new("ro-labels");
-    tehas_core::testing::install_gh_shim(&w.home).unwrap();
     instance(&w, on, &[]);
     let st = w.serve(served_world());
     let r = w.tehas("labels", &[]);

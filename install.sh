@@ -707,8 +707,6 @@ retired=$("$loaded_console" update retired) ||
 
 files=(
   "env.sh|$TEHAS_HOME/env.sh|644"
-  # gh as the GitHub App, first on PATH when the instance names one (env.sh).
-  "shim/gh|$TEHAS_HOME/shim/gh|755"
   "lib/config.sh|$TEHAS_HOME/lib/config.sh|644"
   "lib/paths.sh|$TEHAS_HOME/lib/paths.sh|644"
   "lib/refine-brief.md|$TEHAS_HOME/lib/refine-brief.md|644"
@@ -1061,8 +1059,9 @@ fi
 # then removes them. A store it would not migrate, a backup directory it
 # refuses or copies it cannot write stop the run with exit 78.
 dispatch_held=0
-# The update from 2.1, and it alone: that home has the shim and not yet the
-# library that 2.2 puts beside it. A cycle or a planning turn started there asks
+# The update from 2.1, and it alone: that home has the gh shim 2.2 retires and
+# not yet the library that 2.2 puts beside it. Read here, before step 5 removes
+# the retired files. A cycle or a planning turn started there asks
 # for its token in folders the carry below removes, so while one holds its lock
 # nothing is carried and nothing is copied. A lock file nobody holds is stale; one
 # that cannot be opened counts as held, as in console/core/src/lock.rs. A drain

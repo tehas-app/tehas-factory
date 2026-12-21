@@ -93,8 +93,9 @@ adapter_at() { # <tree>
   echo wasm >"$1/libexec/adapter/adapter.wasm"
   echo routes >"$1/libexec/adapter/dist/routes.json"
   echo ops >"$1/libexec/adapter/dist/operations.json"
-  echo host >"$1/libexec/tehas-adapter"
-  chmod 755 "$1/libexec/tehas-adapter"
+  # The release's adapter program is the one the record of ids starts: a
+  # child host of the case's world.
+  th=$1 plant_home_child "$T/ids-world.json"
   old=$(sed -n 's/^component-sha256=//p' "$pin")
   sed -i "s/$old/$(sha256sum <"$1/libexec/adapter/adapter.wasm" | cut -d' ' -f1)/" "$pin" "$entries"
   sed -i "s/\"routes_sha256\": \"[0-9a-f]*\"/\"routes_sha256\": \"$(sha256sum <"$1/libexec/adapter/dist/routes.json" | cut -d' ' -f1)\"/" "$entries"
@@ -144,7 +145,7 @@ t_eq "$(cmp -s "$build/analytics" "$th/libexec/analytics" && echo same)" same
 t_eq "$(cmp -s "$build/mcp" "$th/libexec/tehas-mcp" && echo same)" same
 t_eq "$(cmp -s "$build/attach" "$th/libexec/attach" && echo same)" same
 t_eq "$(cmp -s "$T/bin/store" "$th/libexec/store" && echo same)" same
-t_eq "$(cat "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm" "$th/libexec/adapter/dist/routes.json" "$th/libexec/adapter/dist/operations.json"; stat -c %a "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm" "$th/libexec/adapter/dist/routes.json" "$th/libexec/adapter/dist/operations.json")" "host"$'\n'"wasm"$'\n'"routes"$'\n'"ops"$'\n'755$'\n'644$'\n'644$'\n'644
+t_eq "$(cmp -s "$tree/libexec/tehas-adapter" "$th/libexec/tehas-adapter" && echo host; cat "$th/libexec/adapter/adapter.wasm" "$th/libexec/adapter/dist/routes.json" "$th/libexec/adapter/dist/operations.json"; stat -c %a "$th/libexec/tehas-adapter" "$th/libexec/adapter/adapter.wasm" "$th/libexec/adapter/dist/routes.json" "$th/libexec/adapter/dist/operations.json")" "host"$'\n'"wasm"$'\n'"routes"$'\n'"ops"$'\n'755$'\n'644$'\n'644$'\n'644
 # The store is run with the release's tag and the commit of its COMMIT file.
 t_eq "$(t_calls store)" "init --version v9.9.9 --commit $T_COMMIT --instance instance --repo acme/widget --say"$'\n'"project-pin --show" # labels reads the pin of its write handle
 t_eq "$(cat "$th/libexec/console.stamp")" "release $(sha256sum <"$build/console" | cut -d' ' -f1)"

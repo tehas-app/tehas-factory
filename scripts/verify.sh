@@ -59,9 +59,10 @@
 # documentation tests, which nextest does not run, in a step of their own.
 # With another nextest or none, cargo test runs them, one program after the
 # other, and a "note" line says so; in CI that fails. RUST_TEST_THREADS bounds
-# the pool as it bounds cargo test. In a run that stops, the tests that
-# failed in the last run on this build directory run first. The five slowest
-# are named.
+# the pool as it bounds cargo test. nextest ends a test that hangs
+# (console/.config/nextest.toml), later by TEHAS_TEST_SPEED when it is above
+# 1. In a run that stops, the tests that failed in the last run on this build
+# directory run first. The five slowest are named.
 # The shell tests keep their scratch in memory where /dev/shm has the room.
 # Prints one line per step. The workspace's tests get an empty TMPDIR
 # of their own, and anything they leave in it fails the gate: a test makes
@@ -74,7 +75,8 @@
 # ${TMPDIR:-/tmp}/tehas-verify; the newest 20 are kept), and a run that failed
 # names it on its last line, "log: <path>": a failure's lines show the tail of
 # a step, and a failing run of the workspace's tests its per-test blocks and
-# failures list as well, capped at 200 lines.
+# failures list as well, capped at 200 lines. A run ended by INT, TERM or HUP
+# keeps its log too, with what the steps still running wrote so far.
 #
 # It needs bash 5.1 or newer: the side by side steps are waited for with
 # wait -n -p. The runners and the hosts have 5.2 or 5.3.
@@ -160,7 +162,7 @@ end_groups() {
     fi
     sleep 0.2
   done
-  trap 'end_groups; wait; exit 130' INT TERM HUP
+  trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 }
 # A job waited for: its id may be another process's from here on, so the walk
 # no longer starts from it, and its group goes once nothing is left in it (an
@@ -174,9 +176,26 @@ reaped() {
   for x in "${groups[@]}"; do [ "$x" = "$1" ] || keep+=("$x"); done
   groups=("${keep[@]}")
 }
-memory=
+# The log of the run, kept before the exit removes $tmp. On a signal, what
+# the steps still running wrote so far goes after it, named so; it is kept
+# before they are ended too, since that can take longer than a cancelled CI
+# job waits before it kills.
+keep_log() {
+  local f again=${log:+1}
+  logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
+  log=${log:-$logs/${mode:-plain}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log}
+  mkdir -p "$logs" && {
+    cat "$tmp/log" 2>/dev/null
+    [ -z "${signalled:-}" ] || for f in shell cargo doc; do
+      [ ! -e "$tmp/$f" ] || { echo "== $f: so far, ended by a signal" && cat "$tmp/$f"; }
+    done
+  } >"$log" || return
+  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
+  [ -n "$again" ] || [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
+}
+memory='' log=''
 trap 'rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
-trap 'end_groups; wait; exit 130' INT TERM HUP
+trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
@@ -448,6 +467,14 @@ nextest_run() {
   local run=(cargo nextest run --locked --cargo-quiet "${tested[@]}" --no-tests pass
     --show-progress none --status-level pass --final-status-level fail --failure-output final)
   [ -z "${RUST_TEST_THREADS:-}" ] || export NEXTEST_TEST_THREADS=${NEXTEST_TEST_THREADS:-$RUST_TEST_THREADS}
+  # A slower machine (TEHAS_TEST_SPEED, scripts/test.sh) gives a test as many
+  # times the period of console/.config/nextest.toml before it is ended.
+  local period
+  period=$(awk -v s="${TEHAS_TEST_SPEED:-}" 'BEGIN {if (s ~ /^[0-9]+(\.[0-9]+)?$/ && s > 1) printf "%d", 60 * s + 0.999}')
+  if [ -n "$period" ]; then
+    sed "s/period = \"60s\"/period = \"${period}s\"/" console/.config/nextest.toml >"$tmp/nextest.toml"
+    run+=(--config-file "$tmp/nextest.toml")
+  fi
   again=$(grep -E '^[A-Za-z0-9_:]+$' "$last" 2>/dev/null | head -n 50 | sed 's/.*/test(=&)/' | paste -sd '+' -)
   if [ -n "$again" ] && [ "$stop" = 1 ]; then
     "${run[@]}" "${keep_on[@]}" -E "$again" >"$tmp/cargo" 2>&1
@@ -752,10 +779,5 @@ if [ "${#left[@]}" -gt 0 ]; then
   printf -v why '%s; ' "${left[@]}"
   echo "note  $stopped, not run: ${why%; }"
 fi
-logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
-log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
-if mkdir -p "$logs" && cp "$tmp/log" "$log" 2>/dev/null; then
-  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
-  [ "$failed" = 0 ] || echo "log: $log"
-fi
+keep_log
 exit "$failed"

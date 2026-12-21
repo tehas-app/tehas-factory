@@ -110,6 +110,13 @@ sandbox/vipune-shim
 # The gh wrapper of the sandbox image. The kit of the provider plugin brings
 # the gh of a container, with the same rules.
 sandbox/gh-shim
+# The host's gh shim, which put the App's token on every gh of a login shell,
+# and the gh bootstrap.sh installed under it. 2.2 starts no gh and bootstrap.sh
+# installs none, so the copy in bin/ would stay at its last pin, ahead of the
+# system's on PATH, with no one to move it: it goes, and a gh of the person's
+# own answers in its place.
+shim/
+bin/gh
 # The two directories of state/ only outsource wrote, and only while a test
 # turned it on: a contractor's job files with the proxy's downloads, and the
 # factory's memory of the cycles, one database a cycle, which went with each

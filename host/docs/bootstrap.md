@@ -626,7 +626,6 @@ group. What a member can and cannot do is on [The host](/host).
 | Tool                              | Where                                  | From                          |
 | --------------------------------- | -------------------------------------- | ----------------------------- |
 | Node and npm                      | `~/tehas/tools/node`                   | Release archive, checksum     |
-| `gh`                              | `~/tehas/bin/gh`                       | Release archive, checksum     |
 | `jq`                              | `~/tehas/bin/jq`                       | Release binary, checksum      |
 | `tsc`                             | `~/tehas/tools/tsc`, linked as `~/tehas/bin/tsc` | npm's tarball, checksum |
 | Bun                               | `~/.bun/bin`                           | Release archive, checksum     |
@@ -635,8 +634,9 @@ group. What a member can and cannot do is on [The host](/host).
 | `codebase-memory-mcp`             | `~/.local/bin`                         | Its installer, pinned release |
 | pi-rukas                          | `~/tehas/repos/pi-rukas`, the commit `PI_RUKAS_FOLLOW` names (the instance's in `instance.env`; else from a checkout the newest tag of the line in `versions.env`, from a release the commit it pinned) | Its repository, then its `install.sh` |
 
-Every release archive is checked against a SHA-256 in `versions.env` before it
-is unpacked. The directories it makes under the home are `bin/`, `tools/`,
+It installs no `gh`: a `gh` on the host is the person's own, and the update
+removes the `~/tehas/bin/gh` an older `user` put there. Every release archive
+is checked against a SHA-256 in `versions.env` before it is unpacked. The directories it makes under the home are `bin/`, `tools/`,
 `repos/` and `tmp/`, and `install.sh` counts them, beside the ones it makes
 itself, as a home tehas owns: a home prepared by `bootstrap.sh user` and not yet
 installed is accepted rather than refused. `tools/` is one of them for the same

@@ -2113,13 +2113,13 @@ impl SetupRun {
     fn new(name: &str) -> SetupRun {
         // The answering host, the socket directory known to the person's
         // commands through the file bootstrap.sh writes for them.
-        SetupRun::built(name, vec![yes()], true, true, MINTED_WITH_ID)
+        SetupRun::built(name, vec![yes()], true, MINTED_WITH_ID)
     }
 
     /// A run whose instance names no socket directory anywhere, in the
     /// file or in the settings: no adapter host is known to this run.
     fn hostless(name: &str) -> SetupRun {
-        SetupRun::built(name, Vec::new(), false, true, MINTED_WITH_ID)
+        SetupRun::built(name, Vec::new(), false, MINTED_WITH_ID)
     }
 
     /// The direct path, with the App kept: instance.env holds the four
@@ -2128,7 +2128,7 @@ impl SetupRun {
     /// answers the App's whole check, the mint with the write
     /// permissions `check_app` holds it to.
     fn direct(name: &str, mint: (&'static str, u16, &'static str)) -> SetupRun {
-        let mut run = SetupRun::built(name, vec![yes()], true, true, mint);
+        let mut run = SetupRun::built(name, vec![yes()], true, mint);
         // The bot's id rides the credential port now: the App's child
         // host stands in libexec as install.sh leaves it, and the run's
         // process serves its console socket with the bot's account (the
@@ -2206,19 +2206,22 @@ impl SetupRun {
     /// stub, which runs the real `console ids record` as the install
     /// does, writes the record's status to `install-rcs` and goes on.
     /// Whether the real install.sh goes on after that status is the law
-    /// of console/tests/setup_first_install.rs, which runs it. No shim
-    /// stands before the first run: the install makes it, as the first
-    /// install does.
+    /// of console/tests/setup_first_install.rs, which runs it. The home's
+    /// adapter program stands, as a release install puts it: the record
+    /// asks the mint before it starts the program, so this one is never
+    /// started.
     fn install_stub(name: &str, replies: Vec<Reply>) -> SetupRun {
-        let run = SetupRun::built(name, replies, true, false, MINTED_WITH_ID);
+        let run = SetupRun::built(name, replies, true, MINTED_WITH_ID);
+        tehas_core::testing::write_exe(
+            run.d.join("tehas/libexec/tehas-adapter"),
+            "#!/bin/sh\nexit 64\n",
+        )
+        .unwrap();
         let exe = std::env::current_exe().unwrap().display().to_string();
         tehas_core::testing::write_exe(
             run.d.join("install.sh"),
             format!(
                 "#!/bin/sh\n\
-                 mkdir -p \"$TEHAS_HOME/shim\"\n\
-                 printf '#!/bin/sh\\nexit 0\\n' > \"$TEHAS_HOME/shim/gh\"\n\
-                 chmod +x \"$TEHAS_HOME/shim/gh\"\n\
                  TEHAS_IDS_RECORD_CHILD=1 \"{exe}\" --exact github::tests::upstream_tests::the_ids_record_child --nocapture >/dev/null 2>&1\n\
                  echo $? >> \"$TEHAS_INSTANCE_DIR/install-rcs\"\n"
             ),
@@ -2231,7 +2234,6 @@ impl SetupRun {
         name: &str,
         replies: Vec<Reply>,
         has_sock: bool,
-        plant_shim: bool,
         mint: (&'static str, u16, &'static str),
     ) -> SetupRun {
         let d = law_dir(name);
@@ -2254,12 +2256,6 @@ impl SetupRun {
             "#!/bin/sh\necho \"STUB-SYSTEMCTL $*\" >> \"$TEHAS_INSTANCE_DIR/calls.log\"\nexit 0\n",
         )
         .unwrap();
-        // The factory's shim, which the optional install would have put:
-        // the run's gh clone and helper calls answer through it.
-        fs::create_dir_all(home.join("shim")).unwrap();
-        if plant_shim {
-            tehas_core::testing::write_exe(home.join("shim/gh"), "#!/bin/sh\nexit 0\n").unwrap();
-        }
         // The product checkout is there already, as install.sh leaves it:
         // the laws drive the pin and the ids, not the clone. The stub git
         // answers no rev-parse, so the fast forward leaves the checkout
@@ -3331,8 +3327,10 @@ struct IdsRun {
     fake: Fake,
     /// Held for the law's length: the directory the sockets live in.
     _sock: SockDir,
+    /// Held for the law's length: the child host the home's adapter
+    /// program says ready with, its sockets answered by the fake.
+    _child: (SockDir, serve::Served),
     home: std::path::PathBuf,
-    gh_env: std::path::PathBuf,
     app_key: std::path::PathBuf,
 }
 
@@ -3364,12 +3362,6 @@ impl IdsRun {
         fs::write(home.join(tehas_core::accounts::FILE), "someone 7\n").unwrap();
         let stubs = d.join("stubs");
         fs::create_dir_all(&stubs).unwrap();
-        let gh_env = d.join("gh-env");
-        tehas_core::testing::write_exe(
-            stubs.join("gh"),
-            "#!/bin/sh\nenv >> \"$TEHAS_IDS_GH_ENV\"\ncase \"$*\" in\n *users/alice*) echo 1001 ;;\n *users/bob*) echo 1002 ;;\n *) exit 1 ;;\nesac\n",
-        )
-        .unwrap();
         let app = app_of(&d);
         let (rig, sock) = rig_with(replies);
         // The App routes answer, and so does the read behind a minted
@@ -3389,6 +3381,29 @@ impl IdsRun {
         // run answers no record here; the laws record and read in their
         // own store call.
         fs::create_dir_all(home.join("libexec")).unwrap();
+        // The home's adapter program, as a release install puts it: a
+        // child start that says ready with a directory whose project
+        // sockets the fake answers (console/adapter-api/src/child.rs).
+        let child = SockDir::new("ids-child");
+        let project = child.path.join("acme/widget");
+        fs::create_dir_all(&project).unwrap();
+        for dir in [child.path.join("acme"), project.clone()] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // The law's child site of the record's own laws: alice and bob
+        // answer with their ids, and no other port is served.
+        use crate::ids::tests::{Answered, ChildOf, Says};
+        let who = Answered::of(&[("alice", Says::Has(1001)), ("bob", Says::Has(1002))]);
+        let served =
+            serve::Served::start(&project, ChildOf::of(&who)).expect("the child's sockets bind");
+        tehas_core::testing::write_exe(
+            home.join("libexec/tehas-adapter"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --child ] || exit 64\necho \"ready {}\"\nexec cat >/dev/null\n",
+                child.path.display()
+            ),
+        )
+        .unwrap();
         tehas_core::testing::write_exe(
             crate::store::program(&home),
             "#!/bin/sh\nif [ \"$1\" = project-pin ]; then echo '{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":null}'; exit 0; fi\nexit 1\n",
@@ -3430,15 +3445,14 @@ impl IdsRun {
             rig,
             fake,
             _sock: sock,
+            _child: (child, served),
             home,
-            gh_env,
             app_key: app.key,
         }
     }
 
     /// `record_here` in a child of this test binary with the person's
-    /// own gh names standing in its environment: what the stub gh wrote
-    /// is what the record gave it.
+    /// own gh names standing in its environment.
     fn record(&self) -> (i32, String) {
         self.child(
             "TEHAS_IDS_RECORD_CHILD",
@@ -3522,7 +3536,6 @@ impl IdsRun {
                 format!("{}:/usr/bin:/bin", self.d.join("stubs").display()),
             )
             .env("HOME", self.d.path())
-            .env("TEHAS_IDS_GH_ENV", &self.gh_env)
             .env("GH_TOKEN", "personal-gh-token")
             .env("GITHUB_TOKEN", "personal-adapter-token")
             .env("GH_ENTERPRISE_TOKEN", "personal-enterprise-token")
@@ -3641,8 +3654,6 @@ fn the_ids_record_of_the_first_update_from_2_1_takes_the_token_its_updater_kept(
             continue;
         }
         assert_eq!(run.rig.ask().len(), 0, "no mint was asked");
-        let given = fs::read_to_string(&run.gh_env).unwrap();
-        assert!(given.contains(&format!("GH_TOKEN={PLANTED}\n")), "{given}");
         assert!(
             !new.join("token").exists(),
             "the token of 2.1 is kept nowhere"
@@ -3650,13 +3661,12 @@ fn the_ids_record_of_the_first_update_from_2_1_takes_the_token_its_updater_kept(
     }
 }
 
-/// With an upstream named `console ids record` gives its gh the minted
-/// token alone: none of the person's gh names stands in the child's
-/// environment, gh gets a config directory of the factory's own, the
-/// mint port is asked once and the App is entered neither for the mint
-/// nor for the record.
+/// With an upstream named `console ids record` lends the child host the
+/// minted token: the mint port is asked once, the App is entered neither
+/// for the mint nor for the record, and the ids the child answers stand
+/// on record.
 #[test]
-fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
+fn the_upstream_ids_record_asks_the_child_with_the_minted_token() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
     let run = IdsRun::new("ids-record-clean");
     let (rc, said) = run.record();
@@ -3671,42 +3681,6 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
         0,
         "the App was entered neither for the mint nor for the record"
     );
-    let seen = fs::read_to_string(&run.gh_env).expect("the stub gh wrote its environment");
-    for name in [
-        "GH_HOST",
-        "GH_ENTERPRISE_TOKEN",
-        "GITHUB_ENTERPRISE_TOKEN",
-        "GITHUB_TOKEN",
-    ] {
-        assert!(
-            !seen.lines().any(|l| l.starts_with(&format!("{name}="))),
-            "the record's gh holds no {name} of the person's: {seen}"
-        );
-    }
-    for line in [
-        format!("GH_TOKEN={PLANTED}"),
-        format!("TEHAS_GH_TOKEN={PLANTED}"),
-        format!("GH_CONFIG_DIR={}/state/gh-config", run.home.display()),
-        "NETRC=/dev/null".to_string(),
-        format!("HOME={}", crate::github::git_home(&run.home).display()),
-    ] {
-        assert!(
-            seen.lines().any(|l| l == line),
-            "the record's gh holds {line}: {seen}"
-        );
-    }
-    assert!(
-        !seen.contains("personal") && !seen.contains("ghs_new"),
-        "no credential of the person's and no App token reaches gh: {seen}"
-    );
-    assert!(
-        run.home.join("state/gh-config").is_dir(),
-        "gh got a config directory of the factory's own"
-    );
-    assert!(
-        run.home.join(tehas_core::accounts::FILE).exists(),
-        "the ids were recorded"
-    );
     let kept = fs::read_to_string(run.home.join(tehas_core::accounts::FILE)).unwrap();
     assert!(
         kept.contains("alice 1001") && kept.contains("bob 1002"),
@@ -3714,12 +3688,11 @@ fn the_upstream_ids_record_gives_gh_only_the_minted_token() {
     );
 }
 
-/// The update's gate on the upstream path gives its own home to the gh
-/// it runs and leaves the process alone: after `the_ids_and_the_pin`
-/// ends 0 the same process still holds the person's HOME, no NETRC and
-/// the person's gh config directory, so the install.sh and the finisher
-/// it goes on to spawn keep the person's environment; the gh child the
-/// record ran still saw the run's own HOME. The socket directory the
+/// The update's gate on the upstream path leaves the process alone:
+/// after `the_ids_and_the_pin` ends 0 the same process still holds the
+/// person's HOME, no NETRC and the person's gh config directory, so the
+/// install.sh and the finisher it goes on to spawn keep the person's
+/// environment. The socket directory the
 /// host wrote in the person's file is no credential: it stands in the
 /// process when it came only from the file, so the finisher's
 /// `tehasbot adapter-token --cycle` finds the mint port as it did before
@@ -3730,13 +3703,6 @@ fn the_update_gate_leaves_the_process_the_person_environment() {
     let run = IdsRun::answering("gate-keeps-person", vec![yes()]);
     let (rc, said) = run.gate_keeps();
     assert_eq!(rc, 0, "the gate went through: {said}");
-    // The gh the record ran still saw the run's own home.
-    let seen = fs::read_to_string(&run.gh_env).expect("the stub gh wrote its environment");
-    assert!(
-        seen.lines()
-            .any(|l| l == format!("HOME={}", crate::github::git_home(&run.home).display())),
-        "the record's gh saw the run's own HOME: {seen}"
-    );
     // The process kept the person's names as they stood before the gate,
     // and gained the host's socket directory the file named.
     let person = run.d.path().display().to_string();

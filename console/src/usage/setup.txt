@@ -66,8 +66,9 @@ Then, in this order, stopping at the first step that fails:
      key in ~/.config/tehas/adapter-app.pem, the
      client of --app-client-id and --app-secret-file beside it and the
      model key in env, mode 600, and the app's login in
-     ~/tehas/state/github/login. The later steps run gh through
-     ~/tehas/shim/gh. With an upstream given or kept it prints, after
+     ~/tehas/state/github/login. From there the factory's git acts as
+     the app through tehasbot git-credential, and tehas puts no gh on
+     PATH. With an upstream given or kept it prints, after
      the steps, the commands root types to take the four values onto the
      adapter host's unit
   3. gives git the bot's name and noreply address, unless it has one. The

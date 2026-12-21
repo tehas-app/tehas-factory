@@ -11,7 +11,7 @@ use common::*;
 use std::fs;
 use std::path::PathBuf;
 use tehas_core::home::State;
-use tehas_core::testing::{install_gh_shim, write_exe};
+use tehas_core::testing::write_exe;
 use tehas_ports::fake::{FakeSite, Fault, Op, TicketsOp};
 use tehas_ports::{Actor, At, Caller, Mark, MarkName, MarkSpec, Scope, Site};
 
@@ -31,7 +31,6 @@ fn host(name: &str) -> (World, tehas_ports::fake::World) {
 /// list in `allowed`, and the pinning cases read ids from the site.
 fn labels_base(name: &str) -> World {
     let w = World::new(&format!("labels-{name}"));
-    install_gh_shim(&w.home).unwrap();
     w.instance(&["TEHAS_ADAPTER_APP_ID=1", "TEHAS_REPO=acme/widget"]);
     w
 }
@@ -364,7 +363,6 @@ fn uid(login: &str) -> u64 {
 /// and GitHub is asked neither.
 fn events_host(name: &str) -> World {
     let w = World::new(&format!("labels-allowed-{name}"));
-    install_gh_shim(&w.home).unwrap();
     w.home_file(tehas_core::accounts::FILE, "alice 510\nbob 307\n");
     fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
     fs::write(
