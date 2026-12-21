@@ -54,7 +54,6 @@
 //! cannot change, so a law that moves the site between its reads (a
 //! rename, a move, a push) runs with that step left out.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
