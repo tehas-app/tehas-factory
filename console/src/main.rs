@@ -477,12 +477,22 @@ mod wiring {
     /// as it did before the record. Where the store could not be read at
     /// all, the pin refuses its writes before anything is sent.
     pub(crate) fn tickets(repo: &str, program: &str, bound: Duration) -> Box<dyn TicketWrites> {
+        Box::new(tickets_adapter(repo, program, bound))
+    }
+
+    /// [`tickets`] as the adapter itself, so the caller can take the lines
+    /// it keeps beside a refused read.
+    pub(crate) fn tickets_adapter(
+        repo: &str,
+        program: &str,
+        bound: Duration,
+    ) -> tehas_github::GitHub {
         let runner = Box::new(Bounded::new(program, bound));
         let pin = match tehas_core::home::Home::from_env() {
             Some(home) => tehas_github::project_pin(home.root()),
             None => Ok(None),
         };
-        Box::new(tehas_github::GitHub::new(repo, runner).with_pin(pin))
+        tehas_github::GitHub::new(repo, runner).with_pin(pin)
     }
 
     /// The handle `console update carry` reads the live pause of the old

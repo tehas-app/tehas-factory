@@ -870,8 +870,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // included, go on a handle whose runner asks a failed call once more on
     // a bad minute, from the one budget, as the poll's reads are. A second
     // read of the shipped issues, made only when that one did not serve
-    // them, takes the plain handle, as their only read did before.
-    let mut handle = crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT);
+    // them, takes the plain handle, as their only read did before. A
+    // refusal there is named as the others' are.
+    let mut handle = crate::wiring::tickets_adapter(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut stale: Vec<&str> = Vec::new();
     let watched = WATCHED.to_vec();
@@ -916,7 +917,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     }
     let read = match slice {
         Some(read) => read,
-        None => shipped::since(&mut *handle, since, &[]),
+        None => shipped::since(&mut handle, since, &[]),
     };
     let nodes: Option<Vec<J>> = match &read {
         Ok(shipped) => Some(completed_of(shipped, &previous)),
@@ -936,6 +937,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if nodes.is_none() {
         stale.push("completed");
     }
+    let refused = refused.or(refusals(handle.take_lines()));
     if stopped() {
         return;
     }
@@ -1012,7 +1014,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // and the read names its marks, so one that already holds it is not
     // asked for it: each mark is a request.
     if let Ok(shipped) = &read {
-        mark_shipped(&mut *handle, &shipped::lacking_mark(shipped));
+        mark_shipped(&mut handle, &shipped::lacking_mark(shipped));
     }
 
     if stopped() {
