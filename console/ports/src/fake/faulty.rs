@@ -22,10 +22,10 @@ use crate::{
     MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow,
     NewBlueprint, NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted,
     Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Sent, Site, SiteId, Standing, Step, StepPart, Tag, TagName,
-    Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey,
-    TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose, Window, WithCloser,
-    Within, WorkItem, Write,
+    Rev, ReviewComment, Revision, Run, RunFilter, RunId, Runs, Sent, Site, SiteId, Standing, Step,
+    StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose,
+    Window, WithCloser, Within, WorkItem, Write,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -257,6 +257,15 @@ pub enum BoardOp {
     AsBlockers,
 }
 
+/// A method of the runs port, which reads alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunsOp {
+    /// `Runs::runs`.
+    Runs,
+    /// `Runs::run`.
+    Run,
+}
+
 /// Every method of every port that answers an outcome. A method that
 /// makes no request (`cite`, `link`, `new_ticket_link`) has no outcome to
 /// inject and no `Op`; `attachments_in` and `take_reports` answer results
@@ -274,6 +283,8 @@ pub enum Op {
     Identity(IdentityOp),
     /// A method of the joined reads.
     Board(BoardOp),
+    /// A method of the runs port.
+    Runs(RunsOp),
 }
 
 impl Op {
@@ -285,6 +296,7 @@ impl Op {
             Op::CodeHost(_) => PortName::CodeHost,
             Op::Identity(_) => PortName::Identity,
             Op::Board(_) => PortName::Board,
+            Op::Runs(_) => PortName::Runs,
         }
     }
 
@@ -1049,6 +1061,11 @@ impl<S: Site> Site for Faulty<S> {
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         let h = self.site.board(by, caller)?;
         Ok(Box::new(self.wrap(h, by, caller, PortName::Board)))
+    }
+
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        let h = self.site.runs(by, caller)?;
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Runs)))
     }
 
     fn meter(&self) -> Vec<MeterRow> {
@@ -2091,6 +2108,15 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
     }
     fn public(&mut self) -> Got<bool> {
         self.call(Op::Identity(IdentityOp::Public), Err, |h| h.public())
+    }
+}
+
+impl<H: Runs + ?Sized> Runs for Wrap<H> {
+    fn runs(&mut self, filter: &RunFilter, bound: Bound) -> Got<Whole<Run>> {
+        self.call(Op::Runs(RunsOp::Runs), Err, |h| h.runs(filter, bound))
+    }
+    fn run(&mut self, id: RunId) -> Got<Run> {
+        self.call(Op::Runs(RunsOp::Run), Err, |h| h.run(id))
     }
 }
 

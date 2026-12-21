@@ -1407,6 +1407,7 @@ fn identity_and_reports_read_back() {
         PortName::CodeHost,
         PortName::Identity,
         PortName::Board,
+        PortName::Runs,
         PortName::Unknown,
     ] {
         round(port);
