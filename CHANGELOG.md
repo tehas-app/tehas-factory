@@ -28,6 +28,11 @@ A patch of tehas 2.1 with two changes: a read GitHub refuses is shown with the r
 - When GitHub refuses a read, `tehas status`, the health line and the `WARN status` line show the reason GitHub gives, by its error type, in place of `GitHub did not answer`: for example `GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page` or `GitHub refused the read as RESOURCE_LIMITS_EXCEEDED`.
 - A plugin's read of more than 100 recent issues asks GitHub 100 a page, as GitHub allows.
 
+### Known issues
+
+- A rate limit in the middle of a read of many pages still says `GitHub did not answer`.
+- GitHub's search serves at most 1000 hits, so a read past them says wrongly that there are no more.
+
 ### Adopter action
 
 Update as for any patch, with `tehas update`. No setting, store step or host step changes.
