@@ -1,15 +1,18 @@
 //! The fake's runs port, over the world: read only. Its calls go
 //! through `Handle::run`, the handle's own, not `Runs::run`.
 
-use super::site::{whole, Handle};
-use crate::{Bound, Got, Outcome, Pool, Run, RunFilter, RunId, Runs, Whole};
+use std::num::NonZeroU32;
+
+use super::site::{first, Handle};
+use crate::{Got, Outcome, Pool, Run, RunFilter, RunId, Runs, Took};
 
 impl Runs for Handle {
-    /// The world's runs the filter takes, the last given first.
-    fn runs(&mut self, filter: &RunFilter, bound: Bound) -> Got<Whole<Run>> {
+    /// The newest `n` of the world's runs the filter takes, the last given
+    /// first.
+    fn runs(&mut self, filter: &RunFilter, n: NonZeroU32) -> Got<Took<Run>> {
         Handle::run(self, Pool::Calls, |s, _| {
             let taken = s.runs.iter().rev().filter(|r| filter.takes(r));
-            whole(taken.cloned().collect(), bound)
+            Ok(first(taken.cloned().collect(), n.get()))
         })
     }
 

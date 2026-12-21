@@ -23,6 +23,14 @@ fn id(n: u64) -> RunId {
     RunId::new(n).unwrap()
 }
 
+fn n(first: u32) -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::new(first).unwrap()
+}
+
+fn ids(page: &Took<Run>) -> Vec<u64> {
+    page.items.iter().map(|r| r.id.get()).collect()
+}
+
 fn commit(c: char) -> CommitId {
     CommitId::new(c.to_string().repeat(40)).unwrap()
 }
@@ -101,14 +109,50 @@ fn runs_an_unknown_run_is_not_found() {
 }
 
 #[test]
-fn runs_past_the_bound_is_unread() {
+fn runs_a_page_is_the_newest_first() {
     let site = FakeSite::new(&world());
     let mut h = site.runs(&full(), C).unwrap();
     let main = filter(None, Some("main"), None);
-    ok(laws::lists::past_the_bound_is_unread(
-        |b| h.runs(&main, b),
-        3,
-    ));
+    let one = h.runs(&main, n(1)).unwrap();
+    assert_eq!(ids(&one), [15]);
+    assert!(one.more);
+    let two = h.runs(&main, n(2)).unwrap();
+    assert_eq!(ids(&two), [15, 14]);
+    assert!(two.more);
+    let three = h.runs(&main, n(3)).unwrap();
+    assert_eq!(ids(&three), [15, 14, 11]);
+    assert!(!three.more);
+    let past = h.runs(&main, n(50)).unwrap();
+    assert_eq!(ids(&past), [15, 14, 11]);
+    assert!(!past.more);
+}
+
+#[test]
+fn runs_a_page_that_leaves_one_out_breaks_the_law() {
+    // A handle that drops the newest run of every page: the law sees it.
+    struct Skips(Box<dyn Runs + Send>);
+    impl Reports for Skips {
+        fn take_reports(&mut self) -> Got<Vec<Report>> {
+            self.0.take_reports()
+        }
+    }
+    impl Runs for Skips {
+        fn runs(&mut self, f: &RunFilter, first: std::num::NonZeroU32) -> Got<Took<Run>> {
+            let mut page = self.0.runs(f, first)?;
+            if !page.items.is_empty() {
+                page.items.remove(0);
+            }
+            Ok(page)
+        }
+        fn run(&mut self, id: RunId) -> Got<Run> {
+            self.0.run(id)
+        }
+    }
+    let site = FakeSite::new(&world());
+    let mut h = Skips(site.runs(&full(), C).unwrap());
+    let want = [id(15), id(14), id(11)];
+    let main = filter(None, Some("main"), None);
+    assert!(laws::runs::a_list_keeps_its_filter(&mut h, &main, &want).is_err());
 }
 
 #[test]
@@ -149,7 +193,7 @@ fn runs_are_read_only_and_metered_as_runs() {
     let w = world();
     let site = FakeSite::new(&w);
     let mut h = site.runs(&full(), C).unwrap();
-    h.runs(&RunFilter::default(), ALL_MAX).unwrap();
+    h.runs(&RunFilter::default(), n(10)).unwrap();
     h.run(id(11)).unwrap();
     assert!(w.wrote().is_empty());
     let meter = site.meter();
@@ -170,9 +214,9 @@ fn a_run_given_again_takes_its_place() {
     ));
     let site = FakeSite::new(&w);
     let mut h = site.runs(&full(), C).unwrap();
-    let all = h.runs(&RunFilter::default(), ALL_MAX).unwrap();
-    let ids: Vec<u64> = all.items().iter().map(|r| r.id.get()).collect();
-    assert_eq!(ids, [15, 14, 13, 12, 11]);
+    let all = h.runs(&RunFilter::default(), n(10)).unwrap();
+    assert_eq!(ids(&all), [15, 14, 13, 12, 11]);
+    assert!(!all.more);
     assert_eq!(
         h.run(id(13)).unwrap().status,
         CheckStatus::Done(Conclusion::Cancelled)
@@ -204,10 +248,7 @@ fn who_may_read_runs() {
 fn an_anonymous_read_of_a_private_project_finds_no_run() {
     let site = FakeSite::new(&world().private());
     let mut h = site.runs(&Actor::Anonymous, C).unwrap();
-    assert_eq!(
-        h.runs(&RunFilter::default(), ALL_MAX),
-        Err(Outcome::NotFound)
-    );
+    assert_eq!(h.runs(&RunFilter::default(), n(10)), Err(Outcome::NotFound));
     assert_eq!(h.run(id(11)), Err(Outcome::NotFound));
 }
 

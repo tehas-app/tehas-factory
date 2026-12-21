@@ -2112,8 +2112,8 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
 }
 
 impl<H: Runs + ?Sized> Runs for Wrap<H> {
-    fn runs(&mut self, filter: &RunFilter, bound: Bound) -> Got<Whole<Run>> {
-        self.call(Op::Runs(RunsOp::Runs), Err, |h| h.runs(filter, bound))
+    fn runs(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>> {
+        self.call(Op::Runs(RunsOp::Runs), Err, |h| h.runs(filter, first))
     }
     fn run(&mut self, id: RunId) -> Got<Run> {
         self.call(Op::Runs(RunsOp::Run), Err, |h| h.run(id))

@@ -2,9 +2,11 @@
 //! read only. `Runs`, the handle; `Run`, one run; `RunFilter`, which runs a
 //! list takes. No write is here: nothing starts, cancels or reruns a run.
 
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{Bound, Branch, CheckStatus, CommitId, Got, Reports, RunId, WebLink, Whole};
+use crate::{Branch, CheckStatus, CommitId, Got, Reports, RunId, Took, WebLink};
 
 /// Which runs a list takes. Every field narrows; the empty filter takes
 /// every run.
@@ -68,9 +70,11 @@ new!(
 
 /// The runs of one project, read only.
 pub trait Runs: Reports {
-    /// The runs the filter takes, newest first: every one, or `unread` of
-    /// `cut` when there are more than `bound`.
-    fn runs(&mut self, filter: &RunFilter, bound: Bound) -> Got<Whole<Run>>;
+    /// The newest `first` runs the filter takes, newest first by when the
+    /// site made each, with `more` when it holds more: one page, as
+    /// `gh run list --limit` reads it. A caller that wants older runs asks
+    /// a larger `first`.
+    fn runs(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>>;
     /// One run, by its number. `not-found` when the project has none of
     /// that number.
     fn run(&mut self, id: RunId) -> Got<Run>;
